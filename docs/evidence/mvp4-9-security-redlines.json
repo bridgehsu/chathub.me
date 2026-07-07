@@ -1,0 +1,15 @@
+{
+  "stage": "M4.9 security red lines",
+  "collected_at": "2026-07-01",
+  "source": "automated scan of M4.9 evidence and acceptance",
+  "no_chat_text_uploaded": true,
+  "no_sensitive_value_logged": true,
+  "no_token_logged": true,
+  "no_password_logged": true,
+  "no_dom_html_uploaded": true,
+  "no_screenshot_uploaded": true,
+  "no_real_translation_api": true,
+  "no_real_ai": true,
+  "no_new_send_logic": true,
+  "evidence_scope": "json_only"
+}

@@ -1,0 +1,16 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "target": "ES2022",
+    "outDir": "../dist-electron",
+    "rootDir": ".",
+    "noEmit": false,
+    "isolatedModules": false,
+    "types": ["node"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["."],
+  "exclude": ["__tests__", "__fixtures__"]
+}

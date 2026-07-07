@@ -1,0 +1,1631 @@
+{
+  "milestone": "M3.7.3",
+  "enable": {
+    "op": "enable_visible_privacy",
+    "visible_privacy_redaction_default_on": true,
+    "auto_redact_enabled": true,
+    "observer_started": true,
+    "guards": {
+      "copy_guard_installed": true,
+      "click_guard_installed": true,
+      "copy_guard_triggered_count": 0,
+      "normal_copy_passthrough_count": 0,
+      "link_clicks_blocked_count": 0
+    },
+    "privacy_gate": {
+      "privacy_gate_enabled": true,
+      "gate_observer_running": true,
+      "pending_surface_count": 0,
+      "ready_surface_count": 0,
+      "max_pending_duration_ms": 0,
+      "sensitive_leak_prevented_count": 0,
+      "pending_timeout_count": 0,
+      "safe_placeholder_used_count": 0,
+      "event_guards_installed": true
+    },
+    "gate_initial_gated": 0,
+    "initial": {
+      "surfaces": [
+        {
+          "surface_type": "conversation_bubble",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "#main [data-testid=\"conversation-panel-messages\"]": 0,
+            "#main": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "chat_list",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "#pane-side": 0,
+            "[data-testid=\"chat-list\"]": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "header",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "#main header": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "contact_profile",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "[data-testid=\"drawer-right\"]": 0,
+            "div[data-testid*=\"contact-info\" i]": 0,
+            "[data-testid=\"contact-info-drawer\"]": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "group_profile",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "[data-testid=\"drawer-right\"]": 0,
+            "div[data-testid*=\"group-info\" i]": 0,
+            "[data-testid=\"group-info-drawer\"]": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "group_member_list",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "[data-testid*=\"participant\" i]": 0,
+            "div[data-testid*=\"member\" i]": 0,
+            "[aria-label*=\"participant\" i]": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "search_results",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "[data-testid=\"search-results\"]": 0,
+            "div[data-testid*=\"search\" i] [role=\"grid\"]": 0,
+            "[aria-label*=\"Search results\" i]": 0
+          },
+          "reason_counts": {}
+        },
+        {
+          "surface_type": "tooltip_or_popover",
+          "status": "not_available",
+          "scanned_node_count": 0,
+          "redacted_node_count": 0,
+          "rejected_node_count": 0,
+          "selector_hit_summary": {
+            "[role=\"tooltip\"]": 0,
+            "[role=\"menu\"]": 0,
+            "div[data-testid*=\"menu\" i]": 0,
+            "[data-testid=\"popover\"]": 0
+          },
+          "reason_counts": {}
+        }
+      ],
+      "errors": [],
+      "total_redacted": 0,
+      "total_scanned": 0
+    },
+    "status": {
+      "enabled": false,
+      "version": "m3.7.2",
+      "total_redacted_nodes": 0,
+      "by_surface": {},
+      "remaining_hx_redacted_nodes": 0,
+      "total_redacted_attrs": 0,
+      "remaining_hx_redacted_attrs": 0
+    },
+    "no_dom_html_logged": true,
+    "no_chat_text_logged": true,
+    "no_send_action_confirmed": true,
+    "evidence_scope": "json_only"
+  },
+  "observer_roots": [
+    "#main",
+    "#pane-side",
+    "body"
+  ],
+  "timeline": [
+    {
+      "round": 0,
+      "total_redacted_nodes": 5,
+      "by_surface": {
+        "conversation_bubble": 5
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "total_redacted_nodes": 28,
+      "by_surface": {
+        "conversation_bubble": 28
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "total_redacted_nodes": 58,
+      "by_surface": {
+        "conversation_bubble": 58
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "total_redacted_nodes": 58,
+      "by_surface": {
+        "conversation_bubble": 58
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "total_redacted_nodes": 58,
+      "by_surface": {
+        "conversation_bubble": 58
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 5,
+      "total_redacted_nodes": 77,
+      "by_surface": {
+        "conversation_bubble": 77
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 6,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 7,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 8,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 9,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 10,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 11,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 12,
+      "total_redacted_nodes": 78,
+      "by_surface": {
+        "conversation_bubble": 78
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 13,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 14,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 15,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 16,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 17,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 18,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 19,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 20,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 21,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 22,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 23,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 24,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 25,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 26,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    },
+    {
+      "round": 27,
+      "total_redacted_nodes": 79,
+      "by_surface": {
+        "conversation_bubble": 79
+      },
+      "observer_running": true,
+      "observer_halted": false,
+      "remaining_sensitive": [
+        {
+          "surface": "conversation_bubble",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "chat_list",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "header",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "contact_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_profile",
+          "remaining": 0,
+          "status": "scanned"
+        },
+        {
+          "surface": "group_member_list",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "search_results",
+          "remaining": 0,
+          "status": "not_available"
+        },
+        {
+          "surface": "tooltip_or_popover",
+          "remaining": 0,
+          "status": "not_available"
+        }
+      ]
+    }
+  ],
+  "final_status": {
+    "visible_privacy_redaction_enabled": true,
+    "auto_redact_enabled": true,
+    "observer_running": true,
+    "observer_halted": false,
+    "consecutive_observer_errors": 0,
+    "bubble_translation_demo_enabled": false,
+    "total_redacted_nodes": 79,
+    "by_surface": {
+      "conversation_bubble": 79
+    },
+    "remaining_hx_redacted_nodes": 7,
+    "total_redacted_attrs": 35,
+    "remaining_hx_redacted_attrs": 5,
+    "redacted_attrs_by_name": {
+      "title": 12,
+      "href": 7,
+      "aria-label": 8,
+      "data-pre-plain-text": 8
+    },
+    "tel_links_disabled": 0,
+    "mailto_links_disabled": 7,
+    "guards": {
+      "copy_guard_installed": true,
+      "click_guard_installed": true,
+      "copy_guard_triggered_count": 0,
+      "normal_copy_passthrough_count": 0,
+      "link_clicks_blocked_count": 0
+    },
+    "privacy_gate": {
+      "privacy_gate_enabled": true,
+      "gate_observer_running": true,
+      "pending_surface_count": 0,
+      "ready_surface_count": 3,
+      "max_pending_duration_ms": 8,
+      "sensitive_leak_prevented_count": 21,
+      "pending_timeout_count": 0,
+      "safe_placeholder_used_count": 0,
+      "event_guards_installed": true
+    },
+    "no_chat_text_logged": true,
+    "evidence_scope": "json_only"
+  },
+  "no_dom_html_logged": true,
+  "no_chat_text_logged": true,
+  "no_send_action_confirmed": true,
+  "evidence_scope": "json_only"
+}

@@ -1,0 +1,337 @@
+/*
+ * Backend API DTO 类型（与 apps/backend 路由响应对齐）。
+ * 红线：这里只声明「安全字段」——绝不包含 password_hash / email_encrypted /
+ * metadata_encrypted / 聊天原文 / 手机号·邮箱·银行卡·加密地址·助记词原文。
+ */
+
+export type Role = "Admin" | "Manager" | "Agent";
+export type UserStatus = "active" | "disabled";
+
+/** 后端统一信封：{ ok, data, ... } 或 { ok:false, error }。 */
+export interface ApiEnvelope<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  reason_code?: string;
+  reqId?: string;
+  pagination?: Pagination;
+}
+
+export interface Pagination {
+  page: number;
+  page_size: number;
+  returned: number;
+  filtered_total: number;
+}
+
+export interface AuthUser {
+  user_id: string;
+  username: string;
+  role: Role;
+  tenant_id: string;
+  status: UserStatus;
+  permission_version: number;
+}
+
+/** /auth/login 返回的 user 形态（字段名与 /auth/me 略有差异：id vs user_id）。 */
+export interface LoginUser {
+  id: string;
+  username: string;
+  role: Role;
+  tenant_id: string;
+  status: UserStatus;
+  permission_version: number;
+}
+
+export interface LoginResult {
+  access: string;
+  refresh: string;
+  user: LoginUser;
+}
+
+export interface SafeUser {
+  id: string;
+  username: string;
+  role: Role;
+  status: UserStatus;
+  tenant_id: string;
+  permission_version: number;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+/** 审计行：只含 metadata_summary（脱敏摘要），无 metadata_encrypted。 */
+export interface AuditLogRow {
+  id: string;
+  created_at: string;
+  user_id: string | null;
+  role: string | null;
+  action_type: string;
+  resource_type: string | null;
+  resource_id_hash: string | null;
+  reason_code: string | null;
+  platform: string | null;
+  metadata_summary: Record<string, unknown>;
+  ip_hash: string | null;
+  user_agent_hash: string | null;
+}
+
+export type CapabilityMatrix = Record<string, Record<Role, boolean>>;
+
+export interface DlpPolicy {
+  id: string;
+  name: string;
+  description: string | null;
+  level: string;
+  rule_type: string;
+  enabled: boolean;
+  priority: number;
+  conditions: Record<string, unknown>;
+  actions: string[];
+  placeholder: string | null;
+  applies_to_roles: string[];
+  applies_to_platforms: string[];
+  scan_direction: string;
+  recent_window_size: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DlpAlert {
+  id: string;
+  severity: string;
+  status: string;
+  source: string;
+  role: string | null;
+  platform: string | null;
+  conversation_hash: string | null;
+  rule_ids: string[];
+  action_taken: string | null;
+  metadata: Record<string, unknown>;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  created_at: string;
+}
+
+export interface DlpStats {
+  today_level1_locks: number;
+  today_level2_replaces: number;
+  today_level3_alerts: number;
+  pending_alerts: number;
+  by_policy: { policy_id: string; count: number }[];
+  no_chat_text_logged: boolean;
+}
+
+export type AiProvider = "openai" | "claude_code" | "anthropic" | "custom";
+export type MultiAgentStrategy = "sequential" | "parallel" | "supervisor";
+
+export interface AiProviderSummary {
+  configured: boolean;
+  model: string;
+  base_url?: string | null;
+  command?: string | null;
+}
+
+export interface TranslationAiConfig {
+  enabled: boolean;
+  provider: AiProvider;
+  model: string;
+  model_version: string;
+}
+
+export interface MultiAgentConfig {
+  enabled: boolean;
+  strategy: MultiAgentStrategy;
+  agents: Array<{
+    id: string;
+    name: string;
+    provider: AiProvider;
+    model: string;
+    role: string;
+    enabled: boolean;
+  }>;
+}
+
+export interface IntegrationSettings {
+  translation: {
+    provider: "google";
+    google: {
+      configured: boolean;
+      effective_configured: boolean;
+      env_fallback_configured: boolean;
+      updated_at: string | null;
+    };
+    ai_translator: TranslationAiConfig;
+  };
+  ai: {
+    active_provider: AiProvider;
+    providers: Record<AiProvider, AiProviderSummary>;
+    multi_agent: MultiAgentConfig;
+  };
+  safety: {
+    no_key_plaintext_returned: true;
+    encrypted_at_rest: true;
+  };
+}
+
+export type TranslationProvider = "mock" | "google";
+
+export interface TranslationAdminSettings {
+  provider: TranslationProvider;
+  enabled: boolean;
+  default_source_lang: string;
+  default_target_lang: string;
+  fallback_provider: "mock" | "none";
+  fallback_enabled: boolean;
+  timeout_ms: number;
+  retry_limit: number;
+  rate_limit_per_minute?: number;
+  daily_quota_chars?: number;
+  monthly_quota_chars?: number;
+  alert_threshold_percent?: number;
+  quota: {
+    daily_used_chars?: number;
+    monthly_used_chars?: number;
+    daily_quota_exceeded: boolean;
+    monthly_quota_exceeded: boolean;
+    rate_limit_exceeded: boolean;
+    quota_exceeded: boolean;
+  };
+  role_scope: "tenant" | "self_policy_limited";
+  can_update: boolean;
+  updated_at: string | null;
+  media?: {
+    image_ocr: {
+      enabled: boolean;
+      provider: "none" | "google_vision" | "openai_vision";
+    };
+    speech_to_text: {
+      enabled: boolean;
+      provider: "none" | "google_speech" | "openai_audio";
+    };
+    no_media_payload_uploaded: true;
+    no_screenshot_uploaded: true;
+  };
+  safety: {
+    no_key_plaintext_returned: true;
+    provider_key_encrypted_or_env_only: true;
+    no_chat_text_logged: true;
+    no_sensitive_value_logged: true;
+  };
+}
+
+export interface TranslationSettingsPatch {
+  provider?: TranslationProvider;
+  enabled?: boolean;
+  default_source_lang?: string;
+  default_target_lang?: string;
+  fallback_provider?: "mock" | "none";
+  fallback_enabled?: boolean;
+  timeout_ms?: number;
+  retry_limit?: number;
+  rate_limit_per_minute?: number;
+  daily_quota_chars?: number;
+  monthly_quota_chars?: number;
+  alert_threshold_percent?: number;
+  media_ocr_enabled?: boolean;
+  media_ocr_provider?: "none" | "google_vision" | "openai_vision";
+  media_speech_enabled?: boolean;
+  media_speech_provider?: "none" | "google_speech" | "openai_audio";
+}
+
+export interface TranslationUsageRow {
+  id: string;
+  created_at: string;
+  user_id: string | null;
+  role: string | null;
+  platform: string | null;
+  account_env_id: string | null;
+  provider: string;
+  direction: string;
+  source_lang: string | null;
+  target_lang: string;
+  char_count: number;
+  request_count: number;
+  cache_hit: boolean;
+  safe_payload_confirmed: boolean;
+  status: string;
+  trace_id_hash: string | null;
+  message_fingerprint_hash: string | null;
+  conversation_fingerprint_hash: string | null;
+}
+
+export interface TranslationStats {
+  total_chars: number;
+  request_count: number;
+  success_count: number;
+  failed_count: number;
+  cache_hit_count: number;
+  scope: "tenant" | "self";
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+}
+
+export interface TranslationQuotaAlert {
+  id: string;
+  provider: string;
+  quota_type: "daily" | "monthly";
+  threshold_percent: number;
+  used_chars: number;
+  quota_chars: number;
+  status: "open" | "acked";
+  created_at: string;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+}
+
+// MVP5.6 翻译质量 / 术语表 / 保护词 / 黑名单词
+
+export interface GlossaryTermRow {
+  id: string;
+  source_lang: string;
+  target_lang: string;
+  category: string;
+  priority: number;
+  enabled: boolean;
+  source_term_hash: string;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProtectedTermRow {
+  id: string;
+  match_type: "exact" | "contains" | "regex";
+  category: string;
+  enabled: boolean;
+  term_hash: string;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BlockedTermRow {
+  id: string;
+  match_type: "exact" | "contains" | "regex";
+  severity: "low" | "medium" | "high";
+  enabled: boolean;
+  term_hash: string;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TranslationQualityStats {
+  total_events: number;
+  low_quality_count: number;
+  avg_score: number;
+  blocked_term_hits: number;
+  protected_term_missing_count: number;
+  provider_breakdown: Record<string, { count: number; avg_score: number }>;
+  today_counts: { total: number; low_quality: number; blocked_term_hits: number };
+  no_chat_text_logged: true;
+  no_translation_text_stored: true;
+}

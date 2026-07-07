@@ -1,0 +1,18 @@
+{
+  "stage": "M3.9",
+  "evidence_scope": "json_only",
+  "source": "real_device_operator_run",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "no_full_whatsapp_screenshots": true,
+  "queues_found": {
+    "sendguard": true,
+    "recentdlp": true
+  },
+  "case": "PHONE",
+  "original_not_sent": "pass",
+  "placeholder_received_by_counterparty": "pass",
+  "audit_action_seen_count": 46,
+  "failed_reason": null
+}

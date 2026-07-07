@@ -1,0 +1,15 @@
+{
+  "stage": "M4.7 DLP page backend integration",
+  "collected_at": "June 30 2026",
+  "dlp_api_available": true,
+  "policies_page_connected": true,
+  "alerts_page_connected": true,
+  "stats_connected": true,
+  "admin_create_rule_control_visible": true,
+  "admin_enable_disable_control_visible": true,
+  "manager_readonly_covered_by_tests": true,
+  "agent_dlp_hidden": true,
+  "metadata_only_notice_rendered": true,
+  "sensitive_plaintext_rendered": false,
+  "failed_reason": null
+}

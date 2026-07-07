@@ -1,0 +1,35 @@
+{
+  "suite": "redaction",
+  "note": "synthetic mock inputs only; redactedSamples are post-redaction (no raw originals)",
+  "cases": {
+    "phone_redaction_pass": true,
+    "bare_phone_redaction_pass": true,
+    "email_redaction_pass": true,
+    "address_redaction_pass": true,
+    "bank_card_redaction_pass": true,
+    "false_positive_card_pass": true,
+    "btc_redaction_pass": true,
+    "eth_redaction_pass": true,
+    "tron_redaction_pass": true,
+    "mnemonic_redaction_pass": true,
+    "multi_in_sentence_pass": true,
+    "idempotent_redaction_pass": true,
+    "false_positive_guard_pass": true,
+    "mixed_lang_pass": true,
+    "no_original_in_report_pass": true
+  },
+  "redacted_samples": {
+    "phone": "Call me at +60 ***6789 today",
+    "email": "email t***@example.com please",
+    "address": "Address: ** Jalan ABC, ***** KL",
+    "bankCard": "card **** **** **** 1111 end",
+    "btc": "btc 1BvBMS…NVN2 here",
+    "eth": "eth 0x5290…9EE7 ok",
+    "tron": "tron TQn9Y2…bLSE done",
+    "mnemonic": "[REDACTED_MNEMONIC]",
+    "multi": "Call +60 ***6789 or email t***@example.com, card **** **** **** 1111",
+    "mixed": "我的电话是 +86 ***8000，邮箱 a***@test.com 谢谢"
+  },
+  "pass": true,
+  "ts": "fixture-run"
+}

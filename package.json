@@ -1,0 +1,27 @@
+{
+  "name": "hx-translator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HX Translator — 多平台翻译客服工作台（monorepo）",
+  "type": "module",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
+    "lint": "eslint . --max-warnings=0",
+    "build": "node scripts/send-guard-scan.mjs && pnpm -r --workspace-concurrency=1 build",
+    "dev:admin": "pnpm --filter @hx/admin-web dev",
+    "dev:desktop": "pnpm --filter @hx/desktop dev",
+    "scan:send-guard": "node scripts/send-guard-scan.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.13.0",
+    "eslint": "^9.13.0",
+    "globals": "^15.11.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.11.0"
+  }
+}

@@ -1,0 +1,99 @@
+import { useEffect } from "react";
+import { SidebarItem, Badge, Button } from "@hx/ui";
+import { adminNavFull } from "@hx/mock-data";
+import { useAdminNav } from "../state/useAdminNav";
+import { useAuth } from "../auth/AuthContext";
+import { navCaps } from "../auth/rbac";
+import { HomePage } from "../pages/HomePage";
+import { SubAccountsPage } from "../pages/SubAccountsPage";
+import { AuditLogsPage } from "../pages/AuditLogsPage";
+import { PermissionsPage } from "../pages/PermissionsPage";
+import { TranslationSettingsPage } from "../pages/TranslationSettingsPage";
+import { AiSettingsPage } from "../pages/AiSettingsPage";
+import { DlpPoliciesPage } from "../pages/DlpPoliciesPage";
+import { TranslationGlossaryPage } from "../pages/TranslationGlossaryPage";
+import { TranslationProtectedTermsPage } from "../pages/TranslationProtectedTermsPage";
+import { TranslationBlockedTermsPage } from "../pages/TranslationBlockedTermsPage";
+import { TranslationQualityStatsPage } from "../pages/TranslationQualityStatsPage";
+
+const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
+
+/** nav key → 能力位。Agent 不可见的页面（dlp 等）从侧栏移除，越权也无入口。 */
+const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
+  home: "home",
+  "sub-accounts": "subAccounts",
+  "audit-logs": "auditLogs",
+  permissions: "permissions",
+  "translation-settings": "translationSettings",
+  "ai-settings": "aiSettings",
+  dlp: "dlp",
+  "translation-glossary": "translationGlossary",
+  "translation-protected-terms": "translationTerms",
+  "translation-blocked-terms": "translationTerms",
+  "translation-quality-stats": "translationQualityStats"
+};
+
+export function AdminShell() {
+  const nav = useAdminNav();
+  const { user, matrix, logout } = useAuth();
+  const caps = navCaps(matrix, user?.role ?? null);
+
+  const activeItems = adminNavFull.filter((n) => n.status === "active" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
+  const plannedItems = adminNavFull.filter((n) => n.status === "planned");
+
+  // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
+  useEffect(() => {
+    if (!activeItems.some((n) => n.key === nav.active)) nav.setActive("home");
+  }, [activeItems, nav]);
+
+  const roleTone = user ? ROLE_TONE[user.role] : "neutral";
+
+  return (
+    <div className="hx-root hx-starfield hx-admin">
+      <aside className="hx-admin__nav">
+        <div className="hx-admin__brand">
+          <span className="hx-admin__brand-logo" aria-hidden>HX</span>
+          HX 后台
+        </div>
+        <div className="hx-admin__navlist">
+          {activeItems.map((n) => (
+            <SidebarItem key={n.key} label={n.label} selected={nav.active === n.key} onClick={() => nav.setActive(n.key)} />
+          ))}
+          <div className="hx-admin__nav-group">第二版规划</div>
+          {plannedItems.map((n) => (
+            <SidebarItem key={n.key} label={n.label} planned />
+          ))}
+        </div>
+      </aside>
+
+      <main className="hx-admin__main">
+        <div className="hx-admin__topbar">
+          <span>
+            <span className="hx-admin__topbar-title">管理控制台</span>
+            <span className="hx-page-sub">已接入 backend</span>
+          </span>
+          <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+            <Badge tone={roleTone}>{user?.role ?? "—"}</Badge>
+            <span>{user?.username ?? ""}</span>
+            <Button variant="ghost" onClick={() => void logout()}>
+              退出登录
+            </Button>
+          </span>
+        </div>
+        <div className="hx-admin__content">
+          {nav.active === "home" && <HomePage />}
+          {nav.active === "sub-accounts" && caps.subAccounts && <SubAccountsPage />}
+          {nav.active === "audit-logs" && caps.auditLogs && <AuditLogsPage />}
+          {nav.active === "permissions" && caps.permissions && <PermissionsPage />}
+          {nav.active === "translation-settings" && caps.translationSettings && <TranslationSettingsPage />}
+          {nav.active === "ai-settings" && caps.aiSettings && <AiSettingsPage />}
+          {nav.active === "dlp" && caps.dlp && <DlpPoliciesPage />}
+          {nav.active === "translation-glossary" && caps.translationGlossary && <TranslationGlossaryPage />}
+          {nav.active === "translation-protected-terms" && caps.translationTerms && <TranslationProtectedTermsPage />}
+          {nav.active === "translation-blocked-terms" && caps.translationTerms && <TranslationBlockedTermsPage />}
+          {nav.active === "translation-quality-stats" && caps.translationQualityStats && <TranslationQualityStatsPage />}
+        </div>
+      </main>
+    </div>
+  );
+}

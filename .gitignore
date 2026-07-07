@@ -1,0 +1,18 @@
+node_modules/
+dist/
+dist-electron/
+out/
+*.log
+.DS_Store
+.vite/
+coverage/
+.eslintcache
+.idea/
+
+# backend secrets
+.env
+apps/backend/dev.db*
+apps/backend/prisma/*.db
+apps/backend/prisma/*.db-journal
+apps/backend/**/*.db
+apps/backend/test.db*

@@ -1,0 +1,376 @@
+// HX Translator backend schema (MVP 4)
+// SQLite for dev; Postgres-compatible: String ids(cuid), DateTime, String roles/enums,
+// encrypted blobs as String, explicit @@index, snake_case via @map/@@map.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  status    String   @default("active") // active|disabled
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  users      User[]
+  accounts   AccountEnv[]
+  auditLogs  AuditLog[]
+  settings   SystemSetting[]
+  translationSettings TranslationSetting[]
+  translationUsage    TranslationUsage[]
+  translationQuotaAlerts TranslationQuotaAlert[]
+
+  @@map("tenants")
+}
+
+model User {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  username          String
+  emailHash         String?   @map("email_hash")      // HMAC for lookup
+  emailEncrypted    String?   @map("email_encrypted") // AES-256-GCM blob
+  passwordHash      String    @map("password_hash")   // Argon2id
+  role              String    @default("Agent")       // Admin|Manager|Agent
+  status            String    @default("active")      // active|disabled
+  permissionVersion Int       @default(1) @map("permission_version")
+  lastLoginAt       DateTime? @map("last_login_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  refreshTokens RefreshToken[]
+  ownedEnvs     AccountEnv[]   @relation("OwnerEnvs")
+  assignedEnvs  AccountEnv[]   @relation("AssignedEnvs")
+  auditLogs     AuditLog[]
+  translationUsage TranslationUsage[]
+
+  @@unique([tenantId, username], map: "uq_user_tenant_username")
+  @@index([tenantId, emailHash], map: "ix_user_tenant_emailhash")
+  @@index([tenantId, role], map: "ix_user_tenant_role")
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @map("token_hash") // sha256/HMAC of refresh token
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId], map: "ix_refresh_user")
+  @@index([tokenHash], map: "ix_refresh_tokenhash")
+  @@map("refresh_tokens")
+}
+
+model Permission {
+  id         String  @id @default(cuid())
+  role       String  // Admin|Manager|Agent
+  capability String
+  allowed    Boolean @default(false)
+
+  @@unique([role, capability], map: "uq_permission_role_capability")
+  @@map("permissions")
+}
+
+model AccountEnv {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  platform          String   @default("whatsapp")
+  name              String
+  ownerUserId       String?  @map("owner_user_id")
+  assignedUserId    String?  @map("assigned_user_id")
+  status            String   @default("active")
+  metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  owner    User?  @relation("OwnerEnvs", fields: [ownerUserId], references: [id])
+  assignee User?  @relation("AssignedEnvs", fields: [assignedUserId], references: [id])
+
+  @@index([tenantId], map: "ix_env_tenant")
+  @@index([ownerUserId], map: "ix_env_owner")
+  @@index([assignedUserId], map: "ix_env_assignee")
+  @@map("account_envs")
+}
+
+model AuditLog {
+  id                String   @id @default(cuid())
+  tenantId          String?  @map("tenant_id")
+  userId            String?  @map("user_id")
+  role              String?
+  actionType        String   @map("action_type")
+  resourceType      String?  @map("resource_type")
+  resourceIdHash    String?  @map("resource_id_hash")  // HMAC
+  reasonCode        String?  @map("reason_code")
+  metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (whitelist metadata only)
+  ipHash            String?  @map("ip_hash")
+  userAgentHash     String?  @map("user_agent_hash")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id])
+  user   User?   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, createdAt], map: "ix_audit_tenant_created")
+  @@index([userId, createdAt], map: "ix_audit_user_created")
+  @@index([actionType], map: "ix_audit_action")
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  key            String
+  valueEncrypted String   @map("value_encrypted") // AES-256-GCM
+  updatedBy      String?  @map("updated_by")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, key], map: "uq_setting_tenant_key")
+  @@map("system_settings")
+}
+
+// ── M3.11 三级可配置 DLP 策略引擎 ──
+// conditions/action_config/metadata 存 AES-256-GCM 加密 blob；hash 用 HMAC；绝不存原文。
+model DlpPolicy {
+  id                    String    @id @default(cuid())
+  tenantId              String    @map("tenant_id")
+  name                  String
+  description           String?
+  level                 String    // LEVEL_1_LOCK_CHAT | LEVEL_2_REPLACE_AND_ALERT | LEVEL_3_ALERT_ONLY
+  ruleType              String    @map("rule_type")
+  enabled               Boolean   @default(true)
+  priority              Int       @default(0)
+  conditionsEncrypted   String    @map("conditions_encrypted")
+  actionConfigEncrypted String    @map("action_config_encrypted")
+  placeholder           String?
+  appliesToRoles        String?   @map("applies_to_roles")     // JSON string[]
+  appliesToPlatforms    String?   @map("applies_to_platforms") // JSON string[]
+  scanDirection         String    @default("all") @map("scan_direction")
+  recentWindowSize      Int       @default(10) @map("recent_window_size")
+  dedupWindowSeconds    Int       @default(60) @map("dedup_window_seconds")
+  createdBy             String?   @map("created_by")
+  updatedBy             String?   @map("updated_by")
+  deletedAt             DateTime? @map("deleted_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled])
+  @@index([tenantId, level])
+  @@map("dlp_policies")
+}
+
+model DlpPolicyHit {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  policyId          String   @map("policy_id")
+  userId            String?  @map("user_id")
+  role              String?
+  platform          String?
+  accountEnvId      String?  @map("account_env_id")
+  conversationHash  String?  @map("conversation_hash")
+  messageHash       String?  @map("message_hash")
+  riskHash          String?  @map("risk_hash")
+  level             String
+  actionTaken       String   @map("action_taken")
+  sensitiveTypes    String?  @map("sensitive_types") // JSON string[]
+  hitCounts         String?  @map("hit_counts")      // JSON object
+  metadataEncrypted String   @map("metadata_encrypted")
+  dedupKey          String?  @map("dedup_key")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, policyId])
+  @@map("dlp_policy_hits")
+}
+
+model DlpAlert {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  severity          String
+  status            String    @default("open")
+  source            String?
+  userId            String?   @map("user_id")
+  role              String?
+  platform          String?
+  conversationHash  String?   @map("conversation_hash")
+  ruleIds           String?   @map("rule_ids") // JSON string[]
+  actionTaken       String?   @map("action_taken")
+  metadataEncrypted String    @map("metadata_encrypted")
+  dedupKey          String?   @map("dedup_key")
+  acknowledgedBy    String?   @map("acknowledged_by")
+  acknowledgedAt    DateTime? @map("acknowledged_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  @@index([tenantId, status, createdAt])
+  @@map("dlp_alerts")
+}
+
+model TranslationSetting {
+  id                    String   @id @default(cuid())
+  tenantId              String   @map("tenant_id")
+  provider              String
+  enabled               Boolean  @default(true)
+  defaultSourceLang     String   @default("auto") @map("default_source_lang")
+  defaultTargetLang     String   @default("zh-cn") @map("default_target_lang")
+  fallbackProvider      String?  @map("fallback_provider")
+  fallbackEnabled       Boolean  @default(false) @map("fallback_enabled")
+  timeoutMs             Int      @default(8000) @map("timeout_ms")
+  retryLimit            Int      @default(2) @map("retry_limit")
+  rateLimitPerMinute    Int      @default(60) @map("rate_limit_per_minute")
+  dailyQuotaChars       Int      @default(100000) @map("daily_quota_chars")
+  monthlyQuotaChars     Int      @default(1000000) @map("monthly_quota_chars")
+  alertThresholdPercent Int      @default(80) @map("alert_threshold_percent")
+  configEncrypted       String?  @map("config_encrypted")
+  createdBy             String?  @map("created_by")
+  updatedBy             String?  @map("updated_by")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, provider], map: "uq_translation_setting_tenant_provider")
+  @@index([tenantId, enabled], map: "ix_translation_setting_tenant_enabled")
+  @@map("translation_settings")
+}
+
+model TranslationUsage {
+  id                          String   @id @default(cuid())
+  tenantId                    String   @map("tenant_id")
+  userId                      String?  @map("user_id")
+  role                        String?
+  platform                    String?
+  accountEnvId                String?  @map("account_env_id")
+  provider                    String
+  direction                   String
+  sourceLang                  String?  @map("source_lang")
+  targetLang                  String   @map("target_lang")
+  charCount                   Int      @default(0) @map("char_count")
+  requestCount                Int      @default(1) @map("request_count")
+  cacheHit                    Boolean  @default(false) @map("cache_hit")
+  safePayloadConfirmed        Boolean  @default(true) @map("safe_payload_confirmed")
+  status                      String
+  traceIdHash                 String?  @map("trace_id_hash")
+  messageFingerprintHash      String?  @map("message_fingerprint_hash")
+  conversationFingerprintHash String?  @map("conversation_fingerprint_hash")
+  createdAt                   DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User?  @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, createdAt], map: "ix_translation_usage_tenant_created")
+  @@index([tenantId, provider, createdAt], map: "ix_translation_usage_tenant_provider_created")
+  @@index([userId, createdAt], map: "ix_translation_usage_user_created")
+  @@map("translation_usage")
+}
+
+model TranslationQuotaAlert {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  provider         String
+  quotaType        String    @map("quota_type")
+  thresholdPercent Int       @map("threshold_percent")
+  usedChars        Int       @map("used_chars")
+  quotaChars       Int       @map("quota_chars")
+  status           String    @default("open")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  acknowledgedBy   String?   @map("acknowledged_by")
+  acknowledgedAt   DateTime? @map("acknowledged_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, status, createdAt], map: "ix_translation_quota_alert_tenant_status_created")
+  @@index([tenantId, provider, quotaType], map: "ix_translation_quota_alert_tenant_provider_type")
+  @@map("translation_quota_alerts")
+}
+
+// ── MVP5.6 翻译质量 / 术语表 / 保护词 / 黑名单词 ──
+// 所有词条内容加密存储；不存聊天原文；GET 路由不返回明文词条。
+
+model TranslationGlossaryTerm {
+  id                  String   @id @default(cuid())
+  tenantId            String   @map("tenant_id")
+  sourceTermHash      String   @map("source_term_hash")      // HMAC for lookup
+  sourceTermEncrypted String   @map("source_term_encrypted") // AES-256-GCM
+  targetTermEncrypted String   @map("target_term_encrypted") // AES-256-GCM
+  sourceLang          String   @map("source_lang")
+  targetLang          String   @map("target_lang")
+  category            String   @default("general")
+  priority            Int      @default(0)
+  enabled             Boolean  @default(true)
+  createdBy           String?  @map("created_by")
+  updatedBy           String?  @map("updated_by")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, sourceLang, targetLang, enabled], map: "ix_glossary_tenant_langs_enabled")
+  @@index([tenantId, sourceTermHash], map: "ix_glossary_tenant_hash")
+  @@map("translation_glossary_terms")
+}
+
+model TranslationProtectedTerm {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  termHash       String   @map("term_hash")       // HMAC for lookup
+  termEncrypted  String   @map("term_encrypted")  // AES-256-GCM
+  matchType      String   @default("exact") @map("match_type") // exact|contains|regex
+  category       String   @default("brand")
+  enabled        Boolean  @default(true)
+  createdBy      String?  @map("created_by")
+  updatedBy      String?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled], map: "ix_protected_term_tenant_enabled")
+  @@index([tenantId, termHash], map: "ix_protected_term_tenant_hash")
+  @@map("translation_protected_terms")
+}
+
+model TranslationBlockedTerm {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  termHash       String   @map("term_hash")       // HMAC for lookup
+  termEncrypted  String   @map("term_encrypted")  // AES-256-GCM
+  matchType      String   @default("exact") @map("match_type") // exact|contains|regex
+  severity       String   @default("medium")       // low|medium|high
+  enabled        Boolean  @default(true)
+  createdBy      String?  @map("created_by")
+  updatedBy      String?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled], map: "ix_blocked_term_tenant_enabled")
+  @@index([tenantId, termHash], map: "ix_blocked_term_tenant_hash")
+  @@map("translation_blocked_terms")
+}
+
+model TranslationQualityEvent {
+  id                          String   @id @default(cuid())
+  tenantId                    String   @map("tenant_id")
+  userId                      String?  @map("user_id")
+  provider                    String
+  direction                   String
+  sourceLang                  String?  @map("source_lang")
+  targetLang                  String   @map("target_lang")
+  messageFingerprintHash      String?  @map("message_fingerprint_hash")
+  conversationFingerprintHash String?  @map("conversation_fingerprint_hash")
+  score                       Int      @default(100)
+  qualityFlags                String   @default("[]") @map("quality_flags") // JSON string[]
+  metadataEncrypted           String   @map("metadata_encrypted")            // AES-256-GCM
+  createdAt                   DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt], map: "ix_quality_event_tenant_created")
+  @@index([tenantId, provider], map: "ix_quality_event_tenant_provider")
+  @@index([tenantId, score], map: "ix_quality_event_tenant_score")
+  @@map("translation_quality_events")
+}

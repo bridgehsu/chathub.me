@@ -1,0 +1,25 @@
+{
+  "scanned_files": 68,
+  "rules": [
+    "send_selector_with_click",
+    "input_selector_with_mutation",
+    "simulate_enter_dispatch",
+    "exec_insert_text",
+    "vetted_send_guard_missing_safety_marker"
+  ],
+  "vetted_files": [
+    {
+      "file": "apps/desktop/electron/wa-send-guard.ts",
+      "allowed": [
+        "send_selector_with_click",
+        "input_selector_with_mutation",
+        "exec_insert_text"
+      ],
+      "required_markers_present": true,
+      "missing_markers": []
+    }
+  ],
+  "findings": [],
+  "pass": true,
+  "ts": "2026-07-02T01:26:40.426Z"
+}

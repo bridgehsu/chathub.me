@@ -1,0 +1,27 @@
+{
+  "milestone": "M3.7.3",
+  "surfaces": [
+    {
+      "surface_type": "conversation_bubble",
+      "auto_redacted_max": 79,
+      "auto_redacted_final": 79,
+      "remaining_sensitive_final": 0,
+      "surface_status": "scanned",
+      "pass": true
+    },
+    {
+      "surface_type": "header",
+      "auto_redacted_max": 0,
+      "auto_redacted_final": 0,
+      "remaining_sensitive_final": 0,
+      "surface_status": "scanned",
+      "pass": true
+    }
+  ],
+  "observer_running": true,
+  "note": "switch to another conversation; new visible content auto-redacts",
+  "no_dom_html_logged": true,
+  "no_chat_text_logged": true,
+  "no_send_action_confirmed": true,
+  "evidence_scope": "json_only"
+}

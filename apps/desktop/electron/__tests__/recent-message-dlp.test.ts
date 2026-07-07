@@ -1,0 +1,359 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { detectNumericRisk, aggregateRecentRisk } from "../numeric-sequence-detector.js";
+import {
+  installRecentDlp,
+  uninstallRecentDlp,
+  scanRecentWindow,
+  unlockChat,
+  drainRecentDlpEvents,
+  getRecentDlpStatus,
+  getRecentDlpDiagnostics,
+  buildRecentDlpEnableInjection
+} from "../recent-message-dlp.js";
+
+function resetStore(): void {
+  (window as unknown as { __hxRecentDlp?: unknown }).__hxRecentDlp = undefined;
+}
+
+function buildChatFixture(messages: string[]): { compose: HTMLElement; sendBtn: HTMLElement } {
+  const rows = messages
+    .map((t) => `<div data-testid="msg-container"><span class="copyable-text">${t}</span></div>`)
+    .join("");
+  document.body.innerHTML = `
+    <div id="main">
+      <div data-testid="conversation-panel-messages">${rows}</div>
+      <footer>
+        <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+        <button data-testid="send" aria-label="Send">send</button>
+      </footer>
+    </div>`;
+  return {
+    compose: document.querySelector('[data-testid="conversation-compose-box-input"]') as HTMLElement,
+    sendBtn: document.querySelector('[data-testid="send"]') as HTMLElement
+  };
+}
+
+beforeEach(() => {
+  resetStore();
+  document.body.innerHTML = "";
+});
+afterEach(() => {
+  uninstallRecentDlp();
+  resetStore();
+  document.body.innerHTML = "";
+});
+
+describe("M3.10.1 detectNumericRisk", () => {
+  it("10 continuous arabic digits → risk (PHONE_LIKE)", () => {
+    const d = detectNumericRisk("call me 1234567890 ok");
+    expect(d.risk_detected).toBe(true);
+    expect(d.risk_types).toContain("PHONE_LIKE_SEQUENCE");
+  });
+  it("+60 12 345 6789 (formatted) → risk", () => {
+    const d = detectNumericRisk("+60 12 345 6789");
+    expect(d.risk_detected).toBe(true);
+    expect(d.arabic_digit_count).toBeGreaterThanOrEqual(9);
+  });
+  it("9 english number words → risk (DIGIT_WORD)", () => {
+    const d = detectNumericRisk("one two three four five six seven eight nine");
+    expect(d.risk_detected).toBe(true);
+    expect(d.risk_types).toContain("DIGIT_WORD_SEQUENCE");
+    expect(d.english_digit_word_count).toBe(9);
+  });
+  it("mixed 1 two 3 four 5 six 7 eight 9 → risk (MIXED), 9 units", () => {
+    const d = detectNumericRisk("1 two 3 four 5 six 7 eight 9");
+    expect(d.digit_unit_count).toBe(9);
+    expect(d.risk_detected).toBe(true);
+    expect(d.risk_types).toContain("MIXED_DIGIT_SEQUENCE");
+  });
+  it("8 units → NOT risk", () => {
+    const d = detectNumericRisk("one two three four five six seven eight");
+    expect(d.digit_unit_count).toBe(8);
+    expect(d.risk_detected).toBe(false);
+  });
+  it("8 arabic digits → NOT risk", () => {
+    expect(detectNumericRisk("12345678").risk_detected).toBe(false);
+  });
+  it("plain text → NOT risk", () => {
+    expect(detectNumericRisk("see you tomorrow near the cafe").risk_detected).toBe(false);
+  });
+  it("does NOT match number words inside other words (money/someone)", () => {
+    const d = detectNumericRisk("money for someone tonight please");
+    expect(d.english_digit_word_count).toBe(0);
+  });
+  it("result carries NO plaintext / digits; hash is non-reversible", () => {
+    const d = detectNumericRisk("phone 1234567890 now");
+    const json = JSON.stringify(d);
+    expect(json).not.toContain("1234567890");
+    expect(d.hash).not.toContain("1234567890");
+  });
+});
+
+describe("M3.10.2 aggregateRecentRisk (recent-10 window)", () => {
+  it("split across 3 messages (3+3+3 words) → SPLIT trigger", () => {
+    const agg = aggregateRecentRisk(["one two three", "four five six", "seven eight nine"]);
+    expect(agg.risk_detected).toBe(true);
+    expect(agg.risk_types).toContain("SPLIT_NUMERIC_SEQUENCE_LAST_10");
+    expect(agg.digit_unit_count).toBe(9);
+  });
+  it("single message with 10 digits → single-message trigger (not split)", () => {
+    const agg = aggregateRecentRisk(["hi", "code 1234567890", "ok"]);
+    expect(agg.risk_detected).toBe(true);
+    expect(agg.reason_code).toBe("single_message_numeric");
+  });
+  it("aggregate 8 units across messages → NOT risk", () => {
+    const agg = aggregateRecentRisk(["one two", "three four", "five six", "seven eight"]);
+    expect(agg.digit_unit_count).toBe(8);
+    expect(agg.risk_detected).toBe(false);
+  });
+  it("only scans the recent window (older risky messages dropped)", () => {
+    const msgs = ["1234567890"]; // 1 risky
+    for (let i = 0; i < 12; i++) msgs.push("hello there"); // pushed out of last-10
+    const agg = aggregateRecentRisk(msgs);
+    expect(agg.risk_detected).toBe(false);
+  });
+  it("aggregate result has no plaintext", () => {
+    const agg = aggregateRecentRisk(["pay 1234567890"]);
+    expect(JSON.stringify(agg)).not.toContain("1234567890");
+  });
+});
+
+describe("M3.10.3/4 chat lock + interaction guards", () => {
+  it("locks the chat when recent messages contain a 10-digit number", () => {
+    buildChatFixture(["hi", "my number is 1234567890", "thanks"]);
+    const status = installRecentDlp() as Record<string, unknown>;
+    expect(status.locked).toBe(true);
+    expect(getRecentDlpStatus().lock_count).toBe(1);
+    // HX safety lock overlay present (not a translation overlay)
+    expect(document.querySelector("[data-hx-lock-ui]")).toBeTruthy();
+  });
+
+  it("does NOT lock a clean conversation", () => {
+    buildChatFixture(["hello", "how are you", "see you soon"]);
+    const status = installRecentDlp() as Record<string, unknown>;
+    expect(status.locked).toBe(false);
+  });
+
+  it("blocks input / Enter / paste in the footer when locked", () => {
+    const fx = buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    const enter = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
+    fx.compose.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    fx.compose.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(getRecentDlpStatus().blocked_input_count).toBeGreaterThanOrEqual(1);
+    expect(getRecentDlpStatus().blocked_paste_count).toBeGreaterThanOrEqual(1);
+  });
+
+  it("blocks the send button click when locked", () => {
+    const fx = buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fx.sendBtn.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(getRecentDlpStatus().blocked_click_count).toBeGreaterThanOrEqual(1);
+  });
+
+  it("blocks copy when locked", () => {
+    buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    document.querySelector('[data-testid="msg-container"]')!.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(true);
+    expect(getRecentDlpStatus().blocked_copy_count).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("M3.10.5/6 audit metadata + dedup", () => {
+  it("alert metadata is metadata-only (no plaintext) with safe flags", () => {
+    buildChatFixture(["my number 1234567890"]);
+    installRecentDlp();
+    const events = drainRecentDlpEvents();
+    expect(events.length).toBeGreaterThanOrEqual(1);
+    const json = JSON.stringify(events);
+    expect(json).not.toContain("1234567890");
+    const ev = events[0];
+    expect(ev.locked).toBe(true);
+    expect(ev.no_chat_text_logged).toBe(true);
+    expect(ev.no_sensitive_value_logged).toBe(true);
+    expect(ev.risk_types.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("does NOT re-alert on the same risk window (dedup)", () => {
+    buildChatFixture(["my number 1234567890"]);
+    installRecentDlp(); // first scan → 1 alert
+    scanRecentWindow(); // same window → dedup
+    scanRecentWindow();
+    const st = getRecentDlpStatus();
+    expect(st.alert_count).toBe(1);
+    expect(st.dedup_skipped_count).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("M3.10.6 unlock policy", () => {
+  it("Agent cannot unlock", () => {
+    buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    const r = unlockChat({ role: "Agent" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(false);
+    expect(r.reason_code).toBe("role_not_allowed");
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("Admin unlock acknowledges the risk + stays unlocked even though the risky message remains (no re-lock loop)", () => {
+    buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    expect(getRecentDlpStatus().locked).toBe(true);
+    const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    expect(r.acknowledged_risk).toBe(true);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    // observer rescans the SAME (still-present) risky message → must NOT re-lock (the bug being fixed)
+    scanRecentWindow();
+    scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(document.querySelector("[data-hx-lock-ui]")).toBeFalsy();
+  });
+
+  it("Admin unlock remains stable after a clean outgoing message and dynamic header text change", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <header><span dir="auto">Test Chat online</span></header>
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container"><span class="copyable-text">seed 1234567890</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installRecentDlp();
+    expect(getRecentDlpStatus().locked).toBe(true);
+    const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    expect(getRecentDlpStatus().locked).toBe(false);
+
+    document.querySelector("#main header")!.textContent = "Test Chat typing...";
+    document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
+      "beforeend",
+      '<div data-testid="msg-container"><span class="copyable-text">hello clean follow up</span></div>'
+    );
+    scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(document.querySelector("[data-hx-lock-ui]")).toBeFalsy();
+  });
+
+  it("Admin unlock remains stable when clean messages slide the recent window without adding new risky messages", () => {
+    buildChatFixture([
+      "one two three four",
+      "clean a",
+      "clean b",
+      "clean c",
+      "clean d",
+      "five six seven eight nine",
+      "clean e",
+      "clean f",
+      "clean g",
+      "1 two 3 four 5"
+    ]);
+    installRecentDlp();
+    expect(getRecentDlpStatus().locked).toBe(true);
+    const beforeUnlock = getRecentDlpDiagnostics();
+    expect((beforeUnlock.last_scan as { digit_unit_count: number }).digit_unit_count).toBe(14);
+    unlockChat({ role: "Admin" });
+    expect(getRecentDlpStatus().locked).toBe(false);
+
+    document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
+      "beforeend",
+      '<div data-testid="msg-container"><span class="copyable-text">plain follow up</span></div>'
+    );
+    scanRecentWindow();
+    const afterClean = getRecentDlpDiagnostics();
+    expect((afterClean.last_scan as { digit_unit_count: number }).digit_unit_count).toBe(10);
+    expect(getRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("a NEW / different risk after an unlock still re-locks", () => {
+    buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    unlockChat({ role: "Admin" });
+    expect(getRecentDlpStatus().locked).toBe(false);
+    // a different risky message arrives (different digit count → different risk_hash)
+    document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
+      "beforeend",
+      '<div data-testid="msg-container"><span class="selectable-text"><span>another 98765432109 here</span></span></div>'
+    );
+    scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(true); // new risk → locks again
+  });
+
+  it("unlock requests/results are recorded as audit events (no plaintext)", () => {
+    buildChatFixture(["seed 1234567890"]);
+    installRecentDlp();
+    drainRecentDlpEvents();
+    unlockChat({ role: "Admin" });
+    const events = drainRecentDlpEvents();
+    expect(events.some((e) => e.action_type === "RECENT_MESSAGE_DLP_UNLOCK_REQUESTED")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("1234567890");
+  });
+});
+
+describe("M3.10 reads message body only (timestamps must NOT inflate digit count)", () => {
+  // realistic WhatsApp-ish row: body text in .selectable-text + a separate time meta
+  function buildRealisticChat(bodies: string[]): void {
+    const rows = bodies
+      .map(
+        (t) =>
+          `<div data-testid="msg-container"><div class="copyable-text"><span class="selectable-text"><span>${t}</span></span></div><div data-testid="msg-meta"><span>15:45</span></div></div>`
+      )
+      .join("");
+    document.body.innerHTML = `
+      <div id="main">
+        <header><span dir="auto" title="Test Chat">Test Chat</span></header>
+        <div data-testid="conversation-panel-messages">${rows}</div>
+        <footer><div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div><button data-testid="send">send</button></footer>
+      </div>`;
+  }
+
+  it("10 normal messages each showing a 15:45 timestamp do NOT lock", () => {
+    buildRealisticChat(Array.from({ length: 10 }, () => "hello there how are you"));
+    installRecentDlp();
+    // whole-row innerText would include "15:45" x10 = 40 digits → would falsely lock; body-only must not
+    expect(getRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("still locks when an actual long number is in the message body", () => {
+    buildRealisticChat(["hi", "my number is 1234567890", "thanks"]);
+    installRecentDlp();
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("diagnostics report per-message digit units from body text (timestamp excluded)", () => {
+    buildRealisticChat(["hello there", "see you soon"]);
+    installRecentDlp();
+    const diag = getRecentDlpDiagnostics();
+    expect(diag.recent_messages_read).toBe(2);
+    // body has no digits → each message contributes 0 units (timestamp 15:45 excluded)
+    expect((diag.per_message_digit_units as number[]).every((n) => n === 0)).toBe(true);
+  });
+});
+
+describe("M3.10 diagnostics", () => {
+  it("reports message rows found + last scan (no plaintext)", () => {
+    buildChatFixture(["hi", "1234567890", "bye"]);
+    installRecentDlp();
+    const diag = getRecentDlpDiagnostics();
+    expect(diag.message_rows_found).toBe(3);
+    expect(JSON.stringify(diag)).not.toContain("1234567890");
+  });
+});
+
+describe("M3.10 injection bundle", () => {
+  it("self-contained enable injection includes unlock acknowledgement helpers", () => {
+    const code = buildRecentDlpEnableInjection();
+    expect(code).toContain("var isSubsetOf=");
+    expect(code).toContain("var isAcknowledgedRisk=");
+  });
+});

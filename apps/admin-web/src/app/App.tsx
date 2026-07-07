@@ -1,0 +1,30 @@
+import { Gallery } from "@hx/ui";
+import { AuthProvider, useAuth } from "../auth/AuthContext";
+import { AdminShell } from "../shell/AdminShell";
+import { LoginPage } from "../components/LoginPage";
+
+const showGallery = new URLSearchParams(window.location.search).has("gallery");
+
+function Gate() {
+  const { status } = useAuth();
+  if (status === "loading") {
+    return (
+      <div className="hx-root hx-starfield hx-admin" style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}>
+        <span className="hx-page-sub">正在恢复登录态…</span>
+      </div>
+    );
+  }
+  if (status === "anon") return <LoginPage />;
+  return <AdminShell />;
+}
+
+export function App() {
+  if (showGallery) {
+    return <Gallery appName="HX 后台（Admin Web）" appTag="HX 后台" />;
+  }
+  return (
+    <AuthProvider>
+      <Gate />
+    </AuthProvider>
+  );
+}

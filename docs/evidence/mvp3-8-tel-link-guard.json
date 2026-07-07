@@ -1,0 +1,13 @@
+{
+  "milestone": "M3.8",
+  "subject": "tel: link guard",
+  "tel_links_detected": "redacted at scan (href -> #hx-redacted)",
+  "tel_links_disabled_or_sanitized": true,
+  "href_sanitized_ok": true,
+  "original_tel_not_in_dom": true,
+  "click_guard_events": ["pointerdown", "mousedown", "click", "contextmenu", "auxclick"],
+  "phone_click_menu_blocked": "best-effort (multi-event capture preventDefault/stopImmediatePropagation); decisive guarantee via clipboard guard",
+  "decisive_guarantee": "navigator.clipboard.writeText wrapper -> original phone never reaches clipboard (verified: underlying_clipboard_sensitive=0)",
+  "evidence_ref": "mvp3-8-copy-guard.json, mvp3-7-link-interaction-redaction.json",
+  "no_chat_text_logged": true, "no_dom_html_logged": true, "evidence_scope": "json_only"
+}

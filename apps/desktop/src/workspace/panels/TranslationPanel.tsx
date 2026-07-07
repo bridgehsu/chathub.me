@@ -1,0 +1,477 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Switch, Select, Badge, Alert, Button } from "@hx/ui";
+import { defaultTranslationSettings } from "@hx/mock-data";
+import { useAuth } from "../../auth/AuthContext";
+import { desktopCapabilities } from "../../auth/rbac";
+import { apiClient } from "../../api/apiClient";
+import { recordDesktopAudit } from "../../api/auditApi";
+import { ApiError } from "../../api/errors";
+import {
+  clearAllTranslationCache,
+  cancelVisibleRetranslateQueue,
+  clearLocalTranslationCache,
+  getTranslationReliabilityStats,
+  invalidateCurrentConversationTranslationCache,
+  probeTranslationLatency,
+  retranslateVisibleTargets
+} from "../../api/translationApi";
+import {
+  readGlobalLanguageSettings,
+  saveConversationLanguageSettings,
+  saveGlobalLanguageSettings,
+  readTranslationToggles,
+  saveTranslationToggles
+} from "../../api/translationSettings";
+import {
+  buildTranslationPolicyAuditMetadata,
+  getCachedDesktopTranslationPolicy,
+  getDefaultSafeTranslationPolicy,
+  loadDesktopTranslationPolicy,
+  resolveDesktopTranslationPolicy,
+  type TranslationPolicyLoadSource
+} from "../../api/translationPolicy";
+
+export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
+  const ts = defaultTranslationSettings;
+  const { user, reportPermissionDenied } = useAuth();
+  const caps = desktopCapabilities(user?.role ?? "Agent");
+  const initialLang = readGlobalLanguageSettings();
+  const initialToggles = readTranslationToggles();
+  const [recvOn, setRecvOn] = useState(ts.recvOn && initialToggles.recv_on);
+  const [sendOn, setSendOn] = useState(ts.sendOn && initialToggles.send_on);
+  const [autoDetect, setAutoDetect] = useState(ts.autoDetect);
+  const [targetLang, setTargetLang] = useState(initialLang.target_lang);
+  const [sendTargetLang, setSendTargetLang] = useState(initialLang.send_target_lang);
+  const [sourceLang, setSourceLang] = useState(initialLang.source_lang);
+  const [policyState, setPolicyState] = useState<{
+    policy: ReturnType<typeof getDefaultSafeTranslationPolicy>;
+    source: TranslationPolicyLoadSource;
+    backend_online: boolean;
+  }>(() => ({
+    policy: getCachedDesktopTranslationPolicy() ?? getDefaultSafeTranslationPolicy(),
+    source: getCachedDesktopTranslationPolicy() ? "cache" : "default_safe",
+    backend_online: false
+  }));
+  const [policyRefreshing, setPolicyRefreshing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [checkResult, setCheckResult] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
+  const [reliability, setReliability] = useState(getTranslationReliabilityStats());
+  const [operationResult, setOperationResult] = useState<string | null>(null);
+  const skipNextAutoTranslateRef = useRef(false);
+  const autoTranslationRunningRef = useRef(false);
+  const refreshReliability = useCallback(() => setReliability(getTranslationReliabilityStats()), []);
+  const resolvedPolicy = useMemo(
+    () => resolveDesktopTranslationPolicy(policyState.policy, { source_lang: sourceLang, target_lang: targetLang }),
+    [policyState.policy, sourceLang, targetLang]
+  );
+
+  const refreshPolicy = useCallback(async () => {
+    setPolicyRefreshing(true);
+    try {
+      const loaded = await loadDesktopTranslationPolicy(apiClient);
+      setPolicyState(loaded);
+      const storedLanguage = (() => {
+        try {
+          return localStorage.getItem("hx_translation_language_settings");
+        } catch {
+          return null;
+        }
+      })();
+      if (!storedLanguage && loaded.source === "backend") {
+        setSourceLang(loaded.policy.default_source_lang);
+        setTargetLang(loaded.policy.default_target_lang);
+      }
+      return loaded;
+    } finally {
+      setPolicyRefreshing(false);
+    }
+  }, []);
+
+  const runBackendTranslationCheck = async () => {
+    setChecking(true);
+    setCheckResult(null);
+    try {
+      const loaded = await refreshPolicy();
+      const policy = resolveDesktopTranslationPolicy(loaded.policy, { source_lang: sourceLang, target_lang: targetLang });
+      if (!policy.translation_allowed) {
+        setCheckResult({ tone: "warning", text: "后台策略暂不允许翻译请求。" });
+        return;
+      }
+      const latencyMs = await probeTranslationLatency({ accountEnvId, targetLang });
+      setCheckResult({
+        tone: "success",
+        text: `${policy.provider === "google" ? "Google" : "Mock"} 翻译通道可用 · ${latencyMs}ms`
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 503) {
+        setCheckResult({ tone: "warning", text: "后端尚未配置 Google 翻译 key，翻译通道未启用。" });
+      } else if (err instanceof ApiError && err.reasonCode === "SENSITIVE_TRANSLATION_INPUT") {
+        setCheckResult({ tone: "danger", text: "翻译输入被安全策略拒绝。" });
+      } else {
+        setCheckResult({ tone: "danger", text: err instanceof Error ? err.message : "翻译检查失败。" });
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshPolicy();
+  }, [refreshPolicy]);
+
+  useEffect(() => {
+    saveGlobalLanguageSettings({ source_lang: sourceLang, target_lang: targetLang, send_target_lang: sendTargetLang });
+  }, [sendTargetLang, sourceLang, targetLang]);
+
+  useEffect(() => {
+    saveTranslationToggles({ recv_on: recvOn, send_on: sendOn });
+  }, [recvOn, sendOn]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (sendOn) await window.hx?.wa?.sendGuard?.enable?.();
+        if (cancelled) return;
+        const policy = resolveDesktopTranslationPolicy(policyState.policy, { source_lang: sourceLang, target_lang: sendTargetLang });
+        await window.hx?.wa?.translation?.configureOutbound?.({
+          enabled: sendOn && policy.translation_allowed,
+          target_lang: sendTargetLang,
+          source_lang: sourceLang,
+          access_token: apiClient.tokens.getAccess()
+        });
+      } catch (err) {
+        if (!cancelled) setOperationResult(err instanceof Error ? err.message : "发送翻译配置失败");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [policyState.policy, sendOn, sendTargetLang, sourceLang]);
+
+  const prepareGoogleTranslationSurface = useCallback(async () => {
+    await window.hx?.wa?.bubble?.clear?.();
+    await window.hx?.wa?.translation?.restore?.();
+  }, []);
+
+  const collectVisible = useCallback(async (prepareSurface = false) => {
+    const bridge = window.hx?.wa?.translation;
+    if (!bridge) throw new Error("WhatsApp 翻译桥不可用。");
+    if (prepareSurface) await prepareGoogleTranslationSurface();
+    const collected = await bridge.collectVisible({ target_lang: targetLang, source_lang: sourceLang, limit: 30 });
+    const conversationHash = collected.targets?.[0]?.conversation_fingerprint_hash;
+    if (conversationHash) saveConversationLanguageSettings(conversationHash, { source_lang: sourceLang, target_lang: targetLang, send_target_lang: sendTargetLang });
+    return {
+      ...collected,
+      targets: collected.targets ?? []
+    };
+  }, [prepareGoogleTranslationSurface, sendTargetLang, sourceLang, targetLang]);
+
+  const restoreVisibleTranslations = useCallback(async (message = "已恢复原展示") => {
+    setWorking(true);
+    try {
+      await prepareGoogleTranslationSurface();
+      setOperationResult(message);
+      refreshReliability();
+    } finally {
+      setWorking(false);
+    }
+  }, [prepareGoogleTranslationSurface, refreshReliability]);
+
+  const retranslateVisible = useCallback(async (reason: "retry" | "visible_batch", trigger: "manual" | "auto" = "manual") => {
+    if (trigger !== "auto") {
+      setWorking(true);
+      setOperationResult(null);
+    }
+    try {
+      const collected = await collectVisible(trigger !== "auto");
+      if (trigger === "auto" && collected.targets.length === 0) return;
+      const policy = resolveDesktopTranslationPolicy(policyState.policy, { source_lang: sourceLang, target_lang: targetLang });
+      if (!policy.translation_allowed) {
+        await recordDesktopAudit({
+          action_type: policy.quota_exceeded ? "TRANSLATION_QUOTA_EXCEEDED" : "TRANSLATION_PROVIDER_DISABLED",
+          reason_code: policy.reason_code,
+          metadata: {
+            ...buildTranslationPolicyAuditMetadata(policy),
+            account_env_id: accountEnvId,
+            processed_count: collected.targets.length,
+            no_chat_text_logged: true,
+            no_sensitive_value_logged: true
+          }
+        });
+        if (trigger !== "auto") setOperationResult(policy.quota_exceeded ? "后台 quota 已用尽，未调用真实翻译 provider" : "后台已禁用翻译 provider");
+        return;
+      }
+      await recordDesktopAudit({
+        action_type: reason === "retry" ? "TRANSLATION_RETRY_REQUESTED" : "TRANSLATION_VISIBLE_RETRANSLATE_REQUESTED",
+        metadata: {
+          ...buildTranslationPolicyAuditMetadata(policy),
+          account_env_id: accountEnvId,
+          retry_enabled: policy.retry_limit > 0,
+          cache_enabled: true,
+          processed_count: collected.targets.length,
+          skipped_count: collected.skipped ?? 0,
+          no_chat_text_logged: true,
+          no_sensitive_value_logged: true
+        }
+      });
+      const translated = await retranslateVisibleTargets(collected.targets, {
+        accountEnvId,
+        provider: policy.request_provider,
+        fallbackProvider: policy.fallback_provider,
+        retryCountLimit: policy.retry_limit,
+        direction: "inbound",
+        maxConcurrency: 2
+      });
+      await window.hx?.wa?.translation.applyResults(translated.results);
+      await recordDesktopAudit({
+        action_type: reason === "retry" ? "TRANSLATION_RETRY_COMPLETED" : "TRANSLATION_VISIBLE_RETRANSLATE_COMPLETED",
+        metadata: {
+          ...buildTranslationPolicyAuditMetadata(policy),
+          account_env_id: accountEnvId,
+          success_count: translated.stats.success,
+          failed_count: translated.stats.failed,
+          skipped_count: translated.stats.skipped,
+          cache_hit: translated.stats.cache_hit,
+          no_chat_text_logged: true,
+          no_sensitive_value_logged: true
+        }
+      });
+      const prefix = trigger === "auto" ? "已自动翻译当前可见消息" : "完成";
+      setOperationResult(`${prefix} ${translated.stats.success}，失败 ${translated.stats.failed}，跳过 ${translated.stats.skipped}，缓存 ${translated.stats.cache_hit}`);
+      refreshReliability();
+    } catch (err) {
+      await recordDesktopAudit({
+        action_type: "TRANSLATION_RETRY_FAILED",
+        reason_code: err instanceof ApiError ? err.reasonCode ?? err.code : "UNKNOWN_ERROR",
+        metadata: {
+          provider: resolvedPolicy.provider,
+          source_lang: sourceLang,
+          target_lang: targetLang,
+          error_code: err instanceof ApiError ? err.reasonCode ?? err.code : "UNKNOWN_ERROR",
+          no_chat_text_logged: true,
+          no_sensitive_value_logged: true
+        }
+      });
+      setOperationResult(err instanceof Error ? err.message : "操作失败");
+      refreshReliability();
+    } finally {
+      if (trigger !== "auto") setWorking(false);
+    }
+  }, [accountEnvId, collectVisible, policyState.policy, refreshReliability, resolvedPolicy.provider, sourceLang, targetLang]);
+
+  useEffect(() => {
+    if (!recvOn) {
+      return;
+    }
+    if (skipNextAutoTranslateRef.current) {
+      skipNextAutoTranslateRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    const tick = () => {
+      if (autoTranslationRunningRef.current) return;
+      autoTranslationRunningRef.current = true;
+      void (async () => {
+        try {
+          if (cancelled) return;
+          await retranslateVisible("visible_batch", "auto");
+        } catch (err) {
+          if (!cancelled) setOperationResult(err instanceof Error ? err.message : "自动翻译失败");
+        } finally {
+          autoTranslationRunningRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setTimeout(tick, 250);
+    const interval = window.setInterval(tick, 1800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      autoTranslationRunningRef.current = false;
+    };
+  }, [accountEnvId, collectVisible, recvOn, retranslateVisible, sourceLang, targetLang]);
+
+  const clearCurrentConversationCache = async () => {
+    setWorking(true);
+    try {
+      const collected = await collectVisible();
+      const conversationHash = collected.targets[0]?.conversation_fingerprint_hash;
+      clearLocalTranslationCache();
+      if (conversationHash) await invalidateCurrentConversationTranslationCache(conversationHash);
+      await recordDesktopAudit({
+        action_type: "TRANSLATION_CACHE_INVALIDATED",
+        metadata: {
+          provider: resolvedPolicy.provider,
+          source_lang: sourceLang,
+          target_lang: targetLang,
+          conversation_fingerprint_hash: conversationHash ?? "conv_hash_empty_visible",
+          no_chat_text_logged: true,
+          no_sensitive_value_logged: true
+        }
+      });
+      setOperationResult("当前会话翻译缓存已失效");
+      refreshReliability();
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const clearAllCache = async () => {
+    if (!caps.canUseDevSafetyActions) {
+      await reportPermissionDenied("TRANSLATION_CACHE_CLEAR_ALL_DENIED");
+      setOperationResult("当前角色不能清空全局翻译缓存");
+      return;
+    }
+    setWorking(true);
+    try {
+      clearLocalTranslationCache();
+      await clearAllTranslationCache();
+      await recordDesktopAudit({
+        action_type: "TRANSLATION_CACHE_CLEARED",
+        metadata: {
+          provider: resolvedPolicy.provider,
+          source_lang: sourceLang,
+          target_lang: targetLang,
+          no_chat_text_logged: true,
+          no_sensitive_value_logged: true
+        }
+      });
+      setOperationResult("全局翻译缓存已清空");
+      refreshReliability();
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const cancelRetryQueue = async () => {
+    const result = cancelVisibleRetranslateQueue();
+    await recordDesktopAudit({
+      action_type: "TRANSLATION_RETRY_FAILED",
+      reason_code: "TRANSLATION_RETRY_CANCELLED",
+      metadata: {
+        provider: resolvedPolicy.provider,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        skipped_count: result.cancelled,
+        error_code: "TRANSLATION_RETRY_CANCELLED",
+        no_chat_text_logged: true,
+        no_sensitive_value_logged: true
+      }
+    });
+    setOperationResult("已取消等待中的重试队列");
+    refreshReliability();
+  };
+
+  return (
+    <div>
+      <div className="hx-panel-section">
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+          <Button
+            variant="primary"
+            loading={working}
+            onClick={() => {
+              skipNextAutoTranslateRef.current = true;
+              setRecvOn(true);
+              void retranslateVisible("visible_batch");
+            }}
+          >
+            启用并翻译全部
+          </Button>
+          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("visible_batch")}>重扫当前可见消息</Button>
+          <Button
+            variant="ghost"
+            loading={working}
+            onClick={() => {
+              setRecvOn(false);
+              void restoreVisibleTranslations("接收消息翻译已关闭，当前可见翻译已恢复");
+            }}
+          >
+            关闭并恢复
+          </Button>
+          <Button variant="ghost" loading={working} onClick={() => void restoreVisibleTranslations("已清理旧测试标记和当前翻译标记")}>清标记</Button>
+          <Button variant="ghost" onClick={() => { refreshReliability(); void refreshPolicy(); }}>刷新状态</Button>
+        </div>
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap", marginTop: "var(--hx-space-2)" }}>
+          <Badge tone={recvOn ? "success" : "neutral"}>{recvOn ? "已启用" : "未启用"}</Badge>
+          <Badge tone="info">{resolvedPolicy.provider === "google" ? "Google Cloud Translation" : "Mock Translation"}</Badge>
+          <Badge tone={policyState.backend_online ? "success" : "warning"}>policy {policyState.source}</Badge>
+          <Badge tone="neutral">已处理 {reliability.cache_hit_count + reliability.cache_miss_count}</Badge>
+          <Badge tone="neutral">失败 {reliability.failure_count}</Badge>
+          <Badge tone={reliability.provider_status === "failed" ? "warning" : "success"}>状态 {reliability.provider_status}</Badge>
+        </div>
+      </div>
+      <div className="hx-panel-row">
+        <span>接收消息翻译</span>
+        <Switch checked={recvOn} onChange={setRecvOn} label="接收消息翻译" />
+      </div>
+      <div className="hx-panel-row">
+        <span>发送消息翻译</span>
+        <Switch checked={sendOn} onChange={setSendOn} label="发送消息翻译" />
+      </div>
+      <div className="hx-panel-section">
+        <div className="hx-panel-label">翻译通道</div>
+        <Badge tone={resolvedPolicy.real_provider_allowed ? "info" : "warning"}>
+          {resolvedPolicy.real_provider_allowed ? "Google Cloud Translation" : resolvedPolicy.fallback_enabled ? "后台策略使用安全兜底" : "后台策略限制真实 provider"}
+        </Badge>
+      </div>
+      <div className="hx-panel-section">
+        <Select
+          label="发送语言"
+          value={sendTargetLang}
+          onChange={(e) => setSendTargetLang(e.currentTarget.value)}
+          options={[{ value: "en", label: "英语" }, { value: "zh-cn", label: "简体中文" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }, { value: "ja", label: "日语" }]}
+        />
+      </div>
+      <div className="hx-panel-section">
+        <Select label="接收语言" value={targetLang} onChange={(e) => setTargetLang(e.currentTarget.value)} options={[{ value: "zh-cn", label: "简体中文" }, { value: "en", label: "英语" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }]} />
+      </div>
+      <div className="hx-panel-section">
+        <Select label="源语言" value={sourceLang} onChange={(e) => setSourceLang(e.currentTarget.value)} options={[{ value: "auto", label: "自动检测" }, { value: "en", label: "英语" }, { value: "zh-cn", label: "简体中文" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }]} />
+      </div>
+      <div className="hx-panel-row">
+        <span>自动检测语言</span>
+        <Switch checked={autoDetect} onChange={setAutoDetect} label="自动检测语言" />
+      </div>
+      <div className="hx-panel-section">
+        <Select label="翻译失败显示方式" defaultValue="retry" options={[{ value: "retry", label: "安全失败提示" }, { value: "code", label: "错误代码 + 重试" }]} />
+      </div>
+      <div className="hx-panel-section">
+        <div className="hx-panel-label">图片翻译按钮设置</div>
+        <Badge tone="neutral">占位 · OCR 第二版接入</Badge>
+      </div>
+      <div className="hx-panel-section">
+        <div className="hx-panel-label">后端翻译通道</div>
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
+          <Badge tone={resolvedPolicy.quota_exceeded ? "danger" : "info"}>{resolvedPolicy.reason_code}</Badge>
+          <Button variant="secondary" loading={checking || policyRefreshing} onClick={() => void runBackendTranslationCheck()}>检查通道</Button>
+        </div>
+      </div>
+      <div className="hx-panel-section">
+        <div className="hx-panel-label">翻译可靠性</div>
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+          <Badge tone="info">provider {reliability.provider_status}</Badge>
+          <Badge tone="neutral">fallback {reliability.fallback_provider === "mock" ? "安全兜底" : reliability.fallback_provider}</Badge>
+          <Badge tone={reliability.retry_enabled ? "success" : "warning"}>retry {reliability.retry_count_limit}</Badge>
+          <Badge tone={reliability.cache_enabled ? "success" : "warning"}>cache on</Badge>
+          <Badge tone="neutral">hit {reliability.cache_hit_count}</Badge>
+          <Badge tone="neutral">miss {reliability.cache_miss_count}</Badge>
+          <Badge tone="warning">fail {reliability.failure_count}</Badge>
+          <Badge tone="info">fallback {reliability.fallback_count}</Badge>
+        </div>
+      </div>
+      <div className="hx-panel-section">
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("retry")}>重试失败翻译</Button>
+          <Button variant="secondary" onClick={() => void cancelRetryQueue()}>取消重试队列</Button>
+          <Button variant="secondary" loading={working} onClick={() => void clearCurrentConversationCache()}>清当前会话翻译缓存</Button>
+          {caps.canUseDevSafetyActions && <Button variant="secondary" loading={working} onClick={() => void clearAllCache()}>清全部翻译缓存</Button>}
+          <Button variant="secondary" loading={working} onClick={() => void restoreVisibleTranslations()}>恢复原展示</Button>
+        </div>
+      </div>
+      {operationResult && <Alert tone={operationResult.includes("失败") || operationResult.includes("不能") ? "warning" : "success"}>{operationResult}</Alert>}
+      {checkResult && <Alert tone={checkResult.tone}>{checkResult.text}</Alert>}
+      <Alert tone="info">发送和接收翻译都先经过安全过滤；命中手机号、邮箱、银行卡、加密地址或助记词时不会发送原文。</Alert>
+    </div>
+  );
+}

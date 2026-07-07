@@ -1,0 +1,13 @@
+{
+  "evidence_scope": "json_only",
+  "pane_side_visible": true,
+  "full_whatsapp_window_allowed": false,
+  "reason": "#pane-side(chat list) shows real contacts/previews; full-window screenshot cannot be guaranteed PII-free",
+  "remaining_sensitive_in_main": {
+    "remaining_phone": 0,
+    "remaining_email": 0,
+    "remaining_total": 0,
+    "safe_for_screenshot": true
+  },
+  "decision": "json_only"
+}

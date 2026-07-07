@@ -1,0 +1,18 @@
+{
+  "milestone": "MVP5.6",
+  "scope": "glossary_backend",
+  "generated_at": "2026-07-02T09:10:00+08:00",
+  "glossary_backend_ok": true,
+  "glossary_terms_encrypted": true,
+  "tenant_scoped": true,
+  "admin_can_manage": true,
+  "manager_read_only": true,
+  "agent_cannot_manage": true,
+  "list_returns_hash_only": true,
+  "audit_metadata_no_text": true,
+  "no_chat_text_uploaded": true,
+  "no_translation_text_stored_backend": true,
+  "tests": {
+    "backend_glossary": "passed"
+  }
+}

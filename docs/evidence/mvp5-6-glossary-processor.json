@@ -1,0 +1,20 @@
+{
+  "feature": "MVP5.6 Glossary Processor (translation-core)",
+  "date": "2026-07-02",
+  "test_suite": "packages/translation-core/src/glossaryProcessor.test.ts",
+  "tests_passed": 11,
+  "tests_total": 11,
+  "functions": [
+    "applyProtectedTerms(text, rules, sensitiveDetector): { text, placeholders }",
+    "restoreProtectedTerms(text, placeholders, sensitiveDetector): string",
+    "applyGlossaryHints(text, sourceLang, targetLang, terms): string",
+    "isSensitiveAsTerm(term, sensitiveDetector): boolean"
+  ],
+  "security_constraints": {
+    "sensitive_skipped_on_apply": "isSensitiveAsTerm() checked before applyProtectedTerms inserts placeholder",
+    "sensitive_skipped_on_restore": "isSensitiveAsTerm() double-checked before restoreProtectedTerms restores term",
+    "placeholder_format": "\\x00HXPT{n}\\x00 — invisible control char boundaries prevent collision",
+    "invalid_regex_safe": "try/catch around RegExp construction; falls back to no match",
+    "pure_function": "No HTTP calls, no storage, accepts sensitiveDetector as parameter"
+  }
+}

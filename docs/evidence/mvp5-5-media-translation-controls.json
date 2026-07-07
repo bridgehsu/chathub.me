@@ -1,0 +1,28 @@
+{
+  "milestone": "MVP5.5",
+  "scope": "media_translation_controls_and_preflight",
+  "generated_at": "2026-07-02T08:24:42+08:00",
+  "image_translate_button_reserved": true,
+  "voice_translate_button_reserved": true,
+  "desktop_media_preflight_client_ok": true,
+  "backend_media_preflight_api_ok": true,
+  "admin_media_ocr_settings_ok": true,
+  "admin_media_speech_settings_ok": true,
+  "media_preflight_metadata_only": true,
+  "media_payload_rejected": true,
+  "media_audit_metadata_only": true,
+  "media_settings_encrypted": true,
+  "agent_media_settings_hidden": true,
+  "no_media_payload_uploaded": true,
+  "no_screenshot_uploaded": true,
+  "no_chat_text_logged": true,
+  "no_dom_html_logged": true,
+  "no_sensitive_value_logged": true,
+  "forbidden_content_absent": true,
+  "tests": {
+    "backend_translation": "passed",
+    "desktop_translation_api": "passed",
+    "desktop_translation_dom": "passed",
+    "admin_web_api": "passed"
+  }
+}

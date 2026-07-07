@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-06-30T07:08:04Z",
+  "scope": "M4.6 sensitive audit metadata rejection",
+  "sanitizeAuditMetadata": {
+    "whitelist_first": true,
+    "forbidden_keys_rejected": true,
+    "string_sensitive_pattern_scan": true,
+    "default_sensitive_string_policy": "reject",
+    "rejection_audit_action_type": "AUDIT_METADATA_REJECTED",
+    "rejection_audit_metadata_only": true
+  },
+  "forbidden_metadata_keys": [
+    "message_text",
+    "raw_text",
+    "original_text",
+    "phone",
+    "email",
+    "bank_card",
+    "crypto_address",
+    "mnemonic",
+    "dom_html",
+    "screenshot",
+    "contact_name",
+    "password",
+    "token",
+    "secret",
+    "master_key"
+  ],
+  "sensitive_value_classes_rejected": {
+    "phone_like_string": true,
+    "email_like_string": true,
+    "bank_card_like_string": true,
+    "crypto_address_like_string": true,
+    "mnemonic_like_string": true
+  },
+  "allowed_safe_metadata_classes": {
+    "counts": true,
+    "hashes": true,
+    "rule_ids": true,
+    "action": true,
+    "severity": true,
+    "booleans": true,
+    "reason_code": true,
+    "no_chat_text_logged": true,
+    "processed_count": true,
+    "restored_count": true,
+    "rejected_count": true,
+    "sensitive_types": true,
+    "sensitive_counts": true
+  },
+  "evidence_contains_sensitive_plaintext": false
+}

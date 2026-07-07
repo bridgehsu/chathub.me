@@ -1,0 +1,19 @@
+{
+  "stage": "M4.7 audit logs page backend integration",
+  "collected_at": "June 30 2026",
+  "audit_logs_connected": true,
+  "filters_rendered": {
+    "action_type": true,
+    "role": true,
+    "user_id": true,
+    "reason_code": true,
+    "platform": true,
+    "date_range": true
+  },
+  "pagination_rendered": true,
+  "readonly_no_delete_control": true,
+  "metadata_summary_only": true,
+  "encrypted_metadata_rendered": false,
+  "sensitive_plaintext_rendered": false,
+  "failed_reason": null
+}

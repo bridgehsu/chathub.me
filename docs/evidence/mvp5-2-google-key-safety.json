@@ -1,0 +1,13 @@
+{
+  "milestone": "M5.2",
+  "backend_google_provider_ok": true,
+  "real_google_probe_pass": true,
+  "tenant_encrypted_key_precedence_ok": true,
+  "google_api_key_not_logged": true,
+  "no_google_secret_logged": true,
+  "admin_response_exposes_key": false,
+  "desktop_response_exposes_key": false,
+  "database_plain_key_scan_pass": true,
+  "payload_text_absent": true,
+  "provider_result_text_absent": true
+}

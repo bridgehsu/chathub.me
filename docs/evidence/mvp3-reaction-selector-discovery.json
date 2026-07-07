@@ -1,0 +1,44 @@
+{
+  "active_conversation_detected": true,
+  "probes": {
+    "[data-testid*=\"reaction\" i]": 4,
+    "[data-testid*=\"react\" i]": 4,
+    "[aria-label*=\"reaction\" i]": 0,
+    "[aria-label*=\"react\" i]": 0,
+    "[aria-label*=\"回应\"]": 0,
+    "[class*=\"reaction\" i]": 0,
+    "button img.emoji": 2,
+    "[role=\"button\"] img.emoji": 0,
+    "[data-testid=\"msg-reaction\"]": 0,
+    "[data-testid=\"reactions\"]": 0
+  },
+  "emoji_in_main_count": 8,
+  "reaction_like_signatures": [
+    {
+      "tag": "div",
+      "role": "",
+      "testid": "reaction-bubble-item",
+      "classTokens": 16,
+      "classSample": [
+        "x1c4vz4f",
+        "xs83m0k",
+        "xdl72j9",
+        "x1g77sc7"
+      ],
+      "hasAriaLabel": false,
+      "ariaReact": false,
+      "nearDigit": false
+    }
+  ],
+  "suggested_selectors": [
+    "[data-testid*=\"reaction\" i]",
+    "[data-testid*=\"react\" i]",
+    "button img.emoji",
+    "[data-testid=\"reaction-bubble-item\"]"
+  ],
+  "reaction_detected": true,
+  "reason": "candidates_found",
+  "no_dom_mutation_confirmed": true,
+  "no_send_action_confirmed": true,
+  "no_chat_text_logged": true
+}

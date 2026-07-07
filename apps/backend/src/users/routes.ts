@@ -1,0 +1,102 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { getPrisma } from "../db.js";
+import { hashPassword } from "../auth/password.js";
+import { encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { writeAudit } from "../audit/write.js";
+import { requireAuth } from "../auth/middleware.js";
+import { requirePermission } from "../rbac/middleware.js";
+import { CAPABILITY_MATRIX } from "../rbac/matrix.js";
+
+type SafeUser = {
+  id: string; username: string; role: string; status: string;
+  tenant_id: string; permission_version: number; last_login_at: Date | null; created_at: Date;
+};
+function toSafe(u: { id: string; username: string; role: string; status: string; tenantId: string; permissionVersion: number; lastLoginAt: Date | null; createdAt: Date }): SafeUser {
+  return { id: u.id, username: u.username, role: u.role, status: u.status, tenant_id: u.tenantId, permission_version: u.permissionVersion, last_login_at: u.lastLoginAt, created_at: u.createdAt };
+}
+const SAFE_SELECT = { id: true, username: true, role: true, status: true, tenantId: true, permissionVersion: true, lastLoginAt: true, createdAt: true } as const;
+
+const createSchema = z.object({
+  username: z.string().min(1).max(64),
+  password: z.string().min(8).max(256),
+  role: z.enum(["Admin", "Manager", "Agent"]).default("Agent"),
+  email: z.string().email().optional()
+});
+const patchSchema = z.object({
+  role: z.enum(["Admin", "Manager", "Agent"]).optional(),
+  status: z.enum(["active", "disabled"]).optional()
+});
+
+export async function userRoutes(app: FastifyInstance): Promise<void> {
+  const prisma = getPrisma();
+
+  // GET /users — Admin/Manager: 本租户；Agent: 仅自己
+  app.get("/users", { preHandler: [requireAuth, requirePermission("USERS_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const where = u.role === "Agent" ? { id: u.sub } : { tenantId: u.tenant_id };
+    const users = await prisma.user.findMany({ where, select: SAFE_SELECT, orderBy: { createdAt: "asc" } });
+    return reply.send({ ok: true, data: users.map(toSafe) });
+  });
+
+  // POST /users — Admin only
+  app.post("/users", { preHandler: [requireAuth, requirePermission("USERS_CREATE")] }, async (req, reply) => {
+    const parsed = createSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const { username, password, role, email } = parsed.data;
+    const exists = await prisma.user.findFirst({ where: { tenantId: u.tenant_id, username } });
+    if (exists) return reply.status(409).send({ ok: false, error: "username_taken", reqId: req.id });
+    const created = await prisma.user.create({
+      data: {
+        tenantId: u.tenant_id, username, role, status: "active",
+        passwordHash: await hashPassword(password),
+        emailHash: email ? hashForLookup(email) : null,
+        emailEncrypted: email ? encryptJson(email) : null
+      },
+      select: SAFE_SELECT
+    });
+    await writeAudit(prisma, { tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "USER_CREATE", reasonCode: "USER_CREATE", resourceType: "user", resourceId: created.id, metadata: { success: true }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? "" });
+    return reply.status(201).send({ ok: true, data: toSafe(created) });
+  });
+
+  // PATCH /users/:id — Admin only
+  app.patch<{ Params: { id: string } }>("/users/:id", { preHandler: [requireAuth, requirePermission("USERS_UPDATE")] }, async (req, reply) => {
+    const parsed = patchSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!target) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    // 不能把最后一个 active Admin 降级
+    if (target.role === "Admin" && parsed.data.role && parsed.data.role !== "Admin") {
+      const admins = await prisma.user.count({ where: { tenantId: u.tenant_id, role: "Admin", status: "active" } });
+      if (admins <= 1) return reply.status(409).send({ ok: false, error: "last_admin_protected", reqId: req.id });
+    }
+    const updated = await prisma.user.update({
+      where: { id: target.id },
+      data: { role: parsed.data.role ?? undefined, status: parsed.data.status ?? undefined, permissionVersion: parsed.data.role ? target.permissionVersion + 1 : undefined },
+      select: SAFE_SELECT
+    });
+    await writeAudit(prisma, { tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "USER_UPDATE", reasonCode: "USER_UPDATE", resourceType: "user", resourceId: target.id, metadata: { success: true }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? "" });
+    return reply.send({ ok: true, data: toSafe(updated) });
+  });
+
+  // POST /users/:id/disable — Admin only
+  app.post<{ Params: { id: string } }>("/users/:id/disable", { preHandler: [requireAuth, requirePermission("USERS_DISABLE")] }, async (req, reply) => {
+    const u = req.user!;
+    const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!target) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (target.role === "Admin") {
+      const admins = await prisma.user.count({ where: { tenantId: u.tenant_id, role: "Admin", status: "active" } });
+      if (admins <= 1) return reply.status(409).send({ ok: false, error: "last_admin_protected", reqId: req.id });
+    }
+    const updated = await prisma.user.update({ where: { id: target.id }, data: { status: "disabled" }, select: SAFE_SELECT });
+    await writeAudit(prisma, { tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "USER_DISABLE", reasonCode: "USER_DISABLE", resourceType: "user", resourceId: target.id, metadata: { success: true }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? "" });
+    return reply.send({ ok: true, data: toSafe(updated) });
+  });
+
+  // GET /permissions — 所有认证角色只读
+  app.get("/permissions", { preHandler: [requireAuth, requirePermission("PERMISSIONS_READ")] }, async (_req, reply) => {
+    return reply.send({ ok: true, data: { matrix: CAPABILITY_MATRIX } });
+  });
+}

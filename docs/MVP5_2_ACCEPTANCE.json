@@ -1,0 +1,25 @@
+{
+  "milestone": "M5.2",
+  "title": "Google translation provider safety gate and secret handling",
+  "overall": "pass",
+  "safe_payload_gate_ok": true,
+  "unsafe_payload_rejected_before_google": true,
+  "no_auto_send_logic": true,
+  "inserted_not_sent": true,
+  "google_api_key_not_logged": true,
+  "no_google_secret_logged": true,
+  "no_sensitive_value_uploaded_to_translation_api": true,
+  "backend_google_provider_ok": true,
+  "tenant_encrypted_google_key_precedence_ok": true,
+  "google_key_backend_only": true,
+  "google_key_not_returned_to_admin_or_desktop": true,
+  "provider_error_payload_hidden": true,
+  "audit_metadata_only": true,
+  "quality_backend_translation_tests_pass": true,
+  "real_google_probe_pass": true,
+  "evidence": [
+    "docs/evidence/mvp5-2-safe-payload-gate.json",
+    "docs/evidence/mvp5-2-google-key-safety.json",
+    "docs/evidence/mvp5-1-security-redlines.json"
+  ]
+}

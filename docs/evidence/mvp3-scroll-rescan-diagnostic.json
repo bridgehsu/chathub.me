@@ -1,0 +1,14 @@
+{
+  "initial_processed": 5,
+  "before_scroll_processed": 5,
+  "scroll": {
+    "scrolled": true,
+    "scrollTopBefore": 2471,
+    "scrollTopAfter": 971
+  },
+  "rescan_new_processed": 13,
+  "rescan_skipped_idempotent": 5,
+  "after_scroll_processed": 18,
+  "new_processed_after_rescan": true,
+  "old_not_reprocessed": true
+}

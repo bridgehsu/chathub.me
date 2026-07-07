@@ -1,0 +1,22 @@
+{
+  "milestone": "MVP5.6",
+  "scope": "audit_metadata",
+  "generated_at": "2026-07-02T09:10:00+08:00",
+  "audit_metadata_no_text": true,
+  "audit_action_types_supported": true,
+  "quality_events_metadata_only": true,
+  "blocked_term_audit_uses_hash": true,
+  "protected_term_audit_uses_hash": true,
+  "glossary_audit_uses_hash": true,
+  "no_chat_text_uploaded": true,
+  "no_translation_text_stored_backend": true,
+  "no_dom_html_logged": true,
+  "auth_credential_absent": true,
+  "no_google_key_logged": true,
+  "tests": {
+    "backend_quality_events": "passed",
+    "backend_glossary_terms": "passed",
+    "backend_protected_terms": "passed",
+    "backend_blocked_terms": "passed"
+  }
+}

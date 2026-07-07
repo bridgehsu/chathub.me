@@ -1,0 +1,2330 @@
+import { redactText } from "./redaction.js";
+import { hashStr } from "./wa-visible-redaction.js";
+
+/*
+ * M3.9 — Outbound Sensitive Replacement Send Guard（注入 WhatsApp 页面上下文）。
+ *
+ * 红线（safety-critical）：
+ *  - 原文绝不外发：命中敏感即 capture 阶段 preventDefault + stopImmediatePropagation，原始发送事件被吃掉。
+ *  - 实际发送内容只可能是固定占位符（默认 "🔒"）。占位符自动发送前必须经 composeIsPlaceholderOnly 硬门禁
+ *    （compose 内容严格等于占位符 且 detectOutboundSensitiveTypes 复检为零命中）才点击发送按钮。
+ *  - 占位符自动发送的唯一负载只能是占位符；普通文本的发送翻译走 DLP/敏感检测之后的独立门禁。
+ *  - 绝不记录敏感原文：日志 / JSON / DOM HTML / 审计 metadata 一律只含类型 / 数量 / severity / 不可逆 hash。
+ *
+ * 三层加固（修复真机「原文仍被发出」）：
+ *  1. 命中层：多 selector fallback 覆盖新版 WhatsApp（Lexical 编辑器 / 本地化 aria-label / 新 data-icon），
+ *     selector 失效输出诊断而非静默放行（platform-dom-adapter）。
+ *  2. 时序层：监听挂到 window 捕获阶段（传播链最顶层，先于 document/React），多事件拦截
+ *     keydown / keypress / beforeinput(insertParagraph|insertLineBreak)。
+ *  3. 读取层：用事件 target 的 closest contenteditable 定位实际编辑器（避免抓错元素读到空文本而放行）。
+ *
+ * 自包含：每个函数经 Function.toString() 注入，同源用于 jsdom 单测与 m3_9-injection-check。
+ * 句柄存 window.__hxSendGuard，独立命名空间（与 __hxVR / __hx 隔离），可启停 / 卸载。
+ *
+ * ⚠ 本模块是 send-guard 静态扫描的唯一 vetted 例外文件（替换 + 占位符自动发送），
+ *    必须保留安全门禁标记（composeIsPlaceholderOnly / SEND_GUARD_PLACEHOLDER / preventDefault /
+ *    detectOutboundSensitiveTypes / stopImmediatePropagation / original_sent_to_platform），否则构建失败。
+ */
+
+export type OutboundSeverity = "low" | "medium" | "high" | "critical";
+
+export interface OutboundHit {
+  type: string;
+  count: number;
+  severity: OutboundSeverity;
+  hash: string;
+}
+
+export interface OutboundDetection {
+  hits: OutboundHit[];
+  total: number;
+  anyHit: boolean;
+  maxSeverity: OutboundSeverity | "none";
+  attempted_message_hash: string;
+}
+
+export interface SendGuardCtx {
+  user_id?: string;
+  role?: string;
+  tenant_id?: string;
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+}
+
+export interface SendGuardMetadata {
+  platform: string;
+  user_id: string;
+  role: string;
+  tenant_id: string;
+  account_env_id: string;
+  conversation_fingerprint_hash: string;
+  attempted_message_hash: string;
+  sensitive_types: string[];
+  sensitive_counts: Record<string, number>;
+  severity: string;
+  action_type: string;
+  reason_code: string;
+  replacement_payload_type: string;
+  replacement_payload_hash: string;
+  sent_to_platform: boolean | string;
+  sent_payload_safe: boolean;
+  original_sent_to_platform: false;
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+  policy_rule_ids?: string[];
+  policy_levels?: string[];
+  policy_action?: string;
+  policy_counts?: Record<string, number>;
+  risk_hash?: string;
+  timestamp: string;
+}
+
+interface SendGuardOutcome {
+  action_type: string;
+  sent_to_platform: boolean | string;
+  sent_payload_safe: boolean;
+  reason_code: string;
+}
+
+export interface SendGuardPolicyRule {
+  id: string;
+  name: string;
+  level: "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY";
+  rule_type: string;
+  enabled: boolean;
+  priority?: number;
+  conditions?: {
+    keywords?: string[];
+    regex?: string;
+    sensitive_types?: string[];
+  };
+  actions?: string[];
+  placeholder?: string;
+  applies_to_roles?: string[];
+  applies_to_platforms?: string[];
+  scan_direction?: string;
+}
+
+interface SendGuardPolicyEval {
+  matched: boolean;
+  action: "lock_chat" | "replace_with_placeholder" | "alert_only" | "none";
+  highest_level: SendGuardPolicyRule["level"] | "none";
+  matched_policy_ids: string[];
+  matched_policy_names: string[];
+  levels: SendGuardPolicyRule["level"][];
+  sensitive_types: string[];
+  counts: Record<string, number>;
+  risk_hash: string;
+  message_hash: string;
+  reason_code: string;
+  placeholder: string;
+}
+
+/** 每次发送手势的决策轨迹（metadata-only，仅 text_len 长度无原文）。用于真机定位失败层。 */
+interface SendGuardTraceEntry {
+  t: string;
+  type: string;
+  enabled: boolean;
+  compose_found: boolean;
+  compose_selector: string | null;
+  text_len: number;
+  detected: boolean;
+  types: string[];
+  blocked: boolean;
+  replaced: boolean;
+  replaced_to_placeholder: boolean;
+  send_button_found: boolean;
+  send_selector: string | null;
+  outcome: string;
+}
+
+interface SendGuardNativeRequest {
+  id: number;
+  action: "replace_placeholder" | "replace_and_send_placeholder";
+  placeholder: string;
+  reason_code: string;
+  created_at: string;
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+}
+
+export interface SendGuardOutboundTranslationRequest {
+  id: number;
+  trace_id: string;
+  redacted_text: string;
+  target_lang: string;
+  source_lang: string;
+  conversation_fingerprint_hash: string;
+  message_fingerprint_hash: string;
+  redacted_char_count: number;
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+}
+
+interface SendGuardStore {
+  installed: boolean;
+  enabled: boolean;
+  version: string;
+  placeholder: string;
+  autoSendPlaceholder: boolean;
+  ctx: SendGuardCtx;
+  listenerTarget: string;
+  handlers: Record<string, (e: Event) => void>;
+  boundEvents: string[];
+  events: SendGuardMetadata[];
+  blockedCount: number;
+  placeholderSentCount: number;
+  blockedNoSendCount: number;
+  highRiskAttemptCount: number;
+  pasteWarnedCount: number;
+  postSendLeakCount: number;
+  pendingAlertCount: number;
+  lastBlockedAt: string | null;
+  watcherObserver: MutationObserver | null;
+  watchedOutgoing: WeakSet<Element> | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  // 诊断计数（无原文）
+  sendGestureCount: number;
+  gestureBlockedCount: number;
+  gestureNoComposeCount: number;
+  lastGestureType: string | null;
+  lastGestureBlocked: boolean;
+  trace: SendGuardTraceEntry[];
+  // 边输入边消毒（race-immune：发送前盒子里就不含原文，绕过 keydown 抢跑问题）
+  autoSanitizeInput: boolean;
+  sanitizing: boolean;
+  inputSanitizedCount: number;
+  // 防「Lexical 回滚 → 反复消毒 → 多个🔒」死循环：同一段无法消毒的内容只尝试一次
+  failedContentHash: string | null;
+  nativeRequests: SendGuardNativeRequest[];
+  nativeRequestSeq: number;
+  nativeRequestPending: boolean;
+  placeholderInputBlockUntil: number;
+  policyRules: SendGuardPolicyRule[];
+  policyLocked: boolean;
+  policyLockReason: string | null;
+  policyLockRuleIds: string[];
+  policyLockLevel: string | null;
+  policyAlertCount: number;
+  policyReplaceCount: number;
+  policyLockCount: number;
+  policyEventDedup: string[];
+  outboundTranslationEnabled: boolean;
+  outboundTranslationTargetLang: string;
+  outboundTranslationSourceLang: string;
+  outboundTranslationRequests: SendGuardOutboundTranslationRequest[];
+  outboundTranslationSeq: number;
+  outboundTranslationPendingHashes: string[];
+  outboundTranslationReadyHash: string | null;
+  outboundTranslationRequestedCount: number;
+  outboundTranslationCompletedCount: number;
+  outboundTranslationFailedCount: number;
+}
+
+/** 默认安全占位符（scanner 必查标记）。后续可配置，不发空文本。 */
+export const SEND_GUARD_PLACEHOLDER = "🔒";
+
+/** compose 编辑器 selector fallback（新→旧；覆盖 Lexical / role=textbox / data-tab / 旧 data-testid）。 */
+const COMPOSE_SELECTORS = [
+  '[data-testid="conversation-compose-box-input"]',
+  'footer div[contenteditable="true"][data-lexical-editor="true"]',
+  'footer [contenteditable="true"][role="textbox"]',
+  'footer [contenteditable="true"][data-tab]',
+  'footer [contenteditable="true"][aria-label]',
+  'footer [contenteditable="true"]',
+  '#main [contenteditable="true"][data-lexical-editor="true"]',
+  '#main [contenteditable="true"][role="textbox"]',
+  '#main footer [contenteditable="true"]',
+  'div[contenteditable="true"][role="textbox"][data-lexical-editor="true"]'
+];
+
+/** 发送按钮 selector fallback（新 data-icon / 旧 / 本地化 aria-label，含中文）。 */
+const SEND_SELECTORS = [
+  '[data-testid="send"]',
+  'button[aria-label="Send"]',
+  'button[aria-label*="Send" i]',
+  'button[aria-label*="发送"]',
+  'span[data-icon="send"]',
+  'span[data-icon="wds-ic-send-filled"]',
+  'span[data-icon^="send"]',
+  'span[data-icon$="send"]',
+  '[data-icon="send"]',
+  'footer button[data-tab][aria-label]',
+  'footer [role="button"][aria-label*="Send" i]',
+  'footer [role="button"][aria-label*="发送"]'
+];
+
+/** 监听的事件（window 捕获）。input 用于「边输入边消毒」（race-immune），其余用于发送拦截。 */
+const SEND_GUARD_EVENTS = ["input", "keydown", "keypress", "beforeinput", "pointerdown", "mousedown", "click", "paste"];
+
+export function ensureSendGuardStore(): SendGuardStore {
+  const w = window as unknown as { __hxSendGuard?: SendGuardStore };
+  if (!w.__hxSendGuard) {
+    w.__hxSendGuard = {
+      installed: false,
+      enabled: false,
+      version: "m3.9.1",
+      placeholder: "🔒",
+      autoSendPlaceholder: true,
+      ctx: {},
+      listenerTarget: "window",
+      handlers: {},
+      boundEvents: [],
+      events: [],
+      blockedCount: 0,
+      placeholderSentCount: 0,
+      blockedNoSendCount: 0,
+      highRiskAttemptCount: 0,
+      pasteWarnedCount: 0,
+      postSendLeakCount: 0,
+      pendingAlertCount: 0,
+      lastBlockedAt: null,
+      watcherObserver: null,
+      watchedOutgoing: null,
+      retryTimer: null,
+      sendGestureCount: 0,
+      gestureBlockedCount: 0,
+      gestureNoComposeCount: 0,
+      lastGestureType: null,
+      lastGestureBlocked: false,
+      trace: [],
+      autoSanitizeInput: true,
+      sanitizing: false,
+      inputSanitizedCount: 0,
+      failedContentHash: null,
+      nativeRequests: [],
+      nativeRequestSeq: 0,
+      nativeRequestPending: false,
+      placeholderInputBlockUntil: 0,
+      policyRules: [],
+      policyLocked: false,
+      policyLockReason: null,
+      policyLockRuleIds: [],
+      policyLockLevel: null,
+      policyAlertCount: 0,
+      policyReplaceCount: 0,
+      policyLockCount: 0,
+      policyEventDedup: [],
+      outboundTranslationEnabled: false,
+      outboundTranslationTargetLang: "en",
+      outboundTranslationSourceLang: "auto",
+      outboundTranslationRequests: [],
+      outboundTranslationSeq: 0,
+      outboundTranslationPendingHashes: [],
+      outboundTranslationReadyHash: null,
+      outboundTranslationRequestedCount: 0,
+      outboundTranslationCompletedCount: 0,
+      outboundTranslationFailedCount: 0
+    };
+  }
+  return w.__hxSendGuard;
+}
+
+/* ----------------------- 检测（复用 M3.3 redaction 引擎，绝不回传原文/脱敏文） ----------------------- */
+export function detectOutboundSensitiveTypes(text: string): OutboundDetection {
+  const SEVERITY: Record<string, OutboundSeverity> = {
+    MNEMONIC: "critical",
+    CRYPTO_ADDRESS: "high",
+    BANK_CARD: "high",
+    PHONE: "high",
+    EMAIL: "medium",
+    ADDRESS: "medium"
+  };
+  const RANK: Record<string, number> = { none: -1, low: 0, medium: 1, high: 2, critical: 3 };
+  const hits: OutboundHit[] = [];
+  if (!text || !text.trim()) {
+    return { hits, total: 0, anyHit: false, maxSeverity: "none", attempted_message_hash: hashStr("") };
+  }
+  let red;
+  try {
+    red = redactText(text);
+  } catch {
+    return { hits, total: 0, anyHit: false, maxSeverity: "none", attempted_message_hash: hashStr(text) };
+  }
+  const c = red.counts;
+  const pairs: [string, number][] = [
+    ["MNEMONIC", c.mnemonic],
+    ["CRYPTO_ADDRESS", c.crypto],
+    ["BANK_CARD", c.bankCard],
+    ["PHONE", c.phone],
+    ["EMAIL", c.email],
+    ["ADDRESS", c.address]
+  ];
+  let maxSeverity: OutboundSeverity | "none" = "none";
+  let total = 0;
+  for (const p of pairs) {
+    const type = p[0];
+    const count = p[1];
+    if (count > 0) {
+      const sev = SEVERITY[type] || "medium";
+      hits.push({ type, count, severity: sev, hash: hashStr(type + "|" + count) });
+      total += count;
+      if (RANK[sev] > RANK[maxSeverity]) maxSeverity = sev;
+    }
+  }
+  return { hits, total, anyHit: hits.length > 0, maxSeverity, attempted_message_hash: hashStr(text) };
+}
+
+/* ----------------------- compose / send 按钮定位（selector fallback + 诊断） ----------------------- */
+export function findComposeWithSelector(): { el: Element | null; selector: string | null } {
+  for (const s of COMPOSE_SELECTORS) {
+    let el: Element | null = null;
+    try {
+      el = document.querySelector(s);
+    } catch {
+      el = null;
+    }
+    if (el) return { el, selector: s };
+  }
+  return { el: null, selector: null };
+}
+
+export function getComposeEl(): Element | null {
+  return findComposeWithSelector().el;
+}
+
+/** 该 contenteditable 是否为「聊天消息编辑器」。宽松：只要不在左侧搜索/列表，就按消息编辑器处理
+ *  （real WhatsApp 结构多变，footer/#main 定位常失效；唯一另一个 contenteditable 是左侧搜索框）。 */
+export function isMessageComposer(el: Element | null): boolean {
+  if (!el) return false;
+  try {
+    if (el.closest('[data-testid="chat-list-search"]')) return false;
+    if (el.closest("#side")) return false; // 左侧整列（含搜索）
+    if (el.closest('[aria-label*="Search" i]') || el.closest('[title*="搜索"]')) return false;
+  } catch {
+    /* */
+  }
+  return true;
+}
+
+/** 优先从事件 target 的 closest contenteditable 定位实际编辑器；回退到 focused editable / 全局查询。 */
+export function composerFromEvent(e: Event): Element | null {
+  try {
+    const t = e.target as Element | null;
+    if (t && t.closest) {
+      const ce = t.closest('[contenteditable="true"]');
+      if (ce && isMessageComposer(ce)) return ce;
+    }
+  } catch {
+    /* */
+  }
+  try {
+    const ae = document.activeElement as Element | null;
+    if (ae && ae.closest) {
+      const ce2 = ae.closest('[contenteditable="true"]');
+      if (ce2 && isMessageComposer(ce2)) return ce2;
+    }
+  } catch {
+    /* */
+  }
+  return getComposeEl();
+}
+
+export function findSendWithSelector(): { el: Element | null; selector: string | null } {
+  for (const s of SEND_SELECTORS) {
+    let hit: Element | null = null;
+    try {
+      hit = document.querySelector(s);
+    } catch {
+      hit = null;
+    }
+    if (hit) {
+      const btn = hit.tagName === "BUTTON" ? hit : hit.closest("button") || hit;
+      return { el: btn, selector: s };
+    }
+  }
+  return { el: null, selector: null };
+}
+
+export function getSendButton(): Element | null {
+  return findSendWithSelector().el;
+}
+
+/** 仅在内存读取 compose 文本；绝不写日志/JSON。 */
+export function readComposeText(el: Element | null): string {
+  if (!el) return "";
+  const h = el as HTMLElement;
+  const v = h.innerText != null ? h.innerText : el.textContent;
+  return v || "";
+}
+
+/** 硬门禁：compose 内容是否「只含占位符」（严格等值 + DLP 复检零命中）。 */
+export function composeIsPlaceholderOnly(el: Element | null): boolean {
+  if (!el) return false;
+  const store = ensureSendGuardStore();
+  const text = readComposeText(el).trim();
+  if (text !== store.placeholder) return false;
+  return !detectOutboundSensitiveTypes(text).anyHit;
+}
+
+function composeLooksLexical(el: Element | null): boolean {
+  if (!el) return false;
+  try {
+    return (el.hasAttribute && el.hasAttribute("data-lexical-editor")) || !!(el.closest && el.closest("[data-lexical-editor]"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 把 compose **整体替换**为占位符（不是追加）。关键：WhatsApp 用 Lexical，外部直接改 DOM 会被回滚，
+ * 且用 Selection API 设置区间常被 Lexical 在 beforeinput 前重置 → 出现「插了 🔒 但原文还在」。
+ * 因此优先用 `execCommand('selectAll')`（Lexical 的 selection 同步认它），再 `insertText` 一次性替换整段选区。
+ * 多策略 + 每步校验「只剩占位符」；全部失败才 DOM 直写兜底（仍只写非敏感占位符，绝不写原文）。
+ */
+export function replaceComposeWithPlaceholder(el: Element | null): boolean {
+  if (!el) return false;
+  const store = ensureSendGuardStore();
+  const ph = store.placeholder;
+  const placeholderOnly = (): boolean => readComposeText(el).trim() === ph;
+  // 是否 Lexical 编辑器：Lexical 会回滚直接 DOM 写入 → 绝不用 textContent 兜底（否则回滚→再消毒→多个🔒）。
+  const isLexical = composeLooksLexical(el);
+  const textLen = (): number => readComposeText(el).trim().length;
+  try {
+    (el as HTMLElement).focus();
+  } catch {
+    /* */
+  }
+
+  // 策略1（核心）：反复「全选 + 删除」直到**整个输入框清空**（应对 Lexical 的 selectAll 只选中一段、
+  // 导致只替换某段文字的问题），再插入**一个**占位符。这样整条消息（含多段敏感/普通文字）→ 单个🔒。
+  try {
+    for (let i = 0; i < 10 && textLen() > 0; i++) {
+      const before = textLen();
+      document.execCommand("selectAll");
+      document.execCommand("delete");
+      if (textLen() >= before) break; // 删不动 → 停，避免死循环
+    }
+    document.execCommand("insertText", false, ph);
+    if (placeholderOnly()) return true;
+  } catch {
+    /* */
+  }
+
+  // 策略2：Selection API 选中编辑器全部子节点 → insertText 替换整段选区。
+  try {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && document.createRange) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("insertText", false, ph);
+      if (placeholderOnly()) return true;
+    }
+  } catch {
+    /* */
+  }
+
+  // 策略3（**仅非 Lexical**：jsdom / 普通 contenteditable）：DOM 直写整段为单个占位符。
+  // Lexical 会回滚 DOM 直写并触发新一轮 input → 多个🔒，故 Lexical 不走此兜底。
+  if (!isLexical) {
+    try {
+      el.textContent = ph;
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: ph }));
+      } catch {
+        /* InputEvent 不可用时忽略 */
+      }
+    } catch {
+      /* */
+    }
+  }
+  return placeholderOnly();
+}
+
+function replaceComposeWithSafeText(el: Element | null, value: string): boolean {
+  if (!el) return false;
+  const text = String(value || "").trim();
+  if (!text) return false;
+  if (detectOutboundSensitiveTypes(text).anyHit) return false;
+  const matches = (): boolean => readComposeText(el).trim() === text;
+  const isLexical = composeLooksLexical(el);
+  const textLen = (): number => readComposeText(el).trim().length;
+  if (matches()) return true;
+  try {
+    (el as HTMLElement).focus();
+  } catch {
+    /* */
+  }
+  try {
+    for (let i = 0; i < 10 && textLen() > 0; i++) {
+      const before = textLen();
+      document.execCommand("selectAll");
+      document.execCommand("delete");
+      if (textLen() >= before) break;
+    }
+    document.execCommand("insertText", false, text);
+    if (matches()) return true;
+  } catch {
+    /* */
+  }
+  try {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && document.createRange) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("insertText", false, text);
+      if (matches()) return true;
+    }
+  } catch {
+    /* */
+  }
+  if (!isLexical) {
+    try {
+      el.textContent = text;
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText", data: text }));
+      } catch {
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } catch {
+      /* */
+    }
+  }
+  return matches();
+}
+
+/**
+ * 占位符自动发送（产品负责人 M3.9 授权例外）。硬门禁：compose 必须只含占位符、DLP 复检零命中，
+ * 否则拒绝发送。唯一负载 = 占位符；绝不发送原文。只点发送按钮，不模拟 Enter。
+ */
+export function triggerSafePlaceholderSend(
+  composeEl: Element | null,
+  sendBtn: Element | null
+): { sent: boolean; reason: string } {
+  if (!composeEl || !sendBtn) return { sent: false, reason: "missing_compose_or_button" };
+  if (!composeIsPlaceholderOnly(composeEl)) return { sent: false, reason: "compose_not_placeholder_only" };
+  if (detectOutboundSensitiveTypes(readComposeText(composeEl)).anyHit) {
+    return { sent: false, reason: "sensitive_present_abort" };
+  }
+  try {
+    (sendBtn as HTMLElement).click();
+  } catch {
+    return { sent: false, reason: "send_click_failed" };
+  }
+  return { sent: true, reason: "ok" };
+}
+
+/* ----------------------- 审计 metadata（metadata-only，绝无原文） ----------------------- */
+export function buildSendGuardMetadata(
+  det: OutboundDetection,
+  outcome: SendGuardOutcome,
+  store: SendGuardStore
+): SendGuardMetadata {
+  const ctx = store.ctx || {};
+  const sensitiveTypes: string[] = [];
+  const sensitiveCounts: Record<string, number> = {};
+  for (const h of det.hits) {
+    sensitiveTypes.push(h.type);
+    sensitiveCounts[h.type] = h.count;
+  }
+  const convHash =
+    ctx.conversation_fingerprint_hash ||
+    hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
+  return {
+    platform: "whatsapp",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    tenant_id: ctx.tenant_id || "unknown",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash: convHash,
+    attempted_message_hash: det.attempted_message_hash,
+    sensitive_types: sensitiveTypes,
+    sensitive_counts: sensitiveCounts,
+    severity: det.maxSeverity,
+    action_type: outcome.action_type,
+    reason_code: outcome.reason_code,
+    replacement_payload_type: "emoji_placeholder",
+    replacement_payload_hash: hashStr(store.placeholder),
+    sent_to_platform: outcome.sent_to_platform,
+    sent_payload_safe: outcome.sent_payload_safe,
+    original_sent_to_platform: false,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+}
+
+export function recordSendGuardEvent(store: SendGuardStore, meta: SendGuardMetadata): void {
+  if (!store.events) store.events = [];
+  store.events.push(meta);
+  if (store.events.length > 500) store.events.shift(); // 封顶，防内存膨胀
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+}
+
+const POLICY_LEVEL_RANK: Record<string, number> = {
+  LEVEL_1_LOCK_CHAT: 3,
+  LEVEL_2_REPLACE_AND_ALERT: 2,
+  LEVEL_3_ALERT_ONLY: 1
+};
+const POLICY_LEVEL_ACTION: Record<string, SendGuardPolicyEval["action"]> = {
+  LEVEL_1_LOCK_CHAT: "lock_chat",
+  LEVEL_2_REPLACE_AND_ALERT: "replace_with_placeholder",
+  LEVEL_3_ALERT_ONLY: "alert_only"
+};
+
+function policyScopeMatches(policy: SendGuardPolicyRule, store: SendGuardStore, direction: string): boolean {
+  const ctx = store.ctx || {};
+  const roles = policy.applies_to_roles || [];
+  if (roles.length && roles.indexOf(ctx.role || "Agent") < 0) return false;
+  const platforms = policy.applies_to_platforms || [];
+  if (platforms.length && platforms.indexOf("whatsapp") < 0) return false;
+  const dir = policy.scan_direction || "all";
+  if (dir !== "all" && dir !== "both" && dir !== direction) return false;
+  return true;
+}
+
+function evaluateSendGuardPolicies(text: string, direction: string, store: SendGuardStore): SendGuardPolicyEval {
+  const rules = (store.policyRules || []).slice().sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  const matchedIds: string[] = [];
+  const matchedNames: string[] = [];
+  const levels: SendGuardPolicyRule["level"][] = [];
+  const sensitiveTypes: string[] = [];
+  const counts: Record<string, number> = {};
+  let highest: SendGuardPolicyEval["highest_level"] = "none";
+  let bestRank = 0;
+  let placeholder = store.placeholder || SEND_GUARD_PLACEHOLDER;
+  const lower = (text || "").toLowerCase();
+
+  const addType = (t: string, n = 1): void => {
+    if (sensitiveTypes.indexOf(t) < 0) sensitiveTypes.push(t);
+    counts[t] = (counts[t] || 0) + n;
+  };
+
+  for (const policy of rules) {
+    if (!policy || !policy.enabled) continue;
+    if (!policyScopeMatches(policy, store, direction)) continue;
+    const c = policy.conditions || {};
+    const localTypes: string[] = [];
+    const localCounts: Record<string, number> = {};
+    const addLocal = (t: string, n = 1): void => {
+      if (localTypes.indexOf(t) < 0) localTypes.push(t);
+      localCounts[t] = (localCounts[t] || 0) + n;
+    };
+
+    if (policy.rule_type === "KEYWORD" || policy.rule_type === "CUSTOM") {
+      for (const kw of c.keywords || []) {
+        if (kw && lower.indexOf(String(kw).toLowerCase()) >= 0) addLocal("KEYWORD", 1);
+      }
+    }
+    if (policy.rule_type === "REGEX" && c.regex) {
+      try {
+        if (new RegExp(c.regex).test(text)) addLocal("REGEX", 1);
+      } catch {
+        /* bad backend regex is ignored client-side */
+      }
+    }
+    if (policy.rule_type === "SENSITIVE_TYPE" || policy.rule_type === "CUSTOM") {
+      const det = detectOutboundSensitiveTypes(text);
+      const wanted = c.sensitive_types && c.sensitive_types.length ? c.sensitive_types : det.hits.map((h) => h.type);
+      for (const h of det.hits) {
+        if (wanted.indexOf(h.type) >= 0) addLocal(h.type, h.count);
+      }
+    }
+    if (!localTypes.length) continue;
+
+    matchedIds.push(policy.id);
+    matchedNames.push(policy.name);
+    levels.push(policy.level);
+    for (const t of localTypes) addType(t, localCounts[t] || 1);
+    const rank = POLICY_LEVEL_RANK[policy.level] || 0;
+    if (rank > bestRank) {
+      bestRank = rank;
+      highest = policy.level;
+      placeholder = policy.placeholder || store.placeholder || SEND_GUARD_PLACEHOLDER;
+    }
+  }
+
+  const messageHash = hashStr("policy-message|" + (text || ""));
+  const totalUnits = Object.keys(counts).reduce((a, k) => a + (counts[k] || 0), 0);
+  const riskHash = hashStr("policy|" + matchedIds.slice().sort().join(",") + "|" + sensitiveTypes.slice().sort().join(",") + "|bucket:" + Math.min(totalUnits, 60));
+  const matched = matchedIds.length > 0;
+  return {
+    matched,
+    action: matched && highest !== "none" ? POLICY_LEVEL_ACTION[highest] : "none",
+    highest_level: highest,
+    matched_policy_ids: matchedIds,
+    matched_policy_names: matchedNames,
+    levels,
+    sensitive_types: sensitiveTypes,
+    counts,
+    risk_hash: riskHash,
+    message_hash: messageHash,
+    reason_code: !matched ? "policy_no_match" : highest === "LEVEL_1_LOCK_CHAT" ? "policy_level1_lock" : highest === "LEVEL_2_REPLACE_AND_ALERT" ? "policy_level2_replace" : "policy_level3_alert",
+    placeholder,
+  };
+}
+
+function buildSendGuardPolicyMetadata(
+  policy: SendGuardPolicyEval,
+  outcome: SendGuardOutcome,
+  store: SendGuardStore
+): SendGuardMetadata {
+  const det: OutboundDetection = {
+    hits: policy.sensitive_types.map((type) => ({
+      type,
+      count: policy.counts[type] || 1,
+      severity: policy.highest_level === "LEVEL_1_LOCK_CHAT" ? "critical" : policy.highest_level === "LEVEL_2_REPLACE_AND_ALERT" ? "high" : "medium",
+      hash: hashStr(type + "|" + (policy.counts[type] || 1))
+    })),
+    total: Object.keys(policy.counts).reduce((a, k) => a + (policy.counts[k] || 0), 0),
+    anyHit: policy.matched,
+    maxSeverity: policy.highest_level === "LEVEL_1_LOCK_CHAT" ? "critical" : policy.highest_level === "LEVEL_2_REPLACE_AND_ALERT" ? "high" : policy.highest_level === "LEVEL_3_ALERT_ONLY" ? "medium" : "none",
+    attempted_message_hash: policy.message_hash
+  };
+  return {
+    ...buildSendGuardMetadata(det, outcome, store),
+    policy_rule_ids: policy.matched_policy_ids.slice(),
+    policy_levels: policy.levels.slice(),
+    policy_action: policy.action,
+    policy_counts: { ...policy.counts },
+    risk_hash: policy.risk_hash,
+    reason_code: outcome.reason_code || policy.reason_code
+  };
+}
+
+function recordSendGuardPolicyEvent(
+  store: SendGuardStore,
+  policy: SendGuardPolicyEval,
+  outcome: SendGuardOutcome,
+  dedup: boolean
+): boolean {
+  const key = policy.risk_hash + "|" + policy.message_hash + "|" + outcome.action_type;
+  if (dedup) {
+    if (!store.policyEventDedup) store.policyEventDedup = [];
+    if (store.policyEventDedup.indexOf(key) >= 0) return false;
+    store.policyEventDedup.push(key);
+    if (store.policyEventDedup.length > 100) store.policyEventDedup.shift();
+  }
+  recordSendGuardEvent(store, buildSendGuardPolicyMetadata(policy, outcome, store));
+  store.policyAlertCount = (store.policyAlertCount || 0) + 1;
+  return true;
+}
+
+function setComposerPolicyLocked(locked: boolean): void {
+  try {
+    const el = (locked ? getComposeEl() : document.querySelector('[data-hx-policy-locked="1"]') || getComposeEl()) as HTMLElement | null;
+    if (!el) return;
+    if (locked) {
+      el.setAttribute("data-hx-policy-locked", "1");
+      el.setAttribute("aria-disabled", "true");
+      el.setAttribute("contenteditable", "false");
+      el.style.pointerEvents = "none";
+      el.style.opacity = "0.65";
+    } else if (el.getAttribute("data-hx-policy-locked") === "1") {
+      el.removeAttribute("data-hx-policy-locked");
+      el.removeAttribute("aria-disabled");
+      el.setAttribute("contenteditable", "true");
+      el.style.pointerEvents = "";
+      el.style.opacity = "";
+    }
+  } catch {
+    /* UI lock best-effort; event guard is authoritative */
+  }
+}
+
+function updatePolicyLockOverlay(store: SendGuardStore): void {
+  try {
+    if (typeof document === "undefined" || !document.body) return;
+    let el = document.getElementById("hx-policy-lock-overlay");
+    if (!store.policyLocked) {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+      setComposerPolicyLocked(false);
+      return;
+    }
+    setComposerPolicyLocked(true);
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "hx-policy-lock-overlay";
+      el.setAttribute("data-hx-ui", "1");
+      el.style.cssText =
+        "position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:2147483647;background:#3a1016;color:#ffd7dd;font:13px/1.4 system-ui,-apple-system,sans-serif;padding:9px 14px;border:1px solid #d94c61;border-radius:8px;box-shadow:0 3px 18px rgba(0,0,0,.35);pointer-events:none";
+      document.body.appendChild(el);
+    }
+    el.textContent = "当前会话已被安全锁定";
+  } catch {
+    /* overlay failure must not unlock */
+  }
+}
+
+function activatePolicyLock(store: SendGuardStore, policy: SendGuardPolicyEval): void {
+  if (!store.policyLocked) store.policyLockCount = (store.policyLockCount || 0) + 1;
+  store.policyLocked = true;
+  store.policyLockReason = policy.reason_code;
+  store.policyLockRuleIds = policy.matched_policy_ids.slice();
+  store.policyLockLevel = policy.highest_level;
+  store.lastBlockedAt = new Date().toISOString();
+  recordSendGuardPolicyEvent(
+    store,
+    policy,
+    { action_type: "DLP_POLICY_LEVEL1_LOCKED", sent_to_platform: false, sent_payload_safe: true, reason_code: policy.reason_code },
+    true
+  );
+  updatePolicyLockOverlay(store);
+}
+
+function blockPolicyLockedEvent(e: Event): boolean {
+  const store = ensureSendGuardStore();
+  if (!store.enabled || !store.policyLocked) return false;
+  if (e.type === "input") {
+    setComposerPolicyLocked(true);
+    return true;
+  }
+  const t = e.target as Element | null;
+  let relevant = false;
+  try {
+    relevant =
+      !!(t && t.closest && t.closest('[contenteditable="true"],footer,button,[role="button"],[data-icon]')) ||
+      e.type === "keydown" ||
+      e.type === "keypress" ||
+      e.type === "beforeinput" ||
+      e.type === "paste";
+  } catch {
+    relevant = true;
+  }
+  if (!relevant) return false;
+  try {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+      (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+    }
+  } catch {
+    /* */
+  }
+  store.blockedCount = (store.blockedCount || 0) + 1;
+  store.lastGestureBlocked = true;
+  store.lastBlockedAt = new Date().toISOString();
+  setComposerPolicyLocked(true);
+  return true;
+}
+
+/** 主进程 drain：取出并清空缓冲的 metadata-only 事件。 */
+export function drainSendGuardEvents(): SendGuardMetadata[] {
+  const store = ensureSendGuardStore();
+  const out = store.events ? store.events.slice() : [];
+  store.events = [];
+  return out;
+}
+
+function enqueueNativeReplacementRequest(
+  store: SendGuardStore,
+  action: "replace_placeholder" | "replace_and_send_placeholder",
+  reasonCode: string
+): void {
+  store.placeholderInputBlockUntil = Date.now() + 1200;
+  if (store.nativeRequestPending) return;
+  store.nativeRequestPending = true;
+  store.nativeRequestSeq = (store.nativeRequestSeq || 0) + 1;
+  if (!store.nativeRequests) store.nativeRequests = [];
+  store.nativeRequests.push({
+    id: store.nativeRequestSeq,
+    action,
+    placeholder: store.placeholder,
+    reason_code: reasonCode,
+    created_at: new Date().toISOString(),
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  });
+  if (store.nativeRequests.length > 20) store.nativeRequests.shift();
+}
+
+function blockPostPlaceholderInput(e: Event): boolean {
+  const store = ensureSendGuardStore();
+  if (!store.enabled) return false;
+  if (e.type !== "beforeinput") return false;
+  const ie = e as InputEvent;
+  const inputType = String(ie.inputType || "");
+  if (!inputType || inputType === "insertParagraph" || inputType === "insertLineBreak") return false;
+  if (inputType.indexOf("insert") !== 0) return false;
+  if (String(ie.data || "") === store.placeholder) return false;
+  const composeEl = (() => {
+    try { return composerFromEvent(e) || getComposeEl(); } catch { return getComposeEl(); }
+  })();
+  const text = readComposeText(composeEl).trim();
+  const hasPlaceholder = text.indexOf(store.placeholder) >= 0;
+  if (!hasPlaceholder && Date.now() >= (store.placeholderInputBlockUntil || 0)) return false;
+  try {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+      (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+    }
+  } catch {
+    /* */
+  }
+  enqueueNativeReplacementRequest(store, "replace_placeholder", "post_placeholder_input_blocked");
+  pushTrace(store, {
+    t: new Date().toISOString(),
+    type: "beforeinput",
+    enabled: true,
+    compose_found: !!composeEl,
+    compose_selector: findComposeWithSelector().selector,
+    text_len: text.length,
+    detected: false,
+    types: [],
+    blocked: true,
+    replaced: false,
+    replaced_to_placeholder: composeIsPlaceholderOnly(composeEl),
+    send_button_found: !!getSendButton(),
+    send_selector: findSendWithSelector().selector,
+    outcome: "post_placeholder_input_blocked"
+  });
+  return true;
+}
+
+export function drainSendGuardNativeRequests(): SendGuardNativeRequest[] {
+  const store = ensureSendGuardStore();
+  const out = store.nativeRequests ? store.nativeRequests.slice() : [];
+  store.nativeRequests = [];
+  store.nativeRequestPending = false;
+  return out;
+}
+
+function safeOutboundLangCode(v: unknown, fallback: string): string {
+  const s = String(v || "").trim().toLowerCase();
+  if (/^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/.test(s)) return s;
+  if (s === "auto" && fallback === "auto") return "auto";
+  return fallback;
+}
+
+function outboundHash(prefix: string, text: string): string {
+  const h = hashStr(text || "");
+  return prefix + "_" + ("00000000" + h).slice(-8);
+}
+
+function stripWrappingQuotePair(text: string): string {
+  const pairs = [
+    ["\"", "\""],
+    ["'", "'"],
+    ["“", "”"],
+    ["‘", "’"],
+    ["「", "」"],
+    ["『", "』"]
+  ];
+  let out = text.trim();
+  let changed = true;
+  while (changed && out.length > 1) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (out.startsWith(open) && out.endsWith(close) && out.slice(open.length, -close.length).trim()) {
+        out = out.slice(open.length, -close.length).trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function applyEnglishChatContractions(text: string): string {
+  return text
+    .replace(/\bI am\b/g, "I'm")
+    .replace(/\bI will\b/g, "I'll")
+    .replace(/\bI have\b/g, "I've")
+    .replace(/\bI would\b/g, "I'd")
+    .replace(/\bYou are\b/g, "You're")
+    .replace(/\byou are\b/g, "you're")
+    .replace(/\bWe are\b/g, "We're")
+    .replace(/\bwe are\b/g, "we're")
+    .replace(/\bThey are\b/g, "They're")
+    .replace(/\bthey are\b/g, "they're")
+    .replace(/\bIt is\b/g, "It's")
+    .replace(/\bit is\b/g, "it's")
+    .replace(/\bThat is\b/g, "That's")
+    .replace(/\bthat is\b/g, "that's")
+    .replace(/\bDo not\b/g, "Don't")
+    .replace(/\bdo not\b/g, "don't")
+    .replace(/\bDoes not\b/g, "Doesn't")
+    .replace(/\bdoes not\b/g, "doesn't")
+    .replace(/\bDid not\b/g, "Didn't")
+    .replace(/\bdid not\b/g, "didn't")
+    .replace(/\bCannot\b/g, "Can't")
+    .replace(/\bcannot\b/g, "can't")
+    .replace(/\bWill not\b/g, "Won't")
+    .replace(/\bwill not\b/g, "won't")
+    .replace(/\bIs not\b/g, "Isn't")
+    .replace(/\bis not\b/g, "isn't")
+    .replace(/\bAre not\b/g, "Aren't")
+    .replace(/\bare not\b/g, "aren't");
+}
+
+function isAsciiChatText(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
+
+export function naturalizeOutboundChatTranslation(translatedText: string, targetLang = "auto"): string {
+  const original = String(translatedText || "").trim();
+  if (!original) return "";
+  let out = original.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n");
+  out = stripWrappingQuotePair(out);
+  const compactLines = out
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+  out = compactLines.join(original.length <= 280 ? " " : "\n");
+  out = out
+    .replace(/\s+([,.;:!?，。！？；：])/g, "$1")
+    .replace(/([¿¡])\s+/g, "$1")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  out = out
+    .split("\n")
+    .map((line) => line.trim().replace(/[.。．｡]+$/g, "").trimEnd())
+    .join("\n")
+    .trim();
+  const lang = String(targetLang || "").toLowerCase();
+  if (lang.startsWith("en") || isAsciiChatText(out)) {
+    out = applyEnglishChatContractions(out);
+  }
+  return out || original;
+}
+
+export function configureOutboundTranslationGuard(opts?: { enabled?: boolean; target_lang?: string; source_lang?: string }): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  store.outboundTranslationEnabled = !!opts?.enabled;
+  store.outboundTranslationTargetLang = safeOutboundLangCode(opts?.target_lang, "en");
+  store.outboundTranslationSourceLang = safeOutboundLangCode(opts?.source_lang, "auto");
+  if (!store.outboundTranslationEnabled) {
+    store.outboundTranslationRequests = [];
+    store.outboundTranslationPendingHashes = [];
+    store.outboundTranslationReadyHash = null;
+  }
+  updateGuardPill(store);
+  return getSendGuardStatus();
+}
+
+function enqueueOutboundTranslationRequest(
+  store: SendGuardStore,
+  text: string
+): { queued: boolean; reason: string; request_hash?: string } {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return { queued: false, reason: "empty_text" };
+  let red;
+  try {
+    red = redactText(trimmed);
+  } catch {
+    return { queued: false, reason: "redaction_error" };
+  }
+  if (red.totalRedactions > 0 || red.redacted !== trimmed) {
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { queued: false, reason: "unsafe_payload_rejected" };
+  }
+  const requestHash = outboundHash("msg_hash", red.redacted);
+  if ((store.outboundTranslationPendingHashes || []).indexOf(requestHash) >= 0) {
+    return { queued: false, reason: "request_already_pending", request_hash: requestHash };
+  }
+  store.outboundTranslationSeq = (store.outboundTranslationSeq || 0) + 1;
+  if (!store.outboundTranslationRequests) store.outboundTranslationRequests = [];
+  if (!store.outboundTranslationPendingHashes) store.outboundTranslationPendingHashes = [];
+  store.outboundTranslationPendingHashes.push(requestHash);
+  if (store.outboundTranslationPendingHashes.length > 40) store.outboundTranslationPendingHashes.shift();
+  store.outboundTranslationRequestedCount = (store.outboundTranslationRequestedCount || 0) + 1;
+  store.outboundTranslationRequests.push({
+    id: store.outboundTranslationSeq,
+    trace_id: "outbound_" + Date.now().toString(36) + "_" + store.outboundTranslationSeq,
+    redacted_text: red.redacted,
+    target_lang: store.outboundTranslationTargetLang || "en",
+    source_lang: store.outboundTranslationSourceLang || "auto",
+    conversation_fingerprint_hash: store.ctx?.conversation_fingerprint_hash || outboundHash("conv_hash", "wa:" + location.pathname),
+    message_fingerprint_hash: requestHash,
+    redacted_char_count: red.redacted.length,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  });
+  if (store.outboundTranslationRequests.length > 20) store.outboundTranslationRequests.shift();
+  return { queued: true, reason: "queued", request_hash: requestHash };
+}
+
+export function drainOutboundTranslationRequests(): SendGuardOutboundTranslationRequest[] {
+  const store = ensureSendGuardStore();
+  const out = store.outboundTranslationRequests ? store.outboundTranslationRequests.slice() : [];
+  store.outboundTranslationRequests = [];
+  return out;
+}
+
+function forgetOutboundPendingHash(store: SendGuardStore, requestHash?: string): void {
+  if (!requestHash || !store.outboundTranslationPendingHashes) return;
+  store.outboundTranslationPendingHashes = store.outboundTranslationPendingHashes.filter((h) => h !== requestHash);
+}
+
+export function markOutboundTranslationReady(translatedText: string, requestHash?: string): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  const trimmed = naturalizeOutboundChatTranslation(String(translatedText || ""), store.outboundTranslationTargetLang || "auto");
+  forgetOutboundPendingHash(store, requestHash);
+  if (!trimmed) {
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { ok: false, reason: "empty_translated_text", no_chat_text_logged: true, no_sensitive_value_logged: true };
+  }
+  const det = detectOutboundSensitiveTypes(trimmed);
+  if (det.anyHit) {
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { ok: false, reason: "translated_text_unsafe", sensitive_types: det.hits.map((h) => h.type), no_chat_text_logged: true, no_sensitive_value_logged: true };
+  }
+  store.outboundTranslationReadyHash = hashStr(trimmed);
+  store.outboundTranslationCompletedCount = (store.outboundTranslationCompletedCount || 0) + 1;
+  return { ok: true, no_chat_text_logged: true, no_sensitive_value_logged: true };
+}
+
+export function sendOutboundTranslatedText(translatedText: string, requestHash?: string): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  const trimmed = naturalizeOutboundChatTranslation(String(translatedText || ""), store.outboundTranslationTargetLang || "auto");
+  const ready = markOutboundTranslationReady(trimmed, requestHash);
+  if (!ready || ready.ok === false) return ready;
+  const composeEl = getComposeEl();
+  const replaced = replaceComposeWithSafeText(composeEl, trimmed);
+  const currentText = composeEl ? readComposeText(composeEl).trim() : "";
+  if (!replaced || currentText !== trimmed) {
+    store.outboundTranslationReadyHash = null;
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { ok: false, reason: "replace_failed", no_chat_text_logged: true, no_sensitive_value_logged: true };
+  }
+  const sendBtn = getSendButton();
+  if (!sendBtn) {
+    store.outboundTranslationReadyHash = null;
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { ok: false, reason: "send_button_missing", no_chat_text_logged: true, no_sensitive_value_logged: true };
+  }
+  try {
+    (sendBtn as HTMLElement).click();
+  } catch {
+    store.outboundTranslationReadyHash = null;
+    store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+    return { ok: false, reason: "send_click_failed", no_chat_text_logged: true, no_sensitive_value_logged: true };
+  }
+  return { ok: true, replaced: true, send_clicked: true, no_chat_text_logged: true, no_sensitive_value_logged: true };
+}
+
+export function markOutboundTranslationFailed(requestHash?: string, reason = "provider_failed"): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  forgetOutboundPendingHash(store, requestHash);
+  store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+  return { ok: true, reason, no_chat_text_logged: true, no_sensitive_value_logged: true };
+}
+
+/* ----------------------- 占位符发送结算（含真机延迟兜底重试） ----------------------- */
+function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, composeEl: Element, replaced: boolean): void {
+  if (!replaced) {
+    enqueueNativeReplacementRequest(store, "replace_and_send_placeholder", "replace_failed_native_requested");
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardEvent(
+      store,
+      buildSendGuardMetadata(
+        det,
+        { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: "replace_failed" },
+        store
+      )
+    );
+    return;
+  }
+  if (!store.autoSendPlaceholder) {
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardEvent(
+      store,
+      buildSendGuardMetadata(
+        det,
+        { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: "auto_send_disabled" },
+        store
+      )
+    );
+    return;
+  }
+  const recordSent = (deferred: boolean): void => {
+    store.placeholderSentCount = (store.placeholderSentCount || 0) + 1;
+    recordSendGuardEvent(
+      store,
+      buildSendGuardMetadata(
+        det,
+        {
+          action_type: "SEND_GUARD_REPLACED_AND_SENT_PLACEHOLDER",
+          sent_to_platform: true,
+          sent_payload_safe: true,
+          reason_code: deferred ? "replaced_and_sent_placeholder_deferred" : "replaced_and_sent_placeholder"
+        },
+        store
+      )
+    );
+  };
+  const recordBlocked = (reason: string): void => {
+    enqueueNativeReplacementRequest(store, "replace_and_send_placeholder", reason + "_native_requested");
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardEvent(
+      store,
+      buildSendGuardMetadata(
+        det,
+        { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: reason },
+        store
+      )
+    );
+  };
+  const isLexical = composeLooksLexical(composeEl);
+  if (!isLexical) {
+    const first = triggerSafePlaceholderSend(composeEl, getSendButton());
+    if (first.sent) {
+      recordSent(false);
+      return;
+    }
+  }
+  // 发送按钮可能在 React 处理输入前暂不可用 → 有界延迟重试（每次重过硬门禁）。真机用，jsdom 同步即成功。
+  let tries = 0;
+  const retry = (): void => {
+    tries++;
+    const r = triggerSafePlaceholderSend(composeEl, getSendButton());
+    if (r.sent) {
+      recordSent(true);
+      return;
+    }
+    if (tries < 3) {
+      try {
+        store.retryTimer = setTimeout(retry, 70);
+      } catch {
+        recordBlocked(r.reason);
+      }
+      return;
+    }
+    recordBlocked(r.reason);
+  };
+  try {
+    store.retryTimer = setTimeout(retry, isLexical ? 180 : 70);
+  } catch {
+    recordBlocked(isLexical ? "lexical_deferred_send_timer_failed" : "send_retry_timer_failed");
+  }
+}
+
+function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPolicyEval, composeEl: Element, replaced: boolean): void {
+  if (!replaced) {
+    enqueueNativeReplacementRequest(store, "replace_and_send_placeholder", "policy_replace_failed_native_requested");
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      { action_type: "DLP_POLICY_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: "policy_replace_failed" },
+      false
+    );
+    return;
+  }
+  store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
+  if (!store.autoSendPlaceholder) {
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      { action_type: "DLP_POLICY_INPUT_SANITIZED_TO_PLACEHOLDER", sent_to_platform: false, sent_payload_safe: true, reason_code: "policy_auto_send_disabled" },
+      true
+    );
+    return;
+  }
+  const recordSent = (deferred: boolean): void => {
+    store.placeholderSentCount = (store.placeholderSentCount || 0) + 1;
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      {
+        action_type: "DLP_POLICY_REPLACED_AND_SENT_PLACEHOLDER",
+        sent_to_platform: true,
+        sent_payload_safe: true,
+        reason_code: deferred ? "policy_replaced_and_sent_placeholder_deferred" : "policy_replaced_and_sent_placeholder"
+      },
+      false
+    );
+  };
+  const recordBlocked = (reason: string): void => {
+    enqueueNativeReplacementRequest(store, "replace_and_send_placeholder", reason + "_native_requested");
+    store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      { action_type: "DLP_POLICY_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: reason },
+      false
+    );
+  };
+  const isLexical = composeLooksLexical(composeEl);
+  if (!isLexical) {
+    const first = triggerSafePlaceholderSend(composeEl, getSendButton());
+    if (first.sent) {
+      recordSent(false);
+      return;
+    }
+  }
+  let tries = 0;
+  const retry = (): void => {
+    tries++;
+    const r = triggerSafePlaceholderSend(composeEl, getSendButton());
+    if (r.sent) {
+      recordSent(true);
+      return;
+    }
+    if (tries < 3) {
+      try {
+        store.retryTimer = setTimeout(retry, 70);
+      } catch {
+        recordBlocked(r.reason);
+      }
+      return;
+    }
+    recordBlocked(r.reason);
+  };
+  try {
+    store.retryTimer = setTimeout(retry, isLexical ? 180 : 70);
+  } catch {
+    recordBlocked(isLexical ? "policy_lexical_deferred_send_timer_failed" : "policy_send_retry_timer_failed");
+  }
+}
+
+/* ----------------------- 发送拦截核心 ----------------------- */
+/** 该事件是否「发送触发」，并返回触发它的 compose 编辑器（找不到则 null）。 */
+function classifySendGesture(e: Event): { isSend: boolean; compose: Element | null } {
+  if (e.type === "keydown" || e.type === "keypress") {
+    const ke = e as KeyboardEvent;
+    if (ke.key !== "Enter") return { isSend: false, compose: null };
+    if (ke.shiftKey) return { isSend: false, compose: null }; // 换行不拦
+    return { isSend: true, compose: composerFromEvent(e) };
+  }
+  if (e.type === "beforeinput") {
+    const it = (e as InputEvent).inputType || "";
+    if (it === "insertParagraph" || it === "insertLineBreak") {
+      return { isSend: true, compose: composerFromEvent(e) };
+    }
+    return { isSend: false, compose: null };
+  }
+  // click / pointerdown / mousedown：明确发送按钮，或 footer 内任意按钮/图标（排除输入框本身）。
+  // 关键：真机 send 按钮 selector 常不命中 → 改为「sensitive 时拦 footer 内一切按钮点击」，
+  // handleSendAttempt 再按是否含敏感决定是否阻断（不含敏感则放行，不影响正常使用）。
+  const t = e.target as Element | null;
+  let onSend: Element | null = null;
+  let inFooter: Element | null = null;
+  let onEditable: Element | null = null;
+  let btnish: Element | null = null;
+  try {
+    onSend = t && t.closest ? t.closest(SEND_SELECTORS.join(",")) : null;
+    inFooter = t && t.closest ? t.closest("footer") : null;
+    onEditable = t && t.closest ? t.closest('[contenteditable="true"]') : null;
+    btnish = t && t.closest ? t.closest('button,[role="button"],[data-icon],span[data-icon]') : null;
+  } catch {
+    /* */
+  }
+  if (onSend) return { isSend: true, compose: getComposeEl() };
+  if (inFooter && btnish && !onEditable) return { isSend: true, compose: getComposeEl() };
+  return { isSend: false, compose: null };
+}
+
+/** 在 WhatsApp 页面右上角显示一个**实时状态药丸**（data-hx-ui，不遮挡内容、不可点击）。
+ *  让用户无需终端即可看出：守卫是否启用、是否见到发送手势、是否拦截/替换。绝无原文。 */
+function updateGuardPill(store: SendGuardStore): void {
+  try {
+    if (typeof document === "undefined" || !document.body) return;
+    let pill = document.getElementById("hx-send-guard-pill");
+    if (!store.enabled) {
+      if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement("div");
+      pill.id = "hx-send-guard-pill";
+      pill.setAttribute("data-hx-ui", "1");
+      pill.style.cssText =
+        "position:fixed;top:8px;right:8px;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:340px";
+      document.body.appendChild(pill);
+    }
+    const last = store.trace && store.trace.length ? store.trace[store.trace.length - 1] : null;
+    pill.textContent =
+      "🛡 发送保护 开 · 输入消毒" + (store.inputSanitizedCount || 0) +
+      " · 手势" + (store.sendGestureCount || 0) +
+      " · 拦截" + (store.blockedCount || 0) +
+      " · 占位符已发" + (store.placeholderSentCount || 0) +
+      (last ? " · 上次:" + last.outcome : "");
+  } catch {
+    /* 药丸异常不影响守卫 */
+  }
+}
+
+function pushTrace(store: SendGuardStore, entry: SendGuardTraceEntry): void {
+  if (!store.trace) store.trace = [];
+  store.trace.push(entry);
+  if (store.trace.length > 40) store.trace.shift();
+  updateGuardPill(store);
+}
+
+export function handleSendAttempt(e: Event): void {
+  const store = ensureSendGuardStore();
+  if (!store.enabled) return;
+
+  let g: { isSend: boolean; compose: Element | null };
+  try {
+    g = classifySendGesture(e);
+  } catch {
+    g = { isSend: false, compose: null };
+  }
+  if (!g.isSend) return;
+
+  store.sendGestureCount = (store.sendGestureCount || 0) + 1;
+  store.lastGestureType = e.type;
+  store.lastGestureBlocked = false;
+
+  const composeInfo = findComposeWithSelector();
+  const sendInfo = findSendWithSelector();
+  const composeEl = g.compose;
+  const trace: SendGuardTraceEntry = {
+    t: new Date().toISOString(),
+    type: e.type,
+    enabled: !!store.enabled,
+    compose_found: !!composeEl,
+    compose_selector: composeInfo.selector,
+    text_len: 0,
+    detected: false,
+    types: [],
+    blocked: false,
+    replaced: false,
+    replaced_to_placeholder: false,
+    send_button_found: !!sendInfo.el,
+    send_selector: sendInfo.selector,
+    outcome: ""
+  };
+
+  if (!composeEl) {
+    // selector 失效 / 找不到编辑器：不静默——记诊断（platform-dom-adapter）。无法读取则不判定敏感，不强拦正常发送。
+    store.gestureNoComposeCount = (store.gestureNoComposeCount || 0) + 1;
+    trace.outcome = "no_compose_found";
+    pushTrace(store, trace);
+    return;
+  }
+
+  const text = readComposeText(composeEl);
+  trace.text_len = text ? text.length : 0;
+  const policy = evaluateSendGuardPolicies(text, "outgoing", store);
+  if (policy.matched) {
+    trace.detected = true;
+    trace.types = policy.sensitive_types.slice();
+    if (policy.action === "alert_only") {
+      recordSendGuardPolicyEvent(
+        store,
+        policy,
+        { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
+        true
+      );
+      trace.outcome = "policy_alert_only_passthrough";
+      pushTrace(store, trace);
+      // Level 3 never blocks; continue into sensitive detector in case another built-in guard also matches.
+    } else {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+          (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+        }
+      } catch {
+        /* */
+      }
+      store.blockedCount = (store.blockedCount || 0) + 1;
+      store.gestureBlockedCount = (store.gestureBlockedCount || 0) + 1;
+      store.lastGestureBlocked = true;
+      store.lastBlockedAt = new Date().toISOString();
+      trace.blocked = true;
+      if (policy.action === "lock_chat") {
+        activatePolicyLock(store, policy);
+        trace.outcome = "policy_level1_locked";
+        pushTrace(store, trace);
+        return;
+      }
+      const previousPlaceholder = store.placeholder;
+      store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
+      const replaced = replaceComposeWithPlaceholder(composeEl);
+      trace.replaced = replaced;
+      trace.replaced_to_placeholder = composeIsPlaceholderOnly(composeEl);
+      trace.outcome = replaced ? "policy_blocked_and_replaced" : "policy_blocked_replace_deferred";
+      pushTrace(store, trace);
+      if (replaced) {
+        finalizePolicyReplaceOutcome(store, policy, composeEl, true);
+        return;
+      }
+      let tries = 0;
+      const retryReplace = (): void => {
+        tries++;
+        const ok = replaceComposeWithPlaceholder(composeEl);
+        if (ok || tries >= 3) {
+          pushTrace(store, {
+            ...trace,
+            t: new Date().toISOString(),
+            replaced: ok,
+            replaced_to_placeholder: composeIsPlaceholderOnly(composeEl),
+            outcome: ok ? "policy_deferred_replaced" : "policy_deferred_replace_failed"
+          });
+          finalizePolicyReplaceOutcome(store, policy, composeEl, ok);
+          return;
+        }
+        try {
+          store.retryTimer = setTimeout(retryReplace, 50);
+        } catch {
+          finalizePolicyReplaceOutcome(store, policy, composeEl, false);
+        }
+      };
+      try {
+        store.retryTimer = setTimeout(retryReplace, 0);
+      } catch {
+        finalizePolicyReplaceOutcome(store, policy, composeEl, replaced);
+      }
+      return;
+    }
+  }
+  const det = detectOutboundSensitiveTypes(text);
+  trace.detected = det.anyHit;
+  trace.types = det.hits.map((h) => h.type);
+  if (!det.anyHit) {
+    const trimmedText = (text || "").trim();
+    if (trimmedText && trimmedText === store.placeholder) {
+      trace.outcome = "placeholder_passthrough";
+      pushTrace(store, trace);
+      return;
+    }
+    if (trimmedText && store.outboundTranslationReadyHash && store.outboundTranslationReadyHash === hashStr(trimmedText)) {
+      store.outboundTranslationReadyHash = null;
+      trace.outcome = "outbound_translation_ready_passthrough";
+      pushTrace(store, trace);
+      return;
+    }
+    if (trimmedText && store.outboundTranslationEnabled) {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+          (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+        }
+      } catch {
+        /* */
+      }
+      store.gestureBlockedCount = (store.gestureBlockedCount || 0) + 1;
+      store.lastGestureBlocked = true;
+      const queued = enqueueOutboundTranslationRequest(store, trimmedText);
+      trace.blocked = true;
+      trace.outcome = queued.queued ? "outbound_translation_requested" : "outbound_translation_rejected_" + queued.reason;
+      pushTrace(store, trace);
+      return;
+    }
+    trace.outcome = "no_sensitive_passthrough"; // 放行：普通发送绝不干预
+    pushTrace(store, trace);
+    return;
+  }
+
+  // 命中敏感 → 拦死原文（window 捕获阶段，尽量先于 WhatsApp/React 处理）
+  try {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+      (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+    }
+  } catch {
+    /* 即便阻断调用异常也继续走替换 */
+  }
+  store.blockedCount = (store.blockedCount || 0) + 1;
+  store.gestureBlockedCount = (store.gestureBlockedCount || 0) + 1;
+  store.lastGestureBlocked = true;
+  store.lastBlockedAt = new Date().toISOString();
+  trace.blocked = true;
+  if (det.maxSeverity === "high" || det.maxSeverity === "critical") {
+    store.highRiskAttemptCount = (store.highRiskAttemptCount || 0) + 1;
+  }
+
+  // 替换 compose 为占位符 → 二次校验后（产品授权）自动发占位符
+  const replaced = replaceComposeWithPlaceholder(composeEl);
+  trace.replaced = replaced;
+  trace.replaced_to_placeholder = composeIsPlaceholderOnly(composeEl);
+  if (replaced) {
+    trace.outcome = "blocked_and_replaced";
+    pushTrace(store, trace);
+    finalizeSendOutcome(store, det, composeEl, true);
+    return;
+  }
+  // 同步替换未达「只剩占位符」（Lexical 可能在 keydown 分发中重置选区）→ 脱离当前事件分发，下一 tick 重试。
+  trace.outcome = "blocked_replace_deferred";
+  pushTrace(store, trace);
+  let tries = 0;
+  const retryReplace = (): void => {
+    tries++;
+    const ok = replaceComposeWithPlaceholder(composeEl);
+    if (ok || tries >= 3) {
+      pushTrace(store, {
+        ...trace,
+        t: new Date().toISOString(),
+        replaced: ok,
+        replaced_to_placeholder: composeIsPlaceholderOnly(composeEl),
+        outcome: ok ? "deferred_replaced" : "deferred_replace_failed"
+      });
+      finalizeSendOutcome(store, det, composeEl, ok);
+      return;
+    }
+    try {
+      store.retryTimer = setTimeout(retryReplace, 50);
+    } catch {
+      finalizeSendOutcome(store, det, composeEl, false);
+    }
+  };
+  try {
+    store.retryTimer = setTimeout(retryReplace, 0);
+  } catch {
+    finalizeSendOutcome(store, det, composeEl, replaced);
+  }
+}
+
+/** drain 决策轨迹（metadata-only，无原文）→ 主进程打印到终端，真机定位失败层。 */
+export function drainSendGuardTrace(): SendGuardTraceEntry[] {
+  const store = ensureSendGuardStore();
+  const out = store.trace ? store.trace.slice() : [];
+  store.trace = [];
+  return out;
+}
+
+/**
+ * 整条消毒核心：compose 含任意敏感 → 整条替换为单个占位符。供 input / paste-deferred 共用。
+ * 失败用 failedContentHash 断路防多个🔒；内容变化或清空则解除。绝不记录原文。
+ */
+function sanitizeComposer(store: SendGuardStore, el: Element | null, source: string): void {
+  if (!el || store.sanitizing) return;
+  const text = readComposeText(el);
+  if (!text || !text.trim()) {
+    store.failedContentHash = null;
+    return;
+  }
+  const trimmed = text.trim();
+  if (trimmed.indexOf(store.placeholder) >= 0 && trimmed !== store.placeholder) {
+    store.sanitizing = true;
+    let normalized = false;
+    try {
+      normalized = replaceComposeWithPlaceholder(el);
+    } catch {
+      normalized = false;
+    }
+    store.sanitizing = false;
+    if (normalized) store.placeholderInputBlockUntil = Date.now() + 1200;
+    if (!normalized) {
+      enqueueNativeReplacementRequest(store, "replace_placeholder", source + "_placeholder_normalize_failed_native_requested");
+    }
+    pushTrace(store, {
+      t: new Date().toISOString(),
+      type: source,
+      enabled: true,
+      compose_found: true,
+      compose_selector: findComposeWithSelector().selector,
+      text_len: text.length,
+      detected: false,
+      types: [],
+      blocked: true,
+      replaced: normalized,
+      replaced_to_placeholder: composeIsPlaceholderOnly(el),
+      send_button_found: !!getSendButton(),
+      send_selector: findSendWithSelector().selector,
+      outcome: normalized ? source + "_placeholder_normalized" : source + "_placeholder_normalize_failed"
+    });
+    return;
+  }
+  const policy = evaluateSendGuardPolicies(text, "outgoing", store);
+  if (policy.matched) {
+    if (policy.action === "alert_only") {
+      recordSendGuardPolicyEvent(
+        store,
+        policy,
+        { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
+        true
+      );
+      pushTrace(store, {
+        t: new Date().toISOString(),
+        type: source,
+        enabled: true,
+        compose_found: true,
+        compose_selector: findComposeWithSelector().selector,
+        text_len: text.length,
+        detected: true,
+        types: policy.sensitive_types.slice(),
+        blocked: false,
+        replaced: false,
+        replaced_to_placeholder: composeIsPlaceholderOnly(el),
+        send_button_found: !!getSendButton(),
+        send_selector: findSendWithSelector().selector,
+        outcome: source + "_policy_alert_only"
+      });
+      return;
+    }
+    if (policy.action === "lock_chat") {
+      activatePolicyLock(store, policy);
+      pushTrace(store, {
+        t: new Date().toISOString(),
+        type: source,
+        enabled: true,
+        compose_found: true,
+        compose_selector: findComposeWithSelector().selector,
+        text_len: text.length,
+        detected: true,
+        types: policy.sensitive_types.slice(),
+        blocked: true,
+        replaced: false,
+        replaced_to_placeholder: composeIsPlaceholderOnly(el),
+        send_button_found: !!getSendButton(),
+        send_selector: findSendWithSelector().selector,
+        outcome: source + "_policy_level1_locked"
+      });
+      return;
+    }
+    const previousPlaceholder = store.placeholder;
+    store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
+    store.sanitizing = true;
+    let ok = false;
+    try {
+      ok = replaceComposeWithPlaceholder(el);
+    } catch {
+      ok = false;
+    }
+    store.sanitizing = false;
+    store.inputSanitizedCount = (store.inputSanitizedCount || 0) + 1;
+    if (ok) {
+      store.placeholderInputBlockUntil = Date.now() + 1200;
+      store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
+    } else {
+      enqueueNativeReplacementRequest(store, "replace_placeholder", source + "_policy_sanitize_failed_native_requested");
+    }
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      {
+        action_type: ok ? "DLP_POLICY_INPUT_SANITIZED_TO_PLACEHOLDER" : "DLP_POLICY_INPUT_SANITIZE_FAILED",
+        sent_to_platform: false,
+        sent_payload_safe: true,
+        reason_code: ok ? source + "_policy_sanitized_to_placeholder" : source + "_policy_sanitize_failed"
+      },
+      true
+    );
+    pushTrace(store, {
+      t: new Date().toISOString(),
+      type: source,
+      enabled: true,
+      compose_found: true,
+      compose_selector: findComposeWithSelector().selector,
+      text_len: text.length,
+      detected: true,
+      types: policy.sensitive_types.slice(),
+      blocked: true,
+      replaced: ok,
+      replaced_to_placeholder: composeIsPlaceholderOnly(el),
+      send_button_found: !!getSendButton(),
+      send_selector: findSendWithSelector().selector,
+      outcome: ok ? source + "_policy_sanitized_to_placeholder" : source + "_policy_sanitize_failed"
+    });
+    return;
+  }
+  let det;
+  try {
+    det = detectOutboundSensitiveTypes(text);
+  } catch {
+    return;
+  }
+  if (!det.anyHit) {
+    store.failedContentHash = null;
+    return; // 普通内容不动
+  }
+  if (store.failedContentHash === det.attempted_message_hash) return; // 同段失败内容不反复尝试（防多个🔒）
+  store.sanitizing = true;
+  let ok = false;
+  try {
+    ok = replaceComposeWithPlaceholder(el);
+  } catch {
+    ok = false;
+  }
+  store.sanitizing = false;
+  store.failedContentHash = ok ? null : det.attempted_message_hash;
+  store.inputSanitizedCount = (store.inputSanitizedCount || 0) + 1;
+  if (ok) store.placeholderInputBlockUntil = Date.now() + 1200;
+  if (!ok) {
+    enqueueNativeReplacementRequest(store, "replace_placeholder", source + "_sanitize_failed_native_requested");
+  }
+  recordSendGuardEvent(
+    store,
+    buildSendGuardMetadata(
+      det,
+      {
+        action_type: ok ? "SEND_GUARD_INPUT_SANITIZED_TO_PLACEHOLDER" : "SEND_GUARD_INPUT_SANITIZE_FAILED",
+        sent_to_platform: false,
+        sent_payload_safe: true,
+        reason_code: ok ? source + "_sanitized_to_placeholder" : source + "_sanitize_failed"
+      },
+      store
+    )
+  );
+  pushTrace(store, {
+    t: new Date().toISOString(),
+    type: source,
+    enabled: true,
+    compose_found: true,
+    compose_selector: findComposeWithSelector().selector,
+    text_len: text.length,
+    detected: true,
+    types: det.hits.map((h) => h.type),
+    blocked: true,
+    replaced: ok,
+    replaced_to_placeholder: composeIsPlaceholderOnly(el),
+    send_button_found: !!getSendButton(),
+    send_selector: findSendWithSelector().selector,
+    outcome: ok ? source + "_sanitized_to_placeholder" : source + "_sanitize_failed"
+  });
+}
+
+/**
+ * paste：记 metadata 预警，并**延迟多拍重扫整条消毒**。
+ * Lexical 对 paste 异步插入，input 事件读到的可能是旧值/漏掉 → 0/80/250ms 各扫一次，
+ * 确保粘贴进来的敏感内容（连同整条）在任何发送前被整体替换为单个 🔒。绝不记录原文。
+ */
+export function handlePaste(e: Event): void {
+  const store = ensureSendGuardStore();
+  if (!store.enabled) return;
+  try {
+    const dt = (e as ClipboardEvent).clipboardData;
+    const text = dt && dt.getData ? dt.getData("text/plain") || dt.getData("text") : "";
+    if (text) {
+      const det = detectOutboundSensitiveTypes(text);
+      if (det.anyHit) {
+        store.pasteWarnedCount = (store.pasteWarnedCount || 0) + 1;
+        recordSendGuardEvent(
+          store,
+          buildSendGuardMetadata(
+            det,
+            { action_type: "SEND_GUARD_PASTE_WARNED", sent_to_platform: false, sent_payload_safe: true, reason_code: "paste_warned" },
+            store
+          )
+        );
+      }
+    }
+  } catch {
+    /* 守卫不抛错、不记录原文 */
+  }
+  // 关键：粘贴后多拍重扫整条（Lexical 异步插入；input 可能漏）。
+  if (store.autoSanitizeInput) {
+    for (const delay of [0, 80, 250]) {
+      try {
+        setTimeout(() => {
+          try {
+            sanitizeComposer(ensureSendGuardStore(), getComposeEl(), "paste");
+          } catch {
+            /* */
+          }
+        }, delay);
+      } catch {
+        /* */
+      }
+    }
+  }
+}
+
+/**
+ * 边输入边消毒（race-immune 核心修复）。WhatsApp/Lexical 的 keydown 发送处理器先于我们运行，
+ * preventDefault 拦不住已发出的原文（真机实测：拦截计数+1 但原文仍外发）。
+ * 对策：在 input 阶段，只要 compose 含敏感就整体替换为占位符 —— 后续任何 Enter/点发送时盒子里只剩占位符。
+ */
+export function handleComposerInput(e: Event): void {
+  const store = ensureSendGuardStore();
+  if (!store.enabled || !store.autoSanitizeInput) return;
+  if (store.sanitizing) return; // 防重入（替换会再触发 input）
+  let el: Element | null = null;
+  try {
+    el = composerFromEvent(e);
+  } catch {
+    el = null;
+  }
+  const run = (): void => {
+    try {
+      sanitizeComposer(ensureSendGuardStore(), el && document.contains(el) ? el : getComposeEl(), "input");
+    } catch {
+      /* 守卫不抛错 */
+    }
+  };
+  try {
+    setTimeout(run, 0);
+  } catch {
+    run();
+  }
+}
+
+function dispatchSendGuardEvent(e: Event): void {
+  if (blockPolicyLockedEvent(e)) {
+    return;
+  }
+  if (e.type === "input") {
+    handleComposerInput(e);
+    return;
+  }
+  if (e.type === "paste") {
+    handlePaste(e);
+    return;
+  }
+  if (e.type === "beforeinput" && blockPostPlaceholderInput(e)) {
+    return;
+  }
+  handleSendAttempt(e);
+}
+
+/* ----------------------- 发送后兜底 watcher ----------------------- */
+export function startPostSendWatcher(): boolean {
+  const store = ensureSendGuardStore();
+  if (store.watcherObserver) return true;
+  if (typeof MutationObserver === "undefined") return false;
+  const main = document.querySelector("#main") || document.body;
+  if (!main) return false;
+  store.watchedOutgoing = store.watchedOutgoing || new WeakSet<Element>();
+  const obs = new MutationObserver((muts: MutationRecord[]): void => {
+    try {
+      for (const m of muts) {
+        m.addedNodes.forEach((n: Node): void => {
+          if (n.nodeType !== 1) return;
+          const el = n as Element;
+          const outs: Element[] =
+            el.matches && el.matches(".message-out")
+              ? [el]
+              : el.querySelectorAll
+                ? Array.prototype.slice.call(el.querySelectorAll(".message-out"))
+                : [];
+          for (const o of outs) {
+            if (store.watchedOutgoing!.has(o)) continue;
+            store.watchedOutgoing!.add(o);
+            const det = detectOutboundSensitiveTypes((o as HTMLElement).innerText || o.textContent || "");
+            if (det.anyHit) {
+              store.postSendLeakCount = (store.postSendLeakCount || 0) + 1;
+              recordSendGuardEvent(
+                store,
+                buildSendGuardMetadata(
+                  det,
+                  {
+                    action_type: "SEND_GUARD_POST_SEND_LEAK_DETECTED",
+                    sent_to_platform: "unknown_or_true",
+                    sent_payload_safe: false,
+                    reason_code: "post_send_leak_detected"
+                  },
+                  store
+                )
+              );
+            }
+          }
+        });
+      }
+    } catch {
+      /* watcher 不抛错、不记录原文、不做撤回/删除/点击 */
+    }
+  });
+  obs.observe(main, { childList: true, subtree: true });
+  store.watcherObserver = obs;
+  return true;
+}
+
+export function stopPostSendWatcher(): void {
+  const store = ensureSendGuardStore();
+  if (store.watcherObserver) {
+    try {
+      store.watcherObserver.disconnect();
+    } catch {
+      /* */
+    }
+    store.watcherObserver = null;
+  }
+}
+
+/* ----------------------- 安装 / 卸载 / 状态 / 诊断 ----------------------- */
+export function installSendGuard(opts?: { placeholder?: string; autoSendPlaceholder?: boolean; ctx?: SendGuardCtx; policyRules?: SendGuardPolicyRule[] }): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  if (opts && opts.placeholder) store.placeholder = String(opts.placeholder);
+  if (!store.placeholder) store.placeholder = "🔒";
+  store.autoSendPlaceholder = !opts || opts.autoSendPlaceholder !== false; // 默认 true（产品负责人 M3.9 授权）
+  store.ctx = (opts && opts.ctx) || store.ctx || {};
+  if (opts && Array.isArray(opts.policyRules)) {
+    store.policyRules = opts.policyRules.slice(0, 200);
+  }
+  store.enabled = true;
+  if (!store.installed) {
+    // 挂到 window 捕获阶段（传播链最顶层，尽量先于 WhatsApp/React/document 的处理器）。
+    const handler = (e: Event): void => dispatchSendGuardEvent(e);
+    store.handlers = {};
+    store.boundEvents = [];
+    for (const ev of SEND_GUARD_EVENTS) {
+      window.addEventListener(ev, handler, true);
+      store.handlers[ev] = handler;
+      store.boundEvents.push(ev);
+    }
+    store.listenerTarget = "window";
+    store.installed = true;
+  }
+  startPostSendWatcher();
+  updatePolicyLockOverlay(store);
+  updateGuardPill(store); // 显示实时状态药丸
+  return getSendGuardDiagnostics();
+}
+
+export function uninstallSendGuard(): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  store.enabled = false;
+  store.policyLocked = false;
+  store.policyLockReason = null;
+  store.policyLockRuleIds = [];
+  store.policyLockLevel = null;
+  for (const ev of store.boundEvents || []) {
+    const h = store.handlers ? store.handlers[ev] : null;
+    if (h) window.removeEventListener(ev, h, true);
+  }
+  store.handlers = {};
+  store.boundEvents = [];
+  store.installed = false;
+  stopPostSendWatcher();
+  updatePolicyLockOverlay(store);
+  updateGuardPill(store); // enabled=false → 移除药丸
+  return getSendGuardStatus();
+}
+
+export function installSendGuardPolicyRules(rules: SendGuardPolicyRule[]): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  store.policyRules = Array.isArray(rules) ? rules.slice(0, 200) : [];
+  store.policyLocked = false;
+  store.policyLockReason = null;
+  store.policyLockRuleIds = [];
+  store.policyLockLevel = null;
+  updatePolicyLockOverlay(store);
+  updateGuardPill(store);
+  return getSendGuardStatus();
+}
+
+export function getSendGuardStatus(): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  return {
+    enabled: !!store.enabled,
+    installed: !!store.installed,
+    version: store.version,
+    mode: "replace_with_placeholder",
+    placeholder: store.placeholder,
+    auto_send_placeholder: !!store.autoSendPlaceholder,
+    blocked_count: store.blockedCount || 0,
+    placeholder_sent_count: store.placeholderSentCount || 0,
+    blocked_no_send_count: store.blockedNoSendCount || 0,
+    input_sanitized_count: store.inputSanitizedCount || 0,
+    high_risk_attempt_count: store.highRiskAttemptCount || 0,
+    paste_warned_count: store.pasteWarnedCount || 0,
+    post_send_leak_count: store.postSendLeakCount || 0,
+    last_blocked_at: store.lastBlockedAt || null,
+    pending_alert_count: store.pendingAlertCount || 0,
+    buffered_event_count: store.events ? store.events.length : 0,
+    native_request_count: store.nativeRequests ? store.nativeRequests.length : 0,
+    native_request_pending: !!store.nativeRequestPending,
+    policy_rule_count: store.policyRules ? store.policyRules.length : 0,
+    policy_locked: !!store.policyLocked,
+    policy_lock_reason: store.policyLockReason || null,
+    policy_lock_rule_ids: store.policyLockRuleIds || [],
+    policy_lock_level: store.policyLockLevel || null,
+    policy_alert_count: store.policyAlertCount || 0,
+    policy_replace_count: store.policyReplaceCount || 0,
+    policy_lock_count: store.policyLockCount || 0,
+    outbound_translation_enabled: !!store.outboundTranslationEnabled,
+    outbound_translation_target_lang: store.outboundTranslationTargetLang || "en",
+    outbound_translation_source_lang: store.outboundTranslationSourceLang || "auto",
+    outbound_translation_pending_count: store.outboundTranslationRequests ? store.outboundTranslationRequests.length : 0,
+    outbound_translation_requested_count: store.outboundTranslationRequestedCount || 0,
+    outbound_translation_completed_count: store.outboundTranslationCompletedCount || 0,
+    outbound_translation_failed_count: store.outboundTranslationFailedCount || 0,
+    backend_alert_status: (store.pendingAlertCount || 0) > 0 ? "pending" : "synced",
+    post_send_watcher_running: !!store.watcherObserver,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    evidence_scope: "json_only"
+  };
+}
+
+/**
+ * 三层诊断（只读，无原文）：用于真机判断「原文为何仍被发出」。
+ *  L1 命中：compose / send 按钮是否被某 selector 命中。
+ *  L2 时序：守卫是否装上、监听挂哪、绑了哪些事件、是否见过发送手势/拦截。
+ *  L3 读取：当前 compose 是否有非空内容、是否检出敏感（只回 anyHit/types，绝无原文）。
+ */
+export function getSendGuardDiagnostics(): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  const compose = findComposeWithSelector();
+  const send = findSendWithSelector();
+  let composeHasText = false;
+  let composeDetectsSensitive = false;
+  let composeSensitiveTypes: string[] = [];
+  if (compose.el) {
+    const det = detectOutboundSensitiveTypes(readComposeText(compose.el));
+    composeHasText = readComposeText(compose.el).trim().length > 0;
+    composeDetectsSensitive = det.anyHit;
+    composeSensitiveTypes = det.hits.map((h) => h.type);
+  }
+  return {
+    ...getSendGuardStatus(),
+    layer1_match: {
+      compose_found: !!compose.el,
+      compose_selector_hit: compose.selector,
+      send_button_found: !!send.el,
+      send_selector_hit: send.selector,
+      compose_selectors_tried: COMPOSE_SELECTORS,
+      send_selectors_tried: SEND_SELECTORS
+    },
+    layer2_timing: {
+      listener_target: store.listenerTarget,
+      bound_events: store.boundEvents || [],
+      send_gesture_count: store.sendGestureCount || 0,
+      gesture_blocked_count: store.gestureBlockedCount || 0,
+      gesture_no_compose_count: store.gestureNoComposeCount || 0,
+      last_gesture_type: store.lastGestureType,
+      last_gesture_blocked: !!store.lastGestureBlocked
+    },
+    layer3_read: {
+      compose_has_text: composeHasText,
+      compose_detects_sensitive: composeDetectsSensitive,
+      compose_sensitive_types: composeSensitiveTypes // 仅类型名，无原文
+    },
+    recent_gesture_trace: (store.trace || []).slice(-12), // 最近发送手势决策（metadata-only）
+    active_element_is_editable: (() => {
+      try {
+        const ae = document.activeElement as Element | null;
+        return !!(ae && ae.closest && ae.closest('[contenteditable="true"]'));
+      } catch {
+        return false;
+      }
+    })(),
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    evidence_scope: "json_only"
+  };
+}
+
+/* ----------------------------- 注入构建器（在主进程运行，串成自包含闭包） ----------------------------- */
+function buildSendGuardDefs(): string {
+  return [
+    "var redactText=" + redactText.toString() + ";",
+    "var hashStr=" + hashStr.toString() + ";",
+    "var SEND_GUARD_PLACEHOLDER=" + JSON.stringify(SEND_GUARD_PLACEHOLDER) + ";",
+    "var COMPOSE_SELECTORS=" + JSON.stringify(COMPOSE_SELECTORS) + ";",
+    "var SEND_SELECTORS=" + JSON.stringify(SEND_SELECTORS) + ";",
+    "var SEND_GUARD_EVENTS=" + JSON.stringify(SEND_GUARD_EVENTS) + ";",
+    "var ensureSendGuardStore=" + ensureSendGuardStore.toString() + ";",
+    "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
+    "var findComposeWithSelector=" + findComposeWithSelector.toString() + ";",
+    "var getComposeEl=" + getComposeEl.toString() + ";",
+    "var isMessageComposer=" + isMessageComposer.toString() + ";",
+    "var composerFromEvent=" + composerFromEvent.toString() + ";",
+    "var findSendWithSelector=" + findSendWithSelector.toString() + ";",
+    "var getSendButton=" + getSendButton.toString() + ";",
+    "var readComposeText=" + readComposeText.toString() + ";",
+    "var composeIsPlaceholderOnly=" + composeIsPlaceholderOnly.toString() + ";",
+    "var composeLooksLexical=" + composeLooksLexical.toString() + ";",
+    "var replaceComposeWithPlaceholder=" + replaceComposeWithPlaceholder.toString() + ";",
+    "var replaceComposeWithSafeText=" + replaceComposeWithSafeText.toString() + ";",
+    "var triggerSafePlaceholderSend=" + triggerSafePlaceholderSend.toString() + ";",
+    "var buildSendGuardMetadata=" + buildSendGuardMetadata.toString() + ";",
+    "var recordSendGuardEvent=" + recordSendGuardEvent.toString() + ";",
+    "var POLICY_LEVEL_RANK=" + JSON.stringify(POLICY_LEVEL_RANK) + ";",
+    "var POLICY_LEVEL_ACTION=" + JSON.stringify(POLICY_LEVEL_ACTION) + ";",
+    "var policyScopeMatches=" + policyScopeMatches.toString() + ";",
+    "var evaluateSendGuardPolicies=" + evaluateSendGuardPolicies.toString() + ";",
+    "var buildSendGuardPolicyMetadata=" + buildSendGuardPolicyMetadata.toString() + ";",
+    "var recordSendGuardPolicyEvent=" + recordSendGuardPolicyEvent.toString() + ";",
+    "var setComposerPolicyLocked=" + setComposerPolicyLocked.toString() + ";",
+    "var updatePolicyLockOverlay=" + updatePolicyLockOverlay.toString() + ";",
+    "var activatePolicyLock=" + activatePolicyLock.toString() + ";",
+    "var blockPolicyLockedEvent=" + blockPolicyLockedEvent.toString() + ";",
+    "var drainSendGuardEvents=" + drainSendGuardEvents.toString() + ";",
+    "var enqueueNativeReplacementRequest=" + enqueueNativeReplacementRequest.toString() + ";",
+    "var drainSendGuardNativeRequests=" + drainSendGuardNativeRequests.toString() + ";",
+    "var safeOutboundLangCode=" + safeOutboundLangCode.toString() + ";",
+    "var outboundHash=" + outboundHash.toString() + ";",
+    "var stripWrappingQuotePair=" + stripWrappingQuotePair.toString() + ";",
+    "var applyEnglishChatContractions=" + applyEnglishChatContractions.toString() + ";",
+    "var isAsciiChatText=" + isAsciiChatText.toString() + ";",
+    "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
+    "var configureOutboundTranslationGuard=" + configureOutboundTranslationGuard.toString() + ";",
+    "var enqueueOutboundTranslationRequest=" + enqueueOutboundTranslationRequest.toString() + ";",
+    "var drainOutboundTranslationRequests=" + drainOutboundTranslationRequests.toString() + ";",
+    "var forgetOutboundPendingHash=" + forgetOutboundPendingHash.toString() + ";",
+    "var markOutboundTranslationReady=" + markOutboundTranslationReady.toString() + ";",
+    "var sendOutboundTranslatedText=" + sendOutboundTranslatedText.toString() + ";",
+    "var markOutboundTranslationFailed=" + markOutboundTranslationFailed.toString() + ";",
+    "var blockPostPlaceholderInput=" + blockPostPlaceholderInput.toString() + ";",
+    "var drainSendGuardTrace=" + drainSendGuardTrace.toString() + ";",
+    "var updateGuardPill=" + updateGuardPill.toString() + ";",
+    "var pushTrace=" + pushTrace.toString() + ";",
+    "var finalizeSendOutcome=" + finalizeSendOutcome.toString() + ";",
+    "var finalizePolicyReplaceOutcome=" + finalizePolicyReplaceOutcome.toString() + ";",
+    "var classifySendGesture=" + classifySendGesture.toString() + ";",
+    "var handleSendAttempt=" + handleSendAttempt.toString() + ";",
+    "var sanitizeComposer=" + sanitizeComposer.toString() + ";",
+    "var handleComposerInput=" + handleComposerInput.toString() + ";",
+    "var handlePaste=" + handlePaste.toString() + ";",
+    "var dispatchSendGuardEvent=" + dispatchSendGuardEvent.toString() + ";",
+    "var startPostSendWatcher=" + startPostSendWatcher.toString() + ";",
+    "var stopPostSendWatcher=" + stopPostSendWatcher.toString() + ";",
+    "var installSendGuard=" + installSendGuard.toString() + ";",
+    "var uninstallSendGuard=" + uninstallSendGuard.toString() + ";",
+    "var installSendGuardPolicyRules=" + installSendGuardPolicyRules.toString() + ";",
+    "var getSendGuardStatus=" + getSendGuardStatus.toString() + ";",
+    "var getSendGuardDiagnostics=" + getSendGuardDiagnostics.toString() + ";",
+    // CommonJS namespace 别名（让 (0, ns.fn) 解析）
+    "var redaction_js_1={redactText:redactText};",
+    "var wa_visible_redaction_js_1={hashStr:hashStr};"
+  ].join("\n");
+}
+
+export function buildSendGuardEnableInjection(opts?: { placeholder?: string; autoSendPlaceholder?: boolean; ctx?: SendGuardCtx; policyRules?: SendGuardPolicyRule[] }): string {
+  const arg = JSON.stringify(opts || {});
+  return "(function(){" + buildSendGuardDefs() + "\nreturn installSendGuard(" + arg + ");})()";
+}
+
+export function buildSendGuardDisableInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn uninstallSendGuard();})()";
+}
+
+export function buildSendGuardPolicyInstallInjection(rules: SendGuardPolicyRule[]): string {
+  const arg = JSON.stringify(Array.isArray(rules) ? rules : []);
+  return "(function(){" + buildSendGuardDefs() + "\nreturn installSendGuardPolicyRules(" + arg + ");})()";
+}
+
+export function buildSendGuardStatusInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn getSendGuardStatus();})()";
+}
+
+export function buildSendGuardDiagInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn getSendGuardDiagnostics();})()";
+}
+
+export function buildSendGuardTraceDrainInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn drainSendGuardTrace();})()";
+}
+
+export function buildSendGuardDrainInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn drainSendGuardEvents();})()";
+}
+
+export function buildSendGuardNativeRequestDrainInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn drainSendGuardNativeRequests();})()";
+}
+
+export function buildOutboundTranslationConfigInjection(opts: { enabled?: boolean; target_lang?: string; source_lang?: string }): string {
+  const arg = JSON.stringify(opts || {});
+  return "(function(){" + buildSendGuardDefs() + "\nreturn configureOutboundTranslationGuard(" + arg + ");})()";
+}
+
+export function buildOutboundTranslationRequestDrainInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn drainOutboundTranslationRequests();})()";
+}
+
+export function buildOutboundTranslationReadyInjection(translatedText: string, requestHash?: string): string {
+  const textArg = JSON.stringify(translatedText || "");
+  const hashArg = JSON.stringify(requestHash || "");
+  return "(function(){" + buildSendGuardDefs() + "\nreturn markOutboundTranslationReady(" + textArg + "," + hashArg + ");})()";
+}
+
+export function buildOutboundTranslationSendInjection(translatedText: string, requestHash?: string): string {
+  const textArg = JSON.stringify(translatedText || "");
+  const hashArg = JSON.stringify(requestHash || "");
+  return "(function(){" + buildSendGuardDefs() + "\nreturn sendOutboundTranslatedText(" + textArg + "," + hashArg + ");})()";
+}
+
+export function buildOutboundTranslationFailedInjection(requestHash?: string, reason?: string): string {
+  const hashArg = JSON.stringify(requestHash || "");
+  const reasonArg = JSON.stringify(reason || "provider_failed");
+  return "(function(){" + buildSendGuardDefs() + "\nreturn markOutboundTranslationFailed(" + hashArg + "," + reasonArg + ");})()";
+}

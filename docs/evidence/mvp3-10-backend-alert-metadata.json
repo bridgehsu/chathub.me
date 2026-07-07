@@ -1,0 +1,68 @@
+{
+  "stage": "M3.10",
+  "platform": "whatsapp",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "sample_event": {
+    "platform": "whatsapp",
+    "tenant_id": "t_test",
+    "user_id": "u_test",
+    "role": "Agent",
+    "account_env_id": "env_test",
+    "conversation_fingerprint_hash": "conv_test",
+    "recent_window_size": 10,
+    "risk_types": [
+      "PHONE_LIKE_SEQUENCE"
+    ],
+    "digit_unit_count": 10,
+    "arabic_digit_count": 10,
+    "english_digit_word_count": 0,
+    "mixed_digit_count": 0,
+    "message_count_involved": 1,
+    "message_fingerprint_hashes": [
+      "1ud6vot"
+    ],
+    "severity": "high",
+    "locked": true,
+    "action_type": "RECENT_MESSAGE_DLP_LOCKED",
+    "reason_code": "single_message_numeric",
+    "no_chat_text_logged": true,
+    "no_sensitive_value_logged": true,
+    "timestamp": "2026-06-29T22:53:39.819Z"
+  },
+  "metadata_keys": [
+    "account_env_id",
+    "action_type",
+    "arabic_digit_count",
+    "conversation_fingerprint_hash",
+    "digit_unit_count",
+    "english_digit_word_count",
+    "locked",
+    "message_count_involved",
+    "message_fingerprint_hashes",
+    "mixed_digit_count",
+    "no_chat_text_logged",
+    "no_sensitive_value_logged",
+    "platform",
+    "reason_code",
+    "recent_window_size",
+    "risk_types",
+    "role",
+    "severity",
+    "tenant_id",
+    "timestamp",
+    "user_id"
+  ],
+  "metadata_no_plaintext": true,
+  "forbidden_keys_absent": true,
+  "action_types": [
+    "RECENT_MESSAGE_DLP_LOCKED",
+    "RECENT_MESSAGE_DLP_SPLIT_SEQUENCE_DETECTED",
+    "RECENT_MESSAGE_DLP_NUMERIC_WORD_DETECTED",
+    "RECENT_MESSAGE_DLP_MIXED_SEQUENCE_DETECTED",
+    "RECENT_MESSAGE_DLP_UNLOCK_REQUESTED",
+    "RECENT_MESSAGE_DLP_UNLOCKED"
+  ]
+}

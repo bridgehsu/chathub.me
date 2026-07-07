@@ -1,0 +1,11 @@
+{
+  "milestone": "MVP5.4",
+  "translation_retry_ok": true,
+  "retry_limited_ok": true,
+  "retry_count_limit": 2,
+  "provider_timeout_retry_covered": true,
+  "retry_failure_safe_response": true,
+  "payload_text_absent": true,
+  "provider_error_hidden": true,
+  "audit_metadata_no_text": true
+}

@@ -1,0 +1,14 @@
+{
+  "milestone": "M5.3",
+  "cache_no_raw_text": true,
+  "cache_key_is_hash_only": true,
+  "cache_invalidation_available": true,
+  "agent_cannot_clear_all_cache": true,
+  "dlp_still_before_outbound_translation": true,
+  "unsafe_payload_rejected": true,
+  "audit_metadata_no_text": true,
+  "send_guard_still_on": true,
+  "visible_redaction_still_on": true,
+  "payload_text_absent": true,
+  "provider_result_text_absent": true
+}

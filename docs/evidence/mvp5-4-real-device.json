@@ -1,0 +1,21 @@
+{
+  "milestone": "MVP5.4",
+  "status": "pass",
+  "real_device_reliability_verified_or_pending": true,
+  "provider_failure_state_manual_check": true,
+  "retry_click_manual_check": true,
+  "fallback_manual_check": true,
+  "single_bubble_retranslate_manual_check": true,
+  "visible_batch_manual_check": true,
+  "restore_after_failed_translation_check": true,
+  "language_change_retranslate_check": true,
+  "timestamp_preserved_check": true,
+  "rich_message_preservation_check": true,
+  "quote_image_emoji_reaction_preserved": true,
+  "send_guard_dlp_manual_check": true,
+  "whatsapp_session_available_for_rich_check": true,
+  "payload_text_absent": true,
+  "sensitive_value_absent": true,
+  "dom_markup_absent": true,
+  "image_capture_absent": true
+}

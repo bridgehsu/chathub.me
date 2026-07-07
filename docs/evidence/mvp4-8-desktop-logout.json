@@ -1,0 +1,11 @@
+{
+  "stage": "M4.8 desktop logout",
+  "collected_at": "June 30 2026",
+  "logout_backend_call_ok": true,
+  "returned_to_login": true,
+  "local_hx_auth_cleared": true,
+  "wa_session_clear_not_called": true,
+  "credential_values_rendered": false,
+  "conversation_body_captured": false,
+  "failed_reason": null
+}

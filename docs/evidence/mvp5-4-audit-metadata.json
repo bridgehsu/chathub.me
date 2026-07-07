@@ -1,0 +1,14 @@
+{
+  "milestone": "MVP5.4",
+  "audit_action_types_supported": true,
+  "translation_payload_rejected_unsafe_audit_ok": true,
+  "retry_audit_metadata_only": true,
+  "fallback_audit_metadata_only": true,
+  "cache_audit_metadata_only": true,
+  "language_low_confidence_audit_metadata_only": true,
+  "audit_metadata_no_text": true,
+  "auth_credential_absent": true,
+  "provider_credential_absent": true,
+  "payload_text_absent": true,
+  "provider_result_text_absent": true
+}

@@ -1,0 +1,61 @@
+import { useState } from "react";
+import type { Platform } from "@hx/shared-types";
+
+export type ToolPanel = "translation" | "profile" | "session" | "ai";
+
+export interface WorkspaceState {
+  selectedPlatform: Platform;
+  selectedEnvId: string;
+  selectedConversationId: string;
+  activePanel: ToolPanel | null;
+  sessionConfigOpen: boolean;
+  translateConfirmOpen: boolean;
+  composer: string;
+  setSelectedPlatform: (p: Platform) => void;
+  setSelectedEnvId: (id: string) => void;
+  setSelectedConversationId: (id: string) => void;
+  togglePanel: (p: ToolPanel) => void;
+  closePanel: () => void;
+  openSessionConfig: () => void;
+  closeSessionConfig: () => void;
+  openTranslateConfirm: () => void;
+  closeTranslateConfirm: () => void;
+  setComposer: (v: string) => void;
+}
+
+export interface WorkspaceInit {
+  activePanel?: ToolPanel | null;
+  sessionConfigOpen?: boolean;
+  translateConfirmOpen?: boolean;
+  composer?: string;
+}
+
+export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
+  const [selectedPlatform, setSelectedPlatform] = useState<Platform>("whatsapp");
+  const [selectedEnvId, setSelectedEnvId] = useState("env1");
+  const [selectedConversationId, setSelectedConversationId] = useState("c1");
+  const [activePanel, setActivePanel] = useState<ToolPanel | null>(init.activePanel ?? null);
+  const [sessionConfigOpen, setSessionConfigOpen] = useState(init.sessionConfigOpen ?? false);
+  const [translateConfirmOpen, setTranslateConfirmOpen] = useState(init.translateConfirmOpen ?? false);
+  const [composer, setComposer] = useState(init.composer ?? "");
+
+  return {
+    selectedPlatform,
+    selectedEnvId,
+    selectedConversationId,
+    activePanel,
+    sessionConfigOpen,
+    translateConfirmOpen,
+    composer,
+    setSelectedPlatform,
+    setSelectedEnvId,
+    setSelectedConversationId,
+    togglePanel: (p) => setActivePanel((cur) => (cur === p ? null : p)),
+    closePanel: () => setActivePanel(null),
+    openSessionConfig: () => setSessionConfigOpen(true),
+    closeSessionConfig: () => setSessionConfigOpen(false),
+    openTranslateConfirm: () => setTranslateConfirmOpen(true),
+    closeTranslateConfirm: () => setTranslateConfirmOpen(false),
+    setComposer
+  };
+}

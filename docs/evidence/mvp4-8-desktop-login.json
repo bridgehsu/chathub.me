@@ -1,0 +1,18 @@
+{
+  "stage": "M4.8 desktop backend login",
+  "collected_at": "June 30 2026",
+  "environment": "temporary sqlite backend and desktop dev server",
+  "login_form_loaded": true,
+  "backend_connection_status_visible": true,
+  "backend_auth_connected": true,
+  "login_success_ok": true,
+  "login_failure_ok": true,
+  "login_failure_no_user_enumeration": true,
+  "role_displayed": true,
+  "tenant_displayed": true,
+  "audit_sync_status_visible": true,
+  "credential_values_rendered": false,
+  "plain_contact_pattern_rendered": false,
+  "conversation_body_captured": false,
+  "failed_reason": null
+}

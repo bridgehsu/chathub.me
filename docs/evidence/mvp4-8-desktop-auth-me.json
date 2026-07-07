@@ -1,0 +1,12 @@
+{
+  "stage": "M4.8 desktop auth restore",
+  "collected_at": "June 30 2026",
+  "session_restore_after_reload_ok": true,
+  "server_profile_loaded": true,
+  "role_loaded_audit_synced": true,
+  "backend_status_after_restore": "online",
+  "credential_values_rendered": false,
+  "plain_contact_pattern_rendered": false,
+  "conversation_body_captured": false,
+  "failed_reason": null
+}

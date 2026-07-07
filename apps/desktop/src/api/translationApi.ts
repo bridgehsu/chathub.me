@@ -1,0 +1,295 @@
+import { apiClient, type ApiClient } from "./apiClient.js";
+import { ApiError } from "./errors.js";
+
+export interface TranslateReceivedInput {
+  redacted_text: string;
+  target_lang: string;
+  source_lang?: string;
+  fallback_provider?: "mock" | "none";
+  retry_count_limit?: number;
+  direction?: "inbound" | "outbound_preview";
+  trace_id?: string;
+  platform?: "whatsapp" | "desktop";
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+  message_fingerprint_hash?: string;
+}
+
+export interface TranslateReceivedResult {
+  translated_text: string;
+  target_lang: string;
+  detected_source_lang: string | null;
+  no_sensitive_original_restored: boolean;
+  retry_count?: number;
+  fallback_used?: boolean;
+  fallback_provider?: string | null;
+  provider_status?: string;
+  trace_id?: string;
+  cache_hit?: boolean;
+  latency_ms?: number;
+  safe_payload_confirmed?: boolean;
+  low_confidence_language?: boolean;
+}
+
+export function translateReceived(input: TranslateReceivedInput, client: ApiClient = apiClient): Promise<TranslateReceivedResult> {
+  return client.post<TranslateReceivedResult>("/translate/received", input);
+}
+
+export interface TranslationMediaPreflightInput {
+  kind: "image" | "audio";
+  media_fingerprint_hash: string;
+  target_lang: string;
+  source_lang?: string;
+  platform?: "whatsapp" | "desktop";
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+  message_fingerprint_hash?: string;
+}
+
+export interface TranslationMediaPreflightResult {
+  kind: "image" | "audio";
+  configured: boolean;
+  provider: string;
+  next_action: "local_media_extraction_required" | "provider_not_configured";
+  no_media_payload_uploaded: boolean;
+  no_chat_text_logged: boolean;
+  no_dom_html_logged: boolean;
+}
+
+export function preflightMediaTranslation(input: TranslationMediaPreflightInput, client: ApiClient = apiClient): Promise<TranslationMediaPreflightResult> {
+  return client.post<TranslationMediaPreflightResult>("/translation/media/preflight", input);
+}
+
+export interface TranslationRuntimeTarget {
+  trace_id: string;
+  redacted_text: string;
+  target_lang: string;
+  source_lang?: string;
+  conversation_fingerprint_hash: string;
+  message_fingerprint_hash: string;
+  redacted_char_count: number;
+  unsafe: boolean;
+  locked: boolean;
+}
+
+export interface TranslationRuntimeApplyResult {
+  trace_id: string;
+  ok: boolean;
+  translated_text?: string;
+  provider?: string;
+  fallback_used?: boolean;
+  fallback_provider?: string | null;
+  retry_count?: number;
+  error_code?: string;
+  error_safe_message?: string;
+  low_confidence_language?: boolean;
+}
+
+export interface TranslationReliabilityStats {
+  provider_status: string;
+  fallback_provider: string;
+  retry_enabled: boolean;
+  retry_count_limit: number;
+  cache_enabled: boolean;
+  cache_hit_count: number;
+  cache_miss_count: number;
+  failure_count: number;
+  fallback_count: number;
+}
+
+export interface VisibleRetranslateResult {
+  results: TranslationRuntimeApplyResult[];
+  stats: {
+    requested: number;
+    success: number;
+    failed: number;
+    skipped: number;
+    cache_hit: number;
+  };
+}
+
+const localTranslationCache = new Map<string, TranslateReceivedResult>();
+const reliabilityStats: TranslationReliabilityStats = {
+  provider_status: "idle",
+  fallback_provider: "mock",
+  retry_enabled: true,
+  retry_count_limit: 2,
+  cache_enabled: true,
+  cache_hit_count: 0,
+  cache_miss_count: 0,
+  failure_count: 0,
+  fallback_count: 0
+};
+let visibleRetranslateGeneration = 0;
+
+function stableHash(input: string): string {
+  let h = 5381;
+  for (let i = 0; i < input.length; i++) h = ((h << 5) + h + input.charCodeAt(i)) >>> 0;
+  return ("00000000" + h.toString(16)).slice(-8);
+}
+
+function cacheKey(target: TranslationRuntimeTarget, provider = "google"): string {
+  return [
+    "translation-cache",
+    provider,
+    target.target_lang,
+    target.source_lang ?? "auto",
+    stableHash(target.redacted_text)
+  ].join(":");
+}
+
+export function getTranslationReliabilityStats(): TranslationReliabilityStats {
+  return { ...reliabilityStats };
+}
+
+export function clearLocalTranslationCache(): { cleared: number; no_raw_text_stored: true } {
+  const cleared = localTranslationCache.size;
+  localTranslationCache.clear();
+  reliabilityStats.cache_hit_count = 0;
+  reliabilityStats.cache_miss_count = 0;
+  return { cleared, no_raw_text_stored: true };
+}
+
+export function cancelVisibleRetranslateQueue(): { cancelled: number; no_raw_text_stored: true } {
+  visibleRetranslateGeneration += 1;
+  return { cancelled: 1, no_raw_text_stored: true };
+}
+
+async function worker(
+  queue: TranslationRuntimeTarget[],
+  out: TranslationRuntimeApplyResult[],
+  stats: VisibleRetranslateResult["stats"],
+  opts: { accountEnvId: string; provider: "google" | "mock"; fallbackProvider: "mock" | "none"; retryCountLimit: number; direction: "inbound" | "outbound_preview" },
+  client: ApiClient,
+  generation: number
+): Promise<void> {
+  while (queue.length) {
+    if (visibleRetranslateGeneration !== generation) {
+      stats.skipped += queue.length;
+      queue.length = 0;
+      return;
+    }
+    const target = queue.shift();
+    if (!target) return;
+    if (target.unsafe || target.locked) {
+      stats.skipped += 1;
+      out.push({ trace_id: target.trace_id, ok: false, error_code: target.locked ? "CHAT_LOCKED" : "UNSAFE_PAYLOAD_REJECTED", error_safe_message: "翻译失败，可重试", retry_count: 0 });
+      continue;
+    }
+    const key = cacheKey(target, opts.provider);
+    const cached = localTranslationCache.get(key);
+    if (cached) {
+      reliabilityStats.cache_hit_count += 1;
+      stats.cache_hit += 1;
+      stats.success += 1;
+      out.push({
+        trace_id: target.trace_id,
+        ok: true,
+        translated_text: cached.translated_text,
+        provider: opts.provider,
+        retry_count: cached.retry_count ?? 0,
+        fallback_used: cached.fallback_used,
+        fallback_provider: cached.fallback_provider,
+        low_confidence_language: cached.low_confidence_language
+      });
+      continue;
+    }
+    reliabilityStats.cache_miss_count += 1;
+    try {
+      const translated = await translateReceived({
+        redacted_text: target.redacted_text,
+        target_lang: target.target_lang,
+        source_lang: target.source_lang,
+        fallback_provider: opts.fallbackProvider,
+        retry_count_limit: opts.retryCountLimit,
+        direction: opts.direction,
+        trace_id: target.trace_id,
+        platform: "whatsapp",
+        account_env_id: opts.accountEnvId,
+        conversation_fingerprint_hash: target.conversation_fingerprint_hash,
+        message_fingerprint_hash: target.message_fingerprint_hash
+      }, client);
+      if (visibleRetranslateGeneration !== generation) {
+        stats.skipped += queue.length;
+        queue.length = 0;
+        return;
+      }
+      localTranslationCache.set(key, translated);
+      reliabilityStats.provider_status = translated.provider_status ?? "ok";
+      if (translated.fallback_used) reliabilityStats.fallback_count += 1;
+      stats.success += 1;
+      out.push({
+        trace_id: target.trace_id,
+        ok: true,
+        translated_text: translated.translated_text,
+        provider: opts.provider,
+        retry_count: translated.retry_count ?? 0,
+        fallback_used: translated.fallback_used,
+        fallback_provider: translated.fallback_provider,
+        low_confidence_language: translated.low_confidence_language
+      });
+    } catch (error) {
+      reliabilityStats.failure_count += 1;
+      reliabilityStats.provider_status = "failed";
+      stats.failed += 1;
+      out.push({
+        trace_id: target.trace_id,
+        ok: false,
+        error_code: error instanceof ApiError ? (error.reasonCode ?? error.code) : "UNKNOWN_ERROR",
+        error_safe_message: "翻译失败，可重试",
+        retry_count: opts.retryCountLimit
+      });
+    }
+  }
+}
+
+export async function retranslateVisibleTargets(
+  targets: TranslationRuntimeTarget[],
+  opts: { accountEnvId: string; provider?: "google" | "mock"; fallbackProvider?: "mock" | "none"; retryCountLimit?: number; maxConcurrency?: number; direction?: "inbound" | "outbound_preview" },
+  client: ApiClient = apiClient
+): Promise<VisibleRetranslateResult> {
+  const queue = [...targets];
+  const results: TranslationRuntimeApplyResult[] = [];
+  const stats = { requested: targets.length, success: 0, failed: 0, skipped: 0, cache_hit: 0 };
+  const generation = visibleRetranslateGeneration;
+  const maxConcurrency = Math.max(1, Math.min(3, opts.maxConcurrency ?? 2));
+  reliabilityStats.retry_count_limit = Math.max(0, Math.min(2, opts.retryCountLimit ?? 2));
+  reliabilityStats.retry_enabled = reliabilityStats.retry_count_limit > 0;
+  reliabilityStats.fallback_provider = opts.fallbackProvider ?? "mock";
+  await Promise.all(Array.from({ length: Math.min(maxConcurrency, queue.length || 1) }, () => worker(queue, results, stats, {
+    accountEnvId: opts.accountEnvId,
+    provider: opts.provider ?? "google",
+    fallbackProvider: opts.fallbackProvider ?? "mock",
+    retryCountLimit: reliabilityStats.retry_count_limit,
+    direction: opts.direction ?? "inbound"
+  }, client, generation)));
+  return { results, stats };
+}
+
+export function invalidateCurrentConversationTranslationCache(
+  conversation_fingerprint_hash: string,
+  client: ApiClient = apiClient
+): Promise<{ cleared: number; remaining: number; no_raw_text_stored: boolean }> {
+  return client.post<{ cleared: number; remaining: number; no_raw_text_stored: boolean }>("/translate/cache/invalidate", { conversation_fingerprint_hash });
+}
+
+export function clearAllTranslationCache(client: ApiClient = apiClient): Promise<{ cleared: number; remaining: number; no_raw_text_stored: boolean }> {
+  return client.post<{ cleared: number; remaining: number; no_raw_text_stored: boolean }>("/translate/cache/clear", {});
+}
+
+export async function probeTranslationLatency(
+  input: { accountEnvId: string; targetLang?: string },
+  client: ApiClient = apiClient,
+  now: () => number = () => performance.now()
+): Promise<number> {
+  const startedAt = now();
+  await translateReceived({
+    redacted_text: "hello [PHONE]",
+    target_lang: input.targetLang ?? "zh-cn",
+    platform: "whatsapp",
+    account_env_id: input.accountEnvId,
+    conversation_fingerprint_hash: "conv_hash_translation_latency",
+    message_fingerprint_hash: "msg_hash_translation_latency"
+  }, client);
+  return Math.max(0, Math.round(now() - startedAt));
+}

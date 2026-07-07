@@ -1,0 +1,41 @@
+{
+  "stage": "MVP3 real-device acceptance",
+  "collected_at": "2026-06-30",
+  "operator": "Codex desktop real-device run",
+  "m3_9_real_device_pass": true,
+  "m3_10_real_device_pass": true,
+  "m3_11_real_device_pass": true,
+  "m3_9_status": "pass",
+  "m3_10_status": "pass",
+  "m3_11_status": "pass",
+  "original_sensitive_not_sent": "pass",
+  "placeholder_received_by_counterparty": "pass",
+  "recent_numeric_lock_verified": "pass",
+  "configurable_level1_verified": "pass",
+  "configurable_level2_verified": "pass",
+  "configurable_level3_verified": "pass",
+  "backend_alerts_verified": "pass",
+  "audit_metadata_only": true,
+  "no_plain_sensitive_values_logged": true,
+  "no_chat_text_uploaded": true,
+  "no_full_whatsapp_screenshots": true,
+  "quality_typecheck_pass": true,
+  "quality_lint_pass": true,
+  "quality_build_pass": true,
+  "tests_pass": true,
+  "send_guard_static_scan_pass": true,
+  "queues_metadata_only_verified": true,
+  "sendguard_event_counts": {
+    "replaced_and_sent": 46,
+    "blocked_no_send": 154,
+    "post_send_leak": 0
+  },
+  "recentdlp_event_counts": {
+    "locked": 2,
+    "split": 9,
+    "unlocked": 3
+  },
+  "still_pending_real_device": false,
+  "can_return_to_m4_6": true,
+  "overall": "pass"
+}

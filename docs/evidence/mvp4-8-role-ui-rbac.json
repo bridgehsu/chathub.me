@@ -1,0 +1,15 @@
+{
+  "stage": "M4.8 desktop role UI RBAC",
+  "collected_at": "June 30 2026",
+  "admin_role_display_ok": true,
+  "manager_capability_rules_tested": true,
+  "agent_role_display_ok": true,
+  "agent_dlp_rules_entry_hidden": true,
+  "agent_cannot_disable_visible_redaction": true,
+  "agent_cannot_disable_send_guard": true,
+  "agent_cannot_admin_unlock": true,
+  "permission_denied_ui_path_tested": true,
+  "credential_values_rendered": false,
+  "plain_contact_pattern_rendered": false,
+  "failed_reason": null
+}

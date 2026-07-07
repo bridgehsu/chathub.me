@@ -1,0 +1,12 @@
+{
+  "milestone": "M5.2",
+  "safe_payload_gate_ok": true,
+  "unsafe_payload_rejected_before_google": true,
+  "fallback_does_not_bypass_gate": true,
+  "provider_call_count_for_unsafe_payload": 0,
+  "audit_metadata_only": true,
+  "payload_text_absent": true,
+  "sensitive_value_absent": true,
+  "dom_html_absent": true,
+  "screenshot_absent": true
+}

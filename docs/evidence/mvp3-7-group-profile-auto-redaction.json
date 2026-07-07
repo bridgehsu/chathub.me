@@ -1,0 +1,27 @@
+{
+  "milestone": "M3.7.3",
+  "surfaces": [
+    {
+      "surface_type": "group_profile",
+      "auto_redacted_max": 0,
+      "auto_redacted_final": 0,
+      "remaining_sensitive_final": 0,
+      "surface_status": "scanned",
+      "pass": true
+    },
+    {
+      "surface_type": "group_member_list",
+      "auto_redacted_max": 0,
+      "auto_redacted_final": 0,
+      "remaining_sensitive_final": 0,
+      "surface_status": "not_available",
+      "pass": null
+    }
+  ],
+  "observer_running": true,
+  "note": "open group profile + members; or not_available if no test group",
+  "no_dom_html_logged": true,
+  "no_chat_text_logged": true,
+  "no_send_action_confirmed": true,
+  "evidence_scope": "json_only"
+}

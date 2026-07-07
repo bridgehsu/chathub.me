@@ -1,0 +1,29 @@
+{
+  "milestone": "MVP5.5",
+  "scope": "translation_audit_metadata",
+  "generated_at": "2026-07-02T08:10:00+08:00",
+  "action_types_added": [
+    "TRANSLATION_SETTINGS_UPDATED",
+    "TRANSLATION_PROVIDER_ENABLED",
+    "TRANSLATION_PROVIDER_DISABLED",
+    "TRANSLATION_PROVIDER_CHANGED",
+    "TRANSLATION_USAGE_RECORDED",
+    "TRANSLATION_QUOTA_THRESHOLD_REACHED",
+    "TRANSLATION_QUOTA_EXCEEDED",
+    "TRANSLATION_QUOTA_ALERT_ACKED",
+    "TRANSLATION_PROVIDER_RATE_LIMITED",
+    "TRANSLATION_PROVIDER_FALLBACK_BY_POLICY"
+  ],
+  "metadata_only": true,
+  "includes_provider": true,
+  "includes_language_codes": true,
+  "includes_character_count_only": true,
+  "includes_quota_summary": true,
+  "includes_hashes_only_for_message_context": true,
+  "translation_plaintext_logged": false,
+  "provider_credential_logged": false,
+  "dom_content_logged": false,
+  "screenshot_evidence_logged": false,
+  "backend_tests_pass": true,
+  "desktop_tests_pass": true
+}

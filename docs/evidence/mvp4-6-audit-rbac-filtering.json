@@ -1,0 +1,20 @@
+{
+  "generated_at": "2026-06-30T07:08:04Z",
+  "scope": "M4.6 audit RBAC filtering",
+  "rules": {
+    "admin_can_view_tenant_audit_logs": true,
+    "admin_does_not_view_other_tenant_logs": true,
+    "manager_can_view_tenant_audit_logs": true,
+    "manager_metadata_plaintext_hidden": true,
+    "agent_can_view_self_audit_logs_only": true,
+    "agent_other_user_query_returns_403": true,
+    "agent_other_user_query_writes_permission_denied_audit": true
+  },
+  "permission_denied_audit": {
+    "action_type": "PERMISSION_DENIED",
+    "metadata_only": true,
+    "contains_target_user_plaintext": false,
+    "contains_chat_text": false
+  },
+  "evidence_contains_sensitive_plaintext": false
+}

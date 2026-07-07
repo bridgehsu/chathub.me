@@ -1,0 +1,14 @@
+{
+  "stage": "M4.9 client metadata sanitizer",
+  "collected_at": "2026-07-01",
+  "source": "automated unit tests",
+  "client_metadata_sanitizer_ok": true,
+  "forbidden_keys_rejected": true,
+  "sensitive_looking_values_rejected": true,
+  "safe_hash_fields_allowed": true,
+  "safe_count_objects_allowed": true,
+  "safe_proof_fields_allowed": true,
+  "no_original_message_saved": true,
+  "no_contact_name_saved": true,
+  "no_dom_html_saved": true
+}

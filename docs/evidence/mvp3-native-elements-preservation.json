@@ -1,0 +1,21 @@
+{
+  "preservation": {
+    "processed_bubbles": 18,
+    "timestamp_preserved": true,
+    "read_status_preserved": true,
+    "read_status_preserved_by_construction": true,
+    "quote_preserved": true,
+    "image_preserved": true,
+    "emoji_preserved": true,
+    "reaction_preserved": true,
+    "reaction_detected_in_chat": true
+  },
+  "noOverlay": {
+    "hx_nodes": 72,
+    "hx_nodes_inside_bubble": 72,
+    "absolute_overlay_detected": false,
+    "external_translation_block": false,
+    "overlay_detected": false
+  },
+  "evidence_scope": "json_only"
+}

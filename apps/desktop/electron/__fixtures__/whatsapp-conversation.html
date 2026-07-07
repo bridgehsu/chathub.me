@@ -1,0 +1,50 @@
+<!-- Mock WhatsApp Web DOM (近似真机结构，用于 jsdom 单测；非真实聊天) -->
+<div id="app">
+  <!-- 左侧聊天列表：scope 后必须被忽略，不计入消息 -->
+  <div id="pane-side">
+    <div data-testid="chat-list">
+      <div role="row"><span>Chat A preview <img class="emoji" alt="😀"></span></div>
+      <div role="row"><span>Chat B preview</span></div>
+    </div>
+  </div>
+
+  <!-- 右侧会话面板 -->
+  <div id="main">
+    <header data-testid="conversation-info-header"><span>Test Contact</span></header>
+    <div data-testid="conversation-panel-messages">
+      <!-- 文本 -->
+      <div data-id="true_test@c.us_MSG1" data-testid="msg-container" data-pre-plain-text="[12:00, 6/29] A: ">
+        <div class="copyable-text"><span class="selectable-text" dir="ltr">Hello, test message one</span></div>
+      </div>
+      <!-- 图片 -->
+      <div data-id="true_test@c.us_MSG2" data-testid="msg-container" data-pre-plain-text="[12:01, 6/29] A: ">
+        <div data-testid="image-thumb"><img src="blob:https://web.whatsapp.com/abc"></div>
+      </div>
+      <!-- 引用 + 文本 -->
+      <div data-id="true_test@c.us_MSG3" data-testid="msg-container" data-pre-plain-text="[12:02, 6/29] B: ">
+        <div data-testid="quoted-message"><span dir="auto">You</span><span class="selectable-text" dir="ltr">quoted preview</span></div>
+        <div class="copyable-text"><span class="selectable-text" dir="ltr">Reply with quote</span></div>
+      </div>
+      <!-- 纯 emoji -->
+      <div data-id="true_test@c.us_MSG4" data-testid="msg-container" data-pre-plain-text="[12:03, 6/29] A: ">
+        <img class="emoji" alt="🎉" data-plain-text="🎉">
+      </div>
+      <!-- 文本形态纯 emoji -->
+      <div data-id="true_test@c.us_MSG4B" data-testid="msg-container" data-pre-plain-text="[12:03, 6/29] A: ">
+        <div class="copyable-text"><span class="selectable-text" dir="ltr">😂😂😂</span></div>
+      </div>
+      <!-- 文本 + reaction -->
+      <div data-id="true_test@c.us_MSG5" data-testid="msg-container" data-pre-plain-text="[12:04, 6/29] B: ">
+        <div class="copyable-text"><span class="selectable-text" dir="ltr">Message with a reaction</span></div>
+        <div data-testid="reactions"><span>👍 1</span></div>
+      </div>
+      <!-- 语音 -->
+      <div data-id="true_test@c.us_MSG7" data-testid="msg-container" data-pre-plain-text="[12:06, 6/29] A: ">
+        <div data-testid="audio-player" aria-label="Voice message"></div>
+      </div>
+      <!-- 异常：无文本/图片/引用 → unknown → reject -->
+      <div data-id="true_test@c.us_MSG6" data-testid="msg-container" data-pre-plain-text="[12:05, 6/29] A: "></div>
+    </div>
+    <footer><div contenteditable="true" data-testid="conversation-compose-box-input"></div></footer>
+  </div>
+</div>

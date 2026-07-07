@@ -1,0 +1,9 @@
+{
+  "milestone": "MVP5.4",
+  "low_confidence_language_hint_ok": true,
+  "source_lang_auto_supported": true,
+  "manual_source_language_supported": true,
+  "audit_action_type": "TRANSLATION_LANGUAGE_LOW_CONFIDENCE",
+  "audit_metadata_no_text": true,
+  "payload_text_absent": true
+}

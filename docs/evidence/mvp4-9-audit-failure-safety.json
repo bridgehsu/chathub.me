@@ -1,0 +1,11 @@
+{
+  "stage": "M4.9 audit failure safety",
+  "collected_at": "2026-07-01",
+  "source": "automated unit tests and code inspection",
+  "audit_failure_does_not_disable_dlp": true,
+  "audit_failure_does_not_allow_sensitive_send": true,
+  "post_failure_returns_queue_status": true,
+  "post_failure_does_not_throw_into_guard_path": true,
+  "local_queue_retains_metadata_only_event": true,
+  "send_guard_original_sent_to_platform_false_preserved": true
+}

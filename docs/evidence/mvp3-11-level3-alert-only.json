@@ -1,0 +1,27 @@
+{
+  "stage": "M3.11",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "case": "LEVEL_3",
+  "keyword": {
+    "matched": true,
+    "highest_level": "LEVEL_3_ALERT_ONLY",
+    "action": "alert_only",
+    "matched_policy_ids": [
+      "seed_l3_keywords"
+    ],
+    "levels": [
+      "LEVEL_3_ALERT_ONLY"
+    ],
+    "sensitive_types": [
+      "KEYWORD"
+    ],
+    "reason_code": "level3_alert",
+    "placeholder": "🔒"
+  },
+  "action": "alert_only",
+  "blocks_send": false,
+  "locks_chat": false
+}

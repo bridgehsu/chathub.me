@@ -1,0 +1,10 @@
+{
+  "milestone": "MVP5.4",
+  "cache_invalidation_ok": true,
+  "cache_clear_ok": true,
+  "cache_payload_text_absent": true,
+  "cache_key_is_hash_only": true,
+  "agent_cannot_clear_all_cache": true,
+  "admin_can_clear_all_cache": true,
+  "payload_text_absent": true
+}

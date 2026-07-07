@@ -1,0 +1,17 @@
+{
+  "stage": "M4.8 desktop audit metadata",
+  "collected_at": "June 30 2026",
+  "desktop_audit_actions_synced": [
+    "DESKTOP_LOGIN_SUCCESS",
+    "DESKTOP_LOGOUT",
+    "DESKTOP_PERMISSION_DENIED",
+    "DESKTOP_ROLE_LOADED"
+  ],
+  "metadata_encrypted": true,
+  "metadata_only": true,
+  "plain_sensitive_values_found": false,
+  "safety_proof_fields_present": true,
+  "identity_context_fields_present": true,
+  "status_fields_present": true,
+  "failed_reason": null
+}

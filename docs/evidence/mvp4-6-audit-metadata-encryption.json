@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-06-30T07:08:04Z",
+  "scope": "M4.6 audit metadata encryption",
+  "metadata_storage": {
+    "column": "audit_logs.metadata_encrypted",
+    "encryption": "AES-256-GCM",
+    "encrypted_at_rest": true,
+    "safe_metadata_decrypt_roundtrip_in_test": true,
+    "db_plaintext_metadata_absent": true
+  },
+  "request_metadata": {
+    "tenant_id_from_token": true,
+    "user_id_from_token": true,
+    "role_from_token": true,
+    "ip_hash_ok": true,
+    "user_agent_hash_ok": true,
+    "resource_id_hash_used": true
+  },
+  "response_contract": {
+    "metadata_encrypted_returned": false,
+    "decrypted_full_metadata_returned": false,
+    "metadata_summary_safe_only": true
+  },
+  "evidence_contains_sensitive_plaintext": false
+}

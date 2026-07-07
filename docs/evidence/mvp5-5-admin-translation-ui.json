@@ -1,0 +1,17 @@
+{
+  "milestone": "MVP5.5",
+  "scope": "admin_translation_ui",
+  "generated_at": "2026-07-02T08:10:00+08:00",
+  "page": "TranslationSettingsPage",
+  "provider_policy_card_ok": true,
+  "default_language_controls_ok": true,
+  "usage_metering_card_ok": true,
+  "quota_alert_card_ok": true,
+  "ack_control_admin_only": true,
+  "manager_read_only": true,
+  "agent_restricted_by_backend": true,
+  "provider_credential_rendered": false,
+  "translation_plaintext_rendered": false,
+  "admin_web_typecheck_pass": true,
+  "admin_web_tests_pass": true
+}

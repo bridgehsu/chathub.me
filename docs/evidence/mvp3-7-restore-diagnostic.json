@@ -1,0 +1,16 @@
+{
+  "op": "restore",
+  "restored_node_count": 19,
+  "remaining_hx_redacted_nodes": 0,
+  "status": {
+    "enabled": false,
+    "version": "m3.7.2",
+    "total_redacted_nodes": 0,
+    "by_surface": {},
+    "remaining_hx_redacted_nodes": 0
+  },
+  "no_dom_html_logged": true,
+  "no_chat_text_logged": true,
+  "no_send_action_confirmed": true,
+  "evidence_scope": "json_only"
+}

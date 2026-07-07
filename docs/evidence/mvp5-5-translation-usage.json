@@ -1,0 +1,20 @@
+{
+  "milestone": "MVP5.5",
+  "scope": "translation_usage_metering",
+  "generated_at": "2026-07-02T08:10:00+08:00",
+  "usage_model_added": true,
+  "records_provider": true,
+  "records_direction": true,
+  "records_language_codes": true,
+  "records_character_count_only": true,
+  "records_request_count": true,
+  "records_cache_hit": true,
+  "records_safe_payload_flag": true,
+  "records_trace_hash": true,
+  "records_message_and_conversation_hashes": true,
+  "stores_translation_plaintext": false,
+  "stores_contact_plaintext": false,
+  "usage_rbac_filters_admin_manager_agent": true,
+  "stats_endpoint_ok": true,
+  "backend_tests_pass": true
+}

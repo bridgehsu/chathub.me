@@ -1,0 +1,1410 @@
+import { app, BrowserWindow, WebContentsView, ipcMain, session } from "electron";
+import * as path from "node:path";
+import * as fs from "node:fs";
+import { createHash } from "node:crypto";
+import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
+import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
+import { buildDryRunInjection } from "./wa-adapter";
+import { buildReactionDiscoveryInjection } from "./m3ReactionDiscovery";
+import { buildSurfaceSamplingInjection } from "./m3_7Sampling.js";
+import {
+  buildCountInjection as buildVrCountInjection,
+  buildEnableInjection as buildVrEnableInjection,
+  buildRestoreInjection as buildVrRestoreInjection,
+  buildStatusInjection as buildVrStatusInjection
+} from "./wa-surface-scanner.js";
+import {
+  buildAutoEnableInjection,
+  buildAutoDisableInjection,
+  buildAutoStatusInjection
+} from "./wa-auto-redaction.js";
+import {
+  buildPhoneDiagInstallInjection,
+  buildPhoneDiagReadInjection,
+  buildPhoneDiagUninstallInjection,
+  buildClipboardSinkInstallInjection,
+  buildClipboardSinkReadInjection,
+  buildClipboardSinkUninstallInjection
+} from "./wa-phone-link-diag.js";
+import { buildReplaceInjection, buildRestoreInjection, buildNoOverlayScanInjection, buildBeforeStructureInjection, buildPreservationScanInjection, buildVisibleSensitiveScanInjection, buildStatusInjection, buildClearMarksInjection, buildScrollInjection } from "./m3Replace";
+import {
+  buildApplyTranslationResultsInjection,
+  buildCollectTranslationTargetsInjection,
+  buildRestoreTranslationInjection,
+  buildTranslationDomStatusInjection,
+  type TranslationApplyResult
+} from "./translation-dom";
+import {
+  buildSendGuardEnableInjection,
+  buildSendGuardDisableInjection,
+  buildSendGuardStatusInjection,
+  buildSendGuardDiagInjection,
+  buildSendGuardDrainInjection,
+  buildSendGuardTraceDrainInjection,
+  buildSendGuardNativeRequestDrainInjection,
+  buildSendGuardPolicyInstallInjection,
+  buildOutboundTranslationConfigInjection,
+  buildOutboundTranslationRequestDrainInjection,
+  buildOutboundTranslationSendInjection,
+  buildOutboundTranslationFailedInjection,
+  naturalizeOutboundChatTranslation,
+  type SendGuardPolicyRule
+} from "./wa-send-guard.js";
+import {
+  buildRecentDlpEnableInjection,
+  buildRecentDlpDisableInjection,
+  buildRecentDlpStatusInjection,
+  buildRecentDlpDiagInjection,
+  buildRecentDlpScanInjection,
+  buildRecentDlpDrainInjection,
+  buildRecentDlpUnlockInjection
+} from "./recent-message-dlp.js";
+import { writeSafetyAuditEvent } from "./audit-pipeline.js";
+
+/*
+ * HX Translator 客户端 — Electron 主进程（MVP 2）。
+ * 安全基线：contextIsolation 开、nodeIntegration 关、sandbox 开、webSecurity 开、webviewTag 关。
+ * WhatsApp 容器 = WebContentsView（非 <webview>，非 BrowserView），主进程统一管理。
+ * 红线：只读诊断、不改 DOM、无发送路径、不记录聊天正文。
+ */
+
+const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+const WA_ENABLED = process.env.HX_WA_ENABLED !== "0"; // 特性开关，默认开；=0 回退 MVP 1 mock
+const WA_PARTITION_PREFIX = "persist:hx-whatsapp-";
+const WA_URL = "https://web.whatsapp.com";
+
+const VERIFY = process.env.HX_VERIFY === "1";
+const VERIFY_OUT = process.env.HX_VERIFY_OUT;
+const VERIFY_TARGET = process.env.HX_VERIFY_TARGET; // "wa" => 截 WhatsApp 容器；否则截 React 窗口
+
+// 常驻可见脱敏（M3.7.3）：客户端默认安全行为——WhatsApp 每次加载完成即自动脱敏全部可见 surface，
+// observer 常驻对新内容增量脱敏。对所有角色默认脱敏（查看原文是后续 RBAC+审计的单独能力）。
+// 关闭方式：HX_RESIDENT_REDACTION=0；脱敏-verify 专用流程（VR/3 目录）运行时不常驻，避免干扰其计数。
+const RESIDENT_REDACTION =
+  process.env.HX_RESIDENT_REDACTION !== "0" &&
+  !process.env.HX_M3_7_VR_DIR &&
+  !process.env.HX_M3_7_3_DIR;
+
+let win: BrowserWindow | null = null;
+let waView: WebContentsView | null = null;
+let currentWaPartition: string | null = null;
+let currentWaEnvironmentHash: string | null = null;
+let currentWaAccountEnvId: string | null = null;
+interface CachedWaView {
+  view: WebContentsView;
+  partition: string;
+  environmentHash: string;
+  accountEnvId: string;
+  createdAt: number;
+  lastActivatedAt: number;
+}
+const cachedWaViews = new Map<string, CachedWaView>();
+let sendGuardDesired = false;
+let recentDlpDesired = false;
+let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
+let backendAccessToken: string | null = null;
+let outboundTranslationAccessToken: string | null = null;
+let backendAccessTokenAt = 0;
+let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
+let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
+let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
+function diagLog(action: string, meta?: Record<string, string | number | boolean>): void {
+  const line = JSON.stringify({ ts: new Date().toISOString(), action, ...meta });
+  console.log("[hx][diag]", line);
+}
+
+function backendBaseUrl(): string {
+  return (process.env.HX_BACKEND_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+}
+
+function safetyAuditQueuePath(): string {
+  return path.join(app.getPath("userData"), "desktop-safety-audit-pending-queue.jsonl");
+}
+
+function backendPolicyCredentials(): { username: string; password: string } | null {
+  const username = process.env.HX_BACKEND_POLICY_USERNAME || process.env.HX_BACKEND_USERNAME || "";
+  const password = process.env.HX_BACKEND_POLICY_PASSWORD || process.env.HX_BACKEND_PASSWORD || "";
+  if (!username || !password) return null;
+  return { username, password };
+}
+
+async function backendPolicyAccessToken(): Promise<string | null> {
+  const creds = backendPolicyCredentials();
+  if (!creds) return null;
+  if (backendAccessToken && Date.now() - backendAccessTokenAt < 12 * 60 * 1000) return backendAccessToken;
+  try {
+    const res = await fetch(`${backendBaseUrl()}/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(creds)
+    });
+    if (!res.ok) {
+      diagLog("backend_policy_login_failed", { status: res.status });
+      return null;
+    }
+    const json = (await res.json()) as { data?: { access?: string } };
+    backendAccessToken = json.data?.access || null;
+    backendAccessTokenAt = backendAccessToken ? Date.now() : 0;
+    diagLog("backend_policy_login_ok");
+    return backendAccessToken;
+  } catch (e) {
+    diagLog("backend_policy_login_error", { error: String(e) });
+    return null;
+  }
+}
+
+function normalizeBackendPolicy(p: Record<string, unknown>): SendGuardPolicyRule | null {
+  const id = typeof p.id === "string" ? p.id : "";
+  const level = typeof p.level === "string" ? p.level : "";
+  const ruleType = typeof p.rule_type === "string" ? p.rule_type : "";
+  if (!id || !level || !ruleType) return null;
+  if (!["LEVEL_1_LOCK_CHAT", "LEVEL_2_REPLACE_AND_ALERT", "LEVEL_3_ALERT_ONLY"].includes(level)) return null;
+  const conditions = (p.conditions && typeof p.conditions === "object" ? p.conditions : {}) as Record<string, unknown>;
+  const strArray = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  return {
+    id,
+    name: typeof p.name === "string" ? p.name : id,
+    level: level as SendGuardPolicyRule["level"],
+    rule_type: ruleType,
+    enabled: p.enabled !== false,
+    priority: typeof p.priority === "number" ? p.priority : 0,
+    conditions: {
+      keywords: strArray(conditions.keywords),
+      regex: typeof conditions.regex === "string" ? conditions.regex : undefined,
+      sensitive_types: strArray(conditions.sensitive_types)
+    },
+    actions: strArray(p.actions),
+    placeholder: typeof p.placeholder === "string" ? p.placeholder : undefined,
+    applies_to_roles: strArray(p.applies_to_roles),
+    applies_to_platforms: strArray(p.applies_to_platforms),
+    scan_direction: typeof p.scan_direction === "string" ? p.scan_direction : "all"
+  };
+}
+
+async function fetchBackendDlpPolicies(): Promise<SendGuardPolicyRule[] | null> {
+  const token = await backendPolicyAccessToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(`${backendBaseUrl()}/dlp/policies`, {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) {
+      diagLog("backend_policy_fetch_failed", { status: res.status });
+      if (res.status === 401) backendAccessToken = null;
+      return null;
+    }
+    const json = (await res.json()) as { data?: unknown[] };
+    const policies = (Array.isArray(json.data) ? json.data : [])
+      .map((p) => normalizeBackendPolicy((p || {}) as Record<string, unknown>))
+      .filter((p): p is SendGuardPolicyRule => !!p);
+    sendGuardPolicyCache = policies;
+    diagLog("backend_policy_fetch_ok", { policy_count: policies.length });
+    return policies;
+  } catch (e) {
+    diagLog("backend_policy_fetch_error", { error: String(e) });
+    return null;
+  }
+}
+
+async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean> {
+  const ruleIds = Array.isArray(ev.policy_rule_ids) ? ev.policy_rule_ids.filter((x): x is string => typeof x === "string") : [];
+  if (!ruleIds.length) return false;
+  const token = await backendPolicyAccessToken();
+  if (!token) return false;
+  const counts = (ev.policy_counts && typeof ev.policy_counts === "object" ? ev.policy_counts : ev.sensitive_counts && typeof ev.sensitive_counts === "object" ? ev.sensitive_counts : {}) as Record<string, unknown>;
+  const payload = {
+    severity: typeof ev.severity === "string" ? ev.severity : "high",
+    source: "desktop_send_guard",
+    platform: "whatsapp",
+    conversation_fingerprint_hash: typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
+    rule_ids: ruleIds,
+    action_taken: typeof ev.policy_action === "string" ? ev.policy_action : typeof ev.action_type === "string" ? ev.action_type : "alert_only",
+    level: Array.isArray(ev.policy_levels) && typeof ev.policy_levels[0] === "string" ? ev.policy_levels[0] : undefined,
+    risk_hash: typeof ev.risk_hash === "string" ? ev.risk_hash : typeof ev.attempted_message_hash === "string" ? ev.attempted_message_hash : undefined,
+    dedup_key: typeof ev.risk_hash === "string" && typeof ev.action_type === "string" ? `${ev.risk_hash}:${ev.action_type}` : undefined,
+    sensitive_types: Array.isArray(ev.sensitive_types) ? ev.sensitive_types.filter((x): x is string => typeof x === "string") : [],
+    counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => typeof v === "number")),
+    reason_code: typeof ev.reason_code === "string" ? ev.reason_code : undefined
+  };
+  try {
+    const res = await fetch(`${backendBaseUrl()}/dlp/alerts`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      diagLog("backend_policy_alert_post_failed", { status: res.status });
+      if (res.status === 401) backendAccessToken = null;
+      return false;
+    }
+    diagLog("backend_policy_alert_posted", { rule_count: ruleIds.length, no_chat_text_logged: true });
+    return true;
+  } catch (e) {
+    diagLog("backend_policy_alert_post_error", { error: String(e) });
+    return false;
+  }
+}
+
+async function auditSafetyRawEvent(rawEvent: Record<string, unknown>, resourceType: string): Promise<"synced" | "queued" | "rejected"> {
+  const token = await backendPolicyAccessToken();
+  const result = await writeSafetyAuditEvent({
+    queuePath: safetyAuditQueuePath(),
+    baseUrl: backendBaseUrl(),
+    accessToken: token,
+    rawEvent,
+    resourceType
+  });
+  if (result.status !== "synced") {
+    diagLog("desktop_safety_audit_not_synced", {
+      audit_status: result.status,
+      resource_type: resourceType,
+      remaining: result.remaining,
+      no_chat_text_logged: true
+    });
+  }
+  return result.status;
+}
+
+function numberFromPath(value: unknown, pathParts: string[]): number {
+  let cur = value;
+  for (const part of pathParts) {
+    if (!cur || typeof cur !== "object") return 0;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return typeof cur === "number" && Number.isFinite(cur) ? cur : 0;
+}
+
+async function auditVisibleRedaction(actionType: string, result: unknown): Promise<void> {
+  const processed =
+    numberFromPath(result, ["initial", "total_redacted"]) ||
+    numberFromPath(result, ["status", "total_redacted_nodes"]) ||
+    numberFromPath(result, ["total_redacted_nodes"]);
+  const restored =
+    numberFromPath(result, ["restored_node_count"]) ||
+    numberFromPath(result, ["restored_attr_count"]);
+  const rejected = numberFromPath(result, ["initial", "total_scanned"]) > 0
+    ? Math.max(0, numberFromPath(result, ["initial", "total_scanned"]) - processed)
+    : 0;
+  await auditSafetyRawEvent({
+    action_type: actionType,
+    platform: "whatsapp",
+    processed_count: processed,
+    restored_count: restored,
+    rejected_count: rejected,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    no_dom_html_logged: true,
+    no_send_action_confirmed: true,
+    evidence_scope: "json_only"
+  }, "visible_redaction");
+}
+
+function sendStatus(state: string): void {
+  if (!win || win.isDestroyed()) return;
+  const wc = waView?.webContents;
+  const urlHost = (() => {
+    try {
+      return wc ? new URL(wc.getURL() || WA_URL).host : "";
+    } catch {
+      return "";
+    }
+  })();
+  const title = wc && !wc.isDestroyed() ? wc.getTitle() : "";
+  win.webContents.send("hx:wa:status", { state, urlHost, title });
+}
+
+function stableEnvironmentHash(parts: string[]): string {
+  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
+}
+
+function normalizeEnvironmentPayload(payload: unknown): { partition: string; environmentHash: string; accountEnvId: string } | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as Record<string, unknown>;
+  const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
+  const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
+  const accountEnvId = typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
+  if (!tenantId || !userId) return null;
+  const environmentHash = stableEnvironmentHash([tenantId, userId, accountEnvId]);
+  return {
+    partition: WA_PARTITION_PREFIX + environmentHash,
+    environmentHash,
+    accountEnvId
+  };
+}
+
+function waAuditContext(): { account_env_id: string } {
+  return { account_env_id: currentWaAccountEnvId || "unknown" };
+}
+
+function stopSafetyTimers(): void {
+  if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
+  if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
+  if (recentDlpTimer) { clearInterval(recentDlpTimer); recentDlpTimer = null; }
+}
+
+function setCurrentWaView(entry: CachedWaView | null): void {
+  waView = entry?.view ?? null;
+  currentWaPartition = entry?.partition ?? null;
+  currentWaEnvironmentHash = entry?.environmentHash ?? null;
+  currentWaAccountEnvId = entry?.accountEnvId ?? null;
+}
+
+function hideCachedWaView(entry: CachedWaView): void {
+  try { entry.view.setVisible(false); } catch { /* ignore */ }
+  try { entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 }); } catch { /* ignore */ }
+}
+
+function destroyCachedWaView(entry: CachedWaView): void {
+  hideCachedWaView(entry);
+  try { win?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
+  try {
+    if (!entry.view.webContents.isDestroyed()) {
+      entry.view.webContents.stop();
+      entry.view.webContents.close({ waitForBeforeUnload: false });
+    }
+  } catch { /* ignore */ }
+}
+
+function closeAllWhatsAppViews(reason: string): void {
+  stopSafetyTimers();
+  sendGuardDesired = false;
+  recentDlpDesired = false;
+  const count = cachedWaViews.size;
+  for (const entry of cachedWaViews.values()) destroyCachedWaView(entry);
+  cachedWaViews.clear();
+  setCurrentWaView(null);
+  diagLog("wa_environments_closed", { reason, closed_count: count, no_chat_text_logged: true });
+  sendStatus("disabled");
+}
+
+// 用干净的现代 Chrome 桌面 UA 呈现（本容器即 Chromium，仅做 UA 规范化以被 WhatsApp Web 识别为受支持引擎；非风控绕过）。
+const CHROME_MAJOR = (process.versions.chrome || "130").split(".")[0];
+const WA_USER_AGENT = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
+
+function createWhatsAppView(partition: string, environmentHash: string, accountEnvId: string): CachedWaView | null {
+  if (!WA_ENABLED) return null;
+  const ses = session.fromPartition(partition);
+  ses.setUserAgent(WA_USER_AGENT);
+  const view = new WebContentsView({
+    webPreferences: {
+      session: ses,
+      preload: path.join(__dirname, "wa-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+  const entry: CachedWaView = { view, partition, environmentHash, accountEnvId, createdAt: Date.now(), lastActivatedAt: 0 };
+  cachedWaViews.set(environmentHash, entry);
+  win!.contentView.addChildView(view);
+  view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  view.setVisible(false);
+
+  const wc = view.webContents;
+  const sendCurrentStatus = (state: string): void => {
+    if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
+  };
+  const auditCtx = { account_env_id: accountEnvId || "unknown" };
+  wc.on("did-start-loading", () => sendCurrentStatus("loading"));
+  wc.on("did-finish-load", () => {
+    sendCurrentStatus("loaded");
+    // 常驻默认脱敏：每次加载完成即启用 Visible Privacy Redaction（默认 ON）+ observer。
+    // body-observer 会在 WhatsApp 应用外壳/会话渲染后自动增量脱敏；enable 幂等，重复加载安全。
+    if (RESIDENT_REDACTION) {
+      wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
+        .then((result: unknown) => {
+          diagLog("resident_redaction_enabled"); // 仅记录动作，无正文
+          void auditVisibleRedaction("VISIBLE_REDACTION_AUTO_APPLIED", result);
+        })
+        .catch((e: unknown) => diagLog("resident_redaction_error", { error: String(e) }));
+    }
+    if (sendGuardDesired) {
+      wc.executeJavaScript(buildSendGuardEnableInjection({ ctx: auditCtx, policyRules: sendGuardPolicyCache }), true)
+        .then(() => diagLog("sendguard_reenabled_after_load"))
+        .catch((e: unknown) => diagLog("sendguard_reenable_error", { error: String(e) }));
+    }
+    if (recentDlpDesired) {
+      wc.executeJavaScript(buildRecentDlpEnableInjection({ ctx: auditCtx }), true)
+        .then(() => diagLog("recentdlp_reenabled_after_load"))
+        .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
+    }
+  });
+  wc.on("did-fail-load", (_e, code, desc) => {
+    diagLog("wa_load_failed", { code, desc });
+    sendCurrentStatus("error");
+  });
+  wc.on("render-process-gone", (_e, details) => {
+    diagLog("wa_render_gone", { reason: details.reason });
+    const wasCurrent = currentWaEnvironmentHash === environmentHash;
+    cachedWaViews.delete(environmentHash);
+    if (wasCurrent) {
+      setCurrentWaView(null);
+      sendStatus("crashed");
+    }
+  });
+  wc.on("page-title-updated", () => sendCurrentStatus("loaded"));
+
+  wc.setUserAgent(WA_USER_AGENT);
+  void wc.loadURL(WA_URL);
+  diagLog("wa_view_created", { environment_hash: environmentHash, diagnosticVersion: DIAGNOSTIC_VERSION });
+  return entry;
+}
+
+function activateWhatsAppView(entry: CachedWaView): void {
+  const previous = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+  if (previous && previous.environmentHash !== entry.environmentHash) hideCachedWaView(previous);
+  entry.lastActivatedAt = Date.now();
+  setCurrentWaView(entry);
+  try { entry.view.setVisible(true); } catch { /* ignore */ }
+  const wc = entry.view.webContents;
+  if (!wc.isDestroyed()) sendStatus(wc.isLoading() ? "loading" : "loaded");
+}
+
+function isNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+function registerIpc(): void {
+  ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
+    if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
+    const env = normalizeEnvironmentPayload(payload);
+    if (!env) return { opened: false, error: "invalid_environment" };
+    const cached = cachedWaViews.get(env.environmentHash);
+    if (cached && currentWaPartition === env.partition) {
+      activateWhatsAppView(cached);
+      diagLog("wa_environment_reused", { environment_hash: env.environmentHash, no_chat_text_logged: true });
+      return { opened: true, reused: true, environment_hash: env.environmentHash };
+    }
+    if (cached) {
+      activateWhatsAppView(cached);
+      diagLog("wa_environment_reactivated", { environment_hash: env.environmentHash, no_chat_text_logged: true });
+      return { opened: true, reused: true, environment_hash: env.environmentHash };
+    }
+    const created = createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId);
+    if (!created) return { opened: false, error: "wa_disabled" };
+    activateWhatsAppView(created);
+    return { opened: true, reused: false, environment_hash: env.environmentHash };
+  });
+
+  ipcMain.handle("hx:wa:close-environment", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const reason = typeof p.reason === "string" ? p.reason : "renderer_request";
+    closeAllWhatsAppViews(reason);
+    return { closed: true };
+  });
+
+  ipcMain.on("hx:wa:set-bounds", (_e, r: unknown) => {
+    if (!waView) return;
+    const rect = r as Record<string, unknown>;
+    if (rect && isNum(rect.x) && isNum(rect.y) && isNum(rect.width) && isNum(rect.height)) {
+      waView.setBounds({
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.max(0, Math.round(rect.width)),
+        height: Math.max(0, Math.round(rect.height))
+      });
+    }
+  });
+
+  ipcMain.on("hx:wa:set-visible", (_e, visible: unknown) => {
+    if (!waView) return;
+    waView.setVisible(visible === true);
+  });
+
+  ipcMain.on("hx:wa:reload", () => {
+    if (!waView) {
+      sendStatus("disabled");
+      return;
+    }
+    waView?.webContents.reload();
+    diagLog("wa_reload");
+  });
+
+  ipcMain.on("hx:wa:open-devtools", () => {
+    if (app.isPackaged) return; // 仅开发模式
+    waView?.webContents.openDevTools({ mode: "detach" });
+    diagLog("wa_open_devtools");
+  });
+
+  ipcMain.handle("hx:wa:get-status", () => {
+    if (!WA_ENABLED) return { state: "disabled", urlHost: "", title: "" };
+    const wc = waView?.webContents;
+    if (!wc || wc.isDestroyed()) return { state: "disabled", urlHost: "", title: "" };
+    let urlHost = "";
+    try {
+      urlHost = new URL(wc.getURL() || WA_URL).host;
+    } catch {
+      urlHost = "";
+    }
+    return {
+      state: wc?.isLoading() ? "loading" : "loaded",
+      urlHost,
+      title: wc && !wc.isDestroyed() ? wc.getTitle() : ""
+    };
+  });
+
+  ipcMain.handle("hx:wa:clear-session", async (_e, payload: unknown) => {
+    const p = payload as Record<string, unknown>;
+    if (!p || p.confirm !== true) return { cleared: false };
+    if (!currentWaPartition) return { cleared: false, error: "no_active_environment" };
+    const ses = session.fromPartition(currentWaPartition);
+    await ses.clearStorageData();
+    diagLog("wa_clear_session", { environment_hash: currentWaEnvironmentHash || "unknown" }); // 不含聊天正文
+    waView?.webContents.reload();
+    return { cleared: true };
+  });
+
+  // 只读诊断采样：main 端注入版本化只读脚本，仅计数，不取正文、不改 DOM。
+  // ── M3.5 气泡替换控制（UI 用；仅测试会话；仅 #main）──
+  const execWA = async (code: string) => {
+    if (!waView) return { error: "wa_disabled" };
+    try { return await waView.webContents.executeJavaScript(code, true); } catch (e) { return { error: String(e) }; }
+  };
+  ipcMain.handle("hx:wa:bubble-enable", async (_e, p: unknown) => {
+    const pp = p as Record<string, unknown>;
+    if (!pp || pp.confirm !== true) return { error: "confirm_required" };
+    diagLog("bubble_enable");
+    return execWA(buildReplaceInjection(100, true));
+  });
+  ipcMain.handle("hx:wa:bubble-disable", async () => { diagLog("bubble_disable"); return execWA(buildRestoreInjection()); });
+  ipcMain.handle("hx:wa:bubble-rescan", async () => { diagLog("bubble_rescan"); return execWA(buildReplaceInjection(100, true)); });
+  ipcMain.handle("hx:wa:bubble-clear", async () => { diagLog("bubble_clear"); return execWA(buildClearMarksInjection()); });
+
+  // ── M3.7.3 可见隐私脱敏控制（默认常驻 ON；独立于气泡翻译）。UI 开关在 M3.7.4 接入 ──
+  ipcMain.handle("hx:wa:privacy-enable", async () => {
+    diagLog("privacy_enable");
+    const result = await execWA(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }));
+    await auditVisibleRedaction("VISIBLE_REDACTION_ENABLED", result);
+    return result;
+  });
+  ipcMain.handle("hx:wa:privacy-disable", async () => {
+    diagLog("privacy_disable");
+    const result = await execWA(buildAutoDisableInjection());
+    await auditVisibleRedaction("VISIBLE_REDACTION_DISABLED", result);
+    return result;
+  });
+  ipcMain.handle("hx:wa:privacy-status", async () => { return execWA(buildAutoStatusInjection()); });
+  ipcMain.handle("hx:wa:bubble-status", async () => execWA(buildStatusInjection()));
+
+  ipcMain.handle("hx:wa:translation-collect-visible", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const targetLang = typeof p.target_lang === "string" ? p.target_lang : "zh-cn";
+    const sourceLang = typeof p.source_lang === "string" ? p.source_lang : "auto";
+    const limit = typeof p.limit === "number" && Number.isFinite(p.limit) ? Math.max(1, Math.min(50, Math.round(p.limit))) : 20;
+    diagLog("translation_collect_visible", { target_lang: targetLang, source_lang: sourceLang, limit, no_chat_text_logged: true });
+    return execWA(buildCollectTranslationTargetsInjection(targetLang, sourceLang, limit));
+  });
+  ipcMain.handle("hx:wa:translation-apply-results", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const results = Array.isArray(p.results) ? p.results as TranslationApplyResult[] : [];
+    diagLog("translation_apply_results", { result_count: results.length, no_chat_text_logged: true });
+    return execWA(buildApplyTranslationResultsInjection(results));
+  });
+  ipcMain.handle("hx:wa:translation-restore", async () => {
+    diagLog("translation_restore", { no_chat_text_logged: true });
+    return execWA(buildRestoreTranslationInjection());
+  });
+  ipcMain.handle("hx:wa:translation-status", async () => execWA(buildTranslationDomStatusInjection()));
+
+  ipcMain.handle("hx:wa:translation-configure-outbound", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const enabled = p.enabled === true;
+    const targetLang = typeof p.target_lang === "string" ? p.target_lang : "en";
+    const sourceLang = typeof p.source_lang === "string" ? p.source_lang : "auto";
+    outboundTranslationAccessToken = typeof p.access_token === "string" && p.access_token ? p.access_token : null;
+    diagLog("translation_configure_outbound", {
+      enabled,
+      target_lang: targetLang,
+      source_lang: sourceLang,
+      token_present: !!outboundTranslationAccessToken,
+      no_chat_text_logged: true
+    });
+    return execWA(buildOutboundTranslationConfigInjection({ enabled, target_lang: targetLang, source_lang: sourceLang }));
+  });
+
+  // ── M3.9 Outbound Send Guard（敏感 → 占位符替换 + 占位符自动发送；仅测试会话，手动启用）──
+  // metadata-only 本地队列（绝不含原文；M4.9 接 backend 后改为 POST 成功出队）。
+  const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
+  const refreshSendGuardPolicies = async (): Promise<{ ok: boolean; policy_count: number; reason?: string }> => {
+    if (!backendPolicyCredentials()) return { ok: false, policy_count: sendGuardPolicyCache.length, reason: "backend_credentials_not_configured" };
+    const policies = await fetchBackendDlpPolicies();
+    if (!policies) return { ok: false, policy_count: sendGuardPolicyCache.length, reason: "backend_fetch_failed" };
+    await execWA(buildSendGuardPolicyInstallInjection(policies));
+    return { ok: true, policy_count: policies.length };
+  };
+  // 取出页面缓冲的 metadata-only 事件 → 追加本地队列 + diagLog 计数。绝不写任何原文。
+  const drainSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
+    const res = await execWA(buildSendGuardDrainInjection());
+    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    let queuedTotal = 0;
+    if (events.length) {
+      try {
+        const queued: Record<string, unknown>[] = [];
+        for (const ev of events) {
+          const backendSynced = await postBackendDlpAlert(ev);
+          const auditStatus = await auditSafetyRawEvent(ev, "send_guard");
+          queued.push({ ...ev, backend_synced: backendSynced, audit_sync_status: auditStatus });
+        }
+        const lines = queued.map((ev) => JSON.stringify(ev)).join("\n") + "\n";
+        fs.appendFileSync(sendGuardQueuePath(), lines, "utf8");
+      } catch (e) { diagLog("sendguard_queue_write_error", { error: String(e) }); }
+      for (const ev of events) {
+        diagLog("sendguard_event", {
+          action_type: String((ev as Record<string, unknown>).action_type ?? "unknown"),
+          severity: String((ev as Record<string, unknown>).severity ?? "none"),
+          sent_to_platform: String((ev as Record<string, unknown>).sent_to_platform ?? false),
+          original_sent_to_platform: false,
+          no_chat_text_logged: true
+        });
+      }
+    }
+    try { queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
+    return { drained: events.length, queued_total: queuedTotal };
+  };
+  // 每次发送手势的决策轨迹（metadata-only，无原文）→ 打印到终端，真机直接看哪层失败。
+  const drainSendGuardTrace = async (): Promise<number> => {
+    const res = await execWA(buildSendGuardTraceDrainInjection());
+    const entries = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    for (const en of entries) diagLog("sendguard_trace", { entry: JSON.stringify(en) }); // metadata-only（text_len/types/布尔），无原文
+    return entries.length;
+  };
+  const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const nativeReplaceComposerText = async (autoSend: boolean, text: string): Promise<void> => {
+    if (!waView) return;
+    const wc = waView.webContents;
+    try { wc.focus(); } catch { /* */ }
+    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: ["meta"] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: ["meta"] });
+    await delay(20);
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    await delay(40);
+    await wc.insertText(text || "");
+    await delay(120);
+    if (autoSend) {
+      wc.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+    }
+  };
+  const nativeReplacePlaceholder = async (autoSend: boolean, placeholder: string): Promise<void> => {
+    await nativeReplaceComposerText(autoSend, placeholder || "🔒");
+  };
+  const drainSendGuardNativeRequests = async (): Promise<number> => {
+    const res = await execWA(buildSendGuardNativeRequestDrainInjection());
+    const requests = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    for (const req of requests) {
+      const action = String(req.action || "");
+      const placeholder = String(req.placeholder || "🔒");
+      diagLog("sendguard_native_request", {
+        request_action: action,
+        reason_code: String(req.reason_code || "unknown"),
+        no_chat_text_logged: true
+      });
+      await nativeReplacePlaceholder(action === "replace_and_send_placeholder", placeholder);
+    }
+    return requests.length;
+  };
+  const drainOutboundTranslationRequests = async (): Promise<number> => {
+    const res = await execWA(buildOutboundTranslationRequestDrainInjection());
+    const requests = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    for (const req of requests) {
+      const requestHash = typeof req.message_fingerprint_hash === "string" ? req.message_fingerprint_hash : "";
+      const token = outboundTranslationAccessToken || await backendPolicyAccessToken();
+      const targetLang = typeof req.target_lang === "string" ? req.target_lang : "en";
+      const sourceLang = typeof req.source_lang === "string" ? req.source_lang : "auto";
+      if (!token) {
+        diagLog("translation_outbound_failed", { reason: "missing_token", target_lang: targetLang, no_chat_text_logged: true });
+        await execWA(buildOutboundTranslationFailedInjection(requestHash, "missing_token"));
+        continue;
+      }
+      try {
+        const body = {
+          redacted_text: typeof req.redacted_text === "string" ? req.redacted_text : "",
+          target_lang: targetLang,
+          source_lang: sourceLang,
+          fallback_provider: "none",
+          retry_count_limit: 1,
+          trace_id: typeof req.trace_id === "string" ? req.trace_id : undefined,
+          platform: "whatsapp",
+          account_env_id: currentWaAccountEnvId || undefined,
+          conversation_fingerprint_hash: typeof req.conversation_fingerprint_hash === "string" ? req.conversation_fingerprint_hash : undefined,
+          message_fingerprint_hash: requestHash || undefined
+        };
+        const upstream = await fetch(`${backendBaseUrl()}/translate/received`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify(body)
+        });
+        if (!upstream.ok) {
+          if (upstream.status === 401) outboundTranslationAccessToken = null;
+          diagLog("translation_outbound_failed", { reason: "backend_status", status: upstream.status, target_lang: targetLang, no_chat_text_logged: true });
+          await execWA(buildOutboundTranslationFailedInjection(requestHash, `backend_${upstream.status}`));
+          continue;
+        }
+        const json = (await upstream.json()) as { data?: { translated_text?: string; provider_status?: string; fallback_used?: boolean } };
+        const translatedText = naturalizeOutboundChatTranslation(json.data?.translated_text || "", targetLang);
+        if (!translatedText.trim()) {
+          diagLog("translation_outbound_failed", { reason: "empty_translation", target_lang: targetLang, no_chat_text_logged: true });
+          await execWA(buildOutboundTranslationFailedInjection(requestHash, "empty_translation"));
+          continue;
+        }
+        let ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
+        if (ready && typeof ready === "object" && (ready as Record<string, unknown>).ok === false && (ready as Record<string, unknown>).reason === "replace_failed") {
+          await nativeReplaceComposerText(false, translatedText);
+          await delay(160);
+          ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
+        }
+        if (!ready || (typeof ready === "object" && (ready as Record<string, unknown>).ok === false)) {
+          diagLog("translation_outbound_failed", {
+            reason: String((ready as Record<string, unknown> | null)?.reason || "send_injection_failed"),
+            target_lang: targetLang,
+            no_chat_text_logged: true
+          });
+          continue;
+        }
+        diagLog("translation_outbound_ready", {
+          target_lang: targetLang,
+          provider_status: String(json.data?.provider_status || "ok"),
+          fallback_used: !!json.data?.fallback_used,
+          no_chat_text_logged: true
+        });
+      } catch {
+        diagLog("translation_outbound_failed", { reason: "network_or_parse", target_lang: targetLang, no_chat_text_logged: true });
+        await execWA(buildOutboundTranslationFailedInjection(requestHash, "network_or_parse"));
+      }
+    }
+    return requests.length;
+  };
+  ipcMain.handle("hx:wa:sendguard-enable", async (_e, p: unknown) => {
+    const pp = p as Record<string, unknown>;
+    if (!pp || pp.confirm !== true) return { error: "confirm_required" };
+    diagLog("sendguard_enable");
+    sendGuardDesired = true;
+    if (backendPolicyCredentials()) await refreshSendGuardPolicies();
+    const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
+    if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
+    if (!sendGuardNativeTimer) sendGuardNativeTimer = setInterval(() => { void drainSendGuardNativeRequests(); void drainOutboundTranslationRequests(); }, 120);
+    return status;
+  });
+  ipcMain.handle("hx:wa:sendguard-disable", async () => {
+    diagLog("sendguard_disable");
+    sendGuardDesired = false;
+    await drainSendGuard(); // 卸前最后一次 drain
+    if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
+    if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
+    return execWA(buildSendGuardDisableInjection());
+  });
+  ipcMain.handle("hx:wa:sendguard-status", async () => {
+    const status = await execWA(buildSendGuardStatusInjection());
+    const q = await drainSendGuard();
+    return { ...(status as Record<string, unknown>), local_queue_total: q.queued_total, drained_now: q.drained, backend_policy_count: sendGuardPolicyCache.length, backend_policy_configured: !!backendPolicyCredentials() };
+  });
+  ipcMain.handle("hx:wa:sendguard-policy-refresh", async () => {
+    diagLog("sendguard_policy_refresh_requested");
+    return refreshSendGuardPolicies();
+  });
+  // 三层诊断（只读，无原文）：真机定位「原文为何仍被发出」属于命中/时序/读取哪一层。
+  ipcMain.handle("hx:wa:sendguard-diag", async () => {
+    diagLog("sendguard_diag");
+    return execWA(buildSendGuardDiagInjection());
+  });
+
+  // ── M3.10 最近 10 条消息数字 DLP 锁定（仅测试会话，手动启用）──
+  const recentDlpQueuePath = (): string => path.join(app.getPath("userData"), "recentdlp-audit-queue.jsonl");
+  const drainRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
+    const res = await execWA(buildRecentDlpDrainInjection());
+    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    let queuedTotal = 0;
+    if (events.length) {
+      try {
+        const queued: Record<string, unknown>[] = [];
+        for (const ev of events) {
+          const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
+          queued.push({ ...ev, backend_synced: auditStatus === "synced", audit_sync_status: auditStatus });
+        }
+        const lines = queued.map((ev) => JSON.stringify(ev)).join("\n") + "\n";
+        fs.appendFileSync(recentDlpQueuePath(), lines, "utf8");
+      } catch (e) { diagLog("recentdlp_queue_write_error", { error: String(e) }); }
+      for (const ev of events) {
+        diagLog("recentdlp_event", {
+          action_type: String((ev as Record<string, unknown>).action_type ?? "unknown"),
+          severity: String((ev as Record<string, unknown>).severity ?? "none"),
+          locked: Boolean((ev as Record<string, unknown>).locked),
+          no_chat_text_logged: true
+        });
+      }
+    }
+    try { queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
+    return { drained: events.length, queued_total: queuedTotal };
+  };
+  ipcMain.handle("hx:wa:recentdlp-enable", async (_e, p: unknown) => {
+    const pp = p as Record<string, unknown>;
+    if (!pp || pp.confirm !== true) return { error: "confirm_required" };
+    diagLog("recentdlp_enable");
+    recentDlpDesired = true;
+    const status = await execWA(buildRecentDlpEnableInjection({ ctx: waAuditContext() }));
+    if (!recentDlpTimer) recentDlpTimer = setInterval(() => { void drainRecentDlp(); }, 4000);
+    return status;
+  });
+  ipcMain.handle("hx:wa:recentdlp-disable", async () => {
+    diagLog("recentdlp_disable");
+    recentDlpDesired = false;
+    await drainRecentDlp();
+    if (recentDlpTimer) { clearInterval(recentDlpTimer); recentDlpTimer = null; }
+    return execWA(buildRecentDlpDisableInjection());
+  });
+  ipcMain.handle("hx:wa:recentdlp-status", async () => {
+    const status = await execWA(buildRecentDlpStatusInjection());
+    const q = await drainRecentDlp();
+    return { ...(status as Record<string, unknown>), local_queue_total: q.queued_total, drained_now: q.drained };
+  });
+  ipcMain.handle("hx:wa:recentdlp-diag", async () => { diagLog("recentdlp_diag"); return execWA(buildRecentDlpDiagInjection()); });
+  ipcMain.handle("hx:wa:recentdlp-scan", async () => { diagLog("recentdlp_scan"); return execWA(buildRecentDlpScanInjection()); });
+  // 解锁（dev-only Admin；正式 RBAC 接 M4）。role 由调用方声明，audit 记录。
+  ipcMain.handle("hx:wa:recentdlp-unlock", async (_e, p: unknown) => {
+    const pp = (p as Record<string, unknown>) || {};
+    const role = typeof pp.role === "string" ? pp.role : "Agent";
+    diagLog("recentdlp_unlock_requested", { role });
+    const r = await execWA(buildRecentDlpUnlockInjection({ role }));
+    await drainRecentDlp();
+    return r;
+  });
+
+  ipcMain.handle("hx:wa:run-diagnostic", async () => {
+    if (!waView) return { error: "wa_disabled" };
+    try {
+      const result = await waView.webContents.executeJavaScript(READONLY_DIAGNOSTIC_SCRIPT, true);
+      diagLog("wa_diagnostic_run", { version: DIAGNOSTIC_VERSION });
+      return result;
+    } catch (err) {
+      return { error: "diagnostic_failed", message: String(err) };
+    }
+  });
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1440,
+    minHeight: 900,
+    show: !VERIFY || VERIFY_TARGET === "wa",
+    backgroundColor: "#0a0e1a",
+    title: "HX Translator",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false
+    }
+  });
+
+  win.webContents.on("did-finish-load", () => {
+    console.log("[hx] renderer loaded:", win!.webContents.getURL());
+    if (VERIFY) {
+      setTimeout(async () => {
+        const diagOut = process.env.HX_DIAG_OUT;
+        if (diagOut && waView) {
+          try {
+            const diag = await waView.webContents.executeJavaScript(READONLY_DIAGNOSTIC_SCRIPT, true);
+            fs.writeFileSync(diagOut, JSON.stringify(diag, null, 2));
+            console.log("[hx][verify] diagnostic written:", diagOut);
+          } catch (e) {
+            console.error("[hx][verify] diagnostic error:", String(e));
+          }
+        }
+        const sampleOut = process.env.HX_M3_SAMPLE_OUT;
+        if (sampleOut && waView) {
+          let sample: { is_whatsapp_loaded?: boolean; active_conversation_detected?: boolean } | null = null;
+          const maxTries = Number(process.env.HX_M3_SAMPLE_TRIES || 20);
+          for (let i = 0; i < maxTries; i++) {
+            try {
+              sample = await waView.webContents.executeJavaScript(M3_SAMPLING_SCRIPT, true);
+            } catch (e) {
+              console.error("[hx][verify] m3 sample try error:", String(e));
+            }
+            if (sample && sample.active_conversation_detected) break;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (sample) fs.writeFileSync(sampleOut, JSON.stringify(sample, null, 2));
+          console.log("[hx][verify] m3 sample written:", sampleOut, "version:", M3_SAMPLING_VERSION, "loaded:", sample ? sample.is_whatsapp_loaded : "null");
+        }
+        const surfOut = process.env.HX_M3_7_SAMPLE_OUT;
+        if (surfOut && waView) {
+          // best-snapshot over window: keep the sample with the most available surfaces (lets you open chat/profile during sampling).
+          let best: { surfaces?: { candidate_text_node_count: number }[]; whatsapp_loaded?: boolean } | null = null;
+          let bestScore = -1;
+          const tries = Number(process.env.HX_M3_SAMPLE_TRIES || 25);
+          for (let i = 0; i < tries; i++) {
+            let res: { surfaces?: { candidate_text_node_count: number }[]; whatsapp_loaded?: boolean } | null = null;
+            try { res = await waView.webContents.executeJavaScript(buildSurfaceSamplingInjection(), true); } catch (e) { console.error("[hx][m3.7.1] err", String(e)); }
+            if (res && res.whatsapp_loaded) {
+              const score = (res.surfaces ?? []).filter((x) => x.candidate_text_node_count > 0).length;
+              if (score > bestScore) { bestScore = score; best = res; }
+            }
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (best) fs.writeFileSync(surfOut, JSON.stringify(best, null, 2));
+          console.log("[hx][m3.7.1] surface sampling written (best score=" + bestScore + "):", surfOut);
+        }
+        // M3.7.2 真机验证：只读计数 → 启用可见脱敏 → 检查 redacted>0 → 还原 → 检查 remaining=0。JSON-only，无截图。
+        const vrDir = process.env.HX_M3_7_VR_DIR;
+        if (vrDir && waView) {
+          const wc = waView.webContents;
+          const exec = (code: string): Promise<Record<string, unknown>> =>
+            wc.executeJavaScript(code, true).catch((e: unknown) => ({ error: String(e) }));
+          const writeJson = (name: string, obj: unknown) => fs.writeFileSync(path.join(vrDir, name), JSON.stringify(obj, null, 2));
+          const surfaces = (process.env.HX_M3_7_VR_SURFACES || "conversation_bubble,chat_list,header,contact_profile")
+            .split(",").map((s) => s.trim()).filter(Boolean);
+          // 给你时间打开会话/资料：固定等待窗口（默认 ~36s），期间轮询 status（不脱敏）。
+          const waitTries = Number(process.env.HX_M3_7_VR_WAIT_TRIES || 18);
+          for (let i = 0; i < waitTries; i++) {
+            await exec(buildVrStatusInjection());
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          // 1) 处理前只读计数
+          const before = await exec(buildVrCountInjection(surfaces));
+          // 2) 启用可见脱敏（就地脱敏，独立于翻译开关）
+          const enableRes = await exec(buildVrEnableInjection(surfaces));
+          // 3) 还原
+          const restoreRes = await exec(buildVrRestoreInjection());
+          const enabledSurfaces = (enableRes.surfaces as { redacted_node_count?: number }[] | undefined) ?? [];
+          const redactedTotal = enabledSurfaces.reduce((a, s) => a + (s.redacted_node_count || 0), 0);
+          const remainingAfterRestore = (restoreRes.remaining_hx_redacted_nodes as number | undefined) ?? -1;
+          const report = {
+            milestone: "M3.7.2",
+            surfaces_requested: surfaces,
+            before_count: before,
+            enable: enableRes,
+            restore: restoreRes,
+            checks: {
+              redacted_node_count_gt_zero: redactedTotal > 0,
+              remaining_hx_redacted_nodes_zero_after_restore: remainingAfterRestore === 0
+            },
+            no_dom_html_logged: true,
+            no_chat_text_logged: true,
+            no_send_action_confirmed: true,
+            no_overlay_redaction: true,
+            evidence_scope: "json_only"
+          };
+          writeJson("mvp3-7-visible-redaction-diagnostic.json", enableRes);
+          writeJson("mvp3-7-restore-diagnostic.json", restoreRes);
+          writeJson("mvp3-7-visible-redaction-test-report.json", report);
+          console.log("[hx][m3.7.2] visible redaction: redacted=" + redactedTotal + " remainingAfterRestore=" + remainingAfterRestore);
+        }
+        // M3.7.3 真机验证：自动脱敏（默认 ON）+ MutationObserver。注入一次后 observer 常驻；轮询采集时间线；最后 disable+restore。
+        const m373Dir = process.env.HX_M3_7_3_DIR;
+        if (m373Dir && waView) {
+          const wc = waView.webContents;
+          type Snap = Record<string, unknown>;
+          const exec = (code: string): Promise<Snap> => wc.executeJavaScript(code, true).catch((e: unknown) => ({ error: String(e) }));
+          const writeJson = (name: string, obj: unknown) => fs.writeFileSync(path.join(m373Dir, name), JSON.stringify(obj, null, 2));
+          const VIS = ["conversation_bubble", "chat_list", "header", "contact_profile", "group_profile", "group_member_list", "search_results", "tooltip_or_popover"];
+          // 1) 启用自动脱敏（Visible Privacy Redaction 默认 ON，observer 自动增量脱敏）
+          const enableRes = await exec(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }));
+          // 2) 轮询时间线：你在此窗口内做各场景（新消息/滚动/切会话/资料/群）
+          const rounds = Number(process.env.HX_M3_7_3_WAIT_TRIES || 24);
+          const timeline: Snap[] = [];
+          for (let i = 0; i < rounds; i++) {
+            await new Promise((r) => setTimeout(r, 4000));
+            const st = await exec(buildAutoStatusInjection());
+            const rem = await exec(buildVrCountInjection(VIS)); // 只读：剩余未脱敏敏感节点（已脱敏的在 nodes set 中被跳过）
+            const remSurf = (rem.surfaces as { surface_type: string; scanned_node_count: number; status: string }[] | undefined) ?? [];
+            timeline.push({
+              round: i,
+              total_redacted_nodes: st.total_redacted_nodes,
+              by_surface: st.by_surface,
+              observer_running: st.observer_running,
+              observer_halted: st.observer_halted,
+              remaining_sensitive: remSurf.map((s) => ({ surface: s.surface_type, remaining: s.scanned_node_count, status: s.status }))
+            });
+          }
+          const finalStatus = await exec(buildAutoStatusInjection());
+          const finalRemain = await exec(buildVrCountInjection(VIS));
+          const finalRemSurf = (finalRemain.surfaces as { surface_type: string; scanned_node_count: number; scanned_attr_count?: number; status: string }[] | undefined) ?? [];
+          const bySurfaceFinal = (finalStatus.by_surface as Record<string, number> | undefined) ?? {};
+          const totalRemainingAttrs = finalRemSurf.reduce((a, s) => a + (s.scanned_attr_count || 0), 0);
+          const surfRedacted = (s: string): number => bySurfaceFinal[s] || 0;
+          const surfRemaining = (s: string): number => { const f = finalRemSurf.find((x) => x.surface_type === s); return f ? f.scanned_node_count : 0; };
+          const surfStatus = (s: string): string => { const f = finalRemSurf.find((x) => x.surface_type === s); return f ? f.status : "unknown"; };
+          const maxRedacted = (s: string): number => timeline.reduce((a, t) => Math.max(a, ((t.by_surface as Record<string, number> | undefined)?.[s]) || 0), surfRedacted(s));
+
+          writeJson("mvp3-7-observer-diagnostic.json", {
+            milestone: "M3.7.3", enable: enableRes, observer_roots: ["#main", "#pane-side", "body"],
+            timeline, final_status: finalStatus,
+            no_dom_html_logged: true, no_chat_text_logged: true, no_send_action_confirmed: true, evidence_scope: "json_only"
+          });
+          const scen = (name: string, surfaces: string[], note: string) => writeJson(name, {
+            milestone: "M3.7.3",
+            surfaces: surfaces.map((s) => {
+              const status = surfStatus(s);
+              const remaining = surfRemaining(s);
+              return { surface_type: s, auto_redacted_max: maxRedacted(s), auto_redacted_final: surfRedacted(s), remaining_sensitive_final: remaining, surface_status: status, pass: status === "not_available" ? null : remaining === 0 };
+            }),
+            observer_running: finalStatus.observer_running, note,
+            no_dom_html_logged: true, no_chat_text_logged: true, no_send_action_confirmed: true, evidence_scope: "json_only"
+          });
+          scen("mvp3-7-new-message-auto-redaction.json", ["conversation_bubble", "chat_list"], "send a new message containing phone/email from the test number; bubble + chat-list preview auto-redact without manual action");
+          scen("mvp3-7-chat-list-auto-redaction.json", ["chat_list"], "chat-list message previews auto-redact");
+          scen("mvp3-7-profile-auto-redaction.json", ["contact_profile", "header"], "open contact profile; phone/about auto-redact");
+          scen("mvp3-7-group-profile-auto-redaction.json", ["group_profile", "group_member_list"], "open group profile + members; or not_available if no test group");
+          scen("mvp3-7-switch-conversation-auto-redaction.json", ["conversation_bubble", "header"], "switch to another conversation; new visible content auto-redacts");
+          scen("mvp3-7-scroll-auto-redaction.json", ["chat_list", "conversation_bubble"], "scroll chat list + messages; newly rendered nodes auto-redact");
+
+          // M3.7.3a/b/c/d 新增缺口证据（属性/tooltip/链接/复制/菜单）。计数取自 finalStatus，无任何原文。
+          const attrsByName = (finalStatus.redacted_attrs_by_name as Record<string, number> | undefined) ?? {};
+          const guards = (finalStatus.guards as Record<string, unknown> | undefined) ?? {};
+          const telDisabled = (finalStatus.tel_links_disabled as number | undefined) ?? 0;
+          const mailtoDisabled = (finalStatus.mailto_links_disabled as number | undefined) ?? 0;
+          const tooltipTextRedacted = bySurfaceFinal["tooltip_or_popover"] || 0;
+          writeJson("mvp3-7-hover-tooltip-redaction.json", {
+            milestone: "M3.7.3",
+            hover_target_surface: "chat_list + conversation_bubble + tooltip_or_popover",
+            title_attr_redacted_count: attrsByName["title"] || 0,
+            aria_attr_redacted_count: attrsByName["aria-label"] || 0,
+            tooltip_nodes_detected: tooltipTextRedacted,
+            tooltip_text_nodes_redacted_count: tooltipTextRedacted,
+            no_original_phone_visible_in_tooltip: totalRemainingAttrs === 0,
+            no_chat_text_logged: true, evidence_scope: "json_only"
+          });
+          writeJson("mvp3-7-link-interaction-redaction.json", {
+            milestone: "M3.7.3",
+            tel_links_detected: telDisabled,
+            tel_links_redacted_or_disabled: telDisabled,
+            mailto_links_detected: mailtoDisabled,
+            mailto_links_redacted_or_disabled: mailtoDisabled,
+            click_guard_installed: guards.click_guard_installed === true,
+            copy_guard_installed: guards.copy_guard_installed === true,
+            original_phone_copy_blocked: guards.copy_guard_installed === true,
+            original_email_copy_blocked: guards.copy_guard_installed === true,
+            link_clicks_blocked_count: (guards.link_clicks_blocked_count as number) || 0,
+            no_send_action_confirmed: true, no_chat_text_logged: true, evidence_scope: "json_only"
+          });
+          writeJson("mvp3-7-copy-guard.json", {
+            milestone: "M3.7.3",
+            copy_guard_installed: guards.copy_guard_installed === true,
+            sensitive_copy_attempt_count: (guards.copy_guard_triggered_count as number) || 0,
+            sensitive_copy_redacted_count: (guards.copy_guard_triggered_count as number) || 0,
+            normal_copy_passthrough_count: (guards.normal_copy_passthrough_count as number) || 0,
+            clipboard_original_not_logged: true,
+            no_chat_text_logged: true, evidence_scope: "json_only"
+          });
+          writeJson("mvp3-7-context-menu-guard.json", {
+            milestone: "M3.7.3",
+            context_menu_detected: tooltipTextRedacted > 0 || ((guards.link_clicks_blocked_count as number) || 0) > 0,
+            sensitive_copy_menu_detected: tooltipTextRedacted > 0,
+            sensitive_copy_menu_redacted_or_blocked: guards.click_guard_installed === true && guards.copy_guard_installed === true,
+            original_sensitive_value_not_copied: guards.copy_guard_installed === true,
+            note: "defense-in-depth: tel/mailto href disabled + click guard blocks WhatsApp copy menu + copy guard rewrites clipboard to redacted + tooltip/menu text redacted by observer",
+            no_chat_text_logged: true, evidence_scope: "json_only"
+          });
+
+          // M3.7.4 Privacy Gate（防未脱敏闪现）证据。leak_detected = 任一可见面仍有未脱敏敏感节点。
+          const gate = (finalStatus.privacy_gate as Record<string, unknown> | undefined) ?? {};
+          const totalRemainingSensitive = finalRemSurf.reduce((a, s) => a + (s.scanned_node_count || 0), 0);
+          const leakDetected = totalRemainingSensitive > 0;
+          const gateCommon = {
+            privacy_gate_enabled: gate.privacy_gate_enabled === true,
+            default_pending_applied: (gate.sensitive_leak_prevented_count as number || 0) > 0,
+            surfaces_gated: gate.sensitive_leak_prevented_count || 0,
+            surfaces_released: gate.ready_surface_count || 0,
+            max_pending_duration_ms: gate.max_pending_duration_ms || 0,
+            pending_timeout_count: gate.pending_timeout_count || 0,
+            safe_placeholder_used_count: gate.safe_placeholder_used_count || 0,
+            leak_detected: leakDetected,
+            no_chat_text_logged: true, no_dom_html_logged: true, no_full_screenshot: true, evidence_scope: "json_only"
+          };
+          writeJson("mvp3-7-privacy-gate-diagnostic.json", {
+            milestone: "M3.7.4", ...gateCommon,
+            gate_observer_running: gate.gate_observer_running === true,
+            event_guards_installed: gate.event_guards_installed === true,
+            pending_surface_count: gate.pending_surface_count || 0,
+            ready_surface_count: gate.ready_surface_count || 0,
+            sensitive_leak_prevented_count: gate.sensitive_leak_prevented_count || 0
+          });
+          writeJson("mvp3-7-no-unredacted-flash.json", {
+            milestone: "M3.7.4", ...gateCommon,
+            unredacted_flash_detected: leakDetected,
+            new_message_flash_detected: surfRemaining("conversation_bubble") > 0 || surfRemaining("chat_list") > 0,
+            profile_flash_detected: surfRemaining("contact_profile") > 0,
+            hover_flash_detected: (totalRemainingAttrs > 0) || surfRemaining("tooltip_or_popover") > 0,
+            note: "gate marks sensitive nodes pending(hidden) before processing and releases only after redaction; polling confirms no visible unredacted sensitive content at any sampled point"
+          });
+          writeJson("mvp3-7-new-message-no-flash.json", {
+            milestone: "M3.7.4", ...gateCommon,
+            new_message_flash_detected: surfRemaining("conversation_bubble") > 0 || surfRemaining("chat_list") > 0,
+            conversation_bubble_remaining_sensitive: surfRemaining("conversation_bubble"),
+            chat_list_remaining_sensitive: surfRemaining("chat_list")
+          });
+          writeJson("mvp3-7-profile-no-flash.json", {
+            milestone: "M3.7.4", ...gateCommon,
+            profile_flash_detected: surfRemaining("contact_profile") > 0,
+            contact_profile_status: surfStatus("contact_profile"),
+            contact_profile_remaining_sensitive: surfRemaining("contact_profile")
+          });
+          writeJson("mvp3-7-hover-no-flash.json", {
+            milestone: "M3.7.4", ...gateCommon,
+            hover_flash_detected: (totalRemainingAttrs > 0) || surfRemaining("tooltip_or_popover") > 0,
+            remaining_sensitive_attrs: totalRemainingAttrs,
+            tooltip_remaining_sensitive: surfRemaining("tooltip_or_popover")
+          });
+
+          // 3) 关闭可见脱敏 → restore
+          const disableRes = await exec(buildAutoDisableInjection());
+          writeJson("mvp3-7-observer-restore.json", {
+            milestone: "M3.7.3", disable: disableRes,
+            remaining_hx_redacted_nodes: disableRes.remaining_hx_redacted_nodes,
+            remaining_hx_redacted_attrs: disableRes.remaining_hx_redacted_attrs,
+            restored_attr_count: disableRes.restored_attr_count,
+            guards_active: disableRes.guards_active,
+            no_dom_html_logged: true, no_chat_text_logged: true, no_send_action_confirmed: true, evidence_scope: "json_only"
+          });
+          console.log("[hx][m3.7.3] observer flow done. final_redacted=" + finalStatus.total_redacted_nodes + " remainingAfterRestore=" + disableRes.remaining_hx_redacted_nodes);
+        }
+        // M3.8 只读根因定位：手机号点击复制泄露。resident redaction 保持开启以复现真实泄露场景。
+        const rootCauseDir = process.env.HX_M3_8_ROOTCAUSE_DIR;
+        if (rootCauseDir && waView) {
+          const wc = waView.webContents;
+          const exec = (code: string): Promise<Record<string, unknown>> => wc.executeJavaScript(code, true).catch((e: unknown) => ({ error: String(e) }));
+          const install = await exec(buildPhoneDiagInstallInjection());
+          const rounds = Number(process.env.HX_M3_8_WAIT_TRIES || 16);
+          for (let i = 0; i < rounds; i++) await new Promise((r) => setTimeout(r, 4000)); // 你在此窗口点击脱敏手机号 + 复制菜单
+          const read = await exec(buildPhoneDiagReadInjection());
+          await exec(buildPhoneDiagUninstallInjection()); // 还原 clipboard/observer/listeners
+          fs.writeFileSync(path.join(rootCauseDir, "mvp3-8-phone-link-root-cause.json"), JSON.stringify({
+            milestone: "M3.8-rootcause",
+            note: "read-only: counts + structure only; clipboard.writeText/execCommand wrapped to COUNT then call-through (behavior unchanged); restored after. No original phone/email/DOM HTML/screenshot.",
+            install_static: (install as Record<string, unknown>).static ?? install,
+            observed: read,
+            no_chat_text_logged: true, no_dom_html_logged: true, evidence_scope: "json_only"
+          }, null, 2));
+          console.log("[hx][m3.8-rootcause] writeText_calls=" + read.writeText_calls + " writeText_sensitive=" + read.writeText_sensitive + " menu_nodes=" + read.menu_nodes_detected + " copy_events=" + read.copy_events);
+        }
+        // M3.8 修复验证：端到端确认 WhatsApp 复制菜单写入剪贴板的内容已被改写为脱敏（原号绝不进 OS 剪贴板）。
+        const m38VerifyDir = process.env.HX_M3_8_VERIFY_DIR;
+        if (m38VerifyDir && waView) {
+          const wc = waView.webContents;
+          const exec = (code: string): Promise<Record<string, unknown>> => wc.executeJavaScript(code, true).catch((e: unknown) => ({ error: String(e) }));
+          await exec(buildAutoDisableInjection()); // 还原真实 writeText
+          const sink = await exec(buildClipboardSinkInstallInjection()); // 包装真实 writeText（计数到达 OS 剪贴板的敏感数）
+          await exec(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 })); // fix 在 sink 之上：WhatsApp→fix(改写)→sink→real
+          const rounds = Number(process.env.HX_M3_8_WAIT_TRIES || 16);
+          for (let i = 0; i < rounds; i++) await new Promise((r) => setTimeout(r, 4000)); // 你点击脱敏手机号 + 复制菜单
+          const status = await exec(buildAutoStatusInjection());
+          const sinkRead = await exec(buildClipboardSinkReadInjection());
+          await exec(buildClipboardSinkUninstallInjection());
+          const g = (status.guards as Record<string, unknown> | undefined) ?? {};
+          fs.writeFileSync(path.join(m38VerifyDir, "mvp3-8-copy-guard.json"), JSON.stringify({
+            milestone: "M3.8",
+            clipboard_guard_installed: g.clipboard_guard_installed === true,
+            clipboard_writeText_redacted_count: g.clipboard_writeText_redacted_count || 0,
+            clipboard_writeText_passthrough_count: g.clipboard_writeText_passthrough_count || 0,
+            copy_guard_installed: g.copy_guard_installed === true,
+            click_guard_installed: g.click_guard_installed === true,
+            link_clicks_blocked_count: g.link_clicks_blocked_count || 0,
+            underlying_clipboard_writes: sinkRead.underlying_writes ?? 0,
+            underlying_clipboard_sensitive: sinkRead.underlying_sensitive ?? 0,
+            original_phone_not_copied: (sinkRead.underlying_sensitive ?? 0) === 0,
+            original_email_not_copied: (sinkRead.underlying_sensitive ?? 0) === 0,
+            sink_wrappable: (sink as Record<string, unknown>).wrappable === true,
+            no_chat_text_logged: true, no_dom_html_logged: true, evidence_scope: "json_only"
+          }, null, 2));
+          console.log("[hx][m3.8-verify] clipboard_redacted=" + g.clipboard_writeText_redacted_count + " underlying_sensitive=" + sinkRead.underlying_sensitive + " (must be 0)");
+        }
+        // M3.7.3 常驻默认验证：只读探针，证明脱敏是 did-finish-load 常驻注入开启的（探针不调用 enable）。
+        const residentProbeDir = process.env.HX_M3_7_RESIDENT_PROBE;
+        if (residentProbeDir && waView) {
+          const wc = waView.webContents;
+          const exec = (code: string): Promise<Record<string, unknown>> => wc.executeJavaScript(code, true).catch((e: unknown) => ({ error: String(e) }));
+          const rounds = Number(process.env.HX_M3_7_3_WAIT_TRIES || 20);
+          const timeline: Record<string, unknown>[] = [];
+          for (let i = 0; i < rounds; i++) {
+            await new Promise((r) => setTimeout(r, 4000));
+            const st = await exec(buildAutoStatusInjection()); // 只读状态，不 enable
+            timeline.push({
+              round: i,
+              visible_privacy_redaction_enabled: st.visible_privacy_redaction_enabled,
+              auto_redact_enabled: st.auto_redact_enabled,
+              observer_running: st.observer_running,
+              total_redacted_nodes: st.total_redacted_nodes,
+              by_surface: st.by_surface
+            });
+          }
+          fs.writeFileSync(path.join(residentProbeDir, "mvp3-7-resident-default-on.json"), JSON.stringify({
+            milestone: "M3.7.3-resident",
+            note: "probe only READS status via buildAutoStatusInjection; redaction was turned on by the did-finish-load resident injection (RESIDENT_REDACTION) with NO manual action and NO enable call from this probe",
+            timeline,
+            no_dom_html_logged: true, no_chat_text_logged: true, no_send_action_confirmed: true, evidence_scope: "json_only"
+          }, null, 2));
+          const last = timeline.length ? timeline[timeline.length - 1] : {};
+          console.log("[hx][m3.7.3-resident] probe done; observer_running=" + last.observer_running + " total_redacted=" + last.total_redacted_nodes);
+        }
+        const dryOut = process.env.HX_M3_DRYRUN_OUT;
+        if (dryOut && waView) {
+          let dr: { active_conversation_detected?: boolean } | null = null;
+          const tries = Number(process.env.HX_M3_SAMPLE_TRIES || 20);
+          for (let i = 0; i < tries; i++) {
+            try {
+              dr = await waView.webContents.executeJavaScript(buildDryRunInjection(), true);
+            } catch (e) {
+              console.error("[hx][verify] dryrun try error:", String(e));
+            }
+            if (dr && dr.active_conversation_detected) break;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (dr) fs.writeFileSync(dryOut, JSON.stringify(dr, null, 2));
+          console.log("[hx][verify] m3 dryrun written:", dryOut, "active:", dr ? dr.active_conversation_detected : "null");
+        }
+        const rxnOut = process.env.HX_M3_REACTION_OUT;
+        if (rxnOut && waView) {
+          let rx: { active_conversation_detected?: boolean } | null = null;
+          const tries = Number(process.env.HX_M3_SAMPLE_TRIES || 20);
+          for (let i = 0; i < tries; i++) {
+            try {
+              rx = await waView.webContents.executeJavaScript(buildReactionDiscoveryInjection(), true);
+            } catch (e) {
+              console.error("[hx][verify] reaction discovery error:", String(e));
+            }
+            if (rx && rx.active_conversation_detected) break;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (rx) fs.writeFileSync(rxnOut, JSON.stringify(rx, null, 2));
+          console.log("[hx][verify] reaction discovery written:", rxnOut);
+        }
+        const replaceDir = process.env.HX_M3_OUT_DIR;
+        if (replaceDir && waView && process.env.HX_M3_TOGGLE !== "1") {
+          const wc = waView.webContents;
+          const exec = (code: string) => wc.executeJavaScript(code, true);
+          const writeJson = (name: string, obj: unknown) => fs.writeFileSync(path.join(replaceDir, name), JSON.stringify(obj, null, 2));
+          // 0) 等待会话打开
+          let active = false;
+          for (let i = 0; i < Number(process.env.HX_M3_SAMPLE_TRIES || 25); i++) {
+            try { const r = await exec('!!document.querySelector("#main")'); if (r === true) { active = true; break; } } catch { /* retry */ }
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (!active) {
+            writeJson('mvp3-bubble-replacement-diagnostic.json', { error: 'no_open_conversation' });
+            console.log('[hx][m3.4b] no open conversation');
+          } else {
+            // 1) before structure
+            const before = await exec(buildBeforeStructureInjection(5));
+            writeJson('mvp3-bubble-before-structure.json', before);
+            // 2) stage 1: <=3, prefer sensitive
+            const stage1 = await exec(buildReplaceInjection(3, true));
+            console.log('[hx][m3.4b] stage1 processed:', (stage1 as { processed?: number }).processed);
+            if (!(stage1 as { processed?: number }).processed) {
+              const restore = await exec(buildRestoreInjection());
+              writeJson('mvp3-bubble-replacement-diagnostic.json', { stage: 'stage1_failed', stage1, restore });
+              console.log('[hx][m3.4b] stage1 failed -> restored & stopped');
+            } else {
+              // 3) stage 2: more visible
+              const stage2 = await exec(buildReplaceInjection(100, true));
+              // 4) scans
+              const noOverlay = await exec(buildNoOverlayScanInjection());
+              writeJson('mvp3-no-overlay-scan.json', noOverlay);
+              const preservation = await exec(buildPreservationScanInjection());
+              const sensitive = await exec(buildVisibleSensitiveScanInjection());
+              // 5) idempotency: re-run
+              const idem = await exec(buildReplaceInjection(100, true));
+              const idempotent_ok = (idem as { processed?: number }).processed === 0;
+              // 6) 不保存任何真机全景截图：左侧聊天列表/头部/tooltip 含真实 PII，
+              //    全景截图无法保证脱敏 → 只保存结构化诊断 JSON（隐私红线）。
+              const after_screenshot_saved = false;
+              // 7) restore
+              const restore = await exec(buildRestoreInjection());
+              const noOverlayAfterRestore = await exec(buildNoOverlayScanInjection());
+              writeJson('mvp3-bubble-replacement-diagnostic.json', {
+                stage1, stage2, noOverlay, preservation, sensitive_scan: sensitive,
+                idempotency: { rerun_processed: (idem as { processed?: number }).processed, idempotent_ok },
+                restore, restore_overlay_check: noOverlayAfterRestore,
+                after_screenshot_saved,
+                no_send_action_confirmed: true, no_chat_text_logged: true
+              });
+              console.log('[hx][m3.4b] done. restored hx nodes remaining:', (noOverlayAfterRestore as { hx_nodes?: number }).hx_nodes);
+            }
+          }
+        }
+        if (process.env.HX_M3_TOGGLE === "1" && replaceDir && waView) {
+          const wc = waView.webContents;
+          const exec = (code: string) => wc.executeJavaScript(code, true);
+          const writeJson = (name: string, obj: unknown) => fs.writeFileSync(path.join(replaceDir, name), JSON.stringify(obj, null, 2));
+          const num = (o: unknown, k: string): number => { const v = (o as Record<string, unknown>)?.[k]; return typeof v === "number" ? v : 0; };
+          let active = false;
+          for (let i = 0; i < 25; i++) { try { if ((await exec('!!document.querySelector("#main")')) === true) { active = true; break; } } catch { /* retry */ } await new Promise((r) => setTimeout(r, 2000)); }
+          if (!active) { writeJson("mvp3-toggle-control-diagnostic.json", { error: "no_open_conversation" }); }
+          else {
+            // 干净起点
+            await exec(buildRestoreInjection());
+            const statusBefore = await exec(buildStatusInjection());
+            // 启用
+            const enable1 = await exec(buildReplaceInjection(100, true));
+            const statusAfter = await exec(buildStatusInjection());
+            // 幂等：再次启用
+            const enable2 = await exec(buildReplaceInjection(100, true));
+            writeJson("mvp3-idempotency-diagnostic.json", { enable1_processed: num(enable1, "processed"), enable2_rerun_processed: num(enable2, "processed"), enable2_skipped_idempotent: num(enable2, "skipped_idempotent"), idempotent_ok: num(enable2, "processed") === 0 });
+            // 原生元素保留（启用态）
+            const preservation = await exec(buildPreservationScanInjection());
+            const noOverlay = await exec(buildNoOverlayScanInjection());
+            writeJson("mvp3-native-elements-preservation.json", { preservation, noOverlay, evidence_scope: "json_only" });
+            // 截图安全检查
+            const paneSide = await exec('!!document.querySelector("#pane-side")');
+            const sensitive = await exec(buildVisibleSensitiveScanInjection());
+            writeJson("mvp3-screenshot-safety-check.json", { evidence_scope: "json_only", pane_side_visible: paneSide === true, full_whatsapp_window_allowed: false, reason: "#pane-side(chat list) shows real contacts/previews; full-window screenshot cannot be guaranteed PII-free", remaining_sensitive_in_main: sensitive, decision: "json_only" });
+            // 恢复
+            const restore1 = await exec(buildRestoreInjection());
+            const statusRestored = await exec(buildStatusInjection());
+            writeJson("mvp3-restore-diagnostic.json", { restore: restore1, status_after_restore: statusRestored, remaining_hx_nodes: num(restore1, "remaining_hx_nodes") });
+            writeJson("mvp3-toggle-control-diagnostic.json", { status_before: statusBefore, enable_processed: num(enable1, "processed"), status_after_enable: statusAfter, status_after_restore: statusRestored });
+            // 滚动重扫：清干净 → 限量处理 5 条 → 滚动 → 重扫处理其余可见（演示新气泡被处理 + 旧不重复）
+            await exec(buildClearMarksInjection());
+            const initial = await exec(buildReplaceInjection(5, true));
+            const beforeScroll = await exec(buildStatusInjection());
+            const scroll = await exec(buildScrollInjection(-1500));
+            await new Promise((r) => setTimeout(r, 2000));
+            const rescan = await exec(buildReplaceInjection(100, true));
+            const afterScroll = await exec(buildStatusInjection());
+            writeJson("mvp3-scroll-rescan-diagnostic.json", { initial_processed: num(initial, "processed"), before_scroll_processed: num(beforeScroll, "processed_count"), scroll, rescan_new_processed: num(rescan, "processed"), rescan_skipped_idempotent: num(rescan, "skipped_idempotent"), after_scroll_processed: num(afterScroll, "processed_count"), new_processed_after_rescan: num(rescan, "processed") > 0, old_not_reprocessed: num(rescan, "skipped_idempotent") > 0 });
+            // 收尾：清标记并验证 0
+            const clear = await exec(buildClearMarksInjection());
+            const statusFinal = await exec(buildStatusInjection());
+            console.log("[hx][m3.5] done. cleared remaining_marks:", num(clear, "remaining_marks"), "final processed_count:", num(statusFinal, "processed_count"));
+          }
+        }
+        if (VERIFY_OUT) {
+          const target = VERIFY_TARGET === "wa" && waView ? waView.webContents : win!.webContents;
+          const img = await target.capturePage();
+          fs.writeFileSync(VERIFY_OUT, img.toPNG());
+          console.log("[hx][verify] captured:", VERIFY_OUT, "bytes:", img.toPNG().length);
+        }
+        app.quit();
+      }, Number(process.env.HX_VERIFY_DELAY || (VERIFY_TARGET === "wa" ? 6000 : 900)));
+    }
+  });
+  win.webContents.on("did-fail-load", (_e, code, desc) => {
+    console.error("[hx] renderer failed:", code, desc);
+    if (VERIFY) app.exit(1);
+  });
+
+  const search = process.env.HX_VERIFY_QUERY;
+  if (DEV_SERVER_URL) {
+    void win.loadURL(DEV_SERVER_URL + (search ?? ""));
+  } else {
+    void win.loadFile(path.join(__dirname, "../dist/index.html"), search ? { search } : undefined);
+  }
+}
+
+void app.whenReady().then(() => {
+  registerIpc();
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

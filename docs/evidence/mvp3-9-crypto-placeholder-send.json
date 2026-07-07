@@ -1,0 +1,51 @@
+{
+  "stage": "M3.9",
+  "platform": "whatsapp",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "case": "CRYPTO_ADDRESS",
+  "eth": {
+    "original_blocked": true,
+    "compose_replaced_to_placeholder": true,
+    "sent_payloads_were_placeholder_only": true,
+    "original_present_in_any_sent_payload": false,
+    "blocked_count": 1,
+    "placeholder_sent_count": 1,
+    "sensitive_types": [
+      "CRYPTO_ADDRESS"
+    ],
+    "severity": "high",
+    "action_type": "SEND_GUARD_REPLACED_AND_SENT_PLACEHOLDER",
+    "event_metadata_no_plaintext": true
+  },
+  "tron": {
+    "original_blocked": true,
+    "compose_replaced_to_placeholder": true,
+    "sent_payloads_were_placeholder_only": true,
+    "original_present_in_any_sent_payload": false,
+    "blocked_count": 1,
+    "placeholder_sent_count": 1,
+    "sensitive_types": [
+      "CRYPTO_ADDRESS"
+    ],
+    "severity": "high",
+    "action_type": "SEND_GUARD_REPLACED_AND_SENT_PLACEHOLDER",
+    "event_metadata_no_plaintext": true
+  },
+  "btc": {
+    "original_blocked": true,
+    "compose_replaced_to_placeholder": true,
+    "sent_payloads_were_placeholder_only": true,
+    "original_present_in_any_sent_payload": false,
+    "blocked_count": 1,
+    "placeholder_sent_count": 1,
+    "sensitive_types": [
+      "CRYPTO_ADDRESS"
+    ],
+    "severity": "high",
+    "action_type": "SEND_GUARD_REPLACED_AND_SENT_PLACEHOLDER",
+    "event_metadata_no_plaintext": true
+  }
+}

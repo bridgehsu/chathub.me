@@ -1,0 +1,95 @@
+/*
+ * HX Translator — 星空系列（Starfield）设计 token
+ * 单一来源（Single Source of Truth）。客户端与后台共用同一文件。
+ * 改这里的任何变量，两端组件同步生效。
+ */
+:root {
+  /* ── 背景 / 面板 / 边框（深色星空分层）── */
+  --hx-bg-space-900: #0a0e1a; /* 最底背景 */
+  --hx-bg-space-800: #111726; /* 面板背景 */
+  --hx-bg-space-700: #1a2233; /* 卡片 / 浮层 */
+  --hx-bg-space-600: #222c40; /* 悬浮 / 选中底 */
+  --hx-border-subtle: #232c40; /* 分隔线 */
+  --hx-border-strong: #33415c; /* 强分隔 / 输入边框 */
+
+  /* ── 文本（主 / 次 / 弱）── */
+  --hx-text-primary: #e6ecf5;
+  --hx-text-secondary: #9aa7bd;
+  --hx-text-muted: #6b778d;
+  --hx-text-on-accent: #06231a;
+
+  /* ── 主操作绿（克制使用：主操作 / 选中 / 成功）── */
+  --hx-accent-green-400: #36e0a0;
+  --hx-accent-green-500: #1fd18e;
+  --hx-accent-green-600: #16b87b;
+  --hx-accent-green-700: #0f9763;
+
+  /* ── 状态色 ── */
+  --hx-success: #1fd18e;
+  --hx-info: #3e7bfa;
+  --hx-warning: #f5a623;
+  --hx-danger: #ff5c5c;
+  --hx-danger-600: #e34646;
+
+  /* 状态柔光底（用于 Alert / Badge 背景） */
+  --hx-success-soft: rgba(31, 209, 142, 0.12);
+  --hx-info-soft: rgba(62, 123, 250, 0.14);
+  --hx-warning-soft: rgba(245, 166, 35, 0.14);
+  --hx-danger-soft: rgba(255, 92, 92, 0.14);
+
+  /* ── 星点装饰 / glow ── */
+  --hx-star-dot: rgba(255, 255, 255, 0.06);
+  --hx-accent-green-glow: rgba(31, 209, 142, 0.35);
+  --hx-glow-sm: 0 0 0 3px rgba(31, 209, 142, 0.18);
+  --hx-glow-md: 0 0 18px rgba(31, 209, 142, 0.28);
+
+  /* ── 字体阶梯 ── */
+  --hx-font-sans: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", system-ui, sans-serif;
+  --hx-font-num: "Inter", "SF Pro Text", system-ui, sans-serif;
+  --hx-fs-12: 12px;
+  --hx-fs-13: 13px;
+  --hx-fs-14: 14px;
+  --hx-fs-16: 16px;
+  --hx-fs-20: 20px;
+  --hx-fs-24: 24px;
+  --hx-lh-tight: 1.3;
+  --hx-lh-normal: 1.5;
+  --hx-fw-regular: 400;
+  --hx-fw-medium: 500;
+  --hx-fw-semibold: 600;
+
+  /* ── 间距阶梯 ── */
+  --hx-space-1: 4px;
+  --hx-space-2: 8px;
+  --hx-space-3: 12px;
+  --hx-space-4: 16px;
+  --hx-space-6: 24px;
+  --hx-space-8: 32px;
+
+  /* ── 圆角阶梯 ── */
+  --hx-radius-sm: 6px;
+  --hx-radius-md: 10px;
+  --hx-radius-lg: 14px;
+  --hx-radius-pill: 999px;
+
+  /* ── 阴影 ── */
+  --hx-shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --hx-shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5);
+
+  /* ── z-index 层级 ── */
+  --hx-z-base: 0;
+  --hx-z-sticky: 100;
+  --hx-z-drawer: 800;
+  --hx-z-modal: 1000;
+  --hx-z-tooltip: 1200;
+
+  /* ── 动效时长 ── */
+  --hx-motion-fast: 120ms;
+  --hx-motion-normal: 200ms;
+  --hx-motion-slow: 320ms;
+  --hx-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ── 交互态 ── */
+  --hx-disabled-opacity: 0.45;
+  --hx-focus-ring: 0 0 0 2px var(--hx-bg-space-900), 0 0 0 4px var(--hx-accent-green-500);
+}

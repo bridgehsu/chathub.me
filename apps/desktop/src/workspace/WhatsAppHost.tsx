@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Badge, Alert } from "@hx/ui";
+import type { AuthUser, Role } from "../api/types";
+import { desktopCapabilities } from "../auth/rbac";
+
+type WaStatus = { state: string; urlHost: string; title: string };
+
+const STATE_LABEL: Record<string, string> = {
+  disabled: "未启用",
+  loading: "加载中",
+  loaded: "已加载",
+  error: "网络/加载错误",
+  crashed: "页面崩溃"
+};
+const STATE_TONE: Record<string, "neutral" | "info" | "success" | "warning" | "danger"> = {
+  disabled: "neutral",
+  loading: "info",
+  loaded: "success",
+  error: "danger",
+  crashed: "danger"
+};
+
+export interface WhatsAppHostProps {
+  /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
+  active: boolean;
+  role: Role;
+  user: AuthUser;
+  accountEnvId: string;
+  onPermissionDenied: (reasonCode: string) => Promise<void>;
+}
+
+/** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
+ * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
+export function WhatsAppHost({ active, role, user, accountEnvId, onPermissionDenied }: WhatsAppHostProps) {
+  const caps = desktopCapabilities(role);
+  const regionRef = useRef<HTMLDivElement>(null);
+  const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
+  const [diag, setDiag] = useState<unknown>(null);
+  const [showDiag, setShowDiag] = useState(
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).has("diag")
+  );
+  const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
+
+  const [guard, setGuard] = useState<SendGuardStatus | null>(null);
+  const [guardDiag, setGuardDiag] = useState<unknown>(null);
+  const syncNativeBounds = useCallback(() => {
+    if (!wa) return;
+    const el = regionRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    wa.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
+  }, [wa]);
+
+  useEffect(() => {
+    if (!wa) return;
+    let cancelled = false;
+    const nativeVisible = active && !showDiag;
+    setStatus({ state: "loading", urlHost: "", title: "" });
+    void wa.openEnvironment({
+      tenant_id: user.tenant_id,
+      user_id: user.user_id,
+      role: user.role,
+      account_env_id: accountEnvId
+    }).then(async (res) => {
+      if (cancelled) return;
+      if (!res.opened) {
+        setStatus({ state: "error", urlHost: "", title: "" });
+        return;
+      }
+      wa.setVisible(nativeVisible);
+      if (nativeVisible) {
+        syncNativeBounds();
+        requestAnimationFrame(syncNativeBounds);
+        window.setTimeout(syncNativeBounds, 100);
+      }
+      setStatus(await wa.getStatus());
+    });
+    return () => { cancelled = true; };
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, active, showDiag, syncNativeBounds]);
+
+  const refreshGuard = async () => {
+    if (!wa) return;
+    const s = await wa.sendGuard.status();
+    if (s && !("error" in s)) setGuard(s as SendGuardStatus);
+  };
+  const runGuardDiag = async () => { if (wa) setGuardDiag(await wa.sendGuard.diag()); };
+
+  const [dlp, setDlp] = useState<RecentDlpStatus | null>(null);
+  const refreshDlp = async () => {
+    if (!wa) return;
+    const s = await wa.recentDlp.status();
+    if (s && !("error" in s)) setDlp(s as RecentDlpStatus);
+  };
+  const enableDlp = async () => {
+    if (!wa) return;
+    if (!window.confirm("仅在【测试会话】启用最近10条消息数字 DLP：检测到疑似敏感数字序列（手机号/银行卡/拆分号码等）将立即锁定会话、禁止输入与发送。不要在真实客户会话使用。确认？")) return;
+    await wa.recentDlp.enable();
+    await refreshDlp();
+  };
+  const disableDlp = async () => {
+    if (!caps.canManageDlpRules) { await onPermissionDenied("DLP_DISABLE_DENIED"); return; }
+    if (!wa) return; await wa.recentDlp.disable(); await refreshDlp();
+  };
+  const adminUnlockDlp = async () => {
+    if (!caps.canAdminUnlock) { await onPermissionDenied("ADMIN_UNLOCK_DENIED"); return; }
+    if (!wa) return;
+    if (!window.confirm("以 Admin 身份解锁当前会话（dev-only）。解锁会重扫最近10条，风险仍在将被拒绝并重新锁定。确认？")) return;
+    await wa.recentDlp.unlock("Admin");
+    await refreshDlp();
+  };
+  const enableGuard = async () => {
+    if (!wa) return;
+    if (!window.confirm("仅在【测试会话】启用发送保护：命中敏感信息（手机号/邮箱/银行卡/加密地址/助记词）时，原文不发送，自动替换为安全占位符 🔒 后发出。不要在真实客户会话使用。确认？")) return;
+    await wa.sendGuard.enable();
+    await refreshGuard();
+  };
+  const disableGuard = async () => {
+    if (!caps.canDisableSendGuard) { await onPermissionDenied("SEND_GUARD_DISABLE_DENIED"); return; }
+    if (!wa) return; await wa.sendGuard.disable(); await refreshGuard();
+  };
+
+  // 容器位置/可见性同步：显示诊断时隐藏原生容器，让 React 诊断面板可见。
+  useEffect(() => {
+    if (!wa) return;
+    const nativeVisible = active && !showDiag;
+    wa.setVisible(nativeVisible);
+    if (!nativeVisible) return;
+    syncNativeBounds();
+    const ro = new ResizeObserver(syncNativeBounds);
+    if (regionRef.current) ro.observe(regionRef.current);
+    window.addEventListener("resize", syncNativeBounds);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", syncNativeBounds);
+    };
+  }, [wa, active, showDiag, accountEnvId, syncNativeBounds]);
+
+  useEffect(() => {
+    if (!wa) return;
+    void wa.getStatus().then(setStatus);
+    return wa.onStatus(setStatus);
+  }, [wa]);
+
+  // ?diag：进入即自动运行一次只读诊断（便于截图）。
+  useEffect(() => {
+    if (showDiag && wa && diag === null) void wa.runDiagnostic().then(setDiag);
+  }, [showDiag, wa, diag]);
+
+  const runDiagnostic = async () => {
+    if (!wa) return;
+    setShowDiag(true);
+    setDiag(await wa.runDiagnostic());
+  };
+
+  const clearSession = async () => {
+    if (!wa) return;
+    if (!window.confirm("确认清除 WhatsApp 登录会话？清除后需重新扫码登录。")) return;
+    await wa.clearSession();
+  };
+
+  return (
+    <div className="hx-wa">
+      <div className="hx-wa__bar">
+        <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
+        <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
+        <div className="hx-wa__meta">
+          <span>URL <b>{status.urlHost || "—"}</b></span>
+          <span>标题 <b>{status.title || "—"}</b></span>
+        </div>
+        <div className="hx-wa__spacer" />
+        <Button variant="secondary" onClick={() => wa?.reload()}>重新加载</Button>
+        <Button variant={showDiag ? "primary" : "ghost"} onClick={showDiag ? () => setShowDiag(false) : runDiagnostic}>
+          {showDiag ? "关闭诊断" : "运行诊断"}
+        </Button>
+        <Button variant="ghost" onClick={() => wa?.openDevTools()}>DevTools</Button>
+        <Button variant="ghost" onClick={clearSession}>清除会话</Button>
+      </div>
+      <div className="hx-wa__bar" style={{ borderTop: "none" }}>
+        <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>Visible Privacy Redaction</span>
+        <Badge tone="success">默认开启</Badge>
+        {caps.canDisableVisibleRedaction ? (
+          <Button variant="ghost" disabled title="MVP4.8 保持强制开启，后续通过受控策略调整">关闭脱敏(dev disabled)</Button>
+        ) : (
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>当前角色不可关闭隐私脱敏</span>
+        )}
+      </div>
+      <div className="hx-wa__bar" style={{ borderTop: "none" }}>
+        <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>发送保护（敏感→🔒，仅测试会话）</span>
+        <Button variant="primary" onClick={enableGuard}>启用</Button>
+        {caps.canDisableSendGuard ? (
+          <Button variant="ghost" onClick={disableGuard}>关闭</Button>
+        ) : (
+          <Badge tone="warning">当前角色不可关闭 Send Guard</Badge>
+        )}
+        <Button variant="ghost" onClick={refreshGuard}>刷新状态</Button>
+        <Button variant="ghost" onClick={runGuardDiag}>诊断</Button>
+        <div className="hx-wa__spacer" />
+        {guard && (
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)", display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
+            <Badge tone={guard.enabled ? "success" : "neutral"}>{guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : "未开启"}</Badge>
+            <span>拦截 {guard.blocked_count ?? 0}</span>
+            <span>占位符已发 {guard.placeholder_sent_count ?? 0}</span>
+            <span>未发 {guard.blocked_no_send_count ?? 0}</span>
+            <Badge tone={(guard.post_send_leak_count ?? 0) > 0 ? "danger" : "neutral"}>泄漏 {guard.post_send_leak_count ?? 0}</Badge>
+            <Badge tone={guard.backend_alert_status === "synced" ? "success" : "warning"}>后台报警 {guard.backend_alert_status === "synced" ? "已同步" : "待同步"}</Badge>
+          </span>
+        )}
+      </div>
+      {guard && (guard.blocked_count ?? 0) > 0 && (
+        <Alert tone="warning">已拦截敏感信息，原文未发送，已替换为安全占位符 {guard.placeholder ?? "🔒"}。发送保护已开启，敏感信息禁止外发。</Alert>
+      )}
+      {guard && (guard.post_send_leak_count ?? 0) > 0 && (
+        <Alert tone="danger">检测到疑似已发送敏感信息，请管理员处理（HX 不自动撤回/删除）。</Alert>
+      )}
+      {guardDiag != null && (
+        <div className="hx-wa__diag">
+          <Alert tone="info">发送保护三层诊断（只读，无原文）：layer1 命中 / layer2 时序 / layer3 读取。</Alert>
+          <pre className="hx-wa__diag-json">{JSON.stringify(guardDiag, null, 2)}</pre>
+        </div>
+      )}
+      <div className="hx-wa__bar" style={{ borderTop: "none" }}>
+        <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>最近10条数字 DLP 锁定（仅测试会话）</span>
+        <Button variant="primary" onClick={enableDlp}>启用</Button>
+        {caps.canManageDlpRules ? <Button variant="ghost" onClick={disableDlp}>关闭</Button> : <Badge tone="warning">DLP 只读</Badge>}
+        <Button variant="ghost" onClick={refreshDlp}>刷新状态</Button>
+        {caps.canAdminUnlock ? <Button variant="ghost" onClick={adminUnlockDlp}>Admin解锁(dev)</Button> : <Badge tone="warning">当前角色不可 Admin Unlock</Badge>}
+        <div className="hx-wa__spacer" />
+        {dlp && (
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)", display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
+            <Badge tone={dlp.locked ? "danger" : dlp.enabled ? "success" : "neutral"}>{dlp.locked ? "已锁定" : dlp.enabled ? "监控中" : "未启用"}</Badge>
+            <span>锁定 {dlp.lock_count ?? 0}</span>
+            <span>报警 {dlp.alert_count ?? 0}</span>
+            <span>去重 {dlp.dedup_skipped_count ?? 0}</span>
+            <Badge tone={dlp.backend_alert_status === "synced" ? "success" : "warning"}>后台 {dlp.backend_alert_status === "synced" ? "已同步" : "待同步"}</Badge>
+          </span>
+        )}
+      </div>
+      {dlp && dlp.locked && (
+        <Alert tone="danger">当前会话已被安全锁定：最近 10 条消息检测到疑似敏感数字序列（{(dlp.lock_risk_types ?? []).join(" / ") || "数字序列疑似"}）。已暂停输入与发送，解锁请联系 Manager / Admin。</Alert>
+      )}
+      <div className="hx-wa__region" ref={regionRef}>
+        {showDiag ? (
+          <div className="hx-wa__diag">
+            <Alert tone="info">只读 DOM 诊断采样（不修改 DOM / 不取正文 / 无发送）。字段仅含计数与状态。</Alert>
+            <pre className="hx-wa__diag-json">{diag ? JSON.stringify(diag, null, 2) : "运行中…"}</pre>
+          </div>
+        ) : (
+          <div className="hx-wa__placeholder">
+            WhatsApp Web 容器（WebContentsView）— 由主进程加载与管理。
+            <br />未显示时请检查网络或点「重新加载」。
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

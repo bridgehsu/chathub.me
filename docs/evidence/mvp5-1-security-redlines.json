@@ -1,0 +1,27 @@
+{
+  "milestone": "M5.1",
+  "security_redlines": {
+    "no_unredacted_chat_text_uploaded_to_backend": true,
+    "no_unredacted_chat_text_uploaded_to_google": true,
+    "no_sensitive_value_uploaded_to_google": true,
+    "no_sensitive_value_logged": true,
+    "no_token_logged": true,
+    "no_password_logged": true,
+    "no_api_key_logged": true,
+    "no_dom_html_uploaded": true,
+    "no_screenshot_uploaded": true,
+    "no_real_ai": true,
+    "no_auto_send": true,
+    "no_new_send_logic": true,
+    "dlp_send_guard_not_bypassed": true
+  },
+  "quality_gates": {
+    "pnpm_typecheck": "pass",
+    "pnpm_lint": "pass",
+    "pnpm_build": "pass",
+    "backend_tests": "pass",
+    "admin_web_tests": "pass",
+    "desktop_tests": "pass",
+    "send_guard_static_scan": "pass"
+  }
+}

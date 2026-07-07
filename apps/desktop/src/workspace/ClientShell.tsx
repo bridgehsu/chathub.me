@@ -1,0 +1,262 @@
+import { useEffect, useRef, useState } from "react";
+import { useWorkspace } from "../state/useWorkspace";
+import { PlatformRail } from "./PlatformRail";
+import { EnvSidebar } from "./EnvSidebar";
+import { ConversationList } from "./ConversationList";
+import { ChatArea } from "./ChatArea";
+import { WhatsAppHost } from "./WhatsAppHost";
+import { Drawer } from "@hx/ui";
+import { Toolbar } from "./Toolbar";
+import { TranslationPanel } from "./panels/TranslationPanel";
+import { ProfilePanel } from "./panels/ProfilePanel";
+import { SessionPanel } from "./panels/SessionPanel";
+import { AiAssistantPanel } from "./panels/AiAssistantPanel";
+import { SessionConfigModal } from "./modals/SessionConfigModal";
+import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
+import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
+import type { ToolPanel } from "../state/useWorkspace";
+import type { AuthUser } from "../api/types";
+import type { AuditSyncStatus } from "../api/auditApi";
+import { apiClient } from "../api/apiClient";
+import { recordDesktopAudit } from "../api/auditApi";
+import { retranslateVisibleTargets } from "../api/translationApi";
+import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
+import {
+  buildTranslationPolicyAuditMetadata,
+  loadDesktopTranslationPolicy,
+  resolveDesktopTranslationPolicy
+} from "../api/translationPolicy";
+import { createLocalSessionEnvironment, loadSessionEnvironments, saveLocalSessionEnvironments } from "./sessionEnvironments";
+import { defaultTranslationSettings } from "@hx/mock-data";
+
+const PANEL_TITLE: Record<ToolPanel, string> = {
+  translation: "翻译设置",
+  profile: "客户画像",
+  session: "会话信息",
+  ai: "AI 助手"
+};
+
+export interface ClientShellProps {
+  user: AuthUser;
+  backendOnline: boolean;
+  auditStatus: AuditSyncStatus | null;
+  onLogout: () => Promise<void>;
+  onPermissionDenied: (reasonCode: string) => Promise<void>;
+}
+
+/** 客户端四栏主外壳（T2.2 骨架）。五个区域在 T2.3–T2.7 逐步填充。 */
+export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) {
+  const open = new URLSearchParams(window.location.search).get("open");
+  const ws = useWorkspace({
+    activePanel: open === "ai" ? "ai" : null,
+    sessionConfigOpen: open === "session",
+    translateConfirmOpen: open === "confirm",
+    composer: open === "confirm" ? "你好，最近怎么样？" : ""
+  });
+  const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
+  const autoReceiveTranslationRunningRef = useRef(false);
+  useEffect(() => {
+    const next = loadSessionEnvironments(user);
+    setSessionEnvs(next);
+    if (!next.some((e) => e.id === ws.selectedEnvId)) ws.setSelectedEnvId(next[0]?.id ?? "env1");
+  }, [user.tenant_id, user.user_id]);
+  const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
+  const envLoggedOut = env?.loginStatus === "logged_out";
+  const launchNewSession = () => {
+    const nextEnv = createLocalSessionEnvironment(user, sessionEnvs);
+    const next = [...sessionEnvs, nextEnv];
+    setSessionEnvs(next);
+    saveLocalSessionEnvironments(user, next);
+    ws.setSelectedEnvId(nextEnv.id);
+    ws.closeSessionConfig();
+  };
+
+  // MVP 2：Electron 桥存在则进入 WhatsApp 容器模式；纯浏览器或 ?mock 时回退 MVP 1 mock 聊天区。
+  const params = new URLSearchParams(window.location.search);
+  const waBridge = typeof window !== "undefined" ? window.hx?.wa : undefined;
+  const waMode = Boolean(waBridge) && !params.has("mock");
+  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen;
+
+  useEffect(() => {
+    if (!waMode) return;
+    let cancelled = false;
+    void (async () => {
+      const bridge = window.hx?.wa;
+      const settings = readGlobalLanguageSettings();
+      const sendOn = readTranslationToggles().send_on;
+      try {
+        const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+        const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+          source_lang: settings.source_lang,
+          target_lang: settings.send_target_lang
+        });
+        if (sendOn) await bridge?.sendGuard?.enable?.();
+        if (cancelled) return;
+        await bridge?.translation?.configureOutbound?.({
+          enabled: sendOn && policy.translation_allowed,
+          target_lang: policy.target_lang,
+          source_lang: policy.source_lang,
+          access_token: apiClient.tokens.getAccess()
+        });
+      } catch {
+        /* Translation send guard remains fail-closed in the page guard. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  useEffect(() => {
+    if (!waMode || !defaultTranslationSettings.recvOn) return;
+    let cancelled = false;
+    const tick = () => {
+      if (autoReceiveTranslationRunningRef.current) return;
+      autoReceiveTranslationRunningRef.current = true;
+      void (async () => {
+        try {
+          if (!readTranslationToggles().recv_on) return;
+          const bridge = window.hx?.wa?.translation;
+          if (!bridge) return;
+          const settings = readGlobalLanguageSettings();
+          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+            source_lang: settings.source_lang,
+            target_lang: settings.target_lang
+          });
+          if (!policy.translation_allowed) {
+            await recordDesktopAudit({
+              action_type: policy.quota_exceeded ? "TRANSLATION_QUOTA_EXCEEDED" : "TRANSLATION_PROVIDER_DISABLED",
+              reason_code: policy.reason_code,
+              metadata: {
+                ...buildTranslationPolicyAuditMetadata(policy),
+                account_env_id: ws.selectedEnvId,
+                no_chat_text_logged: true
+              }
+            });
+            return;
+          }
+          const collected = await bridge.collectVisible({
+            target_lang: policy.target_lang,
+            source_lang: policy.source_lang,
+            limit: 30
+          });
+          const targets = collected.targets ?? [];
+          if (cancelled || targets.length === 0) return;
+          const conversationHash = targets[0]?.conversation_fingerprint_hash ?? "conv_hash_empty_visible";
+          await recordDesktopAudit({
+            action_type: "TRANSLATION_VISIBLE_RETRANSLATE_REQUESTED",
+            metadata: {
+              ...buildTranslationPolicyAuditMetadata(policy),
+              account_env_id: ws.selectedEnvId,
+              conversation_fingerprint_hash: conversationHash,
+              processed_count: targets.length,
+              no_chat_text_logged: true
+            }
+          });
+          const translated = await retranslateVisibleTargets(targets, {
+            accountEnvId: ws.selectedEnvId,
+            provider: policy.request_provider,
+            fallbackProvider: policy.fallback_provider,
+            retryCountLimit: policy.retry_limit,
+            direction: "inbound",
+            maxConcurrency: 2
+          });
+          if (cancelled) return;
+          await bridge.applyResults(translated.results);
+          await recordDesktopAudit({
+            action_type: "TRANSLATION_VISIBLE_RETRANSLATE_COMPLETED",
+            metadata: {
+              ...buildTranslationPolicyAuditMetadata(policy),
+              account_env_id: ws.selectedEnvId,
+              conversation_fingerprint_hash: conversationHash,
+              success_count: translated.stats.success,
+              failed_count: translated.stats.failed,
+              skipped_count: translated.stats.skipped,
+              cache_hit: translated.stats.cache_hit,
+              no_chat_text_logged: true
+            }
+          });
+        } catch {
+          await recordDesktopAudit({
+            action_type: "TRANSLATION_RETRY_FAILED",
+            metadata: {
+              account_env_id: ws.selectedEnvId,
+              error_code: "AUTO_RECEIVE_TRANSLATION_FAILED",
+              no_chat_text_logged: true
+            }
+          });
+        } finally {
+          autoReceiveTranslationRunningRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setTimeout(tick, 400);
+    const interval = window.setInterval(tick, 1800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      autoReceiveTranslationRunningRef.current = false;
+    };
+  }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  return (
+    <div className="hx-root hx-starfield hx-shell-wrap">
+      <div className="hx-authbar">
+        <span>HX 子账号 <b>{user.username}</b></span>
+        <span>角色 <b>{user.role}</b></span>
+        <span>Tenant <b>{user.tenant_id}</b></span>
+        <span>Backend <b>{backendOnline ? "online" : "offline"}</b></span>
+        <span>Audit <b>{auditStatus ?? "idle"}</b></span>
+        {!backendOnline && <span className="hx-authbar__warn">后台不可用，DLP / Send Guard 继续本地生效</span>}
+        <span className="hx-authbar__spacer" />
+        <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
+        <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
+      </div>
+      <div className={waMode ? "hx-shell hx-shell--wa" : "hx-shell"}>
+        <div className="hx-shell__col" aria-label="平台栏">
+          <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
+        </div>
+        <div className="hx-shell__col" aria-label="会话环境栏">
+          <EnvSidebar sessionEnvs={sessionEnvs} selectedEnvId={ws.selectedEnvId} onSelectEnv={ws.setSelectedEnvId} onNewSession={ws.openSessionConfig} />
+        </div>
+        {waMode ? (
+          <div className="hx-shell__col" aria-label="WhatsApp 容器">
+            <WhatsAppHost active={!overlayOpen} role={user.role} user={user} accountEnvId={ws.selectedEnvId} onPermissionDenied={onPermissionDenied} />
+          </div>
+        ) : (
+          <>
+            <div className="hx-shell__col" aria-label="会话列表">
+              <ConversationList envId={ws.selectedEnvId} envLoginStatus={env?.loginStatus ?? "offline"} selectedConversationId={ws.selectedConversationId} onSelect={ws.setSelectedConversationId} />
+            </div>
+            <div className="hx-shell__col" aria-label="聊天区">
+              <ChatArea conversationId={ws.selectedConversationId} envId={ws.selectedEnvId} envLoggedOut={envLoggedOut} composer={ws.composer} onComposer={ws.setComposer} onEnter={ws.openTranslateConfirm} />
+            </div>
+          </>
+        )}
+        <div className="hx-shell__col" aria-label="工具栏">
+          <Toolbar activePanel={ws.activePanel} role={user.role} onOpen={ws.togglePanel} onPermissionDenied={onPermissionDenied} />
+        </div>
+      </div>
+
+      <Drawer open={ws.activePanel !== null} title={PANEL_TITLE[ws.activePanel ?? "translation"]} onClose={ws.closePanel}>
+        {ws.activePanel === "translation" && <TranslationPanel accountEnvId={ws.selectedEnvId} />}
+        {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
+        {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
+        {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
+      </Drawer>
+
+      <SessionConfigModal
+        open={ws.sessionConfigOpen}
+        onClose={ws.closeSessionConfig}
+        onLaunch={launchNewSession}
+      />
+
+      <TranslateConfirmModal
+        open={ws.translateConfirmOpen}
+        original={ws.composer}
+        onCancel={ws.closeTranslateConfirm}
+        onConfirm={ws.closeTranslateConfirm}
+      />
+    </div>
+  );
+}

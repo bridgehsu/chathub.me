@@ -1,0 +1,40 @@
+import { describe, it, expect, beforeAll } from "vitest";
+import type { FastifyInstance } from "fastify";
+
+// 测试环境最小 env（不含真实密钥）
+process.env.HX_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+process.env.HX_LOOKUP_KEY = Buffer.alloc(32, 9).toString("base64");
+process.env.HX_JWT_SECRET = "test-secret-test-secret-1234567890";
+process.env.DATABASE_URL = "file:./test.db";
+process.env.NODE_ENV = "test";
+
+let app: FastifyInstance;
+
+beforeAll(async () => {
+  const { buildServer } = await import("../src/server.js");
+  const { loadConfig } = await import("../src/config.js");
+  app = buildServer(loadConfig());
+  await app.ready();
+});
+
+describe("backend skeleton", () => {
+  it("GET /health -> 200 healthy", async () => {
+    const res = await app.inject({ method: "GET", url: "/health" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, status: "healthy" });
+  });
+  it("GET /version -> name/version", async () => {
+    const res = await app.inject({ method: "GET", url: "/version" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, name: "hx-backend", stage: "MVP4" });
+  });
+  it("unknown route -> 404 with reqId", async () => {
+    const res = await app.inject({ method: "GET", url: "/nope" });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().ok).toBe(false);
+  });
+  it("config fails fast without master key", async () => {
+    const { loadConfig } = await import("../src/config.js");
+    expect(() => loadConfig({ HX_LOOKUP_KEY: "x", HX_JWT_SECRET: "x".repeat(16), DATABASE_URL: "file:./x.db" } as NodeJS.ProcessEnv)).toThrow();
+  });
+});

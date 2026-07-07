@@ -1,0 +1,27 @@
+{
+  "milestone": "M3.7.3",
+  "surfaces": [
+    {
+      "surface_type": "contact_profile",
+      "auto_redacted_max": 0,
+      "auto_redacted_final": 0,
+      "remaining_sensitive_final": 0,
+      "surface_status": "scanned",
+      "pass": true
+    },
+    {
+      "surface_type": "header",
+      "auto_redacted_max": 0,
+      "auto_redacted_final": 0,
+      "remaining_sensitive_final": 0,
+      "surface_status": "scanned",
+      "pass": true
+    }
+  ],
+  "observer_running": true,
+  "note": "open contact profile; phone/about auto-redact",
+  "no_dom_html_logged": true,
+  "no_chat_text_logged": true,
+  "no_send_action_confirmed": true,
+  "evidence_scope": "json_only"
+}

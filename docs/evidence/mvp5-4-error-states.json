@@ -1,0 +1,29 @@
+{
+  "milestone": "MVP5.4",
+  "scope": "translation failure safe states (metadata-only)",
+  "error_codes": [
+    "PROVIDER_TIMEOUT",
+    "PROVIDER_NOT_CONFIGURED",
+    "PROVIDER_QUOTA_EXCEEDED",
+    "PROVIDER_NETWORK_ERROR",
+    "UNSAFE_PAYLOAD_REJECTED",
+    "CACHE_ERROR",
+    "UNKNOWN_ERROR"
+  ],
+  "translation_error_states_ok": true,
+  "provider_timeout_safe_error": true,
+  "provider_not_configured_safe_error": true,
+  "provider_quota_safe_error": true,
+  "provider_network_safe_error": true,
+  "failure_state_rendered_in_bubble": true,
+  "no_overlay_translation": true,
+  "safe_message_no_raw_text": true,
+  "safe_message_no_provider_payload": true,
+  "safe_message_no_provider_credential": true,
+  "safe_message_no_vendor_error_detail": true,
+  "source": {
+    "safe_message_fn": "packages/translation-core/src/retryPolicy.ts:safeErrorMessage",
+    "error_action_types": "apps/backend/src/audit/write.ts:AUDIT_ACTION_TYPES",
+    "unit_tests": "packages/translation-core/src/retryPolicy.test.ts"
+  }
+}

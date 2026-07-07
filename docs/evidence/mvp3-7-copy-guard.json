@@ -1,0 +1,10 @@
+{
+  "milestone": "M3.7.3",
+  "copy_guard_installed": true,
+  "sensitive_copy_attempt_count": 0,
+  "sensitive_copy_redacted_count": 0,
+  "normal_copy_passthrough_count": 0,
+  "clipboard_original_not_logged": true,
+  "no_chat_text_logged": true,
+  "evidence_scope": "json_only"
+}

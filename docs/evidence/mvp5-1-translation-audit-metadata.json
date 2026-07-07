@@ -1,0 +1,28 @@
+{
+  "milestone": "M5.1",
+  "audit_events": [
+    "TRANSLATION_RECEIVED_TRANSLATED_METADATA_ONLY",
+    "TRANSLATION_INPUT_REJECTED_METADATA_ONLY",
+    "TRANSLATION_FAILED_METADATA_ONLY"
+  ],
+  "metadata_policy": {
+    "metadata_encrypted": true,
+    "metadata_only": true,
+    "stores_counts_and_hashes_only": true,
+    "stores_language_codes": true,
+    "stores_platform": true,
+    "stores_raw_translation_input": false,
+    "stores_translated_text": false,
+    "stores_google_api_key": false,
+    "stores_sensitive_value": false,
+    "stores_dom_html": false,
+    "stores_screenshot": false
+  },
+  "audit_summary": {
+    "contains_action_type": true,
+    "contains_reason_code": true,
+    "contains_safe_counts": true,
+    "contains_plain_message": false,
+    "contains_plain_secret": false
+  }
+}

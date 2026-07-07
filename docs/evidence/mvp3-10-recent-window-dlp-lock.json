@@ -1,0 +1,16 @@
+{
+  "stage": "M3.10",
+  "platform": "whatsapp",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "locked": true,
+  "lock_count": 1,
+  "lock_risk_types": [
+    "PHONE_LIKE_SEQUENCE"
+  ],
+  "overlay_present": true,
+  "recent_window_size": 10,
+  "no_plaintext": true
+}

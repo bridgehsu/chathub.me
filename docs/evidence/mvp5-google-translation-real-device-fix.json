@@ -1,0 +1,58 @@
+{
+  "suite": "mvp5-google-translation-real-device-fix",
+  "root_cause": {
+    "l1_surface": "whatsapp_bubbles_showed_legacy_mock_translation_label",
+    "l2_direct": "desktop_whatsapp_host_exposed_legacy_mvp3_bubble_replacement_controls",
+    "l3_systemic": "mvp3_demo_replacement_flow_and_mvp5_google_translation_flow_coexisted_without_a_ui_gate"
+  },
+  "fix": {
+    "legacy_bubble_replacement_bar_removed": true,
+    "translation_panel_uses_google_received_translation_api": true,
+    "translation_enabled_defaults_to_visible_batch_translate": true,
+    "legacy_marks_cleared_before_google_collect": true,
+    "auto_translate_deduped_by_conversation_language_env": true,
+    "manual_rescan_still_available": true
+  },
+  "backend_google_probe": {
+    "http_status": 200,
+    "provider_status": "ok",
+    "fallback_used": false,
+    "safe_payload_confirmed": true,
+    "no_sensitive_original_restored": true,
+    "translated_length_recorded_only": true,
+    "translated_text_absent": true,
+    "token_absent": true,
+    "secret_absent": true
+  },
+  "desktop_real_device_observation": {
+    "whatsapp_environment_reused": true,
+    "legacy_mark_clear_before_collect": true,
+    "translation_collect_visible_called": true,
+    "translation_apply_results_called": true,
+    "translation_apply_result_count": 30,
+    "duplicate_apply_within_followup_window": false,
+    "full_screenshot_saved": false,
+    "chat_text_absent": true,
+    "dom_html_absent": true
+  },
+  "audit_verification": {
+    "checked_since": "2026-07-01T01:10:30.000Z",
+    "translation_received_events": 22,
+    "visible_retranslate_requested_events": 1,
+    "visible_retranslate_completed_events": 1,
+    "metadata_encrypted_all": true,
+    "legacy_mock_label_absent": true,
+    "google_key_absent": true,
+    "token_absent": true,
+    "dom_html_absent": true,
+    "metadata_plaintext_printed": false
+  },
+  "quality": {
+    "desktop_tests_pass": true,
+    "backend_tests_pass": true,
+    "typecheck_pass": true,
+    "lint_pass": true,
+    "build_pass": true,
+    "send_guard_static_scan_pass": true
+  }
+}

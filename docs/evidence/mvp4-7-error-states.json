@@ -1,0 +1,12 @@
+{
+  "stage": "M4.7 admin web error states",
+  "collected_at": "June 30 2026",
+  "login_failure_covered_by_tests": true,
+  "forbidden_state_covered_by_tests": true,
+  "server_error_state_covered_by_tests": true,
+  "backend_down_state_covered_by_tests": true,
+  "refresh_failure_returns_to_login_covered_by_tests": true,
+  "friendly_errors_only": true,
+  "sensitive_plaintext_rendered": false,
+  "failed_reason": null
+}

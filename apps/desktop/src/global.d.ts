@@ -1,0 +1,143 @@
+export {};
+
+interface HxWaBridge {
+  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string }): Promise<{ opened: boolean; reused?: boolean; environment_hash?: string; error?: string }>;
+  closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
+  setBounds(r: { x: number; y: number; width: number; height: number }): void;
+  setVisible(v: boolean): void;
+  reload(): void;
+  openDevTools(): void;
+  clearSession(): Promise<{ cleared: boolean }>;
+  getStatus(): Promise<{ state: string; urlHost: string; title: string }>;
+  runDiagnostic(): Promise<unknown>;
+  bubble: {
+    enable(): Promise<unknown>;
+    disable(): Promise<unknown>;
+    rescan(): Promise<unknown>;
+    clear(): Promise<unknown>;
+    status(): Promise<{ replacement_enabled?: boolean; processed_count?: number; restored_count?: number; rejected_count?: number; last_scan_at?: string | null; last_restore_at?: string | null; overlay_detected?: boolean; external_translation_block_detected?: boolean; send_guard_status?: string }>;
+  };
+  translation: {
+    collectVisible(input: { target_lang?: string; source_lang?: string; limit?: number }): Promise<{
+      requested?: number;
+      skipped?: number;
+      scope_main_only?: boolean;
+      pane_side_touched?: boolean;
+      targets?: Array<{
+        trace_id: string;
+        redacted_text: string;
+        target_lang: string;
+        source_lang?: string;
+        conversation_fingerprint_hash: string;
+        message_fingerprint_hash: string;
+        redacted_char_count: number;
+        unsafe: boolean;
+        locked: boolean;
+      }>;
+      error?: string;
+    }>;
+    applyResults(results: Array<{
+      trace_id: string;
+      ok: boolean;
+      translated_text?: string;
+      provider?: string;
+      fallback_used?: boolean;
+      fallback_provider?: string | null;
+      retry_count?: number;
+      error_code?: string;
+      error_safe_message?: string;
+      low_confidence_language?: boolean;
+    }>): Promise<Record<string, unknown> | { error: string }>;
+    restore(): Promise<Record<string, unknown> | { error: string }>;
+    status(): Promise<Record<string, unknown> | { error: string }>;
+    configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
+  };
+  sendGuard: {
+    enable(): Promise<SendGuardStatus | { error: string }>;
+    disable(): Promise<SendGuardStatus | { error: string }>;
+    status(): Promise<SendGuardStatus | { error: string }>;
+    diag(): Promise<Record<string, unknown> | { error: string }>;
+    refreshPolicies(): Promise<Record<string, unknown> | { error: string }>;
+  };
+  recentDlp: {
+    enable(): Promise<RecentDlpStatus | { error: string }>;
+    disable(): Promise<RecentDlpStatus | { error: string }>;
+    status(): Promise<RecentDlpStatus | { error: string }>;
+    diag(): Promise<Record<string, unknown> | { error: string }>;
+    scan(): Promise<Record<string, unknown> | { error: string }>;
+    unlock(role: string): Promise<Record<string, unknown> | { error: string }>;
+  };
+  onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
+}
+
+declare global {
+  interface SendGuardStatus {
+    enabled?: boolean;
+    installed?: boolean;
+    version?: string;
+    mode?: string;
+    placeholder?: string;
+    auto_send_placeholder?: boolean;
+    blocked_count?: number;
+    placeholder_sent_count?: number;
+    blocked_no_send_count?: number;
+    high_risk_attempt_count?: number;
+    paste_warned_count?: number;
+    post_send_leak_count?: number;
+    last_blocked_at?: string | null;
+    pending_alert_count?: number;
+    buffered_event_count?: number;
+    native_request_count?: number;
+    native_request_pending?: boolean;
+    policy_rule_count?: number;
+    policy_locked?: boolean;
+    policy_lock_reason?: string | null;
+    policy_lock_rule_ids?: string[];
+    policy_lock_level?: string | null;
+    policy_alert_count?: number;
+    policy_replace_count?: number;
+    policy_lock_count?: number;
+    outbound_translation_enabled?: boolean;
+    outbound_translation_target_lang?: string;
+    outbound_translation_source_lang?: string;
+    outbound_translation_pending_count?: number;
+    outbound_translation_requested_count?: number;
+    outbound_translation_completed_count?: number;
+    outbound_translation_failed_count?: number;
+    backend_policy_count?: number;
+    backend_policy_configured?: boolean;
+    backend_alert_status?: string;
+    post_send_watcher_running?: boolean;
+    local_queue_total?: number;
+    drained_now?: number;
+  }
+  interface RecentDlpStatus {
+    enabled?: boolean;
+    installed?: boolean;
+    locked?: boolean;
+    auto_lock?: boolean;
+    lock_risk_types?: string[];
+    lock_reason?: string | null;
+    recent_window_size?: number;
+    lock_count?: number;
+    alert_count?: number;
+    dedup_skipped_count?: number;
+    blocked_input_count?: number;
+    blocked_paste_count?: number;
+    blocked_copy_count?: number;
+    blocked_click_count?: number;
+    pending_alert_count?: number;
+    backend_alert_status?: string;
+    observer_running?: boolean;
+    lock_guards_installed?: boolean;
+    local_queue_total?: number;
+  }
+  interface Window {
+    hx?: {
+      appName: string;
+      stage: string;
+      platform: string;
+      wa: HxWaBridge;
+    };
+  }
+}

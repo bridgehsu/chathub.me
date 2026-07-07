@@ -1,0 +1,23 @@
+{
+  "stage": "M3.9",
+  "platform": "whatsapp",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "doc": "docs/MVP3_9_OUTBOUND_DLP_REPLACE_GUARD_PLAN.md",
+  "mode": "replace_with_placeholder",
+  "placeholder": "🔒",
+  "detect_types": [
+    "PHONE",
+    "EMAIL",
+    "ADDRESS",
+    "BANK_CARD",
+    "CRYPTO_ADDRESS",
+    "MNEMONIC"
+  ],
+  "hard_gate": "composeIsPlaceholderOnly + detectOutboundSensitiveTypes re-check before send",
+  "hx_sends_only_placeholder": true,
+  "hx_never_sends_original": true,
+  "hx_never_simulates_enter": true
+}

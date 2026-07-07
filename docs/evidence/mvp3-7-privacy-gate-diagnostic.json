@@ -1,0 +1,20 @@
+{
+  "milestone": "M3.7.4",
+  "privacy_gate_enabled": true,
+  "default_pending_applied": true,
+  "surfaces_gated": 21,
+  "surfaces_released": 3,
+  "max_pending_duration_ms": 8,
+  "pending_timeout_count": 0,
+  "safe_placeholder_used_count": 0,
+  "leak_detected": false,
+  "no_chat_text_logged": true,
+  "no_dom_html_logged": true,
+  "no_full_screenshot": true,
+  "evidence_scope": "json_only",
+  "gate_observer_running": true,
+  "event_guards_installed": true,
+  "pending_surface_count": 0,
+  "ready_surface_count": 3,
+  "sensitive_leak_prevented_count": 21
+}

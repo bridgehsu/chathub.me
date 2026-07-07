@@ -1,0 +1,83 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import { randomUUID } from "node:crypto";
+import { loadConfig, type AppConfig } from "./config.js";
+import { loggerOptions } from "./logger.js";
+import { healthRoutes } from "./routes/health.js";
+import { authRoutes } from "./auth/routes.js";
+import { userRoutes } from "./users/routes.js";
+import { dlpRoutes } from "./dlp/routes.js";
+import { auditRoutes } from "./audit/routes.js";
+import { translationRoutes } from "./translation/routes.js";
+import { translationAdminRoutes } from "./translation/admin-routes.js";
+import { glossaryRoutes } from "./translation/glossary-routes.js";
+import { protectedTermsRoutes } from "./translation/protected-terms-routes.js";
+import { blockedTermsRoutes } from "./translation/blocked-terms-routes.js";
+import { qualityRoutes } from "./translation/quality-routes.js";
+import { settingsRoutes } from "./settings/routes.js";
+
+/** 构建 Fastify 实例（供测试 inject 与 start 复用）。 */
+export function buildServer(config: AppConfig): FastifyInstance {
+  const app = Fastify({
+    logger: loggerOptions,
+    genReqId: () => randomUUID(),
+    requestIdHeader: "x-request-id"
+  });
+
+  // CORS（admin-web dev）：仅回显白名单内的 Origin；无新依赖；preflight 直接 204。
+  const allowedOrigins = new Set(config.HX_CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
+  app.addHook("onRequest", async (req, reply) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      reply.header("access-control-allow-origin", origin);
+      reply.header("vary", "Origin");
+      reply.header("access-control-allow-credentials", "false");
+      reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
+      reply.header("access-control-allow-methods", "GET,POST,PATCH,DELETE,OPTIONS");
+      reply.header("access-control-max-age", "600");
+    }
+    if (req.method === "OPTIONS") {
+      reply.status(204).send();
+    }
+  });
+
+  // 统一错误处理：不泄漏堆栈/敏感细节
+  app.setErrorHandler((err: unknown, req, reply) => {
+    const e = err as { message?: string; name?: string; statusCode?: number };
+    req.log.error({ err: { message: e.message, name: e.name }, reqId: req.id }, "request_error");
+    const status = e.statusCode ?? 500;
+    reply.status(status).send({ ok: false, error: status >= 500 ? "internal_error" : (e.message ?? "error"), reqId: req.id });
+  });
+
+  app.setNotFoundHandler((req, reply) => {
+    reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+  });
+
+  void app.register(healthRoutes);
+  void app.register(authRoutes);
+  void app.register(userRoutes);
+  void app.register(dlpRoutes);
+  void app.register(auditRoutes);
+  void app.register(settingsRoutes);
+  void app.register(translationAdminRoutes);
+  void app.register(translationRoutes);
+  void app.register(glossaryRoutes);
+  void app.register(protectedTermsRoutes);
+  void app.register(blockedTermsRoutes);
+  void app.register(qualityRoutes);
+  return app;
+}
+
+async function start(): Promise<void> {
+  const config = loadConfig(); // 缺 master key/jwt/db → 抛错，启动失败
+  const app = buildServer(config);
+  try {
+    await app.listen({ port: config.PORT, host: "127.0.0.1" });
+  } catch (err) {
+    app.log.error(err, "listen_failed");
+    process.exit(1);
+  }
+}
+
+// 仅在直接运行时启动（测试时只 import buildServer）
+const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+if (isMain) void start();

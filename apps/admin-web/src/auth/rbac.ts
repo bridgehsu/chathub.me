@@ -1,0 +1,74 @@
+/*
+ * 前端 RBAC：UI affordance 全部从后端返回的能力矩阵派生（单一事实源）。
+ * 这里只决定「按钮/页面是否显示」——真正的授权由后端在每个 endpoint 强制执行。
+ * 红线：Agent 不应看到越权页面/按钮；越权请求即便被构造也会被后端 403。
+ */
+import type { CapabilityMatrix, Role } from "../api/types.js";
+
+export type Capability = string;
+
+export function can(matrix: CapabilityMatrix | null, role: Role | null, capability: Capability): boolean {
+  if (!matrix || !role) return false;
+  return matrix[capability]?.[role] ?? false;
+}
+
+/** 子账号管理页的按钮可见性。 */
+export interface UsersUiCaps {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDisable: boolean;
+}
+export function usersUiCaps(matrix: CapabilityMatrix | null, role: Role | null): UsersUiCaps {
+  return {
+    canCreate: can(matrix, role, "USERS_CREATE"),
+    canUpdate: can(matrix, role, "USERS_UPDATE"),
+    canDisable: can(matrix, role, "USERS_DISABLE")
+  };
+}
+
+/** DLP 页可见性：Admin 可管理，Manager 只读，Agent 完全不可见规则。 */
+export interface DlpUiCaps {
+  canSeePolicies: boolean;
+  canManagePolicies: boolean;
+  canSeeAlerts: boolean;
+  canAckAlerts: boolean;
+}
+export function dlpUiCaps(matrix: CapabilityMatrix | null, role: Role | null): DlpUiCaps {
+  return {
+    canSeePolicies: can(matrix, role, "DLP_POLICY_READ"),
+    canManagePolicies: can(matrix, role, "DLP_POLICY_WRITE"),
+    canSeeAlerts: can(matrix, role, "DLP_ALERT_READ"),
+    canAckAlerts: can(matrix, role, "DLP_ALERT_ACK")
+  };
+}
+
+/** 导航项可见性。Agent 仅保留与自身相关的页面。 */
+export interface NavCaps {
+  home: boolean;
+  subAccounts: boolean;
+  auditLogs: boolean;
+  permissions: boolean;
+  translationSettings: boolean;
+  aiSettings: boolean;
+  dlp: boolean;
+  // MVP5.6
+  translationGlossary: boolean;
+  translationTerms: boolean;
+  translationQualityStats: boolean;
+}
+export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
+  return {
+    home: true,
+    // 列表所有人可调（Agent 仅返回自己），但「管理」语义页仅对能创建/改的角色展示。
+    subAccounts: can(matrix, role, "USERS_READ"),
+    auditLogs: can(matrix, role, "AUDIT_READ"),
+    permissions: can(matrix, role, "PERMISSIONS_READ"),
+    translationSettings: can(matrix, role, "SETTINGS_READ"),
+    aiSettings: can(matrix, role, "SETTINGS_READ"),
+    dlp: can(matrix, role, "DLP_POLICY_READ"), // Agent=false → 不可见
+    // MVP5.6
+    translationGlossary: can(matrix, role, "TRANSLATION_GLOSSARY_READ"),
+    translationTerms: can(matrix, role, "TRANSLATION_TERMS_READ"),
+    translationQualityStats: can(matrix, role, "TRANSLATION_QUALITY_READ")
+  };
+}

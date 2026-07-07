@@ -1,0 +1,42 @@
+{
+  "status_before": {
+    "replacement_enabled": false,
+    "processed_count": 0,
+    "restored_count": 0,
+    "rejected_count": 0,
+    "last_scan_at": null,
+    "last_restore_at": null,
+    "overlay_detected": false,
+    "external_translation_block_detected": false,
+    "send_guard_status": "static-scan-pass",
+    "scope": "#main",
+    "pane_side_touched": false
+  },
+  "enable_processed": 18,
+  "status_after_enable": {
+    "replacement_enabled": true,
+    "processed_count": 18,
+    "restored_count": 0,
+    "rejected_count": 0,
+    "last_scan_at": "2026-06-29T03:27:37.457Z",
+    "last_restore_at": null,
+    "overlay_detected": false,
+    "external_translation_block_detected": false,
+    "send_guard_status": "static-scan-pass",
+    "scope": "#main",
+    "pane_side_touched": false
+  },
+  "status_after_restore": {
+    "replacement_enabled": false,
+    "processed_count": 0,
+    "restored_count": 18,
+    "rejected_count": 0,
+    "last_scan_at": "2026-06-29T03:27:37.458Z",
+    "last_restore_at": "2026-06-29T03:27:37.464Z",
+    "overlay_detected": false,
+    "external_translation_block_detected": false,
+    "send_guard_status": "static-scan-pass",
+    "scope": "#main",
+    "pane_side_touched": false
+  }
+}

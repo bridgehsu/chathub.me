@@ -1,0 +1,15 @@
+{
+  "milestone": "M3.7.3",
+  "tel_links_detected": 0,
+  "tel_links_redacted_or_disabled": 0,
+  "mailto_links_detected": 7,
+  "mailto_links_redacted_or_disabled": 7,
+  "click_guard_installed": true,
+  "copy_guard_installed": true,
+  "original_phone_copy_blocked": true,
+  "original_email_copy_blocked": true,
+  "link_clicks_blocked_count": 0,
+  "no_send_action_confirmed": true,
+  "no_chat_text_logged": true,
+  "evidence_scope": "json_only"
+}

@@ -1,0 +1,62 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+/*
+ * React 渲染层 preload（MVP 2）：仅通过 contextBridge 暴露白名单 hx.wa.*。
+ * 不暴露 ipcRenderer 原始对象 / require / process。
+ */
+type Bounds = { x: number; y: number; width: number; height: number };
+type WaStatus = { state: string; urlHost: string; title: string };
+type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string };
+
+const wa = {
+  openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:open-environment", env),
+  closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
+  setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
+  setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
+  reload: () => ipcRenderer.send("hx:wa:reload"),
+  openDevTools: () => ipcRenderer.send("hx:wa:open-devtools"),
+  clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
+  getStatus: () => ipcRenderer.invoke("hx:wa:get-status"),
+  runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),
+  bubble: {
+    enable: () => ipcRenderer.invoke("hx:wa:bubble-enable", { confirm: true }),
+    disable: () => ipcRenderer.invoke("hx:wa:bubble-disable"),
+    rescan: () => ipcRenderer.invoke("hx:wa:bubble-rescan"),
+    clear: () => ipcRenderer.invoke("hx:wa:bubble-clear"),
+    status: () => ipcRenderer.invoke("hx:wa:bubble-status")
+  },
+  translation: {
+    collectVisible: (input: { target_lang?: string; source_lang?: string; limit?: number }) => ipcRenderer.invoke("hx:wa:translation-collect-visible", input),
+    applyResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-apply-results", { results }),
+    restore: () => ipcRenderer.invoke("hx:wa:translation-restore"),
+    status: () => ipcRenderer.invoke("hx:wa:translation-status"),
+    configureOutbound: (input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) => ipcRenderer.invoke("hx:wa:translation-configure-outbound", input)
+  },
+  sendGuard: {
+    enable: () => ipcRenderer.invoke("hx:wa:sendguard-enable", { confirm: true }),
+    disable: () => ipcRenderer.invoke("hx:wa:sendguard-disable"),
+    status: () => ipcRenderer.invoke("hx:wa:sendguard-status"),
+    diag: () => ipcRenderer.invoke("hx:wa:sendguard-diag"),
+    refreshPolicies: () => ipcRenderer.invoke("hx:wa:sendguard-policy-refresh")
+  },
+  recentDlp: {
+    enable: () => ipcRenderer.invoke("hx:wa:recentdlp-enable", { confirm: true }),
+    disable: () => ipcRenderer.invoke("hx:wa:recentdlp-disable"),
+    status: () => ipcRenderer.invoke("hx:wa:recentdlp-status"),
+    diag: () => ipcRenderer.invoke("hx:wa:recentdlp-diag"),
+    scan: () => ipcRenderer.invoke("hx:wa:recentdlp-scan"),
+    unlock: (role: string) => ipcRenderer.invoke("hx:wa:recentdlp-unlock", { role })
+  },
+  onStatus: (cb: (p: WaStatus) => void) => {
+    const handler = (_e: unknown, p: WaStatus) => cb(p);
+    ipcRenderer.on("hx:wa:status", handler);
+    return () => ipcRenderer.removeListener("hx:wa:status", handler);
+  }
+};
+
+contextBridge.exposeInMainWorld("hx", {
+  appName: "HX Translator",
+  stage: "MVP2",
+  platform: process.platform,
+  wa
+});

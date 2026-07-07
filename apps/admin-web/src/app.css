@@ -1,0 +1,57 @@
+/* HX 后台 — 应用级布局样式（基于 @hx/design-tokens 变量）。 */
+html, body, #root { height: 100%; margin: 0; }
+
+.hx-admin { display: grid; grid-template-columns: 232px 1fr; height: 100vh; min-width: 1280px; min-height: 800px; }
+.hx-admin__nav {
+  background: var(--hx-bg-space-800);
+  border-right: 1px solid var(--hx-border-subtle);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.hx-admin__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--hx-space-2);
+  padding: var(--hx-space-4);
+  font-size: var(--hx-fs-16);
+  font-weight: var(--hx-fw-semibold);
+  border-bottom: 1px solid var(--hx-border-subtle);
+}
+.hx-admin__brand-logo {
+  width: 28px; height: 28px; border-radius: var(--hx-radius-sm);
+  background: var(--hx-accent-green-500); color: var(--hx-text-on-accent);
+  display: flex; align-items: center; justify-content: center; font-size: var(--hx-fs-12);
+}
+.hx-admin__navlist { padding: var(--hx-space-2); overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.hx-admin__nav-group { font-size: var(--hx-fs-12); color: var(--hx-text-muted); padding: var(--hx-space-2) var(--hx-space-3) var(--hx-space-1); }
+.hx-admin__main { display: flex; flex-direction: column; overflow: hidden; }
+.hx-admin__topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--hx-space-3) var(--hx-space-6);
+  border-bottom: 1px solid var(--hx-border-subtle);
+}
+.hx-admin__content { padding: var(--hx-space-6); overflow-y: auto; flex: 1; }
+.hx-metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--hx-space-3); }
+.hx-metric {
+  background: var(--hx-bg-space-800); border: 1px solid var(--hx-border-subtle);
+  border-radius: var(--hx-radius-md); padding: var(--hx-space-4);
+}
+.hx-metric__label { color: var(--hx-text-secondary); font-size: var(--hx-fs-12); }
+.hx-metric__value { font-size: var(--hx-fs-24); font-family: var(--hx-font-num); font-weight: var(--hx-fw-semibold); margin: 4px 0; }
+.hx-page-title { font-size: var(--hx-fs-20); font-weight: var(--hx-fw-semibold); margin-bottom: var(--hx-space-4); }
+.hx-page-actions { display: flex; gap: var(--hx-space-2); margin-bottom: var(--hx-space-3); flex-wrap: wrap; }
+
+/* ───────── T3 后台精修 ───────── */
+.hx-admin__content-inner { max-width: 1280px; }
+.hx-page-sub { color: var(--hx-text-muted); font-size: var(--hx-fs-13); font-weight: var(--hx-fw-regular); margin-left: var(--hx-space-2); }
+.hx-metric { position: relative; overflow: hidden; }
+.hx-metric::before {
+  content: "";
+  position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--hx-accent-green-500); opacity: 0.7;
+}
+.hx-metric__value { color: var(--hx-text-primary); }
+.hx-metric__hint { color: var(--hx-text-muted); font-size: var(--hx-fs-12); }
+.hx-admin__topbar-title { font-weight: var(--hx-fw-semibold); }
+.hx-panel-row { display: flex; align-items: center; justify-content: space-between; gap: var(--hx-space-2); padding: var(--hx-space-1) 0; }

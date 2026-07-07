@@ -1,0 +1,74 @@
+{
+  "stage": "M3.11",
+  "evidence_scope": "json_only",
+  "no_chat_text_logged": true,
+  "no_sensitive_value_logged": true,
+  "no_dom_html_logged": true,
+  "case": "LEVEL_1",
+  "bankcard": {
+    "matched": true,
+    "highest_level": "LEVEL_1_LOCK_CHAT",
+    "action": "lock_chat",
+    "matched_policy_ids": [
+      "seed_l1_bankcard"
+    ],
+    "levels": [
+      "LEVEL_1_LOCK_CHAT"
+    ],
+    "sensitive_types": [
+      "BANK_CARD"
+    ],
+    "reason_code": "level1_lock",
+    "placeholder": "🔒"
+  },
+  "crypto": {
+    "matched": true,
+    "highest_level": "LEVEL_1_LOCK_CHAT",
+    "action": "lock_chat",
+    "matched_policy_ids": [
+      "seed_l1_crypto"
+    ],
+    "levels": [
+      "LEVEL_1_LOCK_CHAT"
+    ],
+    "sensitive_types": [
+      "CRYPTO_ADDRESS"
+    ],
+    "reason_code": "level1_lock",
+    "placeholder": "🔒"
+  },
+  "mnemonic": {
+    "matched": true,
+    "highest_level": "LEVEL_1_LOCK_CHAT",
+    "action": "lock_chat",
+    "matched_policy_ids": [
+      "seed_l1_mnemonic"
+    ],
+    "levels": [
+      "LEVEL_1_LOCK_CHAT"
+    ],
+    "sensitive_types": [
+      "MNEMONIC"
+    ],
+    "reason_code": "level1_lock",
+    "placeholder": "🔒"
+  },
+  "recent_window": {
+    "matched": true,
+    "highest_level": "LEVEL_1_LOCK_CHAT",
+    "action": "lock_chat",
+    "matched_policy_ids": [
+      "seed_l1_recent10_numeric"
+    ],
+    "levels": [
+      "LEVEL_1_LOCK_CHAT"
+    ],
+    "sensitive_types": [
+      "RECENT_10_WINDOW",
+      "SPLIT_NUMERIC_SEQUENCE_LAST_10"
+    ],
+    "reason_code": "level1_lock",
+    "placeholder": "🔒"
+  },
+  "action": "lock_chat"
+}

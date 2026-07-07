@@ -1,0 +1,11 @@
+{
+  "milestone": "MVP5.4",
+  "provider_fallback_ok": true,
+  "fallback_provider": "mock",
+  "fallback_safe_payload_gate_ok": true,
+  "unsafe_payload_no_retry_no_fallback": true,
+  "fallback_used_flag_ok": true,
+  "payload_text_absent": true,
+  "provider_result_text_absent": true,
+  "provider_error_hidden": true
+}

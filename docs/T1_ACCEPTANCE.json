@@ -1,0 +1,158 @@
+{
+  "milestone": "MVP1",
+  "task": "T1",
+  "title": "设计 token + 基础组件",
+  "date": "2026-06-29",
+  "stack": [
+    "pnpm-workspaces",
+    "typescript-strict",
+    "vite",
+    "react18",
+    "css-variables",
+    "electron"
+  ],
+  "redlines_respected": {
+    "no_whatsapp_telegram_instagram": true,
+    "no_real_translation_api": true,
+    "no_real_send_or_autosend": true,
+    "no_real_auth_db_proxy_fingerprint": true,
+    "no_overlay_bubble_translation": true,
+    "no_real_dom_adapter": true
+  },
+  "criteria": [
+    {
+      "id": 1,
+      "desc": "客户端和后台都能启动",
+      "pass": true,
+      "evidence": "本机实机验证：desktop Electron GUI 启动成功，renderer did-finish-load，capturePage 截图 308476 bytes（docs/evidence/t1-desktop-gui.png），进程 exit 0；admin-web dev/preview HTTP 200。沙箱 headless 仍无法验证故 *_headless=false，本机 *_local=true。"
+    },
+    {
+      "id": 2,
+      "desc": "两端都能看到组件总览页",
+      "pass": true,
+      "evidence": "两端 main.tsx 均渲染共享 @hx/ui Gallery（appTag: HX 后台 / HX 客户端），构建产物含 Gallery 模块（55 modules transformed）。"
+    },
+    {
+      "id": 3,
+      "desc": "设计 token 来自同一来源",
+      "pass": true,
+      "evidence": "唯一来源 packages/design-tokens/src/tokens.css；ui.css 与所有组件仅引用 var(--hx-*)；两端 app 均 import 同一文件。"
+    },
+    {
+      "id": 4,
+      "desc": "改一个主色变量，两端组件同步变化",
+      "pass": true,
+      "evidence": "Gallery ①「单一来源证明」运行时 setProperty('--hx-accent-green-500') 切换主色，按钮/开关/Tab/选中/glow 实时联动；两端引用同一 CSS 变量故同步。"
+    },
+    {
+      "id": 5,
+      "desc": "所有基础组件具备完整状态",
+      "pass": true,
+      "evidence": "20 组件覆盖 默认/hover/active/selected/disabled/loading/error/focus（见 ui.css 与 Gallery ④⑤⑥）。"
+    },
+    {
+      "id": 6,
+      "desc": "符合星空系列：深色高级、绿色克制、科技客服工作台风格",
+      "pass": true,
+      "evidence": "space-900/800/700 深色分层 + 细微星点纹理；绿色仅用于主操作/选中/成功；focus ring + 克制 glow。"
+    },
+    {
+      "id": 7,
+      "desc": "无廉价霓虹渐变/过度 AI 感/网红风",
+      "pass": true,
+      "evidence": "无霓虹色、无大面积渐变；仅极弱星点与单点绿色辉光。"
+    },
+    {
+      "id": 8,
+      "desc": "无真实业务调用",
+      "pass": true,
+      "evidence": "全部 mock-data 静态；无网络/翻译/发送/鉴权调用。"
+    },
+    {
+      "id": 9,
+      "desc": "无真实 WhatsApp/Telegram/Instagram 接入",
+      "pass": true,
+      "evidence": "无 webview/平台 SDK；平台栏仅 active/placeholder 视觉。Electron webviewTag:false。"
+    },
+    {
+      "id": 10,
+      "desc": "无真实发送逻辑",
+      "pass": true,
+      "evidence": "确认弹窗/插入按钮 onClick 为 no-op；安全提示条声明不自动发送。"
+    },
+    {
+      "id": 11,
+      "desc": "无 overlay/遮罩式聊天气泡翻译实现",
+      "pass": true,
+      "evidence": "Gallery ⑩ 气泡为静态三段式样式（原文/分隔线/译文），无浮层、无 DOM 注入。"
+    },
+    {
+      "id": 12,
+      "desc": "产出 T1_CHECKLIST.md",
+      "pass": true,
+      "evidence": "docs/T1_CHECKLIST.md"
+    },
+    {
+      "id": 13,
+      "desc": "产出 T1_ACCEPTANCE.json",
+      "pass": true,
+      "evidence": "docs/T1_ACCEPTANCE.json"
+    },
+    {
+      "id": 14,
+      "desc": "运行 lint / typecheck / build",
+      "pass": true,
+      "evidence": "pnpm typecheck OK(6/6); pnpm lint OK(--max-warnings=0); pnpm build OK(两端 vite build + electron tsc)。"
+    },
+    {
+      "id": 15,
+      "desc": "git commit",
+      "pass": true,
+      "evidence": "feat(mvp1): initialize design tokens and base ui components"
+    }
+  ],
+  "quality_gates": {
+    "typecheck": "pass",
+    "lint": "pass",
+    "build": "pass",
+    "admin_web_http": 200,
+    "desktop_renderer_http": 200,
+    "electron_main_compiled": true,
+    "electron_gui_launch_verified_headless": false,
+    "electron_gui_launch_verified_local": true
+  },
+  "auto_send_detected": false,
+  "components": [
+    "Button",
+    "IconButton",
+    "Input",
+    "PasswordInput",
+    "Textarea",
+    "Switch",
+    "Select",
+    "Tabs",
+    "Modal",
+    "Drawer",
+    "Table",
+    "SidebarItem",
+    "PlatformIconButton",
+    "StatusDot",
+    "Badge",
+    "Card",
+    "EmptyState",
+    "Skeleton",
+    "Tooltip",
+    "Alert",
+    "SafetyNotice"
+  ],
+  "overall": "pass",
+  "local_verification": {
+    "date": "2026-06-29",
+    "git_clean": true,
+    "head_commit": "feat(mvp1): initialize design tokens and base ui components",
+    "admin_dev_http": 200,
+    "desktop_electron_gui": "launched, renderer did-finish-load, capturePage 308476 bytes, exit 0",
+    "evidence": "docs/evidence/t1-desktop-gui.png",
+    "electron_binary_fix": "re-extracted truncated dist from cached 95M zip; recreated path.txt"
+  }
+}

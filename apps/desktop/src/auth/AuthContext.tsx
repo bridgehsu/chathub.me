@@ -1,0 +1,227 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { apiClient } from "../api/apiClient.js";
+import { ApiError, isBackendDown } from "../api/errors.js";
+import { getMe, login as loginRequest, logout as logoutRequest } from "../api/authApi.js";
+import {
+  desktopAuditMetadataForUser,
+  recordDesktopAudit,
+  type AuditSyncStatus
+} from "../api/auditApi.js";
+import type { AuthUser, LoginUser } from "../api/types.js";
+
+export type AuthStatus = "booting" | "anonymous" | "authenticated";
+
+export interface AuthContextValue {
+  status: AuthStatus;
+  user: AuthUser | null;
+  backendOnline: boolean;
+  auditStatus: AuditSyncStatus | null;
+  error: string | null;
+  login: (username: string, password: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  clearError: () => void;
+  reportPermissionDenied: (reasonCode: string) => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+function normalizeLoginUser(user: LoginUser): AuthUser {
+  return {
+    user_id: user.id,
+    username: user.username,
+    role: user.role,
+    tenant_id: user.tenant_id,
+    status: user.status,
+    permission_version: user.permission_version
+  };
+}
+
+function friendlyError(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  return "发生未知错误。";
+}
+
+async function closeWhatsAppEnvironment(reason: string): Promise<void> {
+  try {
+    await window.hx?.wa?.closeEnvironment(reason);
+  } catch {
+    // HX auth state must still clear even if the native WhatsApp container is already gone.
+  }
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<AuthStatus>("booting");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [backendOnline, setBackendOnline] = useState(true);
+  const [auditStatus, setAuditStatus] = useState<AuditSyncStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const lastBackendOnline = useRef(true);
+
+  useEffect(() => {
+    apiClient.onNetworkStatus = setBackendOnline;
+    apiClient.onUnauthorized = () => {
+      apiClient.tokens.clear();
+      void closeWhatsAppEnvironment("auth_unauthorized");
+      setUser(null);
+      setStatus("anonymous");
+      setError("登录态已失效，请重新登录。");
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    async function pingBackend() {
+      try {
+        const res = await fetch(apiClient.baseUrl + "/health", { method: "GET" });
+        if (!alive) return;
+        setBackendOnline(res.ok);
+        lastBackendOnline.current = res.ok;
+      } catch {
+        if (!alive) return;
+        setBackendOnline(false);
+        if (lastBackendOnline.current) {
+          lastBackendOnline.current = false;
+          void recordDesktopAudit({
+            action_type: "DESKTOP_BACKEND_UNAVAILABLE",
+            reason_code: "HEALTH_CHECK_FAILED",
+            metadata: { action: "health_check", status: "network", backend_online: false }
+          }).then(setAuditStatus);
+        }
+      }
+    }
+    void pingBackend();
+    const id = window.setInterval(() => void pingBackend(), 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    async function restore() {
+      if (!apiClient.tokens.hasSession()) {
+        if (alive) setStatus("anonymous");
+        return;
+      }
+      try {
+        const me = await getMe();
+        if (!alive) return;
+        setUser(me);
+        setStatus("authenticated");
+        const sync = await recordDesktopAudit({
+          action_type: "DESKTOP_ROLE_LOADED",
+          metadata: { ...desktopAuditMetadataForUser(me), status: "restored" }
+        });
+        if (alive) setAuditStatus(sync);
+      } catch (err) {
+        if (!alive) return;
+        if (isBackendDown(err)) {
+          setBackendOnline(false);
+          setStatus("anonymous");
+          setError("无法连接服务，请检查后端是否已启动。");
+          void recordDesktopAudit({
+            action_type: "DESKTOP_BACKEND_UNAVAILABLE",
+            reason_code: "AUTH_ME_NETWORK",
+            metadata: { action: "auth_me", status: "network", backend_online: false }
+          }).then(setAuditStatus);
+        } else {
+          apiClient.tokens.clear();
+          void closeWhatsAppEnvironment("auth_restore_failed");
+          setStatus("anonymous");
+        }
+      }
+    }
+    void restore();
+    return () => { alive = false; };
+  }, []);
+
+  const login = useCallback(async (username: string, password: string) => {
+    setError(null);
+    try {
+      const result = await loginRequest({ username, password });
+      apiClient.tokens.set(result.access, result.refresh);
+      const nextUser = normalizeLoginUser(result.user);
+      setUser(nextUser);
+      setStatus("authenticated");
+      const sync = await recordDesktopAudit({
+        action_type: "DESKTOP_LOGIN_SUCCESS",
+        metadata: { ...desktopAuditMetadataForUser(nextUser), status: "success" }
+      });
+      setAuditStatus(sync);
+      await recordDesktopAudit({
+        action_type: "DESKTOP_ROLE_LOADED",
+        metadata: { ...desktopAuditMetadataForUser(nextUser), status: "loaded" }
+      }).then(setAuditStatus);
+      return true;
+    } catch (err) {
+      if (isBackendDown(err)) {
+        setBackendOnline(false);
+        setError("无法连接服务，请检查后端是否已启动。");
+        void recordDesktopAudit({
+          action_type: "DESKTOP_BACKEND_UNAVAILABLE",
+          reason_code: "LOGIN_NETWORK",
+          metadata: { action: "login", status: "network", backend_online: false }
+        }).then(setAuditStatus);
+      } else {
+        setError(friendlyError(err));
+        void recordDesktopAudit({
+          action_type: "DESKTOP_LOGIN_FAILED",
+          reason_code: err instanceof ApiError ? err.code : "UNKNOWN",
+          metadata: { action: "login", status: "failed" }
+        }).then(setAuditStatus);
+      }
+      return false;
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    const current = user;
+    if (current) {
+      const sync = await recordDesktopAudit({
+        action_type: "DESKTOP_LOGOUT",
+        metadata: { ...desktopAuditMetadataForUser(current), status: "success" }
+      });
+      setAuditStatus(sync);
+    }
+    try {
+      if (apiClient.tokens.getAccess()) await logoutRequest();
+    } catch {
+      // Logout must clear HX auth state even if backend is unavailable.
+    }
+    await closeWhatsAppEnvironment("hx_logout");
+    apiClient.tokens.clear();
+    setUser(null);
+    setStatus("anonymous");
+  }, [user]);
+
+  const reportPermissionDenied = useCallback(async (reasonCode: string) => {
+    if (!user) return;
+    const sync = await recordDesktopAudit({
+      action_type: "DESKTOP_PERMISSION_DENIED",
+      reason_code: reasonCode,
+      metadata: { ...desktopAuditMetadataForUser(user), status: "denied" }
+    });
+    setAuditStatus(sync);
+  }, [user]);
+
+  const value = useMemo<AuthContextValue>(() => ({
+    status,
+    user,
+    backendOnline,
+    auditStatus,
+    error,
+    login,
+    logout,
+    clearError: () => setError(null),
+    reportPermissionDenied
+  }), [auditStatus, backendOnline, error, login, logout, reportPermissionDenied, status, user]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
+  return ctx;
+}

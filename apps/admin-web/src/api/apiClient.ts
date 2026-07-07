@@ -1,0 +1,176 @@
+/*
+ * admin-web → backend HTTP client。
+ *
+ * 职责（M4.7 要求）：
+ *  1. 自动附带 Authorization: Bearer <access>。
+ *  2. 401 自动尝试一次 refresh，成功后重放原请求。
+ *  3. refresh 失败 → 清空 token + 触发 onUnauthorized（回登录页）。
+ *  4. 403 → ApiError("forbidden")（权限不足）。
+ *  5. 5xx → ApiError("server_error")（服务异常）。
+ *  6. fetch 失败 / 后端不可达 → ApiError("network")。
+ *
+ * 红线（绝不违反）：
+ *  - 不 console.log token / 密码 / 响应体。任何调试输出都不得包含敏感字段。
+ *  - 依赖通过构造函数注入（fetch / tokenStore / onUnauthorized），便于在 node 环境单测。
+ */
+import { ApiError, codeFromStatus } from "./errors.js";
+import { TokenStore } from "./tokenStore.js";
+import type { ApiEnvelope } from "./types.js";
+
+type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchFn?: FetchFn;
+  tokens?: TokenStore;
+  onUnauthorized?: () => void;
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  body?: unknown;
+  /** 是否附带 access token。登录/刷新等无需鉴权时传 false。默认 true。 */
+  auth?: boolean;
+  query?: Record<string, string | number | undefined>;
+}
+
+function resolveBaseUrl(explicit?: string): string {
+  if (explicit) return explicit;
+  const fromEnv = typeof import.meta !== "undefined" ? import.meta.env?.VITE_API_BASE_URL : undefined;
+  return fromEnv ?? "http://localhost:4000";
+}
+
+export class ApiClient {
+  readonly baseUrl: string;
+  readonly tokens: TokenStore;
+  private readonly fetchFn: FetchFn;
+  /** AuthContext 注入：refresh 彻底失败时回登录页。可在构造后覆盖。 */
+  onUnauthorized: () => void;
+  private refreshing: Promise<boolean> | null = null;
+
+  constructor(opts: ApiClientOptions = {}) {
+    this.baseUrl = resolveBaseUrl(opts.baseUrl);
+    this.tokens = opts.tokens ?? new TokenStore();
+    this.fetchFn = opts.fetchFn ?? ((input, init) => fetch(input, init));
+    this.onUnauthorized =
+      opts.onUnauthorized ??
+      (() => {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("hx-admin:unauthorized"));
+        }
+      });
+  }
+
+  get<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "GET" });
+  }
+  /** 需要分页等信封顶层字段时使用：返回整个 { ok, data, pagination } 信封。 */
+  getEnvelope<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<ApiEnvelope<T>> {
+    return this.requestEnvelope<T>(path, { ...opts, method: "GET" });
+  }
+  post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "POST", body });
+  }
+  patch<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "PATCH", body });
+  }
+  del<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "DELETE" });
+  }
+
+  private buildUrl(path: string, query?: RequestOptions["query"]): string {
+    if (!query) return this.baseUrl + path;
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const s = qs.toString();
+    return this.baseUrl + path + (s ? `?${s}` : "");
+  }
+
+  private async doFetch(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetchFn(url, init);
+    } catch {
+      // 网络层失败（后端未启动 / 断网 / CORS 拒绝）。不泄漏底层错误细节。
+      throw new ApiError("network");
+    }
+  }
+
+  private async request<T>(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<T> {
+    const env = await this.requestEnvelope<T>(path, opts, isRefreshRetry);
+    return env.data as T;
+  }
+
+  private async requestEnvelope<T>(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<ApiEnvelope<T>> {
+    const auth = opts.auth ?? true;
+    const headers: Record<string, string> = {};
+    if (opts.body !== undefined) headers["content-type"] = "application/json";
+    if (auth) {
+      const access = this.tokens.getAccess();
+      if (access) headers["authorization"] = `Bearer ${access}`;
+    }
+
+    const res = await this.doFetch(this.buildUrl(path, opts.query), {
+      method: opts.method ?? "GET",
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+    });
+
+    if (res.status === 401 && auth && !isRefreshRetry) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) return this.requestEnvelope<T>(path, opts, true);
+      this.handleUnauthorized();
+      throw new ApiError("unauthorized", 401);
+    }
+
+    return this.parse<T>(res);
+  }
+
+  private async parse<T>(res: Response): Promise<ApiEnvelope<T>> {
+    let json: ApiEnvelope<T> | undefined;
+    try {
+      json = (await res.json()) as ApiEnvelope<T>;
+    } catch {
+      json = undefined;
+    }
+    if (!res.ok || json?.ok === false) {
+      throw new ApiError(codeFromStatus(res.status, json?.error), res.status, json?.reason_code);
+    }
+    return json ?? ({ ok: true } as ApiEnvelope<T>);
+  }
+
+  /** 单飞 refresh：并发 401 共享同一次刷新，避免 refresh token 竞态轮换。 */
+  private tryRefresh(): Promise<boolean> {
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = (async () => {
+      const refresh = this.tokens.getRefresh();
+      if (!refresh) return false;
+      try {
+        const res = await this.fetchFn(this.baseUrl + "/auth/refresh", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ refresh })
+        });
+        if (!res.ok) return false;
+        const json = (await res.json()) as ApiEnvelope<{ access: string; refresh: string }>;
+        if (!json.ok || !json.data) return false;
+        this.tokens.set(json.data.access, json.data.refresh);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    return this.refreshing.finally(() => {
+      this.refreshing = null;
+    });
+  }
+
+  private handleUnauthorized(): void {
+    this.tokens.clear();
+    this.onUnauthorized();
+  }
+}
+
+/** 应用级单例（页面/Context 使用）。测试请自行 new ApiClient 注入假依赖。 */
+export const apiClient = new ApiClient();
