@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { loadConfig, type AppConfig } from "./config.js";
 import { loggerOptions } from "./logger.js";
+import { registerOpenApi } from "./openapi/register.js";
 import { healthRoutes } from "./routes/health.js";
 import { authRoutes } from "./auth/routes.js";
 import { userRoutes } from "./users/routes.js";
@@ -16,12 +17,14 @@ import { qualityRoutes } from "./translation/quality-routes.js";
 import { settingsRoutes } from "./settings/routes.js";
 
 /** 构建 Fastify 实例（供测试 inject 与 start 复用）。 */
-export function buildServer(config: AppConfig): FastifyInstance {
+export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   const app = Fastify({
     logger: loggerOptions,
     genReqId: () => randomUUID(),
     requestIdHeader: "x-request-id"
   });
+
+  await registerOpenApi(app);
 
   // CORS（admin-web dev）：仅回显白名单内的 Origin；无新依赖；preflight 直接 204。
   const allowedOrigins = new Set(config.HX_CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
@@ -69,7 +72,7 @@ export function buildServer(config: AppConfig): FastifyInstance {
 
 async function start(): Promise<void> {
   const config = loadConfig(); // 缺 master key/jwt/db → 抛错，启动失败
-  const app = buildServer(config);
+  const app = await buildServer(config);
   try {
     await app.listen({ port: config.PORT, host: "127.0.0.1" });
   } catch (err) {

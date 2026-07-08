@@ -1,6 +1,12 @@
 /* HX 后台 — 应用级布局样式（基于 @hx/design-tokens 变量）。 */
 html, body, #root { height: 100%; margin: 0; }
 
+.hx-admin-login {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+}
+
 .hx-admin { display: grid; grid-template-columns: 232px 1fr; height: 100vh; min-width: 1280px; min-height: 800px; }
 .hx-admin__nav {
   background: var(--hx-bg-space-800);

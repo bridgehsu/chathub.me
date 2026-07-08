@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Platform } from "@hx/shared-types";
 
-export type ToolPanel = "translation" | "profile" | "session" | "ai";
+export type ToolPanel = "translation" | "profile" | "session" | "ai" | "material";
 
 export interface WorkspaceState {
   selectedPlatform: Platform;

@@ -11,6 +11,7 @@ import { TranslationPanel } from "./panels/TranslationPanel";
 import { ProfilePanel } from "./panels/ProfilePanel";
 import { SessionPanel } from "./panels/SessionPanel";
 import { AiAssistantPanel } from "./panels/AiAssistantPanel";
+import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
@@ -33,7 +34,8 @@ const PANEL_TITLE: Record<ToolPanel, string> = {
   translation: "翻译设置",
   profile: "客户画像",
   session: "会话信息",
-  ai: "AI 助手"
+  ai: "AI 助手",
+  material: "素材库"
 };
 
 export interface ClientShellProps {
@@ -243,6 +245,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
         {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
+        {ws.activePanel === "material" && <MaterialPanel waMode={waMode} accountEnvId={ws.selectedEnvId} />}
       </Drawer>
 
       <SessionConfigModal

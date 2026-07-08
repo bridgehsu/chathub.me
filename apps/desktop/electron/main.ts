@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, ipcMain, session } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -60,6 +60,14 @@ import {
   buildRecentDlpUnlockInjection
 } from "./recent-message-dlp.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
+import {
+  getMaterialsDir,
+  listMaterialImages,
+  readImagePayload,
+  resolveMaterialPath,
+  setMaterialsDir
+} from "./materials-store.js";
+import { buildSendMaterialImageInjection } from "./wa-material-send.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -881,6 +889,78 @@ function registerIpc(): void {
       return result;
     } catch (err) {
       return { error: "diagnostic_failed", message: String(err) };
+    }
+  });
+
+  ipcMain.handle("hx:materials:list", async () => {
+    try {
+      const folder = getMaterialsDir();
+      const items = listMaterialImages(folder);
+      return { folder, items };
+    } catch (e) {
+      return { error: String(e), folder: "", items: [] };
+    }
+  });
+
+  ipcMain.handle("hx:materials:get-folder", async () => {
+    try {
+      return { folder: getMaterialsDir() };
+    } catch (e) {
+      return { error: String(e), folder: "" };
+    }
+  });
+
+  ipcMain.handle("hx:materials:pick-folder", async () => {
+    try {
+      const picked = await dialog.showOpenDialog({
+        properties: ["openDirectory"],
+        title: "选择素材文件夹"
+      });
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { cancelled: true, folder: getMaterialsDir(), items: listMaterialImages(getMaterialsDir()) };
+      }
+      const folder = picked.filePaths[0];
+      if (!setMaterialsDir(folder)) return { error: "invalid_folder", folder: getMaterialsDir(), items: [] };
+      diagLog("materials_folder_picked", { no_chat_text_logged: true });
+      return { folder, items: listMaterialImages(folder) };
+    } catch (e) {
+      return { error: String(e), folder: getMaterialsDir(), items: [] };
+    }
+  });
+
+  ipcMain.handle("hx:materials:send-to-wa", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const id = typeof p.id === "string" ? p.id : "";
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+    if (!id) return { ok: false, error: "missing_material_id" };
+    if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+
+    const folder = getMaterialsDir();
+    const filePath = resolveMaterialPath(folder, id);
+    if (!filePath) return { ok: false, error: "material_not_found" };
+
+    try {
+      const image = readImagePayload(filePath);
+      diagLog("material_send_requested", { material_id: id, account_env_id: accountEnvId, no_chat_text_logged: true });
+      const result = await execWA(buildSendMaterialImageInjection({
+        base64: image.base64,
+        mimeType: image.mimeType,
+        fileName: image.name
+      }));
+      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      void auditSafetyRawEvent({
+        action_type: sent ? "MATERIAL_IMAGE_SENT" : "MATERIAL_IMAGE_ATTACH",
+        account_env_id: accountEnvId,
+        material_id: id,
+        material_name: image.name,
+        sent_to_platform: sent,
+        reason_code: sent ? "auto_send" : "attach_only",
+        no_chat_text_logged: true
+      }, "material_send");
+      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
+      return { ok: false, error: "send_failed", result };
+    } catch (e) {
+      return { ok: false, error: String(e) };
     }
   });
 }

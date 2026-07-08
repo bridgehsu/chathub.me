@@ -54,9 +54,17 @@ const wa = {
   }
 };
 
+const materials = {
+  list: () => ipcRenderer.invoke("hx:materials:list"),
+  getFolder: () => ipcRenderer.invoke("hx:materials:get-folder"),
+  pickFolder: () => ipcRenderer.invoke("hx:materials:pick-folder"),
+  sendToWhatsApp: (input: { id: string; account_env_id?: string }) => ipcRenderer.invoke("hx:materials:send-to-wa", input)
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
   platform: process.platform,
-  wa
+  wa,
+  materials
 });

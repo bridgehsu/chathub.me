@@ -23,7 +23,7 @@ const TOOLS: Tool[] = [
   { key: "ai", label: "AI 助手", Icon: IconAi, kind: "panel" },
   { kind: "divider" },
   { key: "mass", label: "群发", Icon: IconBroadcast, kind: "placeholder" },
-  { key: "material", label: "素材", Icon: IconMaterial, kind: "placeholder" }
+  { key: "material", label: "素材", Icon: IconMaterial, kind: "panel" }
 ];
 
 export interface ToolbarProps {
