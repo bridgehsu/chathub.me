@@ -70,6 +70,13 @@ interface HxWaBridge {
   onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
 }
 
+interface HxMaterialsBridge {
+  list(): Promise<{ folder?: string; items?: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; thumbnailDataUrl: string }>; error?: string }>;
+  getFolder(): Promise<{ folder?: string; error?: string }>;
+  pickFolder(): Promise<{ folder?: string; items?: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; thumbnailDataUrl: string }>; cancelled?: boolean; error?: string }>;
+  sendToWhatsApp(input: { id: string; account_env_id?: string }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
+}
+
 declare global {
   interface SendGuardStatus {
     enabled?: boolean;
@@ -138,6 +145,7 @@ declare global {
       stage: string;
       platform: string;
       wa: HxWaBridge;
+      materials?: HxMaterialsBridge;
     };
   }
 }

@@ -13,7 +13,7 @@ let app: FastifyInstance;
 beforeAll(async () => {
   const { buildServer } = await import("../src/server.js");
   const { loadConfig } = await import("../src/config.js");
-  app = buildServer(loadConfig());
+  app = await buildServer(loadConfig());
   await app.ready();
 });
 
@@ -32,6 +32,14 @@ describe("backend skeleton", () => {
     const res = await app.inject({ method: "GET", url: "/nope" });
     expect(res.statusCode).toBe(404);
     expect(res.json().ok).toBe(false);
+  });
+  it("GET /docs/json -> OpenAPI spec", async () => {
+    const res = await app.inject({ method: "GET", url: "/docs/json" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.openapi).toBe("3.0.3");
+    expect(body.paths["/auth/login"]).toBeDefined();
+    expect(body.paths["/health"]).toBeDefined();
   });
   it("config fails fast without master key", async () => {
     const { loadConfig } = await import("../src/config.js");

@@ -23,7 +23,7 @@ beforeAll(async () => {
 
   const { buildServer } = await import("../src/server.js");
   const { loadConfig } = await import("../src/config.js");
-  app = buildServer(loadConfig());
+  app = await buildServer(loadConfig());
   await app.ready();
 });
 afterAll(async () => { await app?.close(); await prisma?.$disconnect(); });

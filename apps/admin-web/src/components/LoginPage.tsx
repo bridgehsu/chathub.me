@@ -28,7 +28,7 @@ export function LoginPage() {
   }
 
   return (
-    <div className="hx-root hx-starfield hx-admin" style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}>
+    <div className="hx-root hx-starfield hx-admin-login">
       <Card title="HX 后台 · 登录">
         <form className="hx-stack" style={{ minWidth: 320 }} onSubmit={onSubmit}>
           <Input

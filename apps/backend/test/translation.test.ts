@@ -42,7 +42,7 @@ beforeAll(async () => {
 
   const { buildServer } = await import("../src/server.js");
   const { loadConfig } = await import("../src/config.js");
-  app = buildServer(loadConfig());
+  app = await buildServer(loadConfig());
   await app.ready();
   token = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "agent", password: PW } })).json().data.access;
   otherAgentToken = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "agent2", password: PW } })).json().data.access;

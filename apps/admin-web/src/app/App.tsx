@@ -9,7 +9,7 @@ function Gate() {
   const { status } = useAuth();
   if (status === "loading") {
     return (
-      <div className="hx-root hx-starfield hx-admin" style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}>
+      <div className="hx-root hx-starfield hx-admin-login">
         <span className="hx-page-sub">正在恢复登录态…</span>
       </div>
     );

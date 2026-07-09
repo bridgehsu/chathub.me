@@ -38,7 +38,9 @@ const SUPPORTED_ACTION_TYPES = new Set([
   "RECENT_MESSAGE_DLP_UNLOCKED",
   "DLP_LEVEL_1_CHAT_LOCKED",
   "DLP_LEVEL_2_REPLACED",
-  "DLP_LEVEL_3_ALERT_ONLY"
+  "DLP_LEVEL_3_ALERT_ONLY",
+  "MATERIAL_IMAGE_SENT",
+  "MATERIAL_IMAGE_ATTACH"
 ]);
 
 const ACTION_ALIASES: Record<string, string> = {
@@ -106,7 +108,9 @@ const ALLOWED_META_KEYS = new Set([
   "drained_now",
   "buffered_event_count",
   "audit_failure_does_not_disable_dlp",
-  "audit_failure_does_not_allow_sensitive_send"
+  "audit_failure_does_not_allow_sensitive_send",
+  "material_id",
+  "material_name"
 ]);
 
 const COUNT_OBJECT_KEYS = new Set(["counts", "sensitive_counts", "policy_counts"]);

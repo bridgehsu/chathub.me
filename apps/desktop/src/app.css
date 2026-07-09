@@ -388,6 +388,80 @@ html, body, #root { height: 100%; margin: 0; }
 /* 抽屉/弹窗在最小尺寸下的安全高度 */
 .hx-drawer { max-width: min(420px, 92vw); }
 
+/* 素材库面板 */
+.hx-materials-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hx-space-2);
+}
+.hx-materials-folder {
+  color: var(--hx-text-secondary);
+  font-size: var(--hx-fs-12);
+  word-break: break-all;
+}
+.hx-materials-folder span { color: var(--hx-text-primary); }
+.hx-materials-empty {
+  color: var(--hx-text-muted);
+  font-size: var(--hx-fs-13);
+  padding: var(--hx-space-4) 0;
+}
+.hx-materials-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hx-space-3);
+}
+.hx-materials-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hx-space-2);
+  padding: var(--hx-space-2);
+  border: 1px solid var(--hx-border-subtle);
+  border-radius: var(--hx-radius-md);
+  background: var(--hx-bg-space-700);
+  cursor: pointer;
+  text-align: left;
+}
+.hx-materials-card:hover:not(:disabled) {
+  border-color: var(--hx-accent-green-500);
+  box-shadow: var(--hx-glow-sm);
+}
+.hx-materials-card:disabled { opacity: 0.55; cursor: not-allowed; }
+.hx-materials-card__img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--hx-radius-sm);
+  background: var(--hx-bg-space-800);
+}
+.hx-materials-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hx-materials-card__name {
+  font-size: var(--hx-fs-12);
+  color: var(--hx-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hx-materials-card__size {
+  font-size: var(--hx-fs-11);
+  color: var(--hx-text-muted);
+}
+.hx-materials-card__sending {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 14, 26, 0.72);
+  color: var(--hx-accent-green-400);
+  font-size: var(--hx-fs-12);
+  border-radius: var(--hx-radius-md);
+}
+
 /* 指纹字段分组标题 */
 .hx-form-group-title {
   font-size: var(--hx-fs-12);
