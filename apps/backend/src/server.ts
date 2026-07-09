@@ -18,6 +18,7 @@ import { qualityRoutes } from "./translation/quality-routes.js";
 import { settingsRoutes } from "./settings/routes.js";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
 import fastifyStatic from "@fastify/static";
+import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
 import { ttsStorageRoot } from "./tts/utils/storage.js";
 
@@ -40,7 +41,7 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
       reply.header("vary", "Origin");
       reply.header("access-control-allow-credentials", "false");
       reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
-      reply.header("access-control-allow-methods", "GET,POST,PATCH,DELETE,OPTIONS");
+      reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
       reply.header("access-control-max-age", "600");
     }
     if (req.method === "OPTIONS") {
@@ -84,6 +85,14 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   void app.register(protectedTermsRoutes);
   void app.register(blockedTermsRoutes);
   void app.register(qualityRoutes);
+
+  await app.register(fastifyMultipart, {
+    limits: {
+      fileSize: 10 * 1024 * 1024,
+      files: 5
+    }
+  });
+
   void app.register(ttsAdminRoutes);
   void app.register(ttsClientRoutes);
 

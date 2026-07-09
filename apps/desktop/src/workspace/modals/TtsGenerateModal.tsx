@@ -33,6 +33,7 @@ export interface TtsGenerateModalProps {
   waMode: boolean;
   backendOnline: boolean;
   initialText?: string;
+  presetTemplateId?: string;
   onClose: () => void;
 }
 
@@ -42,6 +43,7 @@ export function TtsGenerateModal({
   waMode,
   backendOnline,
   initialText = "",
+  presetTemplateId,
   onClose
 }: TtsGenerateModalProps) {
   const [templates, setTemplates] = useState<TtsTemplateOption[]>([]);
@@ -64,10 +66,13 @@ export function TtsGenerateModal({
     void listTtsTemplates()
       .then((items) => {
         setTemplates(items);
-        const first = items[0];
-        if (first) {
-          setTemplateId(first.id);
-          setLanguage(first.language);
+        const preferred = presetTemplateId && items.some((t) => t.id === presetTemplateId)
+          ? presetTemplateId
+          : items[0]?.id;
+        if (preferred) {
+          const picked = items.find((t) => t.id === preferred)!;
+          setTemplateId(picked.id);
+          setLanguage(picked.language);
         } else {
           setTemplateId("");
         }
@@ -77,7 +82,7 @@ export function TtsGenerateModal({
         setError(e instanceof ApiError ? e.message : "加载模板失败");
       })
       .finally(() => setLoadingTemplates(false));
-  }, [open, initialText]);
+  }, [open, initialText, presetTemplateId]);
 
   const selectedTemplate = templates.find((t) => t.id === templateId) ?? null;
 
@@ -246,7 +251,7 @@ export function TtsGenerateModal({
           label="语音模板"
           options={templates.map((t) => ({
             value: t.id,
-            label: `${t.template_name} · ${t.voice_name} (${t.language === "zh" ? "中文" : "英文"})`
+            label: `${t.template_name} · ${t.voice_name}${t.is_personal ? "（专属）" : ""} (${t.language === "zh" ? "中文" : "英文"})`
           }))}
           value={templateId}
           disabled={!hasTemplates || generating}

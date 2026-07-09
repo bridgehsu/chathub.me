@@ -28,12 +28,13 @@ export interface WhatsAppHostProps {
   accountEnvId: string;
   backendOnline: boolean;
   onOpenTts: () => void;
+  onOpenVoiceSample?: () => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
 }
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, onOpenTts, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -244,7 +245,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         <Button variant="primary" disabled={!backendOnline} onClick={onOpenTts}>
           文字转语音
         </Button>
-        <span className="hx-page-sub">将文字转为语音并发送到当前 WhatsApp 会话</span>
+        {onOpenVoiceSample && (
+          <Button variant="secondary" disabled={!backendOnline} onClick={onOpenVoiceSample}>
+            录制我的声音
+          </Button>
+        )}
+        <span className="hx-page-sub">采样后自动创建仅您可用的专属语音模板</span>
       </div>
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (

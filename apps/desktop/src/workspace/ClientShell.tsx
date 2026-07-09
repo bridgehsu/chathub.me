@@ -15,6 +15,7 @@ import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
+import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import type { ToolPanel } from "../state/useWorkspace";
 import type { AuthUser } from "../api/types";
@@ -78,7 +79,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const params = new URLSearchParams(window.location.search);
   const waBridge = typeof window !== "undefined" ? window.hx?.wa : undefined;
   const waMode = Boolean(waBridge) && !params.has("mock");
-  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen || ws.ttsGenerateOpen;
+  const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
+  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen || ws.ttsGenerateOpen || ws.ttsVoiceSampleOpen;
 
   useEffect(() => {
     if (!waMode) return;
@@ -231,6 +233,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               accountEnvId={ws.selectedEnvId}
               backendOnline={backendOnline}
               onOpenTts={ws.openTtsGenerate}
+              onOpenVoiceSample={ws.openTtsVoiceSample}
               onPermissionDenied={onPermissionDenied}
             />
           </div>
@@ -248,6 +251,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 onComposer={ws.setComposer}
                 onEnter={ws.openTranslateConfirm}
                 onOpenTts={ws.openTtsGenerate}
+                onOpenVoiceSample={ws.openTtsVoiceSample}
                 ttsAvailable={backendOnline}
               />
             </div>
@@ -285,7 +289,18 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         waMode={waMode}
         backendOnline={backendOnline}
         initialText={ws.composer}
-        onClose={ws.closeTtsGenerate}
+        presetTemplateId={presetTtsTemplateId}
+        onClose={() => {
+          setPresetTtsTemplateId(undefined);
+          ws.closeTtsGenerate();
+        }}
+      />
+
+      <TtsVoiceSampleModal
+        open={ws.ttsVoiceSampleOpen}
+        accountEnvId={ws.selectedEnvId}
+        backendOnline={backendOnline}
+        onClose={ws.closeTtsVoiceSample}
       />
     </div>
   );

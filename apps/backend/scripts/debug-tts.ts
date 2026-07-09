@@ -34,30 +34,16 @@ async function main() {
   }
   const attempts: Array<{ label: string; opts: Record<string, unknown> }> = [
     {
-      label: "with languageCode zh",
+      label: "template settings (no languageCode)",
       opts: {
-        text: "你好，测试。",
+        text: tpl.language === "en" ? "Hello, test." : "你好，测试。",
         modelId: tpl.modelId,
         outputFormat: tpl.outputFormat,
         voiceSettings: {
           stability: tpl.stability,
           similarityBoost: tpl.similarityBoost,
           style: tpl.style,
-          useSpeakerBoost: true
-        },
-        languageCode: "zh"
-      }
-    },
-    {
-      label: "without languageCode",
-      opts: {
-        text: "Hello test.",
-        modelId: tpl.modelId,
-        outputFormat: tpl.outputFormat,
-        voiceSettings: {
-          stability: tpl.stability,
-          similarityBoost: tpl.similarityBoost,
-          style: tpl.style,
+          speed: tpl.speed,
           useSpeakerBoost: true
         }
       }

@@ -28,6 +28,27 @@ export function saveAudioBuffer(buffer: Buffer, ext = "mp3", subdir = "generated
   return { absPath, relativePath, size: buffer.length };
 }
 
+/** 保存桌面端上传的克隆样本（成功后删除）。 */
+export function saveSampleBuffer(buffer: Buffer, cloneId: string, originalName?: string): { absPath: string } {
+  const ext = path.extname(originalName || ".webm") || ".webm";
+  const dir = path.join(ttsStorageRoot(), "samples", cloneId);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const fileName = `${randomUUID()}${ext}`;
+  const absPath = path.join(dir, fileName);
+  fs.writeFileSync(absPath, buffer);
+  return { absPath };
+}
+
+export function deleteSampleFiles(paths: string[]): void {
+  for (const file of paths) {
+    try {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function publicAudioUrl(relativePath: string, baseUrl: string): string {
   const clean = relativePath.replace(/^\/+/, "");
   return `${baseUrl.replace(/\/+$/, "")}/media/${clean}`;

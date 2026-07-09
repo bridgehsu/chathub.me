@@ -1,0 +1,147 @@
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import { resetSqliteDatabase } from "./helpers/sqlite-migrate.js";
+import {
+  saveTemplateAccounts,
+  setTemplateStatus,
+  updateTemplate,
+  VoiceCloneTemplateError
+} from "../src/tts/service/template.service.js";
+import { createApiKey } from "../src/tts/service/api-key.service.js";
+
+process.env.HX_MASTER_KEY = Buffer.alloc(32, 61).toString("base64");
+process.env.HX_LOOKUP_KEY = Buffer.alloc(32, 63).toString("base64");
+process.env.DATABASE_URL = "file:./test-tts-template-clone.db";
+
+let prisma: PrismaClient;
+let tenantId = "";
+let userId = "";
+let apiKeyId = "";
+let disabledApiKeyId = "";
+let cloneTemplateId = "";
+
+beforeAll(async () => {
+  resetSqliteDatabase("test-tts-template-clone.db");
+  const { PrismaClient } = await import("@prisma/client");
+  prisma = new PrismaClient();
+  const tenant = await prisma.tenant.create({ data: { name: "TtsCloneTenant" } });
+  tenantId = tenant.id;
+  const user = await prisma.user.create({
+    data: { tenantId, username: "agent1", role: "Agent", status: "active", passwordHash: "x" }
+  });
+  userId = user.id;
+
+  const enabledKey = await createApiKey(prisma, tenantId, userId, {
+    provider: "elevenlabs",
+    name: "Enabled Key",
+    api_key: "sk-enabled-test-key",
+    enabled: true
+  });
+  apiKeyId = enabledKey.id;
+
+  const disabledKey = await createApiKey(prisma, tenantId, userId, {
+    provider: "elevenlabs",
+    name: "Disabled Key",
+    api_key: "sk-disabled-test-key",
+    enabled: false
+  });
+  disabledApiKeyId = disabledKey.id;
+
+  const template = await prisma.ttsTemplate.create({
+    data: {
+      tenantId,
+      templateName: "Agent Voice",
+      provider: "elevenlabs",
+      apiKeyId,
+      modelId: "eleven_multilingual_v2",
+      voiceId: "voice-clone-1",
+      voiceName: "Agent Voice",
+      language: "zh",
+      enabled: false,
+      isVoiceClone: true,
+      ownerAccountId: userId,
+      createdBy: userId
+    }
+  });
+  cloneTemplateId = template.id;
+
+  await prisma.ttsTemplateAccount.create({
+    data: {
+      templateId: cloneTemplateId,
+      accountId: userId,
+      accountRole: "Agent",
+      enabled: true
+    }
+  });
+});
+
+afterAll(async () => {
+  await prisma?.$disconnect();
+});
+
+describe("voice clone template locks", () => {
+  it("allows updating synthesis params on clone templates", async () => {
+    const result = await updateTemplate(prisma, tenantId, cloneTemplateId, {
+      template_name: "Renamed Clone",
+      stability: 0.8,
+      similarity_boost: 0.92,
+      speed: 1.05
+    });
+    expect(result?.template_name).toBe("Renamed Clone");
+    expect(result?.stability).toBe(0.8);
+    expect(result?.similarity_boost).toBe(0.92);
+    expect(result?.speed).toBe(1.05);
+  });
+
+  it("rejects changing voice_id on clone templates", async () => {
+    await expect(
+      updateTemplate(prisma, tenantId, cloneTemplateId, { voice_id: "other-voice" })
+    ).rejects.toMatchObject({ code: "voice_clone_field_locked" });
+  });
+
+  it("rejects changing language on clone templates", async () => {
+    await expect(
+      updateTemplate(prisma, tenantId, cloneTemplateId, { language: "en" })
+    ).rejects.toMatchObject({ code: "voice_clone_field_locked" });
+  });
+
+  it("ignores enabled field on clone template PUT updates", async () => {
+    await prisma.ttsTemplate.update({ where: { id: cloneTemplateId }, data: { enabled: false } });
+    const result = await updateTemplate(prisma, tenantId, cloneTemplateId, {
+      template_name: "Still Clone",
+      enabled: true
+    });
+    expect(result?.template_name).toBe("Still Clone");
+    expect(result?.enabled).toBe(false);
+  });
+
+  it("rejects saveTemplateAccounts for clone templates", async () => {
+    await expect(
+      saveTemplateAccounts(prisma, tenantId, cloneTemplateId, [{ account_id: userId, enabled: true }])
+    ).rejects.toMatchObject({ code: "voice_clone_template_locked" });
+  });
+
+  it("rejects enable when api key is disabled", async () => {
+    await prisma.ttsTemplate.update({
+      where: { id: cloneTemplateId },
+      data: { apiKeyId: disabledApiKeyId }
+    });
+    await expect(
+      setTemplateStatus(prisma, tenantId, cloneTemplateId, true)
+    ).rejects.toBeInstanceOf(VoiceCloneTemplateError);
+    await expect(
+      setTemplateStatus(prisma, tenantId, cloneTemplateId, true)
+    ).rejects.toMatchObject({ code: "api_key_disabled" });
+  });
+
+  it("allows enable when api key is enabled", async () => {
+    await prisma.ttsTemplate.update({
+      where: { id: cloneTemplateId },
+      data: { apiKeyId }
+    });
+    const result = await setTemplateStatus(prisma, tenantId, cloneTemplateId, true);
+    expect(result?.enabled).toBe(true);
+    expect(result?.is_voice_clone).toBe(true);
+    expect(result?.binding_locked).toBe(true);
+  });
+});

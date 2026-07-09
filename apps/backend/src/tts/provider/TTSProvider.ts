@@ -7,6 +7,7 @@ export interface TTSOptions {
   similarityBoost: number;
   style: number;
   speed: number;
+  useSpeakerBoost: boolean;
   outputFormat: string;
 }
 

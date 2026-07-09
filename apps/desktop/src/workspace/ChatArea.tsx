@@ -10,13 +10,14 @@ export interface ChatAreaProps {
   onComposer: (v: string) => void;
   onEnter: () => void;
   onOpenTts?: () => void;
+  onOpenVoiceSample?: () => void;
   ttsAvailable?: boolean;
 }
 
 /** 外语预览：mock，不接真实翻译 API（MVP 3 才接入）。 */
 const mockPreview = (zh: string): string => (zh.trim() ? `[EN · mock] ${zh}` : "");
 
-export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComposer, onEnter, onOpenTts, ttsAvailable }: ChatAreaProps) {
+export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComposer, onEnter, onOpenTts, onOpenVoiceSample, ttsAvailable }: ChatAreaProps) {
   const conv = conversationItems.find((c) => c.id === conversationId && c.envId === envId);
   const ts = defaultTranslationSettings;
 
@@ -85,6 +86,11 @@ export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComp
           {onOpenTts && (
             <Button variant="secondary" disabled={!ttsAvailable} onClick={onOpenTts}>
               文字转语音
+            </Button>
+          )}
+          {onOpenVoiceSample && (
+            <Button variant="secondary" disabled={!ttsAvailable} onClick={onOpenVoiceSample}>
+              录制我的声音
             </Button>
           )}
         </div>

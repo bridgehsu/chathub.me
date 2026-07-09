@@ -22,7 +22,8 @@ import {
   removeTemplateAccount,
   saveTemplateAccounts,
   setTemplateStatus,
-  updateTemplate
+  updateTemplate,
+  VoiceCloneTemplateError
 } from "./service/template.service.js";
 import { generateTtsAudio } from "./service/generate.service.js";
 import { listElevenLabsVoices } from "./service/voice.service.js";
@@ -78,6 +79,16 @@ const testGenerateSchema = z.object({
   text: z.string().min(1).max(1000),
   language: languageSchema.optional()
 }).strict();
+
+function templateServiceErrorReply(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, err: unknown) {
+  if (err instanceof VoiceCloneTemplateError) {
+    const status = err.code === "voice_clone_template_locked" || err.code === "voice_clone_field_locked" ? 403
+      : err.code === "api_key_not_found" || err.code === "api_key_disabled" ? 400
+        : 400;
+    return reply.status(status).send({ ok: false, error: err.code, message: err.message });
+  }
+  return null;
+}
 
 /** 后台 TTS 管理路由（/admin/tts/*） */
 export async function ttsAdminRoutes(app: FastifyInstance): Promise<void> {
@@ -205,6 +216,8 @@ export async function ttsAdminRoutes(app: FastifyInstance): Promise<void> {
       if (!item) return reply.status(404).send({ ok: false, error: "not_found" });
       return reply.send({ ok: true, data: item });
     } catch (e) {
+      const locked = templateServiceErrorReply(reply, e);
+      if (locked) return locked;
       if (e instanceof Error && e.message === "api_key_not_found") {
         return reply.status(400).send({ ok: false, error: "api_key_not_found" });
       }
@@ -224,9 +237,15 @@ export async function ttsAdminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const body = z.object({ enabled: z.boolean() }).strict().parse(req.body);
     const prisma = getPrisma();
-    const item = await setTemplateStatus(prisma, req.user!.tenant_id, id, body.enabled);
-    if (!item) return reply.status(404).send({ ok: false, error: "not_found" });
-    return reply.send({ ok: true, data: item });
+    try {
+      const item = await setTemplateStatus(prisma, req.user!.tenant_id, id, body.enabled);
+      if (!item) return reply.status(404).send({ ok: false, error: "not_found" });
+      return reply.send({ ok: true, data: item });
+    } catch (e) {
+      const locked = templateServiceErrorReply(reply, e);
+      if (locked) return locked;
+      throw e;
+    }
   });
 
   app.get("/admin/tts/templates/:id/accounts", { preHandler: [...readGuard] }, async (req, reply) => {
@@ -241,17 +260,29 @@ export async function ttsAdminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const body = bindAccountsSchema.parse(req.body);
     const prisma = getPrisma();
-    const items = await saveTemplateAccounts(prisma, req.user!.tenant_id, id, body.accounts);
-    if (!items) return reply.status(404).send({ ok: false, error: "not_found" });
-    return reply.send({ ok: true, data: items });
+    try {
+      const items = await saveTemplateAccounts(prisma, req.user!.tenant_id, id, body.accounts);
+      if (!items) return reply.status(404).send({ ok: false, error: "not_found" });
+      return reply.send({ ok: true, data: items });
+    } catch (e) {
+      const locked = templateServiceErrorReply(reply, e);
+      if (locked) return locked;
+      throw e;
+    }
   });
 
   app.delete("/admin/tts/templates/:id/accounts/:accountId", { preHandler: [...writeGuard] }, async (req, reply) => {
     const { id, accountId } = req.params as { id: string; accountId: string };
     const prisma = getPrisma();
-    const ok = await removeTemplateAccount(prisma, req.user!.tenant_id, id, accountId);
-    if (!ok) return reply.status(404).send({ ok: false, error: "not_found" });
-    return reply.send({ ok: true, data: { template_id: id, account_id: accountId, removed: true } });
+    try {
+      const ok = await removeTemplateAccount(prisma, req.user!.tenant_id, id, accountId);
+      if (!ok) return reply.status(404).send({ ok: false, error: "not_found" });
+      return reply.send({ ok: true, data: { template_id: id, account_id: accountId, removed: true } });
+    } catch (e) {
+      const locked = templateServiceErrorReply(reply, e);
+      if (locked) return locked;
+      throw e;
+    }
   });
 
   app.get("/admin/tts/accounts", { preHandler: [...readGuard] }, async (req, reply) => {

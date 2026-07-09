@@ -61,6 +61,10 @@ export interface TtsTemplate {
   output_format: string;
   enabled: boolean;
   remark: string | null;
+  is_voice_clone: boolean;
+  owner_account_id: string | null;
+  owner_account_name: string | null;
+  binding_locked: boolean;
   bound_account_count: number;
   created_by: string | null;
   created_at: string;

@@ -58,6 +58,10 @@ interface TtsBundle {
   accounts: TtsBindableAccount[];
 }
 
+type DeleteConfirmTarget =
+  | { kind: "api-key"; id: string; name: string; masked: string }
+  | { kind: "template"; id: string; name: string; isVoiceClone: boolean };
+
 const EMPTY_TEMPLATE: TtsTemplateInput = {
   template_name: "",
   provider: "elevenlabs",
@@ -66,8 +70,8 @@ const EMPTY_TEMPLATE: TtsTemplateInput = {
   voice_id: "",
   voice_name: "",
   language: "zh",
-  stability: 0.5,
-  similarity_boost: 0.75,
+  stability: 0.55,
+  similarity_boost: 0.78,
   style: 0,
   speed: 1,
   output_format: "mp3_44100_128",
@@ -129,6 +133,16 @@ function platformUsageLabel(usage: TtsApiKeyUsage | undefined): string {
   return `${fmtChars(p.character_count)} / ${fmtChars(p.character_limit)}`;
 }
 
+function canEnableTemplate(row: TtsTemplate): boolean {
+  return Boolean(row.api_key_id && row.api_key_enabled);
+}
+
+function cloneTemplateStatus(row: TtsTemplate): { tone: "success" | "warning" | "neutral"; label: string } {
+  if (row.enabled) return { tone: "success", label: "启用" };
+  if (row.is_voice_clone) return { tone: "warning", label: "待审核" };
+  return { tone: "neutral", label: "禁用" };
+}
+
 export function TtsSettingsPage() {
   const { user, matrix } = useAuth();
   const canRead = can(matrix, user?.role ?? null, "TTS_SETTINGS_READ");
@@ -177,6 +191,9 @@ export function TtsSettingsPage() {
   const [bindSelected, setBindSelected] = useState<Set<string>>(new Set());
   const [bindSaving, setBindSaving] = useState(false);
 
+  const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmTarget | null>(null);
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+
   const enabledApiKeys = useMemo(
     () => (data?.apiKeys ?? []).filter((k) => k.enabled),
     [data?.apiKeys]
@@ -204,6 +221,41 @@ export function TtsSettingsPage() {
       if (tab === "api-keys") void loadUsage(false);
     } catch (e) {
       setActionError(e instanceof ApiError ? e.message : "操作失败。");
+    }
+  }
+
+  function openDeleteApiKeyConfirm(row: TtsApiKey) {
+    setActionError(null);
+    setDeleteConfirm({ kind: "api-key", id: row.id, name: row.name, masked: row.masked_api_key });
+  }
+
+  function openDeleteTemplateConfirm(row: TtsTemplate) {
+    setActionError(null);
+    setDeleteConfirm({
+      kind: "template",
+      id: row.id,
+      name: row.template_name,
+      isVoiceClone: row.is_voice_clone
+    });
+  }
+
+  async function confirmDelete() {
+    if (!deleteConfirm) return;
+    setDeleteConfirming(true);
+    setActionError(null);
+    try {
+      if (deleteConfirm.kind === "api-key") {
+        await deleteTtsApiKey(deleteConfirm.id);
+      } else {
+        await deleteTtsTemplate(deleteConfirm.id);
+      }
+      setDeleteConfirm(null);
+      reload();
+      if (deleteConfirm.kind === "api-key") void loadUsage(false);
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "删除失败。");
+    } finally {
+      setDeleteConfirming(false);
     }
   }
 
@@ -351,7 +403,7 @@ export function TtsSettingsPage() {
       setActionError("请选择关联 API Key。");
       return;
     }
-    if (!tplForm.voice_id.trim() || !tplForm.voice_name.trim()) {
+    if (!editingTpl?.is_voice_clone && (!tplForm.voice_id.trim() || !tplForm.voice_name.trim())) {
       setActionError("请选择 ElevenLabs 人声（Voice ID 不能为空）。");
       return;
     }
@@ -359,7 +411,20 @@ export function TtsSettingsPage() {
     setActionError(null);
     try {
       if (editingTpl) {
-        await updateTtsTemplate(editingTpl.id, tplForm);
+        const payload = editingTpl.is_voice_clone
+          ? {
+            template_name: tplForm.template_name,
+            api_key_id: tplForm.api_key_id,
+            model_id: tplForm.model_id,
+            stability: tplForm.stability,
+            similarity_boost: tplForm.similarity_boost,
+            style: tplForm.style,
+            speed: tplForm.speed,
+            output_format: tplForm.output_format,
+            remark: tplForm.remark
+          }
+          : tplForm;
+        await updateTtsTemplate(editingTpl.id, payload);
       } else {
         await createTtsTemplate(tplForm);
       }
@@ -410,8 +475,17 @@ export function TtsSettingsPage() {
     }
   }
 
+  async function toggleTemplateStatus(row: TtsTemplate) {
+    if (!row.enabled && !canEnableTemplate(row)) {
+      setActionError("未关联或未启用 API Key，无法启用该模板。");
+      return;
+    }
+    await runMutation(() => setTtsTemplateStatus(row.id, !row.enabled));
+  }
+
   async function saveBindAccounts() {
     if (!bindTemplate) return;
+    if (bindTemplate.binding_locked) return;
     setBindSaving(true);
     setActionError(null);
     try {
@@ -438,9 +512,9 @@ export function TtsSettingsPage() {
   }, [tab, canRead, data?.apiKeys.length]);
 
   useEffect(() => {
-    if (!tplModalOpen || !tplForm.api_key_id) return;
+    if (!tplModalOpen || !tplForm.api_key_id || editingTpl?.is_voice_clone) return;
     void loadVoices(tplForm.api_key_id);
-  }, [tplModalOpen, tplForm.api_key_id]);
+  }, [tplModalOpen, tplForm.api_key_id, editingTpl?.is_voice_clone]);
 
   const keyCols: TableColumn<TtsApiKey>[] = [
     { key: "name", header: "名称" },
@@ -491,34 +565,81 @@ export function TtsSettingsPage() {
           <Button variant="ghost" onClick={() => void runMutation(() => setTtsApiKeyStatus(r.id, !r.enabled))}>
             {r.enabled ? "禁用" : "启用"}
           </Button>
-          <Button variant="ghost" onClick={() => void runMutation(() => deleteTtsApiKey(r.id))}>删除</Button>
+          <Button variant="ghost" onClick={() => openDeleteApiKeyConfirm(r)}>删除</Button>
         </div>
       ) : <span className="hx-page-sub">只读</span>
     }
   ];
 
   const tplCols: TableColumn<TtsTemplate>[] = [
-    { key: "template_name", header: "模板名称" },
+    {
+      key: "template_name",
+      header: "模板名称",
+      render: (r) => (
+        <div className="hx-stack" style={{ gap: 4 }}>
+          <span>{r.template_name}</span>
+          {r.is_voice_clone && <Badge tone="info">录制专属</Badge>}
+        </div>
+      )
+    },
     { key: "voice", header: "人声", render: (r) => `${r.voice_name} (${r.voice_id.slice(0, 8)}…)` },
     { key: "language", header: "语言", render: (r) => <Badge tone="info">{r.language === "zh" ? "中文" : "英文"}</Badge> },
     { key: "model_id", header: "模型" },
-    { key: "accounts", header: "绑定账号", render: (r) => r.bound_account_count },
-    { key: "enabled", header: "状态", render: (r) => <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "禁用"}</Badge> },
+    {
+      key: "accounts",
+      header: "绑定账号",
+      render: (r) => r.is_voice_clone
+        ? (r.owner_account_name ?? "—")
+        : r.bound_account_count
+    },
+    {
+      key: "enabled",
+      header: "状态",
+      render: (r) => {
+        const status = cloneTemplateStatus(r);
+        return <Badge tone={status.tone}>{status.label}</Badge>;
+      }
+    },
     {
       key: "ops",
       header: "操作",
       render: (r) => canWrite ? (
         <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
-          <Button variant="ghost" onClick={() => openEditTemplate(r)}>编辑</Button>
-          <Button variant="ghost" onClick={() => void openBindAccounts(r)}>绑定账号</Button>
-          <Button variant="ghost" onClick={() => void runMutation(() => setTtsTemplateStatus(r.id, !r.enabled))}>
-            {r.enabled ? "禁用" : "启用"}
-          </Button>
-          <Button variant="ghost" onClick={() => void runMutation(() => deleteTtsTemplate(r.id))}>删除</Button>
+          {r.is_voice_clone ? (
+            <>
+              <Button variant="ghost" onClick={() => openEditTemplate(r)}>编辑</Button>
+              <Button variant="ghost" onClick={() => void openBindAccounts(r)}>查看绑定</Button>
+              <Button
+                variant="ghost"
+                disabled={!r.enabled && !canEnableTemplate(r)}
+                title={!r.enabled && !canEnableTemplate(r) ? "请先配置并启用 API Key" : undefined}
+                onClick={() => void toggleTemplateStatus(r)}
+              >
+                {r.enabled ? "禁用" : "启用"}
+              </Button>
+              <Button variant="ghost" onClick={() => openDeleteTemplateConfirm(r)}>删除</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={() => openEditTemplate(r)}>编辑</Button>
+              <Button variant="ghost" onClick={() => void openBindAccounts(r)}>绑定账号</Button>
+              <Button
+                variant="ghost"
+                disabled={!r.enabled && !canEnableTemplate(r)}
+                title={!r.enabled && !canEnableTemplate(r) ? "请先配置并启用 API Key" : undefined}
+                onClick={() => void toggleTemplateStatus(r)}
+              >
+                {r.enabled ? "禁用" : "启用"}
+              </Button>
+              <Button variant="ghost" onClick={() => openDeleteTemplateConfirm(r)}>删除</Button>
+            </>
+          )}
         </div>
       ) : (
         <div className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
-          <Button variant="ghost" onClick={() => openEditTemplate(r)}>查看</Button>
+          <Button variant="ghost" onClick={() => openEditTemplate(r)}>
+            {canWrite && r.is_voice_clone ? "编辑" : "查看"}
+          </Button>
           <Button variant="ghost" onClick={() => void openBindAccounts(r)}>查看绑定</Button>
         </div>
       )
@@ -558,11 +679,11 @@ export function TtsSettingsPage() {
   }
 
   return (
-    <div>
+    <div className="hx-tts-settings">
       <div className="hx-page-title">文字转语音 (TTS)</div>
       <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={() => false}>
         {(bundle) => (
-          <div className="hx-stack" style={{ maxWidth: 1180 }}>
+          <div className="hx-stack hx-tts-settings">
             <Alert tone="info">
               配置 ElevenLabs API Key 与语音模板。密钥加密存储，页面仅显示脱敏格式。
               {canWrite ? "" : " 当前角色只读。"}
@@ -599,6 +720,11 @@ export function TtsSettingsPage() {
 
             {tab === "templates" && (
               <Card title="语音模板">
+                {bundle.templates.some((t) => t.is_voice_clone && !t.enabled) && (
+                  <Alert tone="warning">
+                    有客户端录制的专属声音模板待审核启用。录制模板仅创建账号可用，后台不可修改绑定；启用前请确认已配置并启用 ElevenLabs API Key。
+                  </Alert>
+                )}
                 <div className="hx-page-actions">
                   {canWrite && (
                     <>
@@ -659,16 +785,30 @@ export function TtsSettingsPage() {
 
       <Modal
         open={tplModalOpen}
-        title={editingTpl ? (canWrite ? "编辑语音模板" : "查看语音模板") : "新增语音模板"}
+        title={
+          editingTpl?.is_voice_clone
+            ? (canWrite ? "编辑录制专属模板" : "查看录制专属模板")
+            : editingTpl
+              ? (canWrite ? "编辑语音模板" : "查看语音模板")
+              : "新增语音模板"
+        }
         onClose={() => setTplModalOpen(false)}
         footer={(
           <>
             <Button variant="ghost" onClick={() => setTplModalOpen(false)}>取消</Button>
-            {canWrite && <Button variant="primary" loading={tplSaving} onClick={() => void saveTemplate()}>保存模板</Button>}
+            {canWrite && (
+              <Button variant="primary" loading={tplSaving} onClick={() => void saveTemplate()}>保存模板</Button>
+            )}
           </>
         )}
       >
         <div className="hx-stack">
+          {editingTpl?.is_voice_clone && (
+            <Alert tone="info">
+              此模板由客户端录制创建，仅 {editingTpl.owner_account_name ?? "创建账号"} 可用。
+              人声、语言与账号绑定不可修改；可调整 API Key、模型、合成参数与备注。启用/禁用请在列表操作。
+            </Alert>
+          )}
           <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap" }}>
             <Input
               label="模板名称"
@@ -681,52 +821,60 @@ export function TtsSettingsPage() {
               options={enabledApiKeys.map((k) => ({ value: k.id, label: `${k.name} (${k.masked_api_key})` }))}
               value={tplForm.api_key_id}
               disabled={!canWrite}
-              onChange={(e) => setTplForm({ ...tplForm, api_key_id: e.target.value, voice_id: "", voice_name: "" })}
+              onChange={(e) => setTplForm({
+                ...tplForm,
+                api_key_id: e.target.value,
+                ...(editingTpl?.is_voice_clone ? {} : { voice_id: "", voice_name: "" })
+              })}
             />
             <Select
               label="语言"
               options={LANGUAGE_OPTS}
               value={tplForm.language}
-              disabled={!canWrite}
+              disabled={!canWrite || Boolean(editingTpl?.is_voice_clone)}
               onChange={(e) => setTplForm({ ...tplForm, language: e.target.value as TtsLanguage })}
             />
           </div>
-          <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap", alignItems: "flex-end" }}>
-            <Select
-              label="ElevenLabs 人声"
-              options={[
-                { value: "", label: voicesLoading ? "加载中…" : "请选择人声" },
-                ...voiceSelectOptions.map((v) => {
-                  const cat = voiceOptions.find((o) => o.voice_id === v.value)?.category;
-                  return {
-                    ...v,
-                    label: `${v.label}${cat ? ` · ${cat}` : ""}${cat && cat !== "premade" ? " (付费/API受限)" : ""}`
-                  };
-                })
-              ]}
-              value={tplForm.voice_id}
-              disabled={!canWrite || voicesLoading || !tplForm.api_key_id}
-              onChange={(e) => {
-                const picked = voiceOptions.find((v) => v.voice_id === e.target.value);
-                setTplForm({
-                  ...tplForm,
-                  voice_id: e.target.value,
-                  voice_name: picked?.voice_name ?? ""
-                });
-              }}
-            />
-            {canWrite && (
-              <Button
-                variant="secondary"
-                loading={voicesLoading}
-                disabled={!tplForm.api_key_id}
-                onClick={() => void loadVoices(tplForm.api_key_id)}
-              >
-                刷新人声
-              </Button>
-            )}
-          </div>
-          {voicesError && <Alert tone="warning">{voicesError}</Alert>}
+          {!editingTpl?.is_voice_clone && (
+            <>
+              <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap", alignItems: "flex-end" }}>
+                <Select
+                  label="ElevenLabs 人声"
+                  options={[
+                    { value: "", label: voicesLoading ? "加载中…" : "请选择人声" },
+                    ...voiceSelectOptions.map((v) => {
+                      const cat = voiceOptions.find((o) => o.voice_id === v.value)?.category;
+                      return {
+                        ...v,
+                        label: `${v.label}${cat ? ` · ${cat}` : ""}${cat && cat !== "premade" ? " (付费/API受限)" : ""}`
+                      };
+                    })
+                  ]}
+                  value={tplForm.voice_id}
+                  disabled={!canWrite || voicesLoading || !tplForm.api_key_id}
+                  onChange={(e) => {
+                    const picked = voiceOptions.find((v) => v.voice_id === e.target.value);
+                    setTplForm({
+                      ...tplForm,
+                      voice_id: e.target.value,
+                      voice_name: picked?.voice_name ?? ""
+                    });
+                  }}
+                />
+                {canWrite && (
+                  <Button
+                    variant="secondary"
+                    loading={voicesLoading}
+                    disabled={!tplForm.api_key_id}
+                    onClick={() => void loadVoices(tplForm.api_key_id)}
+                  >
+                    刷新人声
+                  </Button>
+                )}
+              </div>
+              {voicesError && <Alert tone="warning">{voicesError}</Alert>}
+            </>
+          )}
           <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap" }}>
             <Input label="Voice ID（只读）" value={tplForm.voice_id} disabled readOnly />
             <Input label="人声名称（只读）" value={tplForm.voice_name} disabled readOnly />
@@ -754,7 +902,9 @@ export function TtsSettingsPage() {
             <RangeField label="Speed" value={tplForm.speed ?? 1} min={0.5} max={2} step={0.05} disabled={!canWrite} onChange={(v) => setTplForm({ ...tplForm, speed: v })} />
           </div>
           <Input label="备注" value={tplForm.remark ?? ""} disabled={!canWrite} onChange={(e) => setTplForm({ ...tplForm, remark: e.target.value })} />
-          <Switch checked={tplForm.enabled !== false} disabled={!canWrite} onChange={(checked) => setTplForm({ ...tplForm, enabled: checked })} label="启用模板" />
+          {!editingTpl?.is_voice_clone && (
+            <Switch checked={tplForm.enabled !== false} disabled={!canWrite} onChange={(checked) => setTplForm({ ...tplForm, enabled: checked })} label="启用模板" />
+          )}
 
           {editingTpl && (
             <Card title="试听 / 测试生成">
@@ -777,23 +927,31 @@ export function TtsSettingsPage() {
 
       <Modal
         open={bindModalOpen}
-        title={bindTemplate ? `绑定账号 · ${bindTemplate.template_name}` : "绑定账号"}
+        title={bindTemplate ? `${bindTemplate.binding_locked ? "查看绑定" : "绑定账号"} · ${bindTemplate.template_name}` : "绑定账号"}
         onClose={() => setBindModalOpen(false)}
         footer={(
           <>
             <Button variant="ghost" onClick={() => setBindModalOpen(false)}>取消</Button>
-            {canWrite && <Button variant="primary" loading={bindSaving} onClick={() => void saveBindAccounts()}>保存绑定</Button>}
+            {canWrite && !bindTemplate?.binding_locked && (
+              <Button variant="primary" loading={bindSaving} onClick={() => void saveBindAccounts()}>保存绑定</Button>
+            )}
           </>
         )}
       >
         <div className="hx-stack">
-          <Alert tone="info">勾选允许使用该模板的客服账号。未绑定的 Agent 账号在前端看不到此模板。</Alert>
+          {bindTemplate?.binding_locked ? (
+            <Alert tone="info">
+              录制专属模板仅创建账号可用（{bindTemplate.owner_account_name ?? "创建账号"}），后台不可修改绑定。
+            </Alert>
+          ) : (
+            <Alert tone="info">勾选允许使用该模板的客服账号。未绑定的 Agent 账号在前端看不到此模板。</Alert>
+          )}
           {(data?.accounts ?? []).map((acc) => (
             <label key={acc.account_id} className="hx-tts-bind-row">
               <input
                 type="checkbox"
                 checked={bindSelected.has(acc.account_id)}
-                disabled={!canWrite}
+                disabled={!canWrite || Boolean(bindTemplate?.binding_locked)}
                 onChange={(e) => {
                   setBindSelected((prev) => {
                     const next = new Set(prev);
@@ -812,6 +970,39 @@ export function TtsSettingsPage() {
               </span>
             </label>
           ))}
+        </div>
+      </Modal>
+
+      <Modal
+        open={deleteConfirm !== null}
+        title={deleteConfirm?.kind === "api-key" ? "删除 API Key" : "删除语音模板"}
+        onClose={() => !deleteConfirming && setDeleteConfirm(null)}
+        footer={(
+          <>
+            <Button variant="ghost" disabled={deleteConfirming} onClick={() => setDeleteConfirm(null)}>取消</Button>
+            <Button variant="danger" loading={deleteConfirming} onClick={() => void confirmDelete()}>确认删除</Button>
+          </>
+        )}
+      >
+        <div className="hx-stack">
+          {deleteConfirm?.kind === "api-key" && (
+            <>
+              <Alert tone="warning">删除后，关联该 Key 的语音模板将无法继续合成，此操作不可恢复。</Alert>
+              <p>
+                确定删除 API Key <b>{deleteConfirm.name}</b>（<code>{deleteConfirm.masked}</code>）吗？
+              </p>
+            </>
+          )}
+          {deleteConfirm?.kind === "template" && (
+            <>
+              <Alert tone="warning">
+                {deleteConfirm.isVoiceClone
+                  ? "将删除录制专属模板及其绑定关系；ElevenLabs 上的克隆人声需自行在官方控制台清理。"
+                  : "删除后，已绑定该模板的账号将无法继续使用，此操作不可恢复。"}
+              </Alert>
+              <p>确定删除语音模板 <b>{deleteConfirm.name}</b> 吗？</p>
+            </>
+          )}
         </div>
       </Modal>
     </div>

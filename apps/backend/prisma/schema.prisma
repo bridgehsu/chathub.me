@@ -389,11 +389,35 @@ model TtsApiKey {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  templates TtsTemplate[]
-  logs      TtsGenerateLog[]
+  templates   TtsTemplate[]
+  logs        TtsGenerateLog[]
+  voiceClones TtsVoiceClone[]
 
   @@index([tenantId, enabled], map: "ix_tts_api_key_tenant_enabled")
   @@map("tts_api_keys")
+}
+
+model TtsVoiceClone {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  accountId         String   @map("account_id")
+  apiKeyId          String   @map("api_key_id")
+  templateId        String?  @unique @map("template_id")
+  voiceName         String   @map("voice_name")
+  elevenlabsVoiceId String?  @map("elevenlabs_voice_id")
+  language          String   @default("zh")
+  status            String   // cloning | ready | failed
+  errorMessage      String?  @map("error_message")
+  sampleCount       Int      @default(0) @map("sample_count")
+  consentConfirmed  Boolean  @default(false) @map("consent_confirmed")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  apiKey   TtsApiKey    @relation(fields: [apiKeyId], references: [id])
+  template TtsTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, accountId, createdAt], map: "ix_tts_voice_clone_account_created")
+  @@map("tts_voice_clones")
 }
 
 model TtsTemplate {
@@ -412,17 +436,21 @@ model TtsTemplate {
   speed           Float    @default(1)
   outputFormat    String   @default("mp3_44100_128") @map("output_format")
   enabled         Boolean  @default(true)
+  isVoiceClone    Boolean  @default(false) @map("is_voice_clone")
+  ownerAccountId  String?  @map("owner_account_id")
   remark          String?
   createdBy       String?  @map("created_by")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  apiKey   TtsApiKey            @relation(fields: [apiKeyId], references: [id])
-  accounts TtsTemplateAccount[]
-  logs     TtsGenerateLog[]
+  apiKey     TtsApiKey            @relation(fields: [apiKeyId], references: [id])
+  accounts   TtsTemplateAccount[]
+  logs       TtsGenerateLog[]
+  voiceClone TtsVoiceClone?
 
   @@index([tenantId, enabled], map: "ix_tts_template_tenant_enabled")
   @@index([apiKeyId], map: "ix_tts_template_api_key")
+  @@index([ownerAccountId], map: "ix_tts_template_owner_account")
   @@map("tts_templates")
 }
 

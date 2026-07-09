@@ -117,6 +117,7 @@ interface ElevenLabsSubscriptionResponse {
   character_count?: number;
   character_limit?: number;
   next_character_count_reset_unix?: number | null;
+  can_use_instant_voice_cloning?: boolean;
 }
 
 /** 从 ElevenLabs 拉取 Key 级字符配额（密钥仅服务端使用）。 */

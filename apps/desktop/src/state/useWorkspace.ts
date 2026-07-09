@@ -11,6 +11,7 @@ export interface WorkspaceState {
   sessionConfigOpen: boolean;
   translateConfirmOpen: boolean;
   ttsGenerateOpen: boolean;
+  ttsVoiceSampleOpen: boolean;
   composer: string;
   setSelectedPlatform: (p: Platform) => void;
   setSelectedEnvId: (id: string) => void;
@@ -23,6 +24,8 @@ export interface WorkspaceState {
   closeTranslateConfirm: () => void;
   openTtsGenerate: () => void;
   closeTtsGenerate: () => void;
+  openTtsVoiceSample: () => void;
+  closeTtsVoiceSample: () => void;
   setComposer: (v: string) => void;
 }
 
@@ -31,6 +34,7 @@ export interface WorkspaceInit {
   sessionConfigOpen?: boolean;
   translateConfirmOpen?: boolean;
   ttsGenerateOpen?: boolean;
+  ttsVoiceSampleOpen?: boolean;
   composer?: string;
 }
 
@@ -42,6 +46,7 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
   const [sessionConfigOpen, setSessionConfigOpen] = useState(init.sessionConfigOpen ?? false);
   const [translateConfirmOpen, setTranslateConfirmOpen] = useState(init.translateConfirmOpen ?? false);
   const [ttsGenerateOpen, setTtsGenerateOpen] = useState(init.ttsGenerateOpen ?? false);
+  const [ttsVoiceSampleOpen, setTtsVoiceSampleOpen] = useState(init.ttsVoiceSampleOpen ?? false);
   const [composer, setComposer] = useState(init.composer ?? "");
 
   return {
@@ -52,6 +57,7 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
     sessionConfigOpen,
     translateConfirmOpen,
     ttsGenerateOpen,
+    ttsVoiceSampleOpen,
     composer,
     setSelectedPlatform,
     setSelectedEnvId,
@@ -64,6 +70,8 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
     closeTranslateConfirm: () => setTranslateConfirmOpen(false),
     openTtsGenerate: () => setTtsGenerateOpen(true),
     closeTtsGenerate: () => setTtsGenerateOpen(false),
+    openTtsVoiceSample: () => setTtsVoiceSampleOpen(true),
+    closeTtsVoiceSample: () => setTtsVoiceSampleOpen(false),
     setComposer
   };
 }

@@ -1,6 +1,10 @@
 import type { PrismaClient, TtsTemplate } from "@prisma/client";
+import { ttsSynthesisProfile, type TtsLanguage } from "../utils/constants.js";
 
-export function templateDto(row: TtsTemplate & { apiKey?: { maskedApiKey: string; enabled: boolean; name: string } | null; _count?: { accounts: number } }) {
+export function templateDto(
+  row: TtsTemplate & { apiKey?: { maskedApiKey: string; enabled: boolean; name: string } | null; _count?: { accounts: number } },
+  ownerAccountName?: string | null
+) {
   return {
     id: row.id,
     template_name: row.templateName,
@@ -19,6 +23,10 @@ export function templateDto(row: TtsTemplate & { apiKey?: { maskedApiKey: string
     speed: row.speed,
     output_format: row.outputFormat,
     enabled: row.enabled,
+    is_voice_clone: row.isVoiceClone,
+    owner_account_id: row.ownerAccountId,
+    owner_account_name: ownerAccountName ?? null,
+    binding_locked: row.isVoiceClone,
     remark: row.remark,
     bound_account_count: row._count?.accounts ?? 0,
     created_by: row.createdBy,
@@ -27,10 +35,79 @@ export function templateDto(row: TtsTemplate & { apiKey?: { maskedApiKey: string
   };
 }
 
+async function ownerNameMap(prisma: PrismaClient, tenantId: string, ownerIds: string[]) {
+  if (!ownerIds.length) return new Map<string, string>();
+  const users = await prisma.user.findMany({
+    where: { tenantId, id: { in: ownerIds } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
+
+function mapTemplatesWithOwners(
+  prisma: PrismaClient,
+  tenantId: string,
+  rows: Array<TtsTemplate & { apiKey?: { maskedApiKey: string; enabled: boolean; name: string } | null; _count?: { accounts: number } }>
+) {
+  const ownerIds = [...new Set(rows.map((r) => r.ownerAccountId).filter((id): id is string => Boolean(id)))];
+  return ownerNameMap(prisma, tenantId, ownerIds).then((map) =>
+    rows.map((row) => templateDto(row, row.ownerAccountId ? map.get(row.ownerAccountId) ?? row.ownerAccountId : null))
+  );
+}
+
+export class VoiceCloneTemplateError extends Error {
+  constructor(
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+    this.name = "VoiceCloneTemplateError";
+  }
+}
+
 const templateInclude = {
   apiKey: { select: { maskedApiKey: true, enabled: true, name: true } },
   _count: { select: { accounts: true } }
 } as const;
+
+type TemplateUpdateInput = Partial<{
+  template_name: string;
+  api_key_id: string;
+  model_id: string;
+  voice_id: string;
+  voice_name: string;
+  language: string;
+  stability: number;
+  similarity_boost: number;
+  style: number;
+  speed: number;
+  output_format: string;
+  enabled: boolean;
+  remark: string | null;
+}>;
+
+function assertVoiceCloneFieldLocks(existing: TtsTemplate, input: TemplateUpdateInput) {
+  if (input.voice_id !== undefined && input.voice_id.trim() !== existing.voiceId) {
+    throw new VoiceCloneTemplateError("voice_clone_field_locked", "录制专属模板不允许修改人声");
+  }
+  if (input.voice_name !== undefined && input.voice_name.trim() !== existing.voiceName) {
+    throw new VoiceCloneTemplateError("voice_clone_field_locked", "录制专属模板不允许修改人声");
+  }
+  if (input.language !== undefined && input.language !== existing.language) {
+    throw new VoiceCloneTemplateError("voice_clone_field_locked", "录制专属模板不允许修改语言");
+  }
+}
+
+function templateDtoWithOwner(
+  prisma: PrismaClient,
+  tenantId: string,
+  row: TtsTemplate & { apiKey?: { maskedApiKey: string; enabled: boolean; name: string } | null; _count?: { accounts: number } }
+) {
+  if (!row.ownerAccountId) return Promise.resolve(templateDto(row));
+  return ownerNameMap(prisma, tenantId, [row.ownerAccountId]).then((map) =>
+    templateDto(row, map.get(row.ownerAccountId!) ?? row.ownerAccountId)
+  );
+}
 
 export async function listTemplates(prisma: PrismaClient, tenantId: string) {
   const rows = await prisma.ttsTemplate.findMany({
@@ -38,7 +115,7 @@ export async function listTemplates(prisma: PrismaClient, tenantId: string) {
     include: templateInclude,
     orderBy: { createdAt: "desc" }
   });
-  return rows.map(templateDto);
+  return mapTemplatesWithOwners(prisma, tenantId, rows);
 }
 
 export async function getTemplate(prisma: PrismaClient, tenantId: string, id: string) {
@@ -46,7 +123,11 @@ export async function getTemplate(prisma: PrismaClient, tenantId: string, id: st
     where: { id, tenantId },
     include: templateInclude
   });
-  return row ? templateDto(row) : null;
+  if (!row) return null;
+  const ownerMap = row.ownerAccountId
+    ? await ownerNameMap(prisma, tenantId, [row.ownerAccountId])
+    : new Map<string, string>();
+  return templateDto(row, row.ownerAccountId ? ownerMap.get(row.ownerAccountId) ?? row.ownerAccountId : null);
 }
 
 export async function createTemplate(
@@ -72,6 +153,8 @@ export async function createTemplate(
 ) {
   const apiKey = await prisma.ttsApiKey.findFirst({ where: { id: input.api_key_id, tenantId } });
   if (!apiKey) throw new Error("api_key_not_found");
+  const lang: TtsLanguage = input.language === "en" ? "en" : "zh";
+  const synth = ttsSynthesisProfile("premade", lang);
   const row = await prisma.ttsTemplate.create({
     data: {
       tenantId,
@@ -82,10 +165,10 @@ export async function createTemplate(
       voiceId: input.voice_id.trim(),
       voiceName: input.voice_name.trim(),
       language: input.language,
-      stability: input.stability ?? 0.5,
-      similarityBoost: input.similarity_boost ?? 0.75,
-      style: input.style ?? 0,
-      speed: input.speed ?? 1,
+      stability: input.stability ?? synth.stability,
+      similarityBoost: input.similarity_boost ?? synth.similarity_boost,
+      style: input.style ?? synth.style,
+      speed: input.speed ?? synth.speed,
       outputFormat: input.output_format ?? "mp3_44100_128",
       enabled: input.enabled !== false,
       remark: input.remark?.trim() || null,
@@ -100,24 +183,13 @@ export async function updateTemplate(
   prisma: PrismaClient,
   tenantId: string,
   id: string,
-  input: Partial<{
-    template_name: string;
-    api_key_id: string;
-    model_id: string;
-    voice_id: string;
-    voice_name: string;
-    language: string;
-    stability: number;
-    similarity_boost: number;
-    style: number;
-    speed: number;
-    output_format: string;
-    enabled: boolean;
-    remark: string | null;
-  }>
+  input: TemplateUpdateInput
 ) {
   const existing = await prisma.ttsTemplate.findFirst({ where: { id, tenantId } });
   if (!existing) return null;
+  if (existing.isVoiceClone) {
+    assertVoiceCloneFieldLocks(existing, input);
+  }
   if (input.api_key_id) {
     const apiKey = await prisma.ttsApiKey.findFirst({ where: { id: input.api_key_id, tenantId } });
     if (!apiKey) throw new Error("api_key_not_found");
@@ -128,20 +200,20 @@ export async function updateTemplate(
       ...(input.template_name !== undefined ? { templateName: input.template_name.trim() } : {}),
       ...(input.api_key_id !== undefined ? { apiKeyId: input.api_key_id } : {}),
       ...(input.model_id !== undefined ? { modelId: input.model_id.trim() } : {}),
-      ...(input.voice_id !== undefined ? { voiceId: input.voice_id.trim() } : {}),
-      ...(input.voice_name !== undefined ? { voiceName: input.voice_name.trim() } : {}),
-      ...(input.language !== undefined ? { language: input.language } : {}),
+      ...(!existing.isVoiceClone && input.voice_id !== undefined ? { voiceId: input.voice_id.trim() } : {}),
+      ...(!existing.isVoiceClone && input.voice_name !== undefined ? { voiceName: input.voice_name.trim() } : {}),
+      ...(!existing.isVoiceClone && input.language !== undefined ? { language: input.language } : {}),
       ...(input.stability !== undefined ? { stability: input.stability } : {}),
       ...(input.similarity_boost !== undefined ? { similarityBoost: input.similarity_boost } : {}),
       ...(input.style !== undefined ? { style: input.style } : {}),
       ...(input.speed !== undefined ? { speed: input.speed } : {}),
       ...(input.output_format !== undefined ? { outputFormat: input.output_format } : {}),
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.enabled !== undefined && !existing.isVoiceClone ? { enabled: input.enabled } : {}),
       ...(input.remark !== undefined ? { remark: input.remark?.trim() || null } : {})
     },
     include: templateInclude
   });
-  return templateDto(row);
+  return templateDtoWithOwner(prisma, tenantId, row);
 }
 
 export async function deleteTemplate(prisma: PrismaClient, tenantId: string, id: string): Promise<boolean> {
@@ -155,14 +227,30 @@ export async function deleteTemplate(prisma: PrismaClient, tenantId: string, id:
 }
 
 export async function setTemplateStatus(prisma: PrismaClient, tenantId: string, id: string, enabled: boolean) {
-  const existing = await prisma.ttsTemplate.findFirst({ where: { id, tenantId } });
+  const existing = await prisma.ttsTemplate.findFirst({
+    where: { id, tenantId },
+    include: { apiKey: true }
+  });
   if (!existing) return null;
+
+  if (enabled) {
+    if (!existing.apiKeyId || !existing.apiKey) {
+      throw new VoiceCloneTemplateError("api_key_not_found", "未关联 API Key，无法启用模板");
+    }
+    if (!existing.apiKey.enabled) {
+      throw new VoiceCloneTemplateError("api_key_disabled", "关联的 API Key 未启用，无法启用模板");
+    }
+  }
+
   const row = await prisma.ttsTemplate.update({
     where: { id },
     data: { enabled },
     include: templateInclude
   });
-  return templateDto(row);
+  const ownerMap = row.ownerAccountId
+    ? await ownerNameMap(prisma, tenantId, [row.ownerAccountId])
+    : new Map<string, string>();
+  return templateDto(row, row.ownerAccountId ? ownerMap.get(row.ownerAccountId) ?? row.ownerAccountId : null);
 }
 
 export async function listTemplateAccounts(prisma: PrismaClient, tenantId: string, templateId: string) {
@@ -206,6 +294,9 @@ export async function saveTemplateAccounts(
 ) {
   const template = await prisma.ttsTemplate.findFirst({ where: { id: templateId, tenantId } });
   if (!template) return null;
+  if (template.isVoiceClone) {
+    throw new VoiceCloneTemplateError("voice_clone_template_locked", "录制专属模板不允许修改账号绑定");
+  }
   const userIds = accounts.map((a) => a.account_id);
   const users = await prisma.user.findMany({ where: { id: { in: userIds }, tenantId } });
   const userMap = new Map(users.map((u) => [u.id, u]));
@@ -230,6 +321,9 @@ export async function saveTemplateAccounts(
 export async function removeTemplateAccount(prisma: PrismaClient, tenantId: string, templateId: string, accountId: string) {
   const template = await prisma.ttsTemplate.findFirst({ where: { id: templateId, tenantId } });
   if (!template) return false;
+  if (template.isVoiceClone) {
+    throw new VoiceCloneTemplateError("voice_clone_template_locked", "录制专属模板不允许修改账号绑定");
+  }
   await prisma.ttsTemplateAccount.deleteMany({ where: { templateId, accountId } });
   return true;
 }
@@ -281,9 +375,11 @@ export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenant
     },
     orderBy: { templateName: "asc" }
   });
-  const filtered = role === "Admin"
-    ? templates
-    : templates.filter((t) => t.accounts.length > 0);
+  const filtered = templates.filter((t) => {
+    if (t.ownerAccountId) return t.ownerAccountId === userId;
+    if (role === "Admin") return true;
+    return t.accounts.length > 0;
+  });
   return filtered.map((t) => ({
     id: t.id,
     template_name: t.templateName,
@@ -296,7 +392,9 @@ export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenant
     similarity_boost: t.similarityBoost,
     style: t.style,
     speed: t.speed,
-    output_format: t.outputFormat
+    output_format: t.outputFormat,
+    is_voice_clone: t.isVoiceClone,
+    is_personal: Boolean(t.ownerAccountId)
   }));
 }
 
@@ -317,6 +415,11 @@ export async function assertTemplateUsable(
   if (!template) return { ok: false as const, code: "template_not_found" };
   if (!template.enabled) return { ok: false as const, code: "template_disabled" };
   if (!template.apiKey.enabled) return { ok: false as const, code: "api_key_disabled" };
-  if (role !== "Admin" && template.accounts.length === 0) return { ok: false as const, code: "template_not_bound" };
+  if (template.ownerAccountId && template.ownerAccountId !== userId) {
+    return { ok: false as const, code: "template_not_owned" };
+  }
+  if (role !== "Admin" && !template.ownerAccountId && template.accounts.length === 0) {
+    return { ok: false as const, code: "template_not_bound" };
+  }
   return { ok: true as const, template };
 }

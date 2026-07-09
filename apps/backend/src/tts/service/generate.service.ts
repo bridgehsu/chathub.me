@@ -4,7 +4,7 @@ import { hashForLookup } from "../../crypto/encryption.js";
 import { createTtsProvider, TTSError } from "../provider/index.js";
 import { resolveDecryptedApiKey } from "./api-key.service.js";
 import { assertTemplateUsable } from "./template.service.js";
-import { TTS_MAX_TEXT_LENGTH } from "../utils/constants.js";
+import { TTS_MAX_TEXT_LENGTH, ttsSpeakerBoostForTemplate } from "../utils/constants.js";
 import { publicAudioUrl, saveAudioBuffer } from "../utils/storage.js";
 
 const rateBucket = new Map<string, number[]>();
@@ -74,6 +74,7 @@ export async function generateTtsAudio(
       similarityBoost: template.similarityBoost,
       style: template.style,
       speed: template.speed,
+      useSpeakerBoost: ttsSpeakerBoostForTemplate(template.isVoiceClone, template.language),
       outputFormat: template.outputFormat
     });
     const saved = saveAudioBuffer(result.buffer, result.fileExtension, opts.testMode ? "test" : "generated");

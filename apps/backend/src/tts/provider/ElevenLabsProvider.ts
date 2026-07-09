@@ -73,10 +73,9 @@ export class ElevenLabsProvider implements TTSProvider {
           stability: options.stability,
           similarityBoost: options.similarityBoost,
           style: options.style,
-          useSpeakerBoost: true
-        },
-        // language 由 model 多语言支持；zh/en 在模板层约束
-        languageCode: options.language === "zh" ? "zh" : "en"
+          speed: options.speed,
+          useSpeakerBoost: options.useSpeakerBoost
+        }
       });
       const buffer = await streamToBuffer(await response);
       return {
