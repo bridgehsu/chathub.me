@@ -68,6 +68,11 @@ interface HxWaBridge {
     unlock(role: string): Promise<Record<string, unknown> | { error: string }>;
   };
   onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
+  readComposeText(): Promise<{ ok?: boolean; text?: string; has_compose?: boolean; error?: string; reason?: string }>;
+}
+
+interface HxTtsBridge {
+  sendAudioToWhatsApp(input: { audio_url: string; account_env_id?: string }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
 }
 
 interface HxMaterialsBridge {
@@ -146,6 +151,7 @@ declare global {
       platform: string;
       wa: HxWaBridge;
       materials?: HxMaterialsBridge;
+      tts?: HxTtsBridge;
     };
   }
 }

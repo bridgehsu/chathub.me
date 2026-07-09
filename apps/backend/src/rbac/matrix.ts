@@ -7,7 +7,9 @@ export type Capability =
   // MVP5.6 翻译质量 / 术语表 / 保护词 / 黑名单词
   | "TRANSLATION_GLOSSARY_READ" | "TRANSLATION_GLOSSARY_WRITE"
   | "TRANSLATION_TERMS_READ" | "TRANSLATION_TERMS_WRITE"
-  | "TRANSLATION_QUALITY_READ";
+  | "TRANSLATION_QUALITY_READ"
+  // TTS 文字转语音
+  | "TTS_SETTINGS_READ" | "TTS_SETTINGS_WRITE" | "TTS_USE";
 
 /** 角色 × 能力（对接 MVP4_RBAC_SPEC）。USERS_READ/AUDIT_READ 为"有能力"，作用域(self/team/global)在 handler 内细化。 */
 export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
@@ -32,7 +34,11 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   TRANSLATION_GLOSSARY_WRITE:{ Admin: true,  Manager: false, Agent: false },
   TRANSLATION_TERMS_READ:    { Admin: true,  Manager: true,  Agent: false },
   TRANSLATION_TERMS_WRITE:   { Admin: true,  Manager: false, Agent: false },
-  TRANSLATION_QUALITY_READ:  { Admin: true,  Manager: true,  Agent: false }
+  TRANSLATION_QUALITY_READ:  { Admin: true,  Manager: true,  Agent: false },
+  // TTS：Admin 全权；Manager 只读+绑定；Agent 仅使用（handler 内校验模板绑定）
+  TTS_SETTINGS_READ:         { Admin: true,  Manager: true,  Agent: false },
+  TTS_SETTINGS_WRITE:        { Admin: true,  Manager: false, Agent: false },
+  TTS_USE:                   { Admin: true,  Manager: true,  Agent: true }
 };
 
 export const ALL_CAPABILITIES = Object.keys(CAPABILITY_MATRIX) as Capability[];

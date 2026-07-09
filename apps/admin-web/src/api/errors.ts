@@ -30,8 +30,8 @@ export class ApiError extends Error {
   readonly status: number;
   readonly reasonCode?: string;
 
-  constructor(code: ApiErrorCode, status = 0, reasonCode?: string) {
-    super(FRIENDLY[code] ?? FRIENDLY.unknown);
+  constructor(code: ApiErrorCode, status = 0, reasonCode?: string, messageOverride?: string) {
+    super(messageOverride ?? FRIENDLY[code] ?? FRIENDLY.unknown);
     this.name = "ApiError";
     this.code = code;
     this.status = status;

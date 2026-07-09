@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { listMaterialImages, resolveMaterialPath } from "../materials-store";
-import { buildSendMaterialImageInjection } from "../wa-material-send";
+import { buildSendMaterialImageInjection, buildSendMediaInjection } from "../wa-material-send";
+import { buildSendVoiceNoteInjection } from "../wa-voice-send";
 
 describe("materials-store", () => {
   it("lists image files and blocks path traversal", () => {
@@ -28,6 +29,30 @@ describe("wa-material-send", () => {
     expect(code).toContain("aGVsbG8=");
     expect(code).toContain("image/png");
     expect(code).toContain('test \\"1\\".png');
+    expect(code).toContain("no_chat_text_logged");
+  });
+
+  it("builds audio injection with IS_AUDIO flag", () => {
+    const code = buildSendMediaInjection({
+      base64: "aGVsbG8=",
+      mimeType: "audio/mpeg",
+      fileName: "tts-output.mp3"
+    });
+    expect(code).toContain("IS_AUDIO=true");
+    expect(code).toContain("audio/mpeg");
+    expect(code).toContain("tts-output.mp3");
+    expect(code).toContain("media-preview");
+    expect(code).toContain("trySendLoop");
+  });
+
+  it("builds voice note injection with PTT store API", () => {
+    const code = buildSendVoiceNoteInjection({
+      base64: "aGVsbG8=",
+      fileName: "voice.ogg"
+    });
+    expect(code).toContain("isPtt:true");
+    expect(code).toContain("audio/ogg; codecs=opus");
+    expect(code).toContain("WAWebSendMsgChatAction");
     expect(code).toContain("no_chat_text_logged");
   });
 });

@@ -117,7 +117,14 @@ export const AUDIT_ACTION_TYPES = [
   "TRANSLATION_LOW_QUALITY_DETECTED",
   "TRANSLATION_BLOCKED_TERM_DETECTED",
   "TRANSLATION_PROTECTED_TERM_MISSING",
-  "TRANSLATION_GLOSSARY_APPLIED"
+  "TRANSLATION_GLOSSARY_APPLIED",
+  // TTS 文字转语音
+  "TTS_GENERATE_SUCCESS",
+  "TTS_GENERATE_FAILED",
+  "TTS_AUDIO_SENT",
+  "TTS_AUDIO_ATTACH",
+  "TTS_SEND_FAILED",
+  "TTS_API_KEY_CREATED"
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
@@ -255,7 +262,11 @@ const ALLOWED_META_KEYS = new Set([
   "blocked_count",
   "low_quality_count",
   "avg_score",
-  "blocked_term_hits"
+  "blocked_term_hits",
+  // TTS
+  "template_id",
+  "duration",
+  "file_size"
 ]);
 
 const SUMMARY_KEYS = new Set([

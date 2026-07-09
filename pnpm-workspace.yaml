@@ -2,12 +2,17 @@ packages:
   - "apps/*"
   - "packages/*"
 
+overrides:
+  "@electron/get": "^4.0.2"
+
 allowBuilds:
-  '@prisma/client': true
-  '@prisma/engines': true
+  "@prisma/client": true
+  "@prisma/engines": true
+  prisma: true
   electron: true
   esbuild: true
-  prisma: true
+  electron-winstaller: true
+  ffmpeg-static: true
 
 onlyBuiltDependencies:
   - esbuild

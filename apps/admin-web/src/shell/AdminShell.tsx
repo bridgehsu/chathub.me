@@ -15,6 +15,7 @@ import { TranslationGlossaryPage } from "../pages/TranslationGlossaryPage";
 import { TranslationProtectedTermsPage } from "../pages/TranslationProtectedTermsPage";
 import { TranslationBlockedTermsPage } from "../pages/TranslationBlockedTermsPage";
 import { TranslationQualityStatsPage } from "../pages/TranslationQualityStatsPage";
+import { TtsSettingsPage } from "../pages/TtsSettingsPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -30,7 +31,8 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "translation-glossary": "translationGlossary",
   "translation-protected-terms": "translationTerms",
   "translation-blocked-terms": "translationTerms",
-  "translation-quality-stats": "translationQualityStats"
+  "translation-quality-stats": "translationQualityStats",
+  "tts-settings": "ttsSettings"
 };
 
 export function AdminShell() {
@@ -92,6 +94,7 @@ export function AdminShell() {
           {nav.active === "translation-protected-terms" && caps.translationTerms && <TranslationProtectedTermsPage />}
           {nav.active === "translation-blocked-terms" && caps.translationTerms && <TranslationBlockedTermsPage />}
           {nav.active === "translation-quality-stats" && caps.translationQualityStats && <TranslationQualityStatsPage />}
+          {nav.active === "tts-settings" && caps.ttsSettings && <TtsSettingsPage />}
         </div>
       </main>
     </div>

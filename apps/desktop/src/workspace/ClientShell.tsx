@@ -14,6 +14,7 @@ import { AiAssistantPanel } from "./panels/AiAssistantPanel";
 import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
+import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import type { ToolPanel } from "../state/useWorkspace";
 import type { AuthUser } from "../api/types";
@@ -77,7 +78,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const params = new URLSearchParams(window.location.search);
   const waBridge = typeof window !== "undefined" ? window.hx?.wa : undefined;
   const waMode = Boolean(waBridge) && !params.has("mock");
-  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen;
+  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen || ws.ttsGenerateOpen;
 
   useEffect(() => {
     if (!waMode) return;
@@ -223,7 +224,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         </div>
         {waMode ? (
           <div className="hx-shell__col" aria-label="WhatsApp 容器">
-            <WhatsAppHost active={!overlayOpen} role={user.role} user={user} accountEnvId={ws.selectedEnvId} onPermissionDenied={onPermissionDenied} />
+            <WhatsAppHost
+              active={!overlayOpen}
+              role={user.role}
+              user={user}
+              accountEnvId={ws.selectedEnvId}
+              backendOnline={backendOnline}
+              onOpenTts={ws.openTtsGenerate}
+              onPermissionDenied={onPermissionDenied}
+            />
           </div>
         ) : (
           <>
@@ -231,7 +240,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               <ConversationList envId={ws.selectedEnvId} envLoginStatus={env?.loginStatus ?? "offline"} selectedConversationId={ws.selectedConversationId} onSelect={ws.setSelectedConversationId} />
             </div>
             <div className="hx-shell__col" aria-label="聊天区">
-              <ChatArea conversationId={ws.selectedConversationId} envId={ws.selectedEnvId} envLoggedOut={envLoggedOut} composer={ws.composer} onComposer={ws.setComposer} onEnter={ws.openTranslateConfirm} />
+              <ChatArea
+                conversationId={ws.selectedConversationId}
+                envId={ws.selectedEnvId}
+                envLoggedOut={envLoggedOut}
+                composer={ws.composer}
+                onComposer={ws.setComposer}
+                onEnter={ws.openTranslateConfirm}
+                onOpenTts={ws.openTtsGenerate}
+                ttsAvailable={backendOnline}
+              />
             </div>
           </>
         )}
@@ -259,6 +277,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         original={ws.composer}
         onCancel={ws.closeTranslateConfirm}
         onConfirm={ws.closeTranslateConfirm}
+      />
+
+      <TtsGenerateModal
+        open={ws.ttsGenerateOpen}
+        accountEnvId={ws.selectedEnvId}
+        waMode={waMode}
+        backendOnline={backendOnline}
+        initialText={ws.composer}
+        onClose={ws.closeTtsGenerate}
       />
     </div>
   );

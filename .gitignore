@@ -9,6 +9,7 @@ out/
 coverage/
 .eslintcache
 .idea/
+.pnpm-store/
 
 # backend secrets
 .env
@@ -17,3 +18,7 @@ apps/backend/prisma/*.db
 apps/backend/prisma/*.db-journal
 apps/backend/**/*.db
 apps/backend/test.db*
+
+# TTS generated audio files
+storage/
+apps/backend/storage/

@@ -10,6 +10,7 @@ export interface WorkspaceState {
   activePanel: ToolPanel | null;
   sessionConfigOpen: boolean;
   translateConfirmOpen: boolean;
+  ttsGenerateOpen: boolean;
   composer: string;
   setSelectedPlatform: (p: Platform) => void;
   setSelectedEnvId: (id: string) => void;
@@ -20,6 +21,8 @@ export interface WorkspaceState {
   closeSessionConfig: () => void;
   openTranslateConfirm: () => void;
   closeTranslateConfirm: () => void;
+  openTtsGenerate: () => void;
+  closeTtsGenerate: () => void;
   setComposer: (v: string) => void;
 }
 
@@ -27,6 +30,7 @@ export interface WorkspaceInit {
   activePanel?: ToolPanel | null;
   sessionConfigOpen?: boolean;
   translateConfirmOpen?: boolean;
+  ttsGenerateOpen?: boolean;
   composer?: string;
 }
 
@@ -37,6 +41,7 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
   const [activePanel, setActivePanel] = useState<ToolPanel | null>(init.activePanel ?? null);
   const [sessionConfigOpen, setSessionConfigOpen] = useState(init.sessionConfigOpen ?? false);
   const [translateConfirmOpen, setTranslateConfirmOpen] = useState(init.translateConfirmOpen ?? false);
+  const [ttsGenerateOpen, setTtsGenerateOpen] = useState(init.ttsGenerateOpen ?? false);
   const [composer, setComposer] = useState(init.composer ?? "");
 
   return {
@@ -46,6 +51,7 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
     activePanel,
     sessionConfigOpen,
     translateConfirmOpen,
+    ttsGenerateOpen,
     composer,
     setSelectedPlatform,
     setSelectedEnvId,
@@ -56,6 +62,8 @@ export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
     closeSessionConfig: () => setSessionConfigOpen(false),
     openTranslateConfirm: () => setTranslateConfirmOpen(true),
     closeTranslateConfirm: () => setTranslateConfirmOpen(false),
+    openTtsGenerate: () => setTtsGenerateOpen(true),
+    closeTtsGenerate: () => setTtsGenerateOpen(false),
     setComposer
   };
 }

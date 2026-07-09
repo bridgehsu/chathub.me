@@ -114,7 +114,13 @@ export class ApiClient {
       json = undefined;
     }
     if (!res.ok || json?.ok === false) {
-      throw new ApiError(codeFromStatus(res.status, json?.error), res.status, json?.reason_code);
+      const serverMessage = typeof json?.message === "string" && json.message.trim() ? json.message.trim() : undefined;
+      throw new ApiError(
+        codeFromStatus(res.status, json?.error),
+        res.status,
+        json?.reason_code ?? (typeof json?.error === "string" ? json.error : undefined),
+        serverMessage
+      );
     }
     return (json?.data ?? (json as unknown)) as T;
   }

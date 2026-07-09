@@ -374,3 +374,99 @@ model TranslationQualityEvent {
   @@index([tenantId, score], map: "ix_quality_event_tenant_score")
   @@map("translation_quality_events")
 }
+
+// ── TTS 文字转语音（ElevenLabs 等 Provider）──
+model TtsApiKey {
+  id              String   @id @default(cuid())
+  tenantId        String   @map("tenant_id")
+  provider        String   @default("elevenlabs")
+  name            String
+  encryptedApiKey String   @map("encrypted_api_key")
+  maskedApiKey    String   @map("masked_api_key")
+  enabled         Boolean  @default(true)
+  remark          String?
+  createdBy       String?  @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  templates TtsTemplate[]
+  logs      TtsGenerateLog[]
+
+  @@index([tenantId, enabled], map: "ix_tts_api_key_tenant_enabled")
+  @@map("tts_api_keys")
+}
+
+model TtsTemplate {
+  id              String   @id @default(cuid())
+  tenantId        String   @map("tenant_id")
+  templateName    String   @map("template_name")
+  provider        String   @default("elevenlabs")
+  apiKeyId        String   @map("api_key_id")
+  modelId         String   @map("model_id")
+  voiceId         String   @map("voice_id")
+  voiceName       String   @map("voice_name")
+  language        String   // zh | en
+  stability       Float    @default(0.5)
+  similarityBoost Float    @default(0.75) @map("similarity_boost")
+  style           Float    @default(0)
+  speed           Float    @default(1)
+  outputFormat    String   @default("mp3_44100_128") @map("output_format")
+  enabled         Boolean  @default(true)
+  remark          String?
+  createdBy       String?  @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  apiKey   TtsApiKey            @relation(fields: [apiKeyId], references: [id])
+  accounts TtsTemplateAccount[]
+  logs     TtsGenerateLog[]
+
+  @@index([tenantId, enabled], map: "ix_tts_template_tenant_enabled")
+  @@index([apiKeyId], map: "ix_tts_template_api_key")
+  @@map("tts_templates")
+}
+
+model TtsTemplateAccount {
+  id          String   @id @default(cuid())
+  templateId  String   @map("template_id")
+  accountId   String   @map("account_id")
+  accountRole String   @map("account_role")
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  template TtsTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, accountId], map: "uq_tts_template_account")
+  @@index([accountId, enabled], map: "ix_tts_template_account_user")
+  @@map("tts_template_accounts")
+}
+
+model TtsGenerateLog {
+  id           String   @id @default(cuid())
+  tenantId     String   @map("tenant_id")
+  templateId   String   @map("template_id")
+  apiKeyId     String?  @map("api_key_id")
+  accountId    String   @map("account_id")
+  chatId       String?  @map("chat_id")
+  textHash     String   @map("text_hash")
+  charCount    Int?     @map("char_count")
+  language     String
+  provider     String
+  voiceId      String   @map("voice_id")
+  modelId      String   @map("model_id")
+  audioUrl     String?  @map("audio_url")
+  duration     Float?
+  fileSize     Int?     @map("file_size")
+  status       String   // success | failed | sent | attach_only
+  errorMessage String?  @map("error_message")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  template TtsTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  apiKey   TtsApiKey?  @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt], map: "ix_tts_generate_log_tenant_created")
+  @@index([accountId, createdAt], map: "ix_tts_generate_log_account_created")
+  @@index([apiKeyId, createdAt], map: "ix_tts_generate_log_api_key_created")
+  @@map("tts_generate_logs")
+}

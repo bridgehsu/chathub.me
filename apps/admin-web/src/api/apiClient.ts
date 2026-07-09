@@ -27,7 +27,7 @@ export interface ApiClientOptions {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
   /** 是否附带 access token。登录/刷新等无需鉴权时传 false。默认 true。 */
   auth?: boolean;
@@ -93,6 +93,9 @@ export class ApiClient {
   patch<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "PATCH", body });
   }
+  put<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "PUT", body });
+  }
   del<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "DELETE" });
   }
@@ -154,7 +157,13 @@ export class ApiClient {
       json = undefined;
     }
     if (!res.ok || json?.ok === false) {
-      throw new ApiError(codeFromStatus(res.status, json?.error), res.status, json?.reason_code);
+      const serverMessage = typeof json?.message === "string" && json.message.trim() ? json.message.trim() : undefined;
+      throw new ApiError(
+        codeFromStatus(res.status, json?.error),
+        res.status,
+        json?.reason_code ?? (typeof json?.error === "string" ? json.error : undefined),
+        serverMessage
+      );
     }
     return json ?? ({ ok: true } as ApiEnvelope<T>);
   }

@@ -26,12 +26,14 @@ export interface WhatsAppHostProps {
   role: Role;
   user: AuthUser;
   accountEnvId: string;
+  backendOnline: boolean;
+  onOpenTts: () => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
 }
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, onOpenTts, onPermissionDenied }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -238,6 +240,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, onPermissionDen
       {dlp && dlp.locked && (
         <Alert tone="danger">当前会话已被安全锁定：最近 10 条消息检测到疑似敏感数字序列（{(dlp.lock_risk_types ?? []).join(" / ") || "数字序列疑似"}）。已暂停输入与发送，解锁请联系 Manager / Admin。</Alert>
       )}
+      <div className="hx-wa__tts-bar">
+        <Button variant="primary" disabled={!backendOnline} onClick={onOpenTts}>
+          文字转语音
+        </Button>
+        <span className="hx-page-sub">将文字转为语音并发送到当前 WhatsApp 会话</span>
+      </div>
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (
           <div className="hx-wa__diag">

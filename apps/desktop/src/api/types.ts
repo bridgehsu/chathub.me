@@ -12,6 +12,7 @@ export interface ApiEnvelope<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  message?: string;
   reason_code?: string;
   reqId?: string;
 }

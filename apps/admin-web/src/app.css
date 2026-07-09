@@ -61,3 +61,21 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-metric__hint { color: var(--hx-text-muted); font-size: var(--hx-fs-12); }
 .hx-admin__topbar-title { font-weight: var(--hx-fw-semibold); }
 .hx-panel-row { display: flex; align-items: center; justify-content: space-between; gap: var(--hx-space-2); padding: var(--hx-space-1) 0; }
+
+.hx-tts-range-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--hx-space-3);
+}
+.hx-tts-range { display: flex; flex-direction: column; gap: 6px; font-size: var(--hx-fs-12); color: var(--hx-text-secondary); }
+.hx-tts-range input[type="range"] { width: 100%; accent-color: var(--hx-accent-green-500); }
+.hx-tts-range__label b { color: var(--hx-accent-green-400); font-weight: var(--hx-fw-medium); }
+.hx-tts-audio { width: 100%; margin-top: var(--hx-space-2); }
+.hx-tts-bind-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hx-space-2);
+  padding: var(--hx-space-2);
+  border: 1px solid var(--hx-border-subtle);
+  border-radius: var(--hx-radius-sm);
+}

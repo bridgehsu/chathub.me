@@ -49,7 +49,12 @@ export type DesktopAuditAction =
   | "TRANSLATION_QUOTA_EXCEEDED"
   | "TRANSLATION_QUOTA_ALERT_ACKED"
   | "TRANSLATION_PROVIDER_RATE_LIMITED"
-  | "TRANSLATION_PROVIDER_FALLBACK_BY_POLICY";
+  | "TRANSLATION_PROVIDER_FALLBACK_BY_POLICY"
+  | "TTS_GENERATE_SUCCESS"
+  | "TTS_GENERATE_FAILED"
+  | "TTS_AUDIO_SENT"
+  | "TTS_AUDIO_ATTACH"
+  | "TTS_SEND_FAILED";
 
 export interface DesktopAuditEvent {
   action_type: DesktopAuditAction;
@@ -144,7 +149,10 @@ const ALLOWED_KEYS = new Set([
   "low_confidence_bucket",
   "provider_status",
   "latency_ms",
-  "safe_payload_confirmed"
+  "safe_payload_confirmed",
+  "template_id",
+  "duration",
+  "file_size"
 ]);
 
 const FORBIDDEN_KEYS = [

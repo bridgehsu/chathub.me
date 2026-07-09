@@ -67,7 +67,10 @@ import {
   resolveMaterialPath,
   setMaterialsDir
 } from "./materials-store.js";
-import { buildSendMaterialImageInjection } from "./wa-material-send.js";
+import { convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
+import { buildSendMediaInjection } from "./wa-material-send.js";
+import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
+import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -125,6 +128,24 @@ function diagLog(action: string, meta?: Record<string, string | number | boolean
 
 function backendBaseUrl(): string {
   return (process.env.HX_BACKEND_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+}
+
+/** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
+function resolveBackendMediaUrl(audioUrl: string): string {
+  try {
+    const target = new URL(audioUrl);
+    const backend = new URL(`${backendBaseUrl()}/`);
+    const sameHost = target.hostname === backend.hostname
+      || (target.hostname === "localhost" && backend.hostname === "127.0.0.1")
+      || (target.hostname === "127.0.0.1" && backend.hostname === "localhost");
+    if (sameHost && target.pathname.startsWith("/media/") && !target.port && backend.port) {
+      target.port = backend.port;
+      return target.toString();
+    }
+  } catch {
+    /* ignore malformed url */
+  }
+  return audioUrl;
 }
 
 function safetyAuditQueuePath(): string {
@@ -942,7 +963,7 @@ function registerIpc(): void {
     try {
       const image = readImagePayload(filePath);
       diagLog("material_send_requested", { material_id: id, account_env_id: accountEnvId, no_chat_text_logged: true });
-      const result = await execWA(buildSendMaterialImageInjection({
+      const result = await execWA(buildSendMediaInjection({
         base64: image.base64,
         mimeType: image.mimeType,
         fileName: image.name
@@ -961,6 +982,88 @@ function registerIpc(): void {
       return { ok: false, error: "send_failed", result };
     } catch (e) {
       return { ok: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle("hx:wa:read-compose-text", async () => {
+    if (!waView) return { ok: false, error: "wa_disabled" };
+    try {
+      return await execWA(buildReadComposeTextInjection());
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle("hx:tts:send-audio-url", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const audioUrl = typeof p.audio_url === "string" ? p.audio_url : "";
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+    if (!audioUrl) return { ok: false, error: "missing_audio_url" };
+    if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+
+    try {
+      const downloadUrl = resolveBackendMediaUrl(audioUrl);
+      const res = await fetch(downloadUrl);
+      if (!res.ok) return { ok: false, error: "audio_download_failed", status: res.status };
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const fileName = audioUrl.split("/").pop()?.split("?")[0] || "tts-output.mp3";
+      diagLog("tts_audio_send_requested", { account_env_id: accountEnvId, file_size: buffer.length, no_chat_text_logged: true });
+
+      let result: unknown;
+      let sendMode: "voice_note" | "document_fallback" = "voice_note";
+      try {
+        const voiceBuffer = await convertMp3ToWhatsAppVoiceOgg(buffer);
+        result = await execWA(buildSendVoiceNoteInjection({
+          base64: voiceBuffer.toString("base64"),
+          fileName: "voice.ogg"
+        }));
+        const voiceFailed = !result || typeof result !== "object"
+          || !(result as Record<string, unknown>).sent
+          || (result as Record<string, unknown>).reason === "require_unavailable"
+          || (result as Record<string, unknown>).reason === "ptt_send_failed";
+        if (voiceFailed) {
+          const failReason = result && typeof result === "object"
+            ? String((result as Record<string, unknown>).reason ?? "unknown")
+            : "unknown";
+          diagLog("tts_voice_note_fallback", {
+            account_env_id: accountEnvId,
+            reason: failReason,
+            no_chat_text_logged: true
+          });
+          sendMode = "document_fallback";
+          result = await execWA(buildSendMediaInjection({
+            base64: buffer.toString("base64"),
+            mimeType: "audio/mpeg",
+            fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`
+          }));
+        }
+      } catch (convertErr) {
+        diagLog("tts_voice_convert_failed", {
+          account_env_id: accountEnvId,
+          error: convertErr instanceof Error ? convertErr.message : String(convertErr),
+          no_chat_text_logged: true
+        });
+        sendMode = "document_fallback";
+        result = await execWA(buildSendMediaInjection({
+          base64: buffer.toString("base64"),
+          mimeType: "audio/mpeg",
+          fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`
+        }));
+      }
+
+      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      void auditSafetyRawEvent({
+        action_type: sent ? "TTS_AUDIO_SENT" : "TTS_AUDIO_ATTACH",
+        account_env_id: accountEnvId,
+        sent_to_platform: sent,
+        reason_code: sent ? (sendMode === "voice_note" ? "voice_note" : "auto_send") : "attach_only",
+        no_chat_text_logged: true
+      }, "tts_send");
+      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
+      return { ok: false, error: "send_failed", result };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
     }
   });
 }

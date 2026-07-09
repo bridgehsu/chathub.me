@@ -47,6 +47,7 @@ const wa = {
     scan: () => ipcRenderer.invoke("hx:wa:recentdlp-scan"),
     unlock: (role: string) => ipcRenderer.invoke("hx:wa:recentdlp-unlock", { role })
   },
+  readComposeText: () => ipcRenderer.invoke("hx:wa:read-compose-text"),
   onStatus: (cb: (p: WaStatus) => void) => {
     const handler = (_e: unknown, p: WaStatus) => cb(p);
     ipcRenderer.on("hx:wa:status", handler);
@@ -61,10 +62,15 @@ const materials = {
   sendToWhatsApp: (input: { id: string; account_env_id?: string }) => ipcRenderer.invoke("hx:materials:send-to-wa", input)
 };
 
+const tts = {
+  sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string }) => ipcRenderer.invoke("hx:tts:send-audio-url", input)
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
   platform: process.platform,
   wa,
-  materials
+  materials,
+  tts
 });

@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
+import { ZodError } from "zod";
 import { loadConfig, type AppConfig } from "./config.js";
 import { loggerOptions } from "./logger.js";
 import { registerOpenApi } from "./openapi/register.js";
@@ -15,6 +16,10 @@ import { protectedTermsRoutes } from "./translation/protected-terms-routes.js";
 import { blockedTermsRoutes } from "./translation/blocked-terms-routes.js";
 import { qualityRoutes } from "./translation/quality-routes.js";
 import { settingsRoutes } from "./settings/routes.js";
+import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
+import fastifyStatic from "@fastify/static";
+import * as path from "node:path";
+import { ttsStorageRoot } from "./tts/utils/storage.js";
 
 /** 构建 Fastify 实例（供测试 inject 与 start 复用）。 */
 export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
@@ -45,6 +50,18 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
 
   // 统一错误处理：不泄漏堆栈/敏感细节
   app.setErrorHandler((err: unknown, req, reply) => {
+    if (err instanceof ZodError) {
+      const first = err.issues[0];
+      const field = first?.path?.length ? first.path.join(".") : "body";
+      const detail = first?.message ?? "validation_failed";
+      req.log.warn({ reqId: req.id, field, issue_count: err.issues.length }, "validation_error");
+      return reply.status(400).send({
+        ok: false,
+        error: "validation_error",
+        message: `${field}: ${detail}`,
+        reqId: req.id
+      });
+    }
     const e = err as { message?: string; name?: string; statusCode?: number };
     req.log.error({ err: { message: e.message, name: e.name }, reqId: req.id }, "request_error");
     const status = e.statusCode ?? 500;
@@ -67,6 +84,17 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   void app.register(protectedTermsRoutes);
   void app.register(blockedTermsRoutes);
   void app.register(qualityRoutes);
+  void app.register(ttsAdminRoutes);
+  void app.register(ttsClientRoutes);
+
+  // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
+  const mediaRoot = path.dirname(ttsStorageRoot());
+  await app.register(fastifyStatic, {
+    root: mediaRoot,
+    prefix: "/media/",
+    decorateReply: false
+  });
+
   return app;
 }
 

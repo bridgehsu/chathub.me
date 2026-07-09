@@ -55,6 +55,7 @@ export interface NavCaps {
   translationGlossary: boolean;
   translationTerms: boolean;
   translationQualityStats: boolean;
+  ttsSettings: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -69,6 +70,7 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     // MVP5.6
     translationGlossary: can(matrix, role, "TRANSLATION_GLOSSARY_READ"),
     translationTerms: can(matrix, role, "TRANSLATION_TERMS_READ"),
-    translationQualityStats: can(matrix, role, "TRANSLATION_QUALITY_READ")
+    translationQualityStats: can(matrix, role, "TRANSLATION_QUALITY_READ"),
+    ttsSettings: can(matrix, role, "TTS_SETTINGS_READ")
   };
 }

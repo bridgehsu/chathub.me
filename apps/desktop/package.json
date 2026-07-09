@@ -46,6 +46,7 @@
     }
   },
   "dependencies": {
+    "ffmpeg-static": "^5.2.0",
     "@hx/design-tokens": "workspace:*",
     "@hx/mock-data": "workspace:*",
     "@hx/shared-types": "workspace:*",

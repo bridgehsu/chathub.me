@@ -462,6 +462,22 @@ html, body, #root { height: 100%; margin: 0; }
   border-radius: var(--hx-radius-md);
 }
 
+.hx-wa__tts-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--hx-space-3);
+  padding: var(--hx-space-2) var(--hx-space-3);
+  border-top: 1px solid var(--hx-border-subtle);
+  background: var(--hx-bg-space-800);
+}
+.hx-composer__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--hx-space-2);
+  margin-top: var(--hx-space-2);
+}
+.hx-tts-audio { width: 100%; margin-top: var(--hx-space-1); }
+
 /* 指纹字段分组标题 */
 .hx-form-group-title {
   font-size: var(--hx-fs-12);
