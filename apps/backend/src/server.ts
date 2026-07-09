@@ -71,7 +71,8 @@ async function start(): Promise<void> {
   const config = loadConfig(); // 缺 master key/jwt/db → 抛错，启动失败
   const app = buildServer(config);
   try {
-    await app.listen({ port: config.PORT, host: "127.0.0.1" });
+    const host = process.env.HOST ?? "0.0.0.0";
+    await app.listen({ port: config.PORT, host });
   } catch (err) {
     app.log.error(err, "listen_failed");
     process.exit(1);

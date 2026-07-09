@@ -34,10 +34,29 @@ interface RequestOptions {
   query?: Record<string, string | number | undefined>;
 }
 
-function resolveBaseUrl(explicit?: string): string {
-  if (explicit) return explicit;
-  const fromEnv = typeof import.meta !== "undefined" ? import.meta.env?.VITE_API_BASE_URL : undefined;
-  return fromEnv ?? "http://localhost:4000";
+function normalizeBaseUrl(value?: string): string | undefined {
+  if (!value) return undefined;
+  return value.replace(/\/+$/, "");
+}
+
+export function resolveBaseUrl(explicit?: string): string {
+  if (explicit) return normalizeBaseUrl(explicit) ?? "";
+
+  const env = typeof import.meta !== "undefined" ? import.meta.env : undefined;
+  const mode = env?.MODE ?? "production";
+
+  const generic = normalizeBaseUrl(env?.VITE_API_BASE_URL);
+  if (generic !== undefined) return generic;
+
+  const production = normalizeBaseUrl(env?.VITE_API_BASE_URL_PROD);
+  const test = normalizeBaseUrl(env?.VITE_API_BASE_URL_TEST);
+  const development = normalizeBaseUrl(env?.VITE_API_BASE_URL_DEV);
+
+  if (mode === "production") return production ?? "";
+  if (mode === "test") return test ?? "http://localhost:4000";
+  if (mode === "development") return development ?? test ?? "http://localhost:4000";
+
+  return production ?? test ?? "";
 }
 
 export class ApiClient {

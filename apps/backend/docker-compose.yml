@@ -1,0 +1,24 @@
+services:
+  backend:
+    image: hx-backend:latest
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    volumes:
+      - backend-data:/data
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      DATABASE_URL: file:/data/backend.db
+      HX_MASTER_KEY: ${HX_MASTER_KEY}
+      HX_LOOKUP_KEY: ${HX_LOOKUP_KEY}
+      HX_JWT_SECRET: ${HX_JWT_SECRET}
+      HX_CORS_ORIGINS: ${HX_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174}
+      GOOGLE_TRANSLATE_API_KEY: ${GOOGLE_TRANSLATE_API_KEY:-}
+
+volumes:
+  backend-data:
