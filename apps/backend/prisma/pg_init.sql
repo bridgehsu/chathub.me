@@ -1,0 +1,947 @@
+-- CreateTable
+CREATE TABLE "tenants" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "tenants_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "users" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "username" TEXT NOT NULL,
+    "email_hash" TEXT,
+    "email_encrypted" TEXT,
+    "password_hash" TEXT NOT NULL,
+    "role" TEXT NOT NULL DEFAULT 'Agent',
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "permission_version" INTEGER NOT NULL DEFAULT 1,
+    "last_login_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "users_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "refresh_tokens" (
+    "id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "token_hash" TEXT NOT NULL,
+    "expires_at" TIMESTAMP(3) NOT NULL,
+    "revoked_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "refresh_tokens_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "permissions" (
+    "id" TEXT NOT NULL,
+    "role" TEXT NOT NULL,
+    "capability" TEXT NOT NULL,
+    "allowed" BOOLEAN NOT NULL DEFAULT false,
+
+    CONSTRAINT "permissions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "account_envs" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "platform" TEXT NOT NULL DEFAULT 'whatsapp',
+    "name" TEXT NOT NULL,
+    "owner_user_id" TEXT,
+    "assigned_user_id" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "metadata_encrypted" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "account_envs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "audit_logs" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT,
+    "user_id" TEXT,
+    "role" TEXT,
+    "action_type" TEXT NOT NULL,
+    "resource_type" TEXT,
+    "resource_id_hash" TEXT,
+    "reason_code" TEXT,
+    "metadata_encrypted" TEXT,
+    "ip_hash" TEXT,
+    "user_agent_hash" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "audit_logs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "system_settings" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "key" TEXT NOT NULL,
+    "value_encrypted" TEXT NOT NULL,
+    "updated_by" TEXT,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "system_settings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "dlp_policies" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "description" TEXT,
+    "level" TEXT NOT NULL,
+    "rule_type" TEXT NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "priority" INTEGER NOT NULL DEFAULT 0,
+    "conditions_encrypted" TEXT NOT NULL,
+    "action_config_encrypted" TEXT NOT NULL,
+    "placeholder" TEXT,
+    "applies_to_roles" TEXT,
+    "applies_to_platforms" TEXT,
+    "scan_direction" TEXT NOT NULL DEFAULT 'all',
+    "recent_window_size" INTEGER NOT NULL DEFAULT 10,
+    "dedup_window_seconds" INTEGER NOT NULL DEFAULT 60,
+    "created_by" TEXT,
+    "updated_by" TEXT,
+    "deleted_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "dlp_policies_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "dlp_policy_hits" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "policy_id" TEXT NOT NULL,
+    "user_id" TEXT,
+    "role" TEXT,
+    "platform" TEXT,
+    "account_env_id" TEXT,
+    "conversation_hash" TEXT,
+    "message_hash" TEXT,
+    "risk_hash" TEXT,
+    "level" TEXT NOT NULL,
+    "action_taken" TEXT NOT NULL,
+    "sensitive_types" TEXT,
+    "hit_counts" TEXT,
+    "metadata_encrypted" TEXT NOT NULL,
+    "dedup_key" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "dlp_policy_hits_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "dlp_alerts" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "severity" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'open',
+    "source" TEXT,
+    "user_id" TEXT,
+    "role" TEXT,
+    "platform" TEXT,
+    "conversation_hash" TEXT,
+    "rule_ids" TEXT,
+    "action_taken" TEXT,
+    "metadata_encrypted" TEXT NOT NULL,
+    "dedup_key" TEXT,
+    "acknowledged_by" TEXT,
+    "acknowledged_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "dlp_alerts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_settings" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "provider" TEXT NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "default_source_lang" TEXT NOT NULL DEFAULT 'auto',
+    "default_target_lang" TEXT NOT NULL DEFAULT 'zh-cn',
+    "fallback_provider" TEXT,
+    "fallback_enabled" BOOLEAN NOT NULL DEFAULT false,
+    "timeout_ms" INTEGER NOT NULL DEFAULT 8000,
+    "retry_limit" INTEGER NOT NULL DEFAULT 2,
+    "rate_limit_per_minute" INTEGER NOT NULL DEFAULT 60,
+    "daily_quota_chars" INTEGER NOT NULL DEFAULT 100000,
+    "monthly_quota_chars" INTEGER NOT NULL DEFAULT 1000000,
+    "alert_threshold_percent" INTEGER NOT NULL DEFAULT 80,
+    "config_encrypted" TEXT,
+    "created_by" TEXT,
+    "updated_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "translation_settings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_usage" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT,
+    "role" TEXT,
+    "platform" TEXT,
+    "account_env_id" TEXT,
+    "provider" TEXT NOT NULL,
+    "direction" TEXT NOT NULL,
+    "source_lang" TEXT,
+    "target_lang" TEXT NOT NULL,
+    "char_count" INTEGER NOT NULL DEFAULT 0,
+    "request_count" INTEGER NOT NULL DEFAULT 1,
+    "cache_hit" BOOLEAN NOT NULL DEFAULT false,
+    "safe_payload_confirmed" BOOLEAN NOT NULL DEFAULT true,
+    "status" TEXT NOT NULL,
+    "trace_id_hash" TEXT,
+    "message_fingerprint_hash" TEXT,
+    "conversation_fingerprint_hash" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "translation_usage_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_quota_alerts" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "provider" TEXT NOT NULL,
+    "quota_type" TEXT NOT NULL,
+    "threshold_percent" INTEGER NOT NULL,
+    "used_chars" INTEGER NOT NULL,
+    "quota_chars" INTEGER NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'open',
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "acknowledged_by" TEXT,
+    "acknowledged_at" TIMESTAMP(3),
+
+    CONSTRAINT "translation_quota_alerts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_glossary_terms" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "source_term_hash" TEXT NOT NULL,
+    "source_term_encrypted" TEXT NOT NULL,
+    "target_term_encrypted" TEXT NOT NULL,
+    "source_lang" TEXT NOT NULL,
+    "target_lang" TEXT NOT NULL,
+    "category" TEXT NOT NULL DEFAULT 'general',
+    "priority" INTEGER NOT NULL DEFAULT 0,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "created_by" TEXT,
+    "updated_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "translation_glossary_terms_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_protected_terms" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "term_hash" TEXT NOT NULL,
+    "term_encrypted" TEXT NOT NULL,
+    "match_type" TEXT NOT NULL DEFAULT 'exact',
+    "category" TEXT NOT NULL DEFAULT 'brand',
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "created_by" TEXT,
+    "updated_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "translation_protected_terms_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_blocked_terms" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "term_hash" TEXT NOT NULL,
+    "term_encrypted" TEXT NOT NULL,
+    "match_type" TEXT NOT NULL DEFAULT 'exact',
+    "severity" TEXT NOT NULL DEFAULT 'medium',
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "created_by" TEXT,
+    "updated_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "translation_blocked_terms_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "translation_quality_events" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT,
+    "provider" TEXT NOT NULL,
+    "direction" TEXT NOT NULL,
+    "source_lang" TEXT,
+    "target_lang" TEXT NOT NULL,
+    "message_fingerprint_hash" TEXT,
+    "conversation_fingerprint_hash" TEXT,
+    "score" INTEGER NOT NULL DEFAULT 100,
+    "quality_flags" TEXT NOT NULL DEFAULT '[]',
+    "metadata_encrypted" TEXT NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "translation_quality_events_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "im_conversations" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "type" TEXT NOT NULL,
+    "title" TEXT,
+    "pair_key" TEXT,
+    "created_by" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "last_msg_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "im_conversations_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "im_memberships" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "conversation_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "role" TEXT NOT NULL DEFAULT 'member',
+    "last_read_message_id" TEXT,
+    "muted" BOOLEAN NOT NULL DEFAULT false,
+    "joined_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "left_at" TIMESTAMP(3),
+
+    CONSTRAINT "im_memberships_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "im_messages" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "conversation_id" TEXT NOT NULL,
+    "sender_id" TEXT NOT NULL,
+    "client_msg_id" TEXT,
+    "type" TEXT NOT NULL DEFAULT 'text',
+    "body" TEXT,
+    "edited_body" TEXT,
+    "edited" BOOLEAN NOT NULL DEFAULT false,
+    "deleted" BOOLEAN NOT NULL DEFAULT false,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "edited_at" TIMESTAMP(3),
+    "deleted_at" TIMESTAMP(3),
+
+    CONSTRAINT "im_messages_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "im_message_revisions" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "revision" INTEGER NOT NULL,
+    "op" TEXT NOT NULL,
+    "body" TEXT,
+    "occurred_at" TIMESTAMP(3) NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "im_message_revisions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "user_presence" (
+    "user_id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'offline',
+    "last_seen_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "user_presence_pkey" PRIMARY KEY ("user_id")
+);
+
+-- CreateTable
+CREATE TABLE "customers" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "platform" TEXT NOT NULL,
+    "source" TEXT NOT NULL,
+    "external_ref_hash" TEXT NOT NULL,
+    "external_ref_enc" TEXT NOT NULL,
+    "display_name_enc" TEXT,
+    "origin_link_ref" TEXT,
+    "env_id" TEXT,
+    "assigned_user_id" TEXT,
+    "assigned_at" TIMESTAMP(3),
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "first_seen_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "customers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "assignment_state" (
+    "tenant_id" TEXT NOT NULL,
+    "scope_key" TEXT NOT NULL,
+    "cursor" INTEGER NOT NULL DEFAULT 0,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "assignment_state_pkey" PRIMARY KEY ("tenant_id","scope_key")
+);
+
+-- CreateTable
+CREATE TABLE "app_releases" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT,
+    "platform" TEXT NOT NULL,
+    "version" TEXT NOT NULL,
+    "channel" TEXT NOT NULL DEFAULT 'stable',
+    "download_url" TEXT NOT NULL,
+    "file_size" INTEGER,
+    "sha256" TEXT NOT NULL,
+    "mandatory" BOOLEAN NOT NULL DEFAULT false,
+    "min_supported_version" TEXT,
+    "release_notes" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'published',
+    "published_by" TEXT,
+    "published_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "app_releases_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "archived_messages" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "operator_user_id" TEXT,
+    "env_id" TEXT,
+    "platform" TEXT NOT NULL DEFAULT 'whatsapp',
+    "chat_type" TEXT NOT NULL,
+    "conversation_ref" TEXT NOT NULL,
+    "group_name_enc" TEXT,
+    "direction" TEXT NOT NULL,
+    "type" TEXT NOT NULL DEFAULT 'text',
+    "self_account_hash" TEXT,
+    "self_account_enc" TEXT,
+    "self_name_enc" TEXT,
+    "peer_account_hash" TEXT,
+    "peer_account_enc" TEXT,
+    "peer_name_enc" TEXT,
+    "body_enc" TEXT,
+    "edited_body_enc" TEXT,
+    "edited" BOOLEAN NOT NULL DEFAULT false,
+    "edit_count" INTEGER NOT NULL DEFAULT 0,
+    "deleted" BOOLEAN NOT NULL DEFAULT false,
+    "fingerprint" TEXT NOT NULL,
+    "sent_at" TIMESTAMP(3),
+    "edited_at" TIMESTAMP(3),
+    "deleted_at" TIMESTAMP(3),
+    "captured_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "archived_messages_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "archived_message_revisions" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "revision" INTEGER NOT NULL,
+    "op" TEXT NOT NULL,
+    "operator_user_id" TEXT,
+    "body_enc" TEXT,
+    "occurred_at" TIMESTAMP(3) NOT NULL,
+    "captured_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "archived_message_revisions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "archived_groups" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "operator_user_id" TEXT,
+    "env_id" TEXT,
+    "platform" TEXT NOT NULL DEFAULT 'whatsapp',
+    "group_ref" TEXT NOT NULL,
+    "group_id_enc" TEXT,
+    "title_enc" TEXT,
+    "creator_hash" TEXT,
+    "creator_enc" TEXT,
+    "creator_name_enc" TEXT,
+    "member_count" INTEGER,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "created_at_src" TIMESTAMP(3),
+    "updated_at_src" TIMESTAMP(3),
+    "dissolved_at" TIMESTAMP(3),
+    "captured_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "archived_groups_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "archived_group_events" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "group_id" TEXT NOT NULL,
+    "event" TEXT NOT NULL,
+    "operator_user_id" TEXT,
+    "title_enc" TEXT,
+    "member_count" INTEGER,
+    "actor_hash" TEXT,
+    "occurred_at" TIMESTAMP(3) NOT NULL,
+    "captured_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "archived_group_events_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "devices" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "fingerprint" TEXT NOT NULL,
+    "name" TEXT,
+    "platform" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'bound',
+    "bound_by_user_id" TEXT,
+    "bound_at" TIMESTAMP(3),
+    "last_seen_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "devices_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "device_binding_tokens" (
+    "token" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "fingerprint" TEXT NOT NULL,
+    "name" TEXT,
+    "platform" TEXT,
+    "expires_at" TIMESTAMP(3) NOT NULL,
+    "consumed_at" TIMESTAMP(3),
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "device_binding_tokens_pkey" PRIMARY KEY ("token")
+);
+
+-- CreateTable
+CREATE TABLE "takeover_sessions" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "target_user_id" TEXT NOT NULL,
+    "by_user_id" TEXT NOT NULL,
+    "env_id" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "reason_code" TEXT,
+    "started_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "released_at" TIMESTAMP(3),
+
+    CONSTRAINT "takeover_sessions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tts_api_keys" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "provider" TEXT NOT NULL DEFAULT 'elevenlabs',
+    "name" TEXT NOT NULL,
+    "encrypted_api_key" TEXT NOT NULL,
+    "masked_api_key" TEXT NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "remark" TEXT,
+    "created_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "tts_api_keys_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tts_voice_clones" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "account_id" TEXT NOT NULL,
+    "api_key_id" TEXT NOT NULL,
+    "template_id" TEXT,
+    "voice_name" TEXT NOT NULL,
+    "elevenlabs_voice_id" TEXT,
+    "language" TEXT NOT NULL DEFAULT 'zh',
+    "status" TEXT NOT NULL,
+    "error_message" TEXT,
+    "sample_count" INTEGER NOT NULL DEFAULT 0,
+    "consent_confirmed" BOOLEAN NOT NULL DEFAULT false,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "tts_voice_clones_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tts_templates" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "template_name" TEXT NOT NULL,
+    "provider" TEXT NOT NULL DEFAULT 'elevenlabs',
+    "api_key_id" TEXT NOT NULL,
+    "model_id" TEXT NOT NULL,
+    "voice_id" TEXT NOT NULL,
+    "voice_name" TEXT NOT NULL,
+    "language" TEXT NOT NULL,
+    "stability" DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+    "similarity_boost" DOUBLE PRECISION NOT NULL DEFAULT 0.75,
+    "style" DOUBLE PRECISION NOT NULL DEFAULT 0,
+    "speed" DOUBLE PRECISION NOT NULL DEFAULT 1,
+    "output_format" TEXT NOT NULL DEFAULT 'mp3_44100_128',
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "is_voice_clone" BOOLEAN NOT NULL DEFAULT false,
+    "owner_account_id" TEXT,
+    "remark" TEXT,
+    "created_by" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "tts_templates_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tts_template_accounts" (
+    "id" TEXT NOT NULL,
+    "template_id" TEXT NOT NULL,
+    "account_id" TEXT NOT NULL,
+    "account_role" TEXT NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "tts_template_accounts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tts_generate_logs" (
+    "id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "template_id" TEXT NOT NULL,
+    "api_key_id" TEXT,
+    "account_id" TEXT NOT NULL,
+    "chat_id" TEXT,
+    "text_hash" TEXT NOT NULL,
+    "char_count" INTEGER,
+    "language" TEXT NOT NULL,
+    "provider" TEXT NOT NULL,
+    "voice_id" TEXT NOT NULL,
+    "model_id" TEXT NOT NULL,
+    "audio_url" TEXT,
+    "duration" DOUBLE PRECISION,
+    "file_size" INTEGER,
+    "status" TEXT NOT NULL,
+    "error_message" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "tts_generate_logs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateIndex
+CREATE INDEX "ix_user_tenant_emailhash" ON "users"("tenant_id", "email_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_user_tenant_role" ON "users"("tenant_id", "role");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_user_tenant_username" ON "users"("tenant_id", "username");
+
+-- CreateIndex
+CREATE INDEX "ix_refresh_user" ON "refresh_tokens"("user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_refresh_tokenhash" ON "refresh_tokens"("token_hash");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_permission_role_capability" ON "permissions"("role", "capability");
+
+-- CreateIndex
+CREATE INDEX "ix_env_tenant" ON "account_envs"("tenant_id");
+
+-- CreateIndex
+CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_audit_tenant_created" ON "audit_logs"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_audit_user_created" ON "audit_logs"("user_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_audit_action" ON "audit_logs"("action_type");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_setting_tenant_key" ON "system_settings"("tenant_id", "key");
+
+-- CreateIndex
+CREATE INDEX "dlp_policies_tenant_id_enabled_idx" ON "dlp_policies"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE INDEX "dlp_policies_tenant_id_level_idx" ON "dlp_policies"("tenant_id", "level");
+
+-- CreateIndex
+CREATE INDEX "dlp_policy_hits_tenant_id_created_at_idx" ON "dlp_policy_hits"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "dlp_policy_hits_tenant_id_policy_id_idx" ON "dlp_policy_hits"("tenant_id", "policy_id");
+
+-- CreateIndex
+CREATE INDEX "dlp_alerts_tenant_id_status_created_at_idx" ON "dlp_alerts"("tenant_id", "status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_setting_tenant_enabled" ON "translation_settings"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_translation_setting_tenant_provider" ON "translation_settings"("tenant_id", "provider");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_usage_tenant_created" ON "translation_usage"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_usage_tenant_provider_created" ON "translation_usage"("tenant_id", "provider", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_usage_user_created" ON "translation_usage"("user_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_quota_alert_tenant_status_created" ON "translation_quota_alerts"("tenant_id", "status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_translation_quota_alert_tenant_provider_type" ON "translation_quota_alerts"("tenant_id", "provider", "quota_type");
+
+-- CreateIndex
+CREATE INDEX "ix_glossary_tenant_langs_enabled" ON "translation_glossary_terms"("tenant_id", "source_lang", "target_lang", "enabled");
+
+-- CreateIndex
+CREATE INDEX "ix_glossary_tenant_hash" ON "translation_glossary_terms"("tenant_id", "source_term_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_protected_term_tenant_enabled" ON "translation_protected_terms"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE INDEX "ix_protected_term_tenant_hash" ON "translation_protected_terms"("tenant_id", "term_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_blocked_term_tenant_enabled" ON "translation_blocked_terms"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE INDEX "ix_blocked_term_tenant_hash" ON "translation_blocked_terms"("tenant_id", "term_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_quality_event_tenant_created" ON "translation_quality_events"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_quality_event_tenant_provider" ON "translation_quality_events"("tenant_id", "provider");
+
+-- CreateIndex
+CREATE INDEX "ix_quality_event_tenant_score" ON "translation_quality_events"("tenant_id", "score");
+
+-- CreateIndex
+CREATE INDEX "ix_im_conv_list" ON "im_conversations"("tenant_id", "type", "last_msg_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_im_pair" ON "im_conversations"("tenant_id", "pair_key");
+
+-- CreateIndex
+CREATE INDEX "ix_im_member_user" ON "im_memberships"("tenant_id", "user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_im_member" ON "im_memberships"("conversation_id", "user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_im_msg_conv_time" ON "im_messages"("conversation_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_im_msg_client" ON "im_messages"("conversation_id", "client_msg_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_im_msg_rev" ON "im_message_revisions"("message_id", "revision");
+
+-- CreateIndex
+CREATE INDEX "ix_presence" ON "user_presence"("tenant_id", "status");
+
+-- CreateIndex
+CREATE INDEX "ix_customer_assignee" ON "customers"("tenant_id", "assigned_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_customer_source" ON "customers"("tenant_id", "source");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_customer_ref" ON "customers"("tenant_id", "platform", "external_ref_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_release_platform" ON "app_releases"("platform", "status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_release_ver" ON "app_releases"("platform", "channel", "version");
+
+-- CreateIndex
+CREATE INDEX "ix_archive_env" ON "archived_messages"("tenant_id", "env_id", "captured_at");
+
+-- CreateIndex
+CREATE INDEX "ix_archive_operator" ON "archived_messages"("tenant_id", "operator_user_id", "captured_at");
+
+-- CreateIndex
+CREATE INDEX "ix_archive_conv" ON "archived_messages"("tenant_id", "conversation_ref");
+
+-- CreateIndex
+CREATE INDEX "ix_archive_chattype" ON "archived_messages"("tenant_id", "chat_type");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_archive_fingerprint" ON "archived_messages"("tenant_id", "fingerprint");
+
+-- CreateIndex
+CREATE INDEX "ix_revision_msg" ON "archived_message_revisions"("tenant_id", "message_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_revision_msg_rev" ON "archived_message_revisions"("message_id", "revision");
+
+-- CreateIndex
+CREATE INDEX "ix_group_status" ON "archived_groups"("tenant_id", "status");
+
+-- CreateIndex
+CREATE INDEX "ix_group_env" ON "archived_groups"("tenant_id", "env_id");
+
+-- CreateIndex
+CREATE INDEX "ix_group_operator" ON "archived_groups"("tenant_id", "operator_user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_group_ref" ON "archived_groups"("tenant_id", "group_ref");
+
+-- CreateIndex
+CREATE INDEX "ix_group_event" ON "archived_group_events"("tenant_id", "group_id", "occurred_at");
+
+-- CreateIndex
+CREATE INDEX "ix_device_user" ON "devices"("tenant_id", "user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_device_fp" ON "devices"("tenant_id", "fingerprint");
+
+-- CreateIndex
+CREATE INDEX "ix_bindtoken_exp" ON "device_binding_tokens"("tenant_id", "expires_at");
+
+-- CreateIndex
+CREATE INDEX "ix_takeover_target" ON "takeover_sessions"("tenant_id", "target_user_id", "status");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_api_key_tenant_enabled" ON "tts_api_keys"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "tts_voice_clones_template_id_key" ON "tts_voice_clones"("template_id");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_voice_clone_account_created" ON "tts_voice_clones"("tenant_id", "account_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_template_tenant_enabled" ON "tts_templates"("tenant_id", "enabled");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_template_api_key" ON "tts_templates"("api_key_id");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_template_owner_account" ON "tts_templates"("owner_account_id");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_template_account_user" ON "tts_template_accounts"("account_id", "enabled");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_tts_template_account" ON "tts_template_accounts"("template_id", "account_id");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_generate_log_tenant_created" ON "tts_generate_logs"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_generate_log_account_created" ON "tts_generate_logs"("account_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_tts_generate_log_api_key_created" ON "tts_generate_logs"("api_key_id", "created_at");
+
+-- AddForeignKey
+ALTER TABLE "users" ADD CONSTRAINT "users_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "refresh_tokens" ADD CONSTRAINT "refresh_tokens_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "account_envs" ADD CONSTRAINT "account_envs_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "account_envs" ADD CONSTRAINT "account_envs_owner_user_id_fkey" FOREIGN KEY ("owner_user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "account_envs" ADD CONSTRAINT "account_envs_assigned_user_id_fkey" FOREIGN KEY ("assigned_user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "system_settings" ADD CONSTRAINT "system_settings_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "translation_settings" ADD CONSTRAINT "translation_settings_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "translation_usage" ADD CONSTRAINT "translation_usage_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "translation_usage" ADD CONSTRAINT "translation_usage_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "translation_quota_alerts" ADD CONSTRAINT "translation_quota_alerts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_voice_clones" ADD CONSTRAINT "tts_voice_clones_api_key_id_fkey" FOREIGN KEY ("api_key_id") REFERENCES "tts_api_keys"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_voice_clones" ADD CONSTRAINT "tts_voice_clones_template_id_fkey" FOREIGN KEY ("template_id") REFERENCES "tts_templates"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_templates" ADD CONSTRAINT "tts_templates_api_key_id_fkey" FOREIGN KEY ("api_key_id") REFERENCES "tts_api_keys"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_template_accounts" ADD CONSTRAINT "tts_template_accounts_template_id_fkey" FOREIGN KEY ("template_id") REFERENCES "tts_templates"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_generate_logs" ADD CONSTRAINT "tts_generate_logs_template_id_fkey" FOREIGN KEY ("template_id") REFERENCES "tts_templates"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tts_generate_logs" ADD CONSTRAINT "tts_generate_logs_api_key_id_fkey" FOREIGN KEY ("api_key_id") REFERENCES "tts_api_keys"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
