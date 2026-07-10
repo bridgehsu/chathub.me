@@ -50,6 +50,11 @@ const translation_dom_1 = require("./translation-dom");
 const wa_send_guard_js_1 = require("./wa-send-guard.js");
 const recent_message_dlp_js_1 = require("./recent-message-dlp.js");
 const audit_pipeline_js_1 = require("./audit-pipeline.js");
+const materials_store_js_1 = require("./materials-store.js");
+const audio_convert_js_1 = require("./audio-convert.js");
+const wa_material_send_js_1 = require("./wa-material-send.js");
+const wa_voice_send_js_1 = require("./wa-voice-send.js");
+const wa_compose_read_js_1 = require("./wa-compose-read.js");
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
  * 安全基线：contextIsolation 开、nodeIntegration 关、sandbox 开、webSecurity 开、webviewTag 关。
@@ -91,6 +96,24 @@ function diagLog(action, meta) {
 }
 function backendBaseUrl() {
     return (process.env.HX_BACKEND_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+}
+/** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
+function resolveBackendMediaUrl(audioUrl) {
+    try {
+        const target = new URL(audioUrl);
+        const backend = new URL(`${backendBaseUrl()}/`);
+        const sameHost = target.hostname === backend.hostname
+            || (target.hostname === "localhost" && backend.hostname === "127.0.0.1")
+            || (target.hostname === "127.0.0.1" && backend.hostname === "localhost");
+        if (sameHost && target.pathname.startsWith("/media/") && !target.port && backend.port) {
+            target.port = backend.port;
+            return target.toString();
+        }
+    }
+    catch {
+        /* ignore malformed url */
+    }
+    return audioUrl;
 }
 function safetyAuditQueuePath() {
     return path.join(electron_1.app.getPath("userData"), "desktop-safety-audit-pending-queue.jsonl");
@@ -919,6 +942,166 @@ function registerIpc() {
         }
         catch (err) {
             return { error: "diagnostic_failed", message: String(err) };
+        }
+    });
+    electron_1.ipcMain.handle("hx:materials:list", async () => {
+        try {
+            const folder = (0, materials_store_js_1.getMaterialsDir)();
+            const items = (0, materials_store_js_1.listMaterialImages)(folder);
+            return { folder, items };
+        }
+        catch (e) {
+            return { error: String(e), folder: "", items: [] };
+        }
+    });
+    electron_1.ipcMain.handle("hx:materials:get-folder", async () => {
+        try {
+            return { folder: (0, materials_store_js_1.getMaterialsDir)() };
+        }
+        catch (e) {
+            return { error: String(e), folder: "" };
+        }
+    });
+    electron_1.ipcMain.handle("hx:materials:pick-folder", async () => {
+        try {
+            const picked = await electron_1.dialog.showOpenDialog({
+                properties: ["openDirectory"],
+                title: "选择素材文件夹"
+            });
+            if (picked.canceled || !picked.filePaths[0]) {
+                return { cancelled: true, folder: (0, materials_store_js_1.getMaterialsDir)(), items: (0, materials_store_js_1.listMaterialImages)((0, materials_store_js_1.getMaterialsDir)()) };
+            }
+            const folder = picked.filePaths[0];
+            if (!(0, materials_store_js_1.setMaterialsDir)(folder))
+                return { error: "invalid_folder", folder: (0, materials_store_js_1.getMaterialsDir)(), items: [] };
+            diagLog("materials_folder_picked", { no_chat_text_logged: true });
+            return { folder, items: (0, materials_store_js_1.listMaterialImages)(folder) };
+        }
+        catch (e) {
+            return { error: String(e), folder: (0, materials_store_js_1.getMaterialsDir)(), items: [] };
+        }
+    });
+    electron_1.ipcMain.handle("hx:materials:send-to-wa", async (_e, payload) => {
+        const p = (payload && typeof payload === "object" ? payload : {});
+        const id = typeof p.id === "string" ? p.id : "";
+        const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+        if (!id)
+            return { ok: false, error: "missing_material_id" };
+        if (!waView)
+            return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+        const folder = (0, materials_store_js_1.getMaterialsDir)();
+        const filePath = (0, materials_store_js_1.resolveMaterialPath)(folder, id);
+        if (!filePath)
+            return { ok: false, error: "material_not_found" };
+        try {
+            const image = (0, materials_store_js_1.readImagePayload)(filePath);
+            diagLog("material_send_requested", { material_id: id, account_env_id: accountEnvId, no_chat_text_logged: true });
+            const result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)({
+                base64: image.base64,
+                mimeType: image.mimeType,
+                fileName: image.name
+            }));
+            const sent = Boolean(result && typeof result === "object" && result.sent);
+            void auditSafetyRawEvent({
+                action_type: sent ? "MATERIAL_IMAGE_SENT" : "MATERIAL_IMAGE_ATTACH",
+                account_env_id: accountEnvId,
+                material_id: id,
+                material_name: image.name,
+                sent_to_platform: sent,
+                reason_code: sent ? "auto_send" : "attach_only",
+                no_chat_text_logged: true
+            }, "material_send");
+            if (result && typeof result === "object")
+                return { ok: true, ...result };
+            return { ok: false, error: "send_failed", result };
+        }
+        catch (e) {
+            return { ok: false, error: String(e) };
+        }
+    });
+    electron_1.ipcMain.handle("hx:wa:read-compose-text", async () => {
+        if (!waView)
+            return { ok: false, error: "wa_disabled" };
+        try {
+            return await execWA((0, wa_compose_read_js_1.buildReadComposeTextInjection)());
+        }
+        catch (e) {
+            return { ok: false, error: String(e) };
+        }
+    });
+    electron_1.ipcMain.handle("hx:tts:send-audio-url", async (_e, payload) => {
+        const p = (payload && typeof payload === "object" ? payload : {});
+        const audioUrl = typeof p.audio_url === "string" ? p.audio_url : "";
+        const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+        if (!audioUrl)
+            return { ok: false, error: "missing_audio_url" };
+        if (!waView)
+            return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+        try {
+            const downloadUrl = resolveBackendMediaUrl(audioUrl);
+            const res = await fetch(downloadUrl);
+            if (!res.ok)
+                return { ok: false, error: "audio_download_failed", status: res.status };
+            const buffer = Buffer.from(await res.arrayBuffer());
+            const fileName = audioUrl.split("/").pop()?.split("?")[0] || "tts-output.mp3";
+            diagLog("tts_audio_send_requested", { account_env_id: accountEnvId, file_size: buffer.length, no_chat_text_logged: true });
+            let result;
+            let sendMode = "voice_note";
+            try {
+                const voiceBuffer = await (0, audio_convert_js_1.convertMp3ToWhatsAppVoiceOgg)(buffer);
+                result = await execWA((0, wa_voice_send_js_1.buildSendVoiceNoteInjection)({
+                    base64: voiceBuffer.toString("base64"),
+                    fileName: "voice.ogg"
+                }));
+                const voiceFailed = !result || typeof result !== "object"
+                    || !result.sent
+                    || result.reason === "require_unavailable"
+                    || result.reason === "ptt_send_failed";
+                if (voiceFailed) {
+                    const failReason = result && typeof result === "object"
+                        ? String(result.reason ?? "unknown")
+                        : "unknown";
+                    diagLog("tts_voice_note_fallback", {
+                        account_env_id: accountEnvId,
+                        reason: failReason,
+                        no_chat_text_logged: true
+                    });
+                    sendMode = "document_fallback";
+                    result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)({
+                        base64: buffer.toString("base64"),
+                        mimeType: "audio/mpeg",
+                        fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`
+                    }));
+                }
+            }
+            catch (convertErr) {
+                diagLog("tts_voice_convert_failed", {
+                    account_env_id: accountEnvId,
+                    error: convertErr instanceof Error ? convertErr.message : String(convertErr),
+                    no_chat_text_logged: true
+                });
+                sendMode = "document_fallback";
+                result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)({
+                    base64: buffer.toString("base64"),
+                    mimeType: "audio/mpeg",
+                    fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`
+                }));
+            }
+            const sent = Boolean(result && typeof result === "object" && result.sent);
+            void auditSafetyRawEvent({
+                action_type: sent ? "TTS_AUDIO_SENT" : "TTS_AUDIO_ATTACH",
+                account_env_id: accountEnvId,
+                sent_to_platform: sent,
+                reason_code: sent ? (sendMode === "voice_note" ? "voice_note" : "auto_send") : "attach_only",
+                no_chat_text_logged: true
+            }, "tts_send");
+            if (result && typeof result === "object")
+                return { ok: true, ...result };
+            return { ok: false, error: "send_failed", result };
+        }
+        catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
         }
     });
 }
