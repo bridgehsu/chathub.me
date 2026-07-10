@@ -17,7 +17,9 @@ export type Capability =
   // MVP11/18 版本发布 · 强制更新
   | "RELEASE_READ" | "RELEASE_PUBLISH"
   // MVP7 客户留痕 · 聊天归档
-  | "ARCHIVE_INGEST" | "ARCHIVE_READ" | "ARCHIVE_EXPORT" | "ARCHIVE_RETENTION_WRITE";
+  | "ARCHIVE_INGEST" | "ARCHIVE_READ" | "ARCHIVE_EXPORT" | "ARCHIVE_RETENTION_WRITE"
+  // MVP8 管理员接管：设备绑定 + 接管控制
+  | "DEVICE_READ" | "DEVICE_BIND" | "TAKEOVER_CONTROL";
 
 /** 角色 × 能力（对接 MVP4_RBAC_SPEC）。USERS_READ/AUDIT_READ 为"有能力"，作用域(self/team/global)在 handler 内细化。 */
 export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
@@ -61,7 +63,11 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   ARCHIVE_INGEST:            { Admin: true,  Manager: true,  Agent: true },
   ARCHIVE_READ:              { Admin: true,  Manager: true,  Agent: false },
   ARCHIVE_EXPORT:            { Admin: true,  Manager: true,  Agent: false },
-  ARCHIVE_RETENTION_WRITE:   { Admin: true,  Manager: false, Agent: false }
+  ARCHIVE_RETENTION_WRITE:   { Admin: true,  Manager: false, Agent: false },
+  // MVP8 管理员接管：设备绑定/接管 Admin+Manager；设备只读 Agent 仅自己（handler 细化）
+  DEVICE_READ:               { Admin: true,  Manager: true,  Agent: true },
+  DEVICE_BIND:               { Admin: true,  Manager: true,  Agent: false },
+  TAKEOVER_CONTROL:          { Admin: true,  Manager: true,  Agent: false }
 };
 
 export const ALL_CAPABILITIES = Object.keys(CAPABILITY_MATRIX) as Capability[];

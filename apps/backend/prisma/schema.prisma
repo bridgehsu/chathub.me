@@ -609,6 +609,54 @@ model ArchivedGroupEvent {
   @@map("archived_group_events")
 }
 
+// ── #3 管理员接管（MVP8）：设备扫码绑定 + 接管标识 ──
+// 客服设备经管理员扫码关联；管理员置接管标识；客户端据标识遮罩。接管推送复用 /realtime（takeover.changed）。
+model Device {
+  id            String    @id @default(cuid())
+  tenantId      String    @map("tenant_id")
+  userId        String    @map("user_id")             // 归属客服
+  fingerprint   String                                // 设备指纹
+  name          String?
+  platform      String?                               // mac|win
+  status        String    @default("bound")           // bound|revoked
+  boundByUserId String?   @map("bound_by_user_id")     // 扫码绑定的管理员
+  boundAt       DateTime? @map("bound_at")
+  lastSeenAt    DateTime? @map("last_seen_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  @@unique([tenantId, fingerprint], map: "uq_device_fp")
+  @@index([tenantId, userId], map: "ix_device_user")
+  @@map("devices")
+}
+
+// 客服端生成的短时绑定令牌（二维码载荷）；管理员扫码后消费。
+model DeviceBindingToken {
+  token       String    @id
+  tenantId    String    @map("tenant_id")
+  userId      String    @map("user_id")               // 出示二维码的客服
+  fingerprint String
+  name        String?
+  platform    String?
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  @@index([tenantId, expiresAt], map: "ix_bindtoken_exp")
+  @@map("device_binding_tokens")
+}
+
+model TakeoverSession {
+  id           String    @id @default(cuid())
+  tenantId     String    @map("tenant_id")
+  targetUserId String    @map("target_user_id")       // 被接管客服
+  byUserId     String    @map("by_user_id")           // 管理员
+  envId        String?   @map("env_id")
+  status       String    @default("active")           // active|released
+  reasonCode   String?   @map("reason_code")
+  startedAt    DateTime  @default(now()) @map("started_at")
+  releasedAt   DateTime? @map("released_at")
+  @@index([tenantId, targetUserId, status], map: "ix_takeover_target")
+  @@map("takeover_sessions")
+}
+
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──
 model TtsApiKey {
   id              String   @id @default(cuid())
