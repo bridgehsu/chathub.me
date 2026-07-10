@@ -16,6 +16,10 @@ import { TranslationProtectedTermsPage } from "../pages/TranslationProtectedTerm
 import { TranslationBlockedTermsPage } from "../pages/TranslationBlockedTermsPage";
 import { TranslationQualityStatsPage } from "../pages/TranslationQualityStatsPage";
 import { TtsSettingsPage } from "../pages/TtsSettingsPage";
+import { ChatArchivePage } from "../pages/ChatArchivePage";
+import { AssignmentPage } from "../pages/AssignmentPage";
+import { TakeoverPage } from "../pages/TakeoverPage";
+import { ReleasesPage } from "../pages/ReleasesPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -32,7 +36,11 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "translation-protected-terms": "translationTerms",
   "translation-blocked-terms": "translationTerms",
   "translation-quality-stats": "translationQualityStats",
-  "tts-settings": "ttsSettings"
+  "tts-settings": "ttsSettings",
+  "chat-archive": "chatArchive",
+  "assignment": "assignment",
+  "takeover": "takeover",
+  "releases": "releases"
 };
 
 export function AdminShell() {
@@ -95,6 +103,10 @@ export function AdminShell() {
           {nav.active === "translation-blocked-terms" && caps.translationTerms && <TranslationBlockedTermsPage />}
           {nav.active === "translation-quality-stats" && caps.translationQualityStats && <TranslationQualityStatsPage />}
           {nav.active === "tts-settings" && caps.ttsSettings && <TtsSettingsPage />}
+          {nav.active === "chat-archive" && caps.chatArchive && <ChatArchivePage />}
+          {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
+          {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
+          {nav.active === "releases" && caps.releases && <ReleasesPage />}
         </div>
       </main>
     </div>

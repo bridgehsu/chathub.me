@@ -56,6 +56,11 @@ export interface NavCaps {
   translationTerms: boolean;
   translationQualityStats: boolean;
   ttsSettings: boolean;
+  // Batch1
+  chatArchive: boolean;
+  assignment: boolean;
+  takeover: boolean;
+  releases: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -71,6 +76,10 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     translationGlossary: can(matrix, role, "TRANSLATION_GLOSSARY_READ"),
     translationTerms: can(matrix, role, "TRANSLATION_TERMS_READ"),
     translationQualityStats: can(matrix, role, "TRANSLATION_QUALITY_READ"),
-    ttsSettings: can(matrix, role, "TTS_SETTINGS_READ")
+    ttsSettings: can(matrix, role, "TTS_SETTINGS_READ"),
+    chatArchive: can(matrix, role, "ARCHIVE_READ"),
+    assignment: can(matrix, role, "ASSIGNMENT_READ"),
+    takeover: can(matrix, role, "TAKEOVER_CONTROL"),
+    releases: can(matrix, role, "RELEASE_READ")
   };
 }

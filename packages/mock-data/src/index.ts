@@ -193,6 +193,11 @@ export const adminNavFull: NavItem[] = [
   { key: "translation-blocked-terms", label: "黑名单词管理", status: "active" },
   { key: "translation-quality-stats", label: "翻译质量统计", status: "active" },
   { key: "tts-settings", label: "文字转语音", status: "active" },
+  // Batch1
+  { key: "chat-archive", label: "聊天归档", status: "active" },
+  { key: "assignment", label: "客服分配", status: "active" },
+  { key: "takeover", label: "管理员接管", status: "active" },
+  { key: "releases", label: "版本发布", status: "active" },
   { key: "proxy", label: "IP 代理管理", status: "planned" },
   { key: "ws-protocol", label: "WS 协议号", status: "planned" },
   { key: "materials", label: "公共素材", status: "planned" },

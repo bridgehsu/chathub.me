@@ -336,3 +336,105 @@ export interface TranslationQualityStats {
   no_chat_text_logged: true;
   no_translation_text_stored: true;
 }
+
+// ─── #5 客服顺序分配 / 客户来源 ───────────────────────────────────────────────
+export type SourcePlatform = "whatsapp" | "telegram" | "instagram" | "other";
+
+export interface AssignmentConfig {
+  mode: "round_robin";
+  scope: "env" | "team";
+  skip_offline: boolean;
+  per_platform: boolean;
+}
+
+export interface CustomerRow {
+  id: string;
+  platform: SourcePlatform;
+  source: string;
+  ref_masked: string;
+  display_name_masked: string | null;
+  assigned_user_id: string | null;
+  assigned_at: string | null;
+  first_seen_at: string;
+  status: "active" | "closed";
+}
+
+// ─── #8 版本发布 ──────────────────────────────────────────────────────────────
+export interface AppRelease {
+  id: string;
+  platform: "mac" | "win";
+  version: string;
+  channel: string;
+  download_url: string;
+  file_size: number | null;
+  sha256: string;
+  mandatory: boolean;
+  min_supported_version: string | null;
+  release_notes: string | null;
+  status: "draft" | "published" | "rolled_back";
+  published_by: string | null;
+  published_at: string;
+}
+
+// ─── #2 聊天归档 ──────────────────────────────────────────────────────────────
+export type ChatType = "group" | "direct";
+export type MsgDir = "in" | "out";
+export type MsgType = "text" | "image" | "video" | "file" | "voice" | "emoji" | "sticker" | "system";
+
+export interface ArchivedMessageRow {
+  id: string;
+  operator_user_id: string | null;
+  env_id: string | null;
+  chat_type: ChatType;
+  direction: MsgDir;
+  type: MsgType;
+  self_masked: string | null;
+  peer_masked: string | null;
+  group_name: string | null;
+  preview: string;
+  edited: boolean;
+  edit_count: number;
+  deleted: boolean;
+  sent_at: string | null;
+  captured_at: string;
+}
+
+export interface RevisionRow {
+  revision: number;
+  op: "create" | "edit" | "delete";
+  operator_user_id: string | null;
+  content: string | null;
+  occurred_at: string;
+  captured_at: string;
+}
+
+// ─── #3 管理员接管 ────────────────────────────────────────────────────────────
+export interface DeviceRow {
+  id: string;
+  user_id: string;
+  fingerprint: string;
+  name: string | null;
+  platform: string | null;
+  status: "bound" | "revoked";
+  bound_by_user_id: string | null;
+  bound_at: string | null;
+  last_seen_at: string | null;
+}
+
+export interface TakeoverSessionRow {
+  id: string;
+  target_user_id: string;
+  by_user_id: string;
+  env_id: string | null;
+  status: "active" | "released";
+  reason_code: string | null;
+  started_at: string;
+  released_at: string | null;
+}
+
+export interface MyTakeoverState {
+  taken_over: boolean;
+  by_user_id: string | null;
+  env_id: string | null;
+  since: string | null;
+}
