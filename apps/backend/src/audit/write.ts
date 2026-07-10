@@ -148,7 +148,12 @@ export const AUDIT_ACTION_TYPES = [
   // MVP9 群聊创建/解散留痕
   "ARCHIVE_GROUP_UPSERTED",
   "ARCHIVE_GROUP_DISSOLVED",
-  "ARCHIVE_GROUP_VIEWED"
+  "ARCHIVE_GROUP_VIEWED",
+  // MVP8 管理员接管
+  "DEVICE_BOUND",
+  "DEVICE_REVOKED",
+  "TAKEOVER_STARTED",
+  "TAKEOVER_STOPPED"
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
