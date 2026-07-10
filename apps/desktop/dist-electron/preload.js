@@ -1,0 +1,54 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const electron_1 = require("electron");
+const wa = {
+    openEnvironment: (env) => electron_1.ipcRenderer.invoke("hx:wa:open-environment", env),
+    closeEnvironment: (reason = "renderer_request") => electron_1.ipcRenderer.invoke("hx:wa:close-environment", { reason }),
+    setBounds: (r) => electron_1.ipcRenderer.send("hx:wa:set-bounds", r),
+    setVisible: (v) => electron_1.ipcRenderer.send("hx:wa:set-visible", v),
+    reload: () => electron_1.ipcRenderer.send("hx:wa:reload"),
+    openDevTools: () => electron_1.ipcRenderer.send("hx:wa:open-devtools"),
+    clearSession: () => electron_1.ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
+    getStatus: () => electron_1.ipcRenderer.invoke("hx:wa:get-status"),
+    runDiagnostic: () => electron_1.ipcRenderer.invoke("hx:wa:run-diagnostic"),
+    bubble: {
+        enable: () => electron_1.ipcRenderer.invoke("hx:wa:bubble-enable", { confirm: true }),
+        disable: () => electron_1.ipcRenderer.invoke("hx:wa:bubble-disable"),
+        rescan: () => electron_1.ipcRenderer.invoke("hx:wa:bubble-rescan"),
+        clear: () => electron_1.ipcRenderer.invoke("hx:wa:bubble-clear"),
+        status: () => electron_1.ipcRenderer.invoke("hx:wa:bubble-status")
+    },
+    translation: {
+        collectVisible: (input) => electron_1.ipcRenderer.invoke("hx:wa:translation-collect-visible", input),
+        applyResults: (results) => electron_1.ipcRenderer.invoke("hx:wa:translation-apply-results", { results }),
+        restore: () => electron_1.ipcRenderer.invoke("hx:wa:translation-restore"),
+        status: () => electron_1.ipcRenderer.invoke("hx:wa:translation-status"),
+        configureOutbound: (input) => electron_1.ipcRenderer.invoke("hx:wa:translation-configure-outbound", input)
+    },
+    sendGuard: {
+        enable: () => electron_1.ipcRenderer.invoke("hx:wa:sendguard-enable", { confirm: true }),
+        disable: () => electron_1.ipcRenderer.invoke("hx:wa:sendguard-disable"),
+        status: () => electron_1.ipcRenderer.invoke("hx:wa:sendguard-status"),
+        diag: () => electron_1.ipcRenderer.invoke("hx:wa:sendguard-diag"),
+        refreshPolicies: () => electron_1.ipcRenderer.invoke("hx:wa:sendguard-policy-refresh")
+    },
+    recentDlp: {
+        enable: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-enable", { confirm: true }),
+        disable: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-disable"),
+        status: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-status"),
+        diag: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-diag"),
+        scan: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-scan"),
+        unlock: (role) => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-unlock", { role })
+    },
+    onStatus: (cb) => {
+        const handler = (_e, p) => cb(p);
+        electron_1.ipcRenderer.on("hx:wa:status", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:wa:status", handler);
+    }
+};
+electron_1.contextBridge.exposeInMainWorld("hx", {
+    appName: "HX Translator",
+    stage: "MVP2",
+    platform: process.platform,
+    wa
+});

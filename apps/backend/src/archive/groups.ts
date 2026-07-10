@@ -1,0 +1,204 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { getPrisma } from "../db.js";
+import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js";
+import { writeAudit } from "../audit/write.js";
+import { requireAuth } from "../auth/middleware.js";
+import { requirePermission } from "../rbac/middleware.js";
+import { hasCapability, type Role } from "../rbac/matrix.js";
+
+/*
+ * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
+ * 群档案按 group_ref 幂等 upsert；每次变更追加 ArchivedGroupEvent（人数/标题趋势）。
+ * 群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
+ */
+
+const upsertSchema = z
+  .object({
+    env_id: z.string().max(64).optional(),
+    platform: z.string().max(32).optional(),
+    group_id: z.string().min(1).max(256),
+    title: z.string().max(256).optional(),
+    creator: z.string().max(256).optional(),
+    creator_name: z.string().max(256).optional(),
+    member_count: z.number().int().min(0).max(1_000_000).optional(),
+    event: z.enum(["created", "updated"]).default("updated"),
+    created_at: z.string().datetime().optional(),
+    updated_at: z.string().datetime().optional()
+  })
+  .strict();
+const dissolveSchema = z.object({ group_id: z.string().min(1).max(256), dissolved_at: z.string().datetime().optional() }).strict();
+
+const bad = (reply: FastifyReply, req: FastifyRequest) =>
+  reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
+const enc = (v: string | undefined | null) => (v == null ? null : encryptJson(v));
+const dec = (v: string | null): string | null => {
+  if (v == null) return null;
+  try {
+    return decryptJson<string>(v);
+  } catch {
+    return null;
+  }
+};
+const mask = (v: string | null): string | null => (v ? `•••${v.length > 4 ? v.slice(-4) : v}` : null);
+
+export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
+  const prisma = getPrisma();
+
+  // ── 保存群创建/更新（幂等 upsert + 追加事件） ──
+  app.post("/archive/groups", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
+    const parsed = upsertSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const d = parsed.data;
+    const groupRef = hashForLookup(d.group_id);
+    const existing = await prisma.archivedGroup.findUnique({ where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef } } });
+    const now = new Date();
+    const when = d.updated_at ? new Date(d.updated_at) : d.created_at ? new Date(d.created_at) : now;
+
+    let event: string;
+    let groupId: string;
+    if (!existing) {
+      event = "created";
+      const g = await prisma.archivedGroup.create({
+        data: {
+          tenantId: u.tenant_id, operatorUserId: u.sub, envId: d.env_id ?? null, platform: d.platform ?? "whatsapp",
+          groupRef, groupIdEnc: enc(d.group_id), titleEnc: enc(d.title),
+          creatorHash: d.creator ? hashForLookup(d.creator) : null, creatorEnc: enc(d.creator), creatorNameEnc: enc(d.creator_name),
+          memberCount: d.member_count ?? null, status: "active",
+          createdAtSrc: d.created_at ? new Date(d.created_at) : now, updatedAtSrc: d.updated_at ? new Date(d.updated_at) : null
+        }
+      });
+      groupId = g.id;
+    } else {
+      // 判定变化类型（标题需解密比对，因 AES-GCM 每次密文不同）
+      if (d.member_count != null && d.member_count !== existing.memberCount) event = "member_count_changed";
+      else if (d.title != null && d.title !== dec(existing.titleEnc)) event = "title_changed";
+      else event = "updated";
+      const g = await prisma.archivedGroup.update({
+        where: { id: existing.id },
+        data: {
+          operatorUserId: u.sub,
+          titleEnc: d.title != null ? enc(d.title) : existing.titleEnc,
+          memberCount: d.member_count != null ? d.member_count : existing.memberCount,
+          creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
+          creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
+          creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
+          updatedAtSrc: when
+        }
+      });
+      groupId = g.id;
+    }
+    await prisma.archivedGroupEvent.create({
+      data: {
+        tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
+        titleEnc: enc(d.title) ?? existing?.titleEnc ?? null,
+        memberCount: d.member_count ?? existing?.memberCount ?? null, occurredAt: when
+      }
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_UPSERTED",
+      resourceType: "archived_group", resourceId: groupId,
+      metadata: { success: true, action: existing ? "updated" : "created", platform: d.platform ?? "whatsapp", counts: d.member_count != null ? { members: d.member_count } : undefined },
+      ip: req.ip, userAgent: ua(req)
+    });
+    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event, existed: !!existing } });
+  });
+
+  // ── 标记群解散 ──
+  app.post("/archive/groups/dissolve", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
+    const parsed = dissolveSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const groupRef = hashForLookup(parsed.data.group_id);
+    const g = await prisma.archivedGroup.findUnique({ where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef } } });
+    if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    const when = parsed.data.dissolved_at ? new Date(parsed.data.dissolved_at) : new Date();
+    await prisma.archivedGroup.update({ where: { id: g.id }, data: { status: "dissolved", dissolvedAt: when, operatorUserId: u.sub } });
+    await prisma.archivedGroupEvent.create({
+      data: { tenantId: u.tenant_id, groupId: g.id, event: "dissolved", operatorUserId: u.sub, memberCount: g.memberCount, occurredAt: when }
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_DISSOLVED",
+      resourceType: "archived_group", resourceId: g.id, metadata: { success: true, action: "dissolved" }, ip: req.ip, userAgent: ua(req)
+    });
+    return reply.send({ ok: true, data: { id: g.id, status: "dissolved" } });
+  });
+
+  // ── 群档案列表（脱敏，支持 状态/环境/时间 筛选） ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/groups",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const q = req.query;
+      const page = Math.max(Number(q.page) || 1, 1);
+      const pageSize = Math.min(Math.max(Number(q.page_size) || 20, 1), 100);
+      const where: Record<string, unknown> = { tenantId: u.tenant_id };
+      if (q.status) where.status = q.status;
+      if (q.env_id) where.envId = q.env_id;
+      if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
+      const total = await prisma.archivedGroup.count({ where });
+      const rows = await prisma.archivedGroup.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const data = rows.map((g) => ({
+        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        group_masked: mask(dec(g.groupIdEnc)) ?? "", creator_masked: mask(dec(g.creatorEnc)),
+        member_count: g.memberCount, status: g.status,
+        created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
+        updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
+        dissolved_at: g.dissolvedAt ? g.dissolvedAt.toISOString() : null, captured_at: g.capturedAt.toISOString()
+      }));
+      return reply.send({ ok: true, data, pagination: { page, page_size: pageSize, returned: data.length, filtered_total: total } });
+    }
+  );
+
+  // ── 群详情（群 id/创建人原文按 SENSITIVE_VIEW） ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/groups/:id",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+      if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
+      if (canSee) {
+        await writeAudit(prisma, {
+          tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
+          resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
+        });
+      }
+      const base = {
+        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        member_count: g.memberCount, status: g.status,
+        created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
+        updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
+        dissolved_at: g.dissolvedAt ? g.dissolvedAt.toISOString() : null, captured_at: g.capturedAt.toISOString()
+      };
+      const data = canSee
+        ? { ...base, group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc) }
+        : { ...base, group_masked: mask(dec(g.groupIdEnc)) ?? "", creator_masked: mask(dec(g.creatorEnc)) };
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  // ── 群事件流水（人数/标题趋势、导出用） ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/groups/:id/events",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
+      if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
+      const events = await prisma.archivedGroupEvent.findMany({ where: { groupId: g.id }, orderBy: { occurredAt: "asc" } });
+      return reply.send({
+        ok: true,
+        data: events.map((e) => ({
+          event: e.event, operator_user_id: e.operatorUserId, member_count: e.memberCount,
+          title: canSee ? dec(e.titleEnc) : undefined, occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
+        }))
+      });
+    }
+  );
+}

@@ -31,9 +31,10 @@ export interface ToolbarProps {
   role: Role;
   onOpen: (p: ToolPanel) => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
+  onOpenInternalChat: () => void;
 }
 
-export function Toolbar({ activePanel, role, onOpen, onPermissionDenied }: ToolbarProps) {
+export function Toolbar({ activePanel, role, onOpen, onPermissionDenied, onOpenInternalChat }: ToolbarProps) {
   const caps = desktopCapabilities(role);
   return (
     <div className="hx-toolbar">
@@ -72,6 +73,11 @@ export function Toolbar({ activePanel, role, onOpen, onPermissionDenied }: Toolb
           </button>
         );
       })}
+      <div className="hx-toolbar__divider" />
+      <button className="hx-tool" onClick={onOpenInternalChat} title="内部聊天（员工）">
+        <span className="hx-tool__glyph"><IconSession size={18} /></span>
+        内聊
+      </button>
     </div>
   );
 }

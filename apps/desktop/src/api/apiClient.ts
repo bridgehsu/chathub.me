@@ -68,6 +68,12 @@ export class ApiClient {
   post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "POST", body });
   }
+  patch<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "PATCH", body });
+  }
+  del<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "DELETE" });
+  }
 
   postForm<T>(path: string, form: FormData, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
     return this.requestForm<T>(path, form, opts);

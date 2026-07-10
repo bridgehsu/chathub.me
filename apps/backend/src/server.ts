@@ -16,6 +16,13 @@ import { protectedTermsRoutes } from "./translation/protected-terms-routes.js";
 import { blockedTermsRoutes } from "./translation/blocked-terms-routes.js";
 import { qualityRoutes } from "./translation/quality-routes.js";
 import { settingsRoutes } from "./settings/routes.js";
+import { imRoutes } from "./im/routes.js";
+import { realtimeRoutes } from "./im/realtime.js";
+import { assignmentRoutes } from "./assignment/routes.js";
+import { releaseRoutes } from "./releases/routes.js";
+import { archiveRoutes } from "./archive/routes.js";
+import { archiveGroupRoutes } from "./archive/groups.js";
+import fastifyWebsocket from "@fastify/websocket";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
@@ -85,6 +92,15 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   void app.register(protectedTermsRoutes);
   void app.register(blockedTermsRoutes);
   void app.register(qualityRoutes);
+  void app.register(imRoutes);
+  void app.register(assignmentRoutes);
+  void app.register(releaseRoutes);
+  void app.register(archiveRoutes);
+  void app.register(archiveGroupRoutes);
+
+  // 内部 IM 实时通道（WebSocket）
+  await app.register(fastifyWebsocket);
+  void app.register(realtimeRoutes);
 
   await app.register(fastifyMultipart, {
     limits: {

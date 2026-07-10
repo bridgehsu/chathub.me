@@ -17,6 +17,7 @@ import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
+import { ImPage } from "../im/ImPage";
 import type { ToolPanel } from "../state/useWorkspace";
 import type { AuthUser } from "../api/types";
 import type { AuditSyncStatus } from "../api/auditApi";
@@ -58,6 +59,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     composer: open === "confirm" ? "你好，最近怎么样？" : ""
   });
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
+  const [imOpen, setImOpen] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
   useEffect(() => {
     const next = loadSessionEnvironments(user);
@@ -258,9 +260,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           </>
         )}
         <div className="hx-shell__col" aria-label="工具栏">
-          <Toolbar activePanel={ws.activePanel} role={user.role} onOpen={ws.togglePanel} onPermissionDenied={onPermissionDenied} />
+          <Toolbar activePanel={ws.activePanel} role={user.role} onOpen={ws.togglePanel} onPermissionDenied={onPermissionDenied} onOpenInternalChat={() => setImOpen(true)} />
         </div>
       </div>
+
+      {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}
 
       <Drawer open={ws.activePanel !== null} title={PANEL_TITLE[ws.activePanel ?? "translation"]} onClose={ws.closePanel}>
         {ws.activePanel === "translation" && <TranslationPanel accountEnvId={ws.selectedEnvId} />}

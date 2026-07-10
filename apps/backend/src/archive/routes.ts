@@ -1,0 +1,291 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { getPrisma } from "../db.js";
+import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js";
+import { writeAudit } from "../audit/write.js";
+import { requireAuth } from "../auth/middleware.js";
+import { requirePermission } from "../rbac/middleware.js";
+import { hasCapability } from "../rbac/matrix.js";
+import type { Role } from "../rbac/matrix.js";
+
+/*
+ * MVP7 客户留痕 · 聊天记录归档。
+ * - 正文/编辑内容/账户原文 一律 AES 加密；账户/会话另存 HMAC；operator 从 token 写（防伪造）。
+ * - 上行按 fingerprint 幂等：已存在则跳过、不覆盖真实正文（架构 §9）；编辑/删除走 /archive/operations 增量更新 + 追加修订。
+ * - 列表/详情脱敏；原文与账户号仅 SENSITIVE_VIEW 解密并写审计。附件、导出本轮不做（契约预留）。
+ */
+
+const CHAT_TYPES = ["group", "direct"] as const;
+const DIRECTIONS = ["in", "out"] as const;
+const MSG_TYPES = ["text", "image", "video", "file", "voice", "emoji", "sticker", "system"] as const;
+const RETENTION_KEY = "archive.retention_days";
+const DEFAULT_RETENTION = 90;
+
+const messageInSchema = z.object({
+  env_id: z.string().max(64).optional(),
+  platform: z.string().max(32).optional(),
+  chat_type: z.enum(CHAT_TYPES),
+  conversation_id: z.string().min(1).max(256),
+  group_name: z.string().max(256).optional(),
+  direction: z.enum(DIRECTIONS),
+  type: z.enum(MSG_TYPES).optional(),
+  self_account: z.string().max(256).optional(),
+  self_name: z.string().max(256).optional(),
+  peer_account: z.string().max(256).optional(),
+  peer_name: z.string().max(256).optional(),
+  body: z.string().max(16384).optional(),
+  edited_body: z.string().max(16384).optional(),
+  deleted: z.boolean().optional(),
+  fingerprint: z.string().min(1).max(256),
+  sent_at: z.string().datetime().optional(),
+  edited_at: z.string().datetime().optional(),
+  deleted_at: z.string().datetime().optional()
+});
+const ingestSchema = z.object({ items: z.array(messageInSchema).min(1).max(200) }).strict();
+const operationSchema = z
+  .object({
+    fingerprint: z.string().min(1).max(256),
+    op: z.enum(["edit", "delete"]),
+    edited_body: z.string().max(16384).optional(),
+    at: z.string().datetime().optional()
+  })
+  .strict();
+const retentionSchema = z.object({ days: z.number().int().min(0).max(3650), reason_code: z.string().max(64).optional() }).strict();
+
+const bad = (reply: FastifyReply, req: FastifyRequest) =>
+  reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
+const enc = (v: string | undefined | null) => (v == null ? null : encryptJson(v));
+const dec = (v: string | null): string | null => {
+  if (v == null) return null;
+  try {
+    return decryptJson<string>(v);
+  } catch {
+    return null;
+  }
+};
+const mask = (v: string | null): string | null => {
+  if (!v) return null;
+  const tail = v.length > 4 ? v.slice(-4) : v;
+  return `•••${tail}`;
+};
+const preview = (v: string | null): string => (v ? v.slice(0, 48) : "");
+
+export async function archiveRoutes(app: FastifyInstance): Promise<void> {
+  const prisma = getPrisma();
+
+  // ── 上行入库（幂等） ──
+  app.post("/archive/messages", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
+    const parsed = ingestSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    let created = 0;
+    let existed = 0;
+    const platforms = new Set<string>();
+    for (const it of parsed.data.items) {
+      const dup = await prisma.archivedMessage.findUnique({
+        where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: it.fingerprint } }
+      });
+      if (dup) {
+        existed++;
+        continue; // 幂等：不覆盖已入库真实正文
+      }
+      const isEdited = it.edited_body != null;
+      const created_ = await prisma.$transaction(async (tx) => {
+        const m = await tx.archivedMessage.create({
+          data: {
+            tenantId: u.tenant_id, operatorUserId: u.sub, envId: it.env_id ?? null,
+            platform: it.platform ?? "whatsapp", chatType: it.chat_type,
+            conversationRef: hashForLookup(it.conversation_id), groupNameEnc: enc(it.group_name),
+            direction: it.direction, type: it.type ?? "text",
+            selfAccountHash: it.self_account ? hashForLookup(it.self_account) : null, selfAccountEnc: enc(it.self_account), selfNameEnc: enc(it.self_name),
+            peerAccountHash: it.peer_account ? hashForLookup(it.peer_account) : null, peerAccountEnc: enc(it.peer_account), peerNameEnc: enc(it.peer_name),
+            bodyEnc: enc(it.body), editedBodyEnc: enc(it.edited_body), edited: isEdited, editCount: isEdited ? 1 : 0,
+            deleted: it.deleted ?? false, fingerprint: it.fingerprint,
+            sentAt: it.sent_at ? new Date(it.sent_at) : null,
+            editedAt: it.edited_at ? new Date(it.edited_at) : null,
+            deletedAt: it.deleted_at ? new Date(it.deleted_at) : null
+          }
+        });
+        await tx.archivedMessageRevision.create({
+          data: { tenantId: u.tenant_id, messageId: m.id, revision: 0, op: "create", operatorUserId: u.sub, bodyEnc: enc(it.body), occurredAt: it.sent_at ? new Date(it.sent_at) : m.capturedAt }
+        });
+        if (isEdited) {
+          await tx.archivedMessageRevision.create({
+            data: { tenantId: u.tenant_id, messageId: m.id, revision: 1, op: "edit", operatorUserId: u.sub, bodyEnc: enc(it.edited_body), occurredAt: it.edited_at ? new Date(it.edited_at) : m.capturedAt }
+          });
+        }
+        return m;
+      });
+      void created_;
+      created++;
+      platforms.add(it.platform ?? "whatsapp");
+    }
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_INGESTED",
+      resourceType: "archived_message", resourceId: null,
+      metadata: { success: true, processed_count: created, message_fingerprint_hash_count: existed, platform: [...platforms][0], no_chat_text_logged: true },
+      ip: req.ip, userAgent: ua(req)
+    });
+    return reply.status(201).send({ ok: true, data: { accepted: created + existed, created, existed, rejected: [] } });
+  });
+
+  // ── 编辑/删除操作（增量更新 + 追加修订） ──
+  app.post("/archive/operations", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
+    const parsed = operationSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const d = parsed.data;
+    if (d.op === "edit" && d.edited_body == null) return bad(reply, req);
+    const m = await prisma.archivedMessage.findUnique({
+      where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: d.fingerprint } }
+    });
+    if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    const when = d.at ? new Date(d.at) : new Date();
+    const nextRev = await prisma.archivedMessageRevision.count({ where: { messageId: m.id } });
+    await prisma.$transaction(async (tx) => {
+      if (d.op === "edit") {
+        await tx.archivedMessage.update({
+          where: { id: m.id }, data: { editedBodyEnc: enc(d.edited_body), edited: true, editCount: { increment: 1 }, editedAt: when }
+        });
+        await tx.archivedMessageRevision.create({
+          data: { tenantId: u.tenant_id, messageId: m.id, revision: nextRev, op: "edit", operatorUserId: u.sub, bodyEnc: enc(d.edited_body), occurredAt: when }
+        });
+      } else {
+        await tx.archivedMessage.update({ where: { id: m.id }, data: { deleted: true, deletedAt: when } });
+        const snapshot = m.edited ? m.editedBodyEnc : m.bodyEnc; // 留删除前内容
+        await tx.archivedMessageRevision.create({
+          data: { tenantId: u.tenant_id, messageId: m.id, revision: nextRev, op: "delete", operatorUserId: u.sub, bodyEnc: snapshot, occurredAt: when }
+        });
+      }
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_OPERATION",
+      resourceType: "archived_message", resourceId: m.id,
+      metadata: { success: true, action: d.op, message_fingerprint_hash: hashForLookup(d.fingerprint), no_chat_text_logged: true },
+      ip: req.ip, userAgent: ua(req)
+    });
+    return reply.send({ ok: true, data: { id: m.id, op: d.op } });
+  });
+
+  // ── 后台查看列表（脱敏，多筛选） ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/messages",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const q = req.query;
+      const page = Math.max(Number(q.page) || 1, 1);
+      const pageSize = Math.min(Math.max(Number(q.page_size) || 20, 1), 100);
+      const where: Record<string, unknown> = { tenantId: u.tenant_id };
+      if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
+      if (q.chat_type) where.chatType = q.chat_type;
+      if (q.direction) where.direction = q.direction;
+      if (q.env_id) where.envId = q.env_id;
+      if (q.conversation_id) where.conversationRef = hashForLookup(q.conversation_id);
+      if (q.deleted === "true") where.deleted = true;
+      if (q.deleted === "false") where.deleted = false;
+      if (q.date_from || q.date_to) {
+        where.capturedAt = {
+          ...(q.date_from ? { gte: new Date(q.date_from) } : {}),
+          ...(q.date_to ? { lte: new Date(q.date_to) } : {})
+        };
+      }
+      const total = await prisma.archivedMessage.count({ where });
+      const rows = await prisma.archivedMessage.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const data = rows.map((m) => ({
+        id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
+        self_masked: mask(dec(m.selfAccountEnc)), peer_masked: mask(dec(m.peerAccountEnc)), group_name: dec(m.groupNameEnc),
+        preview: m.deleted ? "" : preview(dec(m.edited ? m.editedBodyEnc : m.bodyEnc)),
+        edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
+        sent_at: m.sentAt ? m.sentAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
+      }));
+      return reply.send({ ok: true, data, pagination: { page, page_size: pageSize, returned: data.length, filtered_total: total } });
+    }
+  );
+
+  // ── 详情（正文/账户原文按 SENSITIVE_VIEW） ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/messages/:id",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+      if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
+      if (canSee) {
+        await writeAudit(prisma, {
+          tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_VIEWED",
+          resourceType: "archived_message", resourceId: m.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
+        });
+      }
+      const base = {
+        id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
+        group_name: dec(m.groupNameEnc), edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
+        sent_at: m.sentAt ? m.sentAt.toISOString() : null, edited_at: m.editedAt ? m.editedAt.toISOString() : null,
+        deleted_at: m.deletedAt ? m.deletedAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
+      };
+      const detail = canSee
+        ? {
+            ...base,
+            self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc), peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
+            body: dec(m.bodyEnc), edited_body: dec(m.editedBodyEnc)
+          }
+        : { ...base, self_masked: mask(dec(m.selfAccountEnc)), peer_masked: mask(dec(m.peerAccountEnc)) };
+      return reply.send({ ok: true, data: detail });
+    }
+  );
+
+  // ── 全量修订历史 ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/messages/:id/revisions",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
+      if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
+      const revs = await prisma.archivedMessageRevision.findMany({ where: { messageId: m.id }, orderBy: { revision: "asc" } });
+      return reply.send({
+        ok: true,
+        data: revs.map((r) => ({
+          revision: r.revision, op: r.op, operator_user_id: r.operatorUserId,
+          content: canSee ? dec(r.bodyEnc) : preview(dec(r.bodyEnc)) ? "•••" : null,
+          occurred_at: r.occurredAt.toISOString(), captured_at: r.capturedAt.toISOString()
+        }))
+      });
+    }
+  );
+
+  // ── 保留时长配置 ──
+  app.get("/archive/retention", { preHandler: [requireAuth, requirePermission("SETTINGS_READ")] }, async (req, reply) => {
+    const row = await prisma.systemSetting.findUnique({ where: { tenantId_key: { tenantId: req.user!.tenant_id, key: RETENTION_KEY } } });
+    let days = DEFAULT_RETENTION;
+    if (row) {
+      try {
+        days = decryptJson<{ days: number }>(row.valueEncrypted).days;
+      } catch {
+        /* default */
+      }
+    }
+    return reply.send({ ok: true, data: { days } });
+  });
+
+  app.put("/archive/retention", { preHandler: [requireAuth, requirePermission("ARCHIVE_RETENTION_WRITE")] }, async (req, reply) => {
+    const parsed = retentionSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    if (parsed.data.days === 0 && !parsed.data.reason_code) return bad(reply, req); // 0=永久需二次确认
+    await prisma.systemSetting.upsert({
+      where: { tenantId_key: { tenantId: u.tenant_id, key: RETENTION_KEY } },
+      create: { tenantId: u.tenant_id, key: RETENTION_KEY, valueEncrypted: encryptJson({ days: parsed.data.days }), updatedBy: u.sub },
+      update: { valueEncrypted: encryptJson({ days: parsed.data.days }), updatedBy: u.sub }
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_RETENTION_UPDATED",
+      resourceType: "setting", resourceId: RETENTION_KEY, reasonCode: parsed.data.reason_code ?? null,
+      metadata: { success: true, settings_keys: [RETENTION_KEY], reason_code: parsed.data.reason_code }, ip: req.ip, userAgent: ua(req)
+    });
+    return reply.send({ ok: true, data: { days: parsed.data.days } });
+  });
+}

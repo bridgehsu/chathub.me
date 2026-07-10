@@ -9,7 +9,15 @@ export type Capability =
   | "TRANSLATION_TERMS_READ" | "TRANSLATION_TERMS_WRITE"
   | "TRANSLATION_QUALITY_READ"
   // TTS 文字转语音
-  | "TTS_SETTINGS_READ" | "TTS_SETTINGS_WRITE" | "TTS_USE";
+  | "TTS_SETTINGS_READ" | "TTS_SETTINGS_WRITE" | "TTS_USE"
+  // MVP15 内部 IM：全员可用（会话内 owner/admin/member 在会话层判定，不在此）
+  | "IM_ACCESS"
+  // MVP10 客服顺序分配 · 来源追踪
+  | "ASSIGNMENT_READ" | "ASSIGNMENT_WRITE" | "CUSTOMER_READ" | "CUSTOMER_INTAKE"
+  // MVP11/18 版本发布 · 强制更新
+  | "RELEASE_READ" | "RELEASE_PUBLISH"
+  // MVP7 客户留痕 · 聊天归档
+  | "ARCHIVE_INGEST" | "ARCHIVE_READ" | "ARCHIVE_EXPORT" | "ARCHIVE_RETENTION_WRITE";
 
 /** 角色 × 能力（对接 MVP4_RBAC_SPEC）。USERS_READ/AUDIT_READ 为"有能力"，作用域(self/team/global)在 handler 内细化。 */
 export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
@@ -38,7 +46,22 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   // TTS：Admin 全权；Manager 只读+绑定；Agent 仅使用（handler 内校验模板绑定）
   TTS_SETTINGS_READ:         { Admin: true,  Manager: true,  Agent: false },
   TTS_SETTINGS_WRITE:        { Admin: true,  Manager: false, Agent: false },
-  TTS_USE:                   { Admin: true,  Manager: true,  Agent: true }
+  TTS_USE:                   { Admin: true,  Manager: true,  Agent: true },
+  // MVP15 内部 IM：三角色皆可用
+  IM_ACCESS:                 { Admin: true,  Manager: true,  Agent: true },
+  // MVP10 分配 · 来源：Agent 只读自己的客户，不能配置/改派
+  ASSIGNMENT_READ:           { Admin: true,  Manager: true,  Agent: false },
+  ASSIGNMENT_WRITE:          { Admin: true,  Manager: true,  Agent: false },
+  CUSTOMER_READ:             { Admin: true,  Manager: true,  Agent: true },  // Agent 仅自己（handler 细化）
+  CUSTOMER_INTAKE:           { Admin: true,  Manager: true,  Agent: true },
+  // MVP11/18 版本发布：Admin 发布/回滚，Manager 只读
+  RELEASE_READ:              { Admin: true,  Manager: true,  Agent: false },
+  RELEASE_PUBLISH:           { Admin: true,  Manager: false, Agent: false },
+  // MVP7 聊天归档：Agent 上行，Admin/Manager 查看/导出，Admin 改保留期
+  ARCHIVE_INGEST:            { Admin: true,  Manager: true,  Agent: true },
+  ARCHIVE_READ:              { Admin: true,  Manager: true,  Agent: false },
+  ARCHIVE_EXPORT:            { Admin: true,  Manager: true,  Agent: false },
+  ARCHIVE_RETENTION_WRITE:   { Admin: true,  Manager: false, Agent: false }
 };
 
 export const ALL_CAPABILITIES = Object.keys(CAPABILITY_MATRIX) as Capability[];

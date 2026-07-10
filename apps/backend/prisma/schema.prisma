@@ -375,6 +375,240 @@ model TranslationQualityEvent {
   @@map("translation_quality_events")
 }
 
+// ── 内部 IM（#7 / MVP15）：自建员工即时通讯，与 WhatsApp/Telegram 无关 ──
+// 决议：消息明文存（支持全文检索）、全量修订历史、附件本轮不做、会话内角色 owner/admin/member、同租户全体可聊。
+// tenantId 用标量 + 索引（不建 Tenant 关系），改动收敛在 IM 表内。PG 兼容；本地/单测跑 SQLite。
+
+model ImConversation {
+  id         String    @id @default(cuid())
+  tenantId   String    @map("tenant_id")
+  type       String                                 // "direct"（1:1）| "group"（群频道）
+  title      String?                                // 群名（明文，仅 group）
+  pairKey    String?   @map("pair_key")             // direct 去重：HMAC(sorted(userA,userB))；group 为 null
+  createdBy  String    @map("created_by")           // 建会话人 userId
+  status     String    @default("active")           // active | dissolved
+  lastMsgAt  DateTime? @map("last_msg_at")          // 最近一条消息时间（列表排序）
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, pairKey], map: "uq_im_pair")  // direct 去重（pairKey=null 的 group 互不冲突）
+  @@index([tenantId, type, lastMsgAt], map: "ix_im_conv_list")
+  @@map("im_conversations")
+}
+
+model ImMembership {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  conversationId    String    @map("conversation_id")
+  userId            String    @map("user_id")
+  role              String    @default("member")     // owner | admin | member（会话内角色）
+  lastReadMessageId String?   @map("last_read_message_id") // 已读到的消息 id（算未读数）
+  muted             Boolean   @default(false)         // 免打扰
+  joinedAt          DateTime  @default(now()) @map("joined_at")
+  leftAt            DateTime? @map("left_at")         // 退出/被移除时间（软退，留痕）
+  @@unique([conversationId, userId], map: "uq_im_member")
+  @@index([tenantId, userId], map: "ix_im_member_user")
+  @@map("im_memberships")
+}
+
+model ImMessage {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  conversationId String    @map("conversation_id")
+  senderId       String    @map("sender_id")
+  clientMsgId    String?   @map("client_msg_id")     // 客户端幂等 id（重发去重）
+  type           String    @default("text")          // text | image | file | system
+  body           String?                             // 正文（明文）
+  editedBody     String?   @map("edited_body")       // 最新编辑内容（明文）
+  edited         Boolean   @default(false)
+  deleted        Boolean   @default(false)            // 撤回/删除（软删，正文保留留痕）
+  createdAt      DateTime  @default(now()) @map("created_at")
+  editedAt       DateTime? @map("edited_at")
+  deletedAt      DateTime? @map("deleted_at")
+  @@unique([conversationId, clientMsgId], map: "uq_im_msg_client") // 幂等（clientMsgId=null 不冲突）
+  @@index([conversationId, createdAt], map: "ix_im_msg_conv_time") // 历史翻页
+  @@map("im_messages")
+}
+
+// 消息编辑/删除全量修订快照：每次操作一行，明文，永不改写/删除。
+model ImMessageRevision {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  messageId  String   @map("message_id")
+  revision   Int                                     // 0=create，1,2…=edit/delete
+  op         String                                  // create | edit | delete
+  body       String?                                 // 该时间点内容快照（明文）
+  occurredAt DateTime @map("occurred_at")            // 操作发生时间点
+  createdAt  DateTime @default(now()) @map("created_at")
+  @@unique([messageId, revision], map: "uq_im_msg_rev")
+  @@map("im_message_revisions")
+}
+
+// 在线态（共享基础设施）：WS 连接维护；也供批次一 §5 skip_offline 使用。本轮 WS 未接，默认 offline。
+model UserPresence {
+  userId     String   @id @map("user_id")
+  tenantId   String   @map("tenant_id")
+  status     String   @default("offline")            // online | offline
+  lastSeenAt DateTime @default(now()) @updatedAt @map("last_seen_at")
+  @@index([tenantId, status], map: "ix_presence")
+  @@map("user_presence")
+}
+
+// ── #5 客服顺序分配 · 来源追踪（MVP10）──
+// 客户（跨平台联系人）：号/链接敏感 → HMAC 去重 + AES 加密原文；列表脱敏，SENSITIVE_VIEW 可见原文。
+model Customer {
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  platform        String                              // whatsapp|telegram|instagram|other
+  source          String                              // 来源平台/渠道标识
+  externalRefHash String    @map("external_ref_hash") // HMAC(号/链接) 去重
+  externalRefEnc  String    @map("external_ref_enc")  // AES-256-GCM 原始号/链接
+  displayNameEnc  String?   @map("display_name_enc")  // AES-256-GCM
+  originLinkRef   String?   @map("origin_link_ref")   // 来自哪个客服的好友添加链接
+  envId           String?   @map("env_id")            // 接收该客户的会话环境（分配范围来源）
+  assignedUserId  String?   @map("assigned_user_id")  // 顺序分配到的客服
+  assignedAt      DateTime? @map("assigned_at")
+  status          String    @default("active")        // active|closed
+  firstSeenAt     DateTime  @default(now()) @map("first_seen_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  @@unique([tenantId, platform, externalRefHash], map: "uq_customer_ref")
+  @@index([tenantId, assignedUserId], map: "ix_customer_assignee")
+  @@index([tenantId, source], map: "ix_customer_source")
+  @@map("customers")
+}
+
+// 顺序分配游标：每个"分配范围"一行（scopeKey = env:<id> / team:<id>，per_platform 再拼 :pf:<platform>）。
+model AssignmentState {
+  tenantId  String   @map("tenant_id")
+  scopeKey  String   @map("scope_key")
+  cursor    Int      @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at")
+  @@id([tenantId, scopeKey])
+  @@map("assignment_state")
+}
+
+// ── #8 版本发布 · 强制更新（MVP11/18）──
+// 全局分发（tenantId=null，供免鉴权 /updates/check 使用）；同 平台+通道+版本 唯一。
+model AppRelease {
+  id              String    @id @default(cuid())
+  tenantId        String?   @map("tenant_id")             // null=全局
+  platform        String                                  // mac|win
+  version         String                                  // semver x.y.z
+  channel         String    @default("stable")
+  downloadUrl     String    @map("download_url")
+  fileSize        Int?      @map("file_size")
+  sha256          String                                  // 安装包校验和
+  mandatory       Boolean   @default(false)               // 是否强制更新
+  minSupportedVer String?   @map("min_supported_version") // 低于此版一律强制
+  releaseNotes    String?   @map("release_notes")
+  status          String    @default("published")         // draft|published|rolled_back
+  publishedBy     String?   @map("published_by")
+  publishedAt     DateTime  @default(now()) @map("published_at")
+  @@unique([platform, channel, version], map: "uq_release_ver")
+  @@index([platform, status], map: "ix_release_platform")
+  @@map("app_releases")
+}
+
+// ── #2 客户留痕 · 聊天记录归档（MVP7）──
+// 正文/编辑内容/账户原文 一律字段级加密；账户与会话另存 HMAC 供索引；按 (tenant, fingerprint) 幂等。
+// operator_user_id = 当前操作客服（后端从 token 写，不接受入参）。附件本轮不做。
+model ArchivedMessage {
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  operatorUserId  String?   @map("operator_user_id")
+  envId           String?   @map("env_id")
+  platform        String    @default("whatsapp")
+  chatType        String    @map("chat_type")           // group|direct
+  conversationRef String    @map("conversation_ref")    // HMAC(内部会话 id)
+  groupNameEnc    String?   @map("group_name_enc")
+  direction       String                                // in|out
+  type            String    @default("text")            // text|image|video|file|voice|emoji|sticker|system
+  selfAccountHash String?   @map("self_account_hash")
+  selfAccountEnc  String?   @map("self_account_enc")
+  selfNameEnc     String?   @map("self_name_enc")
+  peerAccountHash String?   @map("peer_account_hash")
+  peerAccountEnc  String?   @map("peer_account_enc")
+  peerNameEnc     String?   @map("peer_name_enc")
+  bodyEnc         String?   @map("body_enc")            // 首版正文（加密）
+  editedBodyEnc   String?   @map("edited_body_enc")     // 最新编辑（加密）
+  edited          Boolean   @default(false)
+  editCount       Int       @default(0) @map("edit_count")
+  deleted         Boolean   @default(false)
+  fingerprint     String                                // 幂等指纹（客户端生成）
+  sentAt          DateTime? @map("sent_at")
+  editedAt        DateTime? @map("edited_at")
+  deletedAt       DateTime? @map("deleted_at")
+  capturedAt      DateTime  @default(now()) @map("captured_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, fingerprint], map: "uq_archive_fingerprint")
+  @@index([tenantId, envId, capturedAt], map: "ix_archive_env")
+  @@index([tenantId, operatorUserId, capturedAt], map: "ix_archive_operator")
+  @@index([tenantId, conversationRef], map: "ix_archive_conv")
+  @@index([tenantId, chatType], map: "ix_archive_chattype")
+  @@map("archived_messages")
+}
+
+// 全量修订历史：每次操作一行，永不改写/删除（留痕）。
+model ArchivedMessageRevision {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  messageId      String   @map("message_id")
+  revision       Int                                    // 0=create，1,2…=edit/delete
+  op             String                                 // create|edit|delete
+  operatorUserId String?  @map("operator_user_id")
+  bodyEnc        String?  @map("body_enc")              // 该时间点内容快照（加密）
+  occurredAt     DateTime @map("occurred_at")
+  capturedAt     DateTime @default(now()) @map("captured_at")
+  @@unique([messageId, revision], map: "uq_revision_msg_rev")
+  @@index([tenantId, messageId], map: "ix_revision_msg")
+  @@map("archived_message_revisions")
+}
+
+// ── #4 群聊创建/解散留痕（MVP9 群操作留痕）──
+// 复用 ARCHIVE_INGEST/READ 能力。群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
+model ArchivedGroup {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  operatorUserId String?   @map("operator_user_id")
+  envId          String?   @map("env_id")
+  platform       String    @default("whatsapp")
+  groupRef       String    @map("group_ref")            // HMAC(群 id)，幂等键
+  groupIdEnc     String?   @map("group_id_enc")
+  titleEnc       String?   @map("title_enc")
+  creatorHash    String?   @map("creator_hash")
+  creatorEnc     String?   @map("creator_enc")
+  creatorNameEnc String?   @map("creator_name_enc")
+  memberCount    Int?      @map("member_count")
+  status         String    @default("active")           // active|dissolved
+  createdAtSrc   DateTime? @map("created_at_src")        // 群创建时间（平台侧）
+  updatedAtSrc   DateTime? @map("updated_at_src")
+  dissolvedAt    DateTime? @map("dissolved_at")
+  capturedAt     DateTime  @default(now()) @map("captured_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, groupRef], map: "uq_group_ref")
+  @@index([tenantId, status], map: "ix_group_status")
+  @@index([tenantId, envId], map: "ix_group_env")
+  @@index([tenantId, operatorUserId], map: "ix_group_operator")
+  @@map("archived_groups")
+}
+
+// 群生命周期事件流水：建/改标题/人数变化/解散各一行，用于全量留痕与人数趋势。
+model ArchivedGroupEvent {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  groupId        String   @map("group_id")              // 归属 archived_groups.id
+  event          String                                 // created|title_changed|member_count_changed|updated|dissolved
+  operatorUserId String?  @map("operator_user_id")
+  titleEnc       String?  @map("title_enc")
+  memberCount    Int?     @map("member_count")
+  actorHash      String?  @map("actor_hash")            // 平台侧触发者（与 operator 区分）
+  occurredAt     DateTime @map("occurred_at")
+  capturedAt     DateTime @default(now()) @map("captured_at")
+  @@index([tenantId, groupId, occurredAt], map: "ix_group_event")
+  @@map("archived_group_events")
+}
+
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──
 model TtsApiKey {
   id              String   @id @default(cuid())
