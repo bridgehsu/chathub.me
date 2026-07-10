@@ -1,56 +1,52 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { getPrisma } from "../db.js";
+import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { writeAudit } from "../audit/write.js";
+
+/*
+ * MVP11/18 版本发布 · 强制更新。
+ * 发布/回滚：Admin（RELEASE_PUBLISH）；列表：Admin/Manager（RELEASE_READ）。
+ * /updates/check：免鉴权只读，按 platform+current_version 查全局最新版，返回强制更新判定，不含敏感字段。
+ * 发布均为全局（tenantId=null），以便未登录客户端可查。
+ */
 
 const PLATFORMS = ["mac", "win"] as const;
+const SEMVER = /^\d+\.\d+\.\d+$/;
+const SHA256 = /^[a-f0-9]{64}$/i;
 
 const publishSchema = z
   .object({
     platform: z.enum(PLATFORMS),
-    version: z.string().min(1).max(32),
-    download_url: z.string().url().max(2048),
-    sha256: z.string().min(32).max(128),
+    version: z.string().regex(SEMVER),
+    channel: z.string().min(1).max(32).default("stable"),
+    download_url: z.string().min(1).max(2048),
+    sha256: z.string().regex(SHA256),
     file_size: z.number().int().positive().optional(),
     mandatory: z.boolean().default(false),
-    min_supported_version: z.string().min(1).max(32).optional(),
-    release_notes: z.string().max(8192).optional(),
-    channel: z.string().min(1).max(32).default("stable")
-  })
-  .strict();
-
-const listQuerySchema = z
-  .object({
-    platform: z.enum(PLATFORMS).optional(),
-    channel: z.string().min(1).max(32).optional()
-  })
-  .strict();
-
-const updateCheckSchema = z
-  .object({
-    platform: z.enum(PLATFORMS),
-    current_version: z.string().min(1).max(32),
-    channel: z.string().min(1).max(32).default("stable")
+    min_supported_version: z.string().regex(SEMVER).optional(),
+    release_notes: z.string().max(4096).optional()
   })
   .strict();
 
 const bad = (reply: FastifyReply, req: FastifyRequest) =>
   reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
 
-function compareSemver(a: string, b: string): number {
-  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    const da = pa[i] ?? 0;
-    const db = pb[i] ?? 0;
-    if (da !== db) return da - db;
-  }
+function parseVer(v: string): [number, number, number] {
+  const p = v.split(".").map((n) => parseInt(n, 10));
+  return [p[0] || 0, p[1] || 0, p[2] || 0];
+}
+/** semver 比较：a<b→-1, a=b→0, a>b→1。 */
+function cmpVer(a: string, b: string): number {
+  const A = parseVer(a);
+  const B = parseVer(b);
+  for (let i = 0; i < 3; i++) if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1;
   return 0;
 }
 
-function releaseDto(row: {
+interface ReleaseRow {
   id: string;
   platform: string;
   version: string;
@@ -62,98 +58,97 @@ function releaseDto(row: {
   minSupportedVer: string | null;
   releaseNotes: string | null;
   status: string;
-  publishedBy: string | null;
   publishedAt: Date;
-}) {
+}
+function toDto(r: ReleaseRow): Record<string, unknown> {
   return {
-    id: row.id,
-    platform: row.platform,
-    version: row.version,
-    channel: row.channel,
-    download_url: row.downloadUrl,
-    file_size: row.fileSize,
-    sha256: row.sha256,
-    mandatory: row.mandatory,
-    min_supported_version: row.minSupportedVer,
-    release_notes: row.releaseNotes,
-    status: row.status,
-    published_by: row.publishedBy,
-    published_at: row.publishedAt.toISOString()
+    id: r.id,
+    platform: r.platform,
+    version: r.version,
+    channel: r.channel,
+    download_url: r.downloadUrl,
+    file_size: r.fileSize,
+    sha256: r.sha256,
+    mandatory: r.mandatory,
+    min_supported_version: r.minSupportedVer,
+    release_notes: r.releaseNotes,
+    status: r.status,
+    published_at: r.publishedAt.toISOString()
   };
 }
 
 export async function releaseRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
-  app.get("/releases", { preHandler: [requireAuth, requirePermission("RELEASE_READ")] }, async (req, reply) => {
-    const parsed = listQuerySchema.safeParse(req.query);
-    if (!parsed.success) return bad(reply, req);
-    const { platform, channel } = parsed.data;
-    const rows = await prisma.appRelease.findMany({
-      where: {
-        tenantId: null,
-        ...(platform ? { platform } : {}),
-        ...(channel ? { channel } : {})
-      },
-      orderBy: { publishedAt: "desc" },
-      take: 100
-    });
-    return reply.send({ ok: true, data: rows.map(releaseDto) });
-  });
+  // ── 列表（Admin/Manager）──
+  app.get<{ Querystring: { platform?: string; channel?: string } }>(
+    "/releases",
+    { preHandler: [requireAuth, requirePermission("RELEASE_READ")] },
+    async (req, reply) => {
+      const where: Record<string, unknown> = { tenantId: null };
+      if (req.query.platform) where.platform = req.query.platform;
+      if (req.query.channel) where.channel = req.query.channel;
+      const rows = await prisma.appRelease.findMany({ where, orderBy: { publishedAt: "desc" } });
+      return reply.send({ ok: true, data: (rows as ReleaseRow[]).map(toDto) });
+    }
+  );
 
-  app.post("/releases", { preHandler: [requireAuth, requirePermission("RELEASE_PUBLISH")] }, async (req, reply) => {
-    const parsed = publishSchema.safeParse(req.body);
-    if (!parsed.success) return bad(reply, req);
-    const u = req.user!;
-    const body = parsed.data;
-    const row = await prisma.appRelease.create({
-      data: {
-        tenantId: null,
-        platform: body.platform,
-        version: body.version,
-        channel: body.channel,
-        downloadUrl: body.download_url,
-        fileSize: body.file_size ?? null,
-        sha256: body.sha256,
-        mandatory: body.mandatory,
-        minSupportedVer: body.min_supported_version ?? null,
-        releaseNotes: body.release_notes ?? null,
-        status: "published",
-        publishedBy: u.sub
-      }
-    });
-    await writeAudit(prisma, {
-      tenantId: u.tenant_id,
-      userId: u.sub,
-      role: u.role,
-      actionType: "RELEASE_PUBLISHED",
-      resourceType: "app_release",
-      resourceId: row.id,
-      reasonCode: "RELEASE_PUBLISHED",
-      metadata: {
-        success: true,
-        reason_code: "RELEASE_PUBLISHED",
-        platform: row.platform,
-        version: row.version,
-        channel: row.channel
-      }
-    });
-    return reply.status(201).send({ ok: true, data: releaseDto(row) });
-  });
-
+  // ── 发布（Admin）──
   app.post(
+    "/releases",
+    { preHandler: [requireAuth, requirePermission("RELEASE_PUBLISH")] },
+    async (req, reply) => {
+      const parsed = publishSchema.safeParse(req.body);
+      if (!parsed.success) return bad(reply, req);
+      const u = req.user!;
+      const d = parsed.data;
+      const dup = await prisma.appRelease.findUnique({
+        where: {
+          platform_channel_version: { platform: d.platform, channel: d.channel, version: d.version }
+        }
+      });
+      if (dup) return reply.status(409).send({ ok: false, error: "conflict", reqId: req.id });
+      const created = await prisma.appRelease.create({
+        data: {
+          tenantId: null,
+          platform: d.platform,
+          version: d.version,
+          channel: d.channel,
+          downloadUrl: d.download_url,
+          fileSize: d.file_size ?? null,
+          sha256: d.sha256,
+          mandatory: d.mandatory,
+          minSupportedVer: d.min_supported_version ?? null,
+          releaseNotes: d.release_notes ?? null,
+          status: "published",
+          publishedBy: u.sub
+        }
+      });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "RELEASE_PUBLISHED",
+        resourceType: "app_release",
+        resourceId: created.id,
+        metadata: { success: true, platform: d.platform },
+        ip: req.ip,
+        userAgent: ua(req)
+      });
+      return reply.status(201).send({ ok: true, data: toDto(created as ReleaseRow) });
+    }
+  );
+
+  // ── 回滚（Admin）──
+  app.post<{ Params: { id: string } }>(
     "/releases/:id/rollback",
     { preHandler: [requireAuth, requirePermission("RELEASE_PUBLISH")] },
     async (req, reply) => {
       const u = req.user!;
-      const id = (req.params as { id?: string }).id;
-      if (!id) return bad(reply, req);
-      const existing = await prisma.appRelease.findUnique({ where: { id } });
-      if (!existing || existing.tenantId !== null) {
-        return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-      }
-      const row = await prisma.appRelease.update({
-        where: { id },
+      const r = await prisma.appRelease.findUnique({ where: { id: req.params.id } });
+      if (!r) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const updated = await prisma.appRelease.update({
+        where: { id: r.id },
         data: { status: "rolled_back" }
       });
       await writeAudit(prisma, {
@@ -162,55 +157,52 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
         role: u.role,
         actionType: "RELEASE_ROLLED_BACK",
         resourceType: "app_release",
-        resourceId: row.id,
-        reasonCode: "RELEASE_ROLLED_BACK",
-        metadata: {
-          success: true,
-          reason_code: "RELEASE_ROLLED_BACK",
-          platform: row.platform,
-          version: row.version,
-          channel: row.channel
-        }
+        resourceId: r.id,
+        metadata: { success: true, platform: r.platform },
+        ip: req.ip,
+        userAgent: ua(req)
       });
-      return reply.send({ ok: true, data: releaseDto(row) });
+      return reply.send({ ok: true, data: toDto(updated as ReleaseRow) });
     }
   );
 
-  app.get("/updates/check", async (req, reply) => {
-    const parsed = updateCheckSchema.safeParse(req.query);
-    if (!parsed.success) return bad(reply, req);
-    const { platform, current_version, channel } = parsed.data;
-    const latest = await prisma.appRelease.findFirst({
-      where: { tenantId: null, platform, channel, status: "published" },
-      orderBy: { publishedAt: "desc" }
-    });
-    if (!latest) {
+  // ── 客户端检查更新（免鉴权只读）──
+  app.get<{ Querystring: { platform?: string; current_version?: string; channel?: string } }>(
+    "/updates/check",
+    async (req, reply) => {
+      const platform = req.query.platform;
+      const current = req.query.current_version;
+      const channel = req.query.channel ?? "stable";
+      if (
+        !platform ||
+        !PLATFORMS.includes(platform as (typeof PLATFORMS)[number]) ||
+        !current ||
+        !SEMVER.test(current)
+      ) {
+        return bad(reply, req);
+      }
+      const published = await prisma.appRelease.findMany({
+        where: { tenantId: null, platform, channel, status: "published" }
+      });
+      if (published.length === 0) {
+        return reply.send({ ok: true, data: { update_available: false, must_update: false } });
+      }
+      const latest = published.reduce((a, b) => (cmpVer(a.version, b.version) >= 0 ? a : b));
+      const updateAvailable = cmpVer(current, latest.version) < 0;
+      const belowMin = latest.minSupportedVer ? cmpVer(current, latest.minSupportedVer) < 0 : false;
+      const mustUpdate = belowMin || (latest.mandatory && updateAvailable);
       return reply.send({
         ok: true,
         data: {
-          latest_version: current_version,
-          must_update: false,
-          download_url: "",
-          sha256: "",
-          file_size: null,
-          release_notes: null
+          update_available: updateAvailable,
+          must_update: mustUpdate,
+          latest_version: latest.version,
+          download_url: latest.downloadUrl,
+          sha256: latest.sha256,
+          file_size: latest.fileSize,
+          release_notes: latest.releaseNotes
         }
       });
     }
-    const belowMin =
-      latest.minSupportedVer != null && compareSemver(current_version, latest.minSupportedVer) < 0;
-    const belowLatestMandatory =
-      latest.mandatory && compareSemver(current_version, latest.version) < 0;
-    return reply.send({
-      ok: true,
-      data: {
-        latest_version: latest.version,
-        must_update: belowMin || belowLatestMandatory,
-        download_url: latest.downloadUrl,
-        sha256: latest.sha256,
-        file_size: latest.fileSize,
-        release_notes: latest.releaseNotes
-      }
-    });
-  });
+  );
 }
