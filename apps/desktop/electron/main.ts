@@ -132,7 +132,7 @@ function diagLog(action: string, meta?: Record<string, string | number | boolean
 }
 
 function backendBaseUrl(): string {
-  return (process.env.HX_BACKEND_URL || "http://192.168.1.65:4000").replace(/\/+$/, "");
+  return (process.env.HX_BACKEND_URL || "http://192.168.1.200:18044/api").replace(/\/+$/, "");
 }
 
 function translationFallbackProvider(): "mock" | "none" {
