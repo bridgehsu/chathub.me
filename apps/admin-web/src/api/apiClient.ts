@@ -87,6 +87,9 @@ export class ApiClient {
   getEnvelope<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<ApiEnvelope<T>> {
     return this.requestEnvelope<T>(path, { ...opts, method: "GET" });
   }
+  fetchBlob(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<Blob> {
+    return this.requestBlob(path, { ...opts, method: "GET" });
+  }
   post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "POST", body });
   }
@@ -147,6 +150,33 @@ export class ApiClient {
     }
 
     return this.parse<T>(res);
+  }
+
+  private async requestBlob(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<Blob> {
+    const auth = opts.auth ?? true;
+    const headers: Record<string, string> = {};
+    if (auth) {
+      const access = this.tokens.getAccess();
+      if (access) headers["authorization"] = `Bearer ${access}`;
+    }
+
+    const res = await this.doFetch(this.buildUrl(path, opts.query), {
+      method: opts.method ?? "GET",
+      headers
+    });
+
+    if (res.status === 401 && auth && !isRefreshRetry) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) return this.requestBlob(path, opts, true);
+      this.handleUnauthorized();
+      throw new ApiError("unauthorized", 401);
+    }
+
+    if (!res.ok) {
+      throw new ApiError(codeFromStatus(res.status), res.status);
+    }
+
+    return res.blob();
   }
 
   private async parse<T>(res: Response): Promise<ApiEnvelope<T>> {

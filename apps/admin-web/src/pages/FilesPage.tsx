@@ -12,6 +12,7 @@ import {
   listMediaFiles,
   uploadMediaFile,
   patchMediaFile,
+  fetchMediaFileText,
   deleteMediaFile,
   getMediaFileUrl,
   getSizeConfig
@@ -243,25 +244,60 @@ export function FilesPage() {
   // ── 编辑弹窗 ──────────────────────────────────────────────────────────────
   const [editTarget, setEditTarget] = useState<MediaFile | null>(null);
   const [editName, setEditName] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [editContentLoading, setEditContentLoading] = useState(false);
   const [editRemark, setEditRemark] = useState("");
   const [editAccess, setEditAccess] = useState<MediaAccessMode>("presigned");
   const [saving, setSaving] = useState(false);
 
-  function openEdit(f: MediaFile) {
+  function resetEditForm() {
+    setEditTarget(null);
+    setEditName("");
+    setEditContent("");
+    setEditContentLoading(false);
+    setEditRemark("");
+    setEditAccess("presigned");
+  }
+
+  async function openEdit(f: MediaFile) {
     setEditTarget(f);
     setEditName(f.name);
     setEditRemark(f.remark ?? "");
     setEditAccess(f.access_mode);
+    setEditContent("");
+    setEditContentLoading(f.type === "text");
     setActionError(null);
+
+    if (f.type !== "text") return;
+
+    try {
+      const text = await fetchMediaFileText(f.id);
+      setEditContent(text);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "加载文字内容失败");
+      setEditTarget(null);
+    } finally {
+      setEditContentLoading(false);
+    }
   }
 
+  const canSaveEdit = editTarget?.type === "text"
+    ? Boolean(editName.trim()) && editContent.trim().length > 0 && !editContentLoading
+    : Boolean(editName.trim());
+
   async function handleSaveEdit() {
-    if (!editTarget) return;
+    if (!editTarget || !canSaveEdit) return;
     setSaving(true);
     setActionError(null);
     try {
-      await patchMediaFile(editTarget.id, { name: editName || undefined, remark: editRemark || null, access_mode: editAccess });
-      setEditTarget(null);
+      const payload = {
+        name: editName.trim(),
+        remark: editRemark || null,
+        access_mode: editAccess,
+        ...(editTarget.type === "text" ? { content: editContent.trim() } : {})
+      };
+      await patchMediaFile(editTarget.id, payload);
+      resetEditForm();
       reload();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "保存失败");
@@ -357,7 +393,7 @@ export function FilesPage() {
         <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
           {r.type !== "text" && <Button variant="ghost" onClick={() => void handlePreview(r)}>预览</Button>}
           {r.type !== "text" && <Button variant="ghost" onClick={() => void handleCopyUrl(r)}>复制链接</Button>}
-          {canWrite && <Button variant="ghost" onClick={() => openEdit(r)}>编辑</Button>}
+          {canWrite && <Button variant="ghost" onClick={() => void openEdit(r)}>编辑</Button>}
           {canWrite && <Button variant="ghost" onClick={() => void handleDelete(r)}>删除</Button>}
         </span>
       )
@@ -555,22 +591,50 @@ export function FilesPage() {
       <Modal
         open={!!editTarget}
         title={editTarget?.type === "text" ? "编辑文字素材" : "编辑文件信息"}
-        onClose={() => { setEditTarget(null); setActionError(null); }}
+        onClose={() => { resetEditForm(); setActionError(null); }}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-            <Button onClick={() => void handleSaveEdit()} disabled={saving || !editName}>
+            <Button onClick={() => void handleSaveEdit()} disabled={saving || !canSaveEdit}>
               {saving ? "保存中…" : "保存"}
             </Button>
-            <Button variant="ghost" onClick={() => { setEditTarget(null); setActionError(null); }}>取消</Button>
+            <Button variant="ghost" onClick={() => { resetEditForm(); setActionError(null); }}>取消</Button>
           </span>
         }
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-3)" }}>
           {actionError && <Alert tone="danger">{actionError}</Alert>}
 
+          {editTarget?.type === "text" && (
+            editContentLoading ? (
+              <div className="hx-page-sub">加载文字内容…</div>
+            ) : (
+              <Textarea
+                label="文字内容 *"
+                value={editContent}
+                onChange={(e) => setEditContent(e.target.value)}
+                placeholder="修改后将更新 MinIO 中的 txt 文件，桌面端发送时使用最新内容"
+                rows={8}
+              />
+            )
+          )}
+
           <label>
-            <div className="hx-page-sub">{editTarget?.type === "text" ? "素材名称（上传后仍可修改）" : "文件名 *"}</div>
+            <div className="hx-page-sub">
+              {editTarget?.type === "text" ? "素材名称（列表展示用，可与正文不同）" : "文件名 *"}
+            </div>
             <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="名称" />
+            {editTarget?.type === "text" && !editContentLoading && (
+              <Button
+                variant="ghost"
+                style={{ marginTop: "var(--hx-space-1)" }}
+                onClick={() => {
+                  const normalized = editContent.trim().replace(/\s+/g, " ");
+                  setEditName(normalized.length <= 255 ? normalized : `${normalized.slice(0, 252)}...`);
+                }}
+              >
+                用内容更新名称
+              </Button>
+            )}
           </label>
 
           <label>

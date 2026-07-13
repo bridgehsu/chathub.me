@@ -6,6 +6,7 @@ import { listMaterialImages, resolveMaterialPath } from "../materials-store";
 import { buildSendMaterialImageInjection, buildSendMediaInjection } from "../wa-material-send";
 import { buildSendVoiceNoteInjection } from "../wa-voice-send";
 import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "../wa-file-send";
+import { buildSendTextInjection } from "../wa-text-send";
 
 describe("materials-store", () => {
   it("lists image files and blocks path traversal", () => {
@@ -80,6 +81,16 @@ describe("wa-material-send", () => {
     expect(code).toContain("type:'video'");
     expect(code).toContain("video_store_api");
     expect(code).toContain("clip.mp4");
+  });
+
+  it("builds text injection with store API and compose fallback", () => {
+    const code = buildSendTextInjection("hello world");
+    expect(code).toContain("type:'chat'");
+    expect(code).toContain("WAWebSendMsgChatAction");
+    expect(code).toContain("text_store_api");
+    expect(code).toContain("compose_insert_failed");
+    expect(code).toContain("hello world");
+    expect(code).toContain("no_chat_text_logged");
   });
 });
 
