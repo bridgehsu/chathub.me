@@ -100,7 +100,7 @@ function diagLog(action, meta) {
     console.log("[hx][diag]", line);
 }
 function backendBaseUrl() {
-    return (process.env.HX_BACKEND_URL || "http://192.168.1.65:4000").replace(/\/+$/, "");
+    return (process.env.HX_BACKEND_URL || "http://192.168.1.200:18044/api").replace(/\/+$/, "");
 }
 function translationFallbackProvider() {
     if (process.env.VITE_TRANSLATION_MOCK_FALLBACK === "0")

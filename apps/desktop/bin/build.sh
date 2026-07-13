@@ -22,6 +22,8 @@ build_windows_exe() {
 
 build_macos_dmg() {
   local arch="${1:-x64}"
+  # 本地无签名证书时跳过，避免 hdiutil/dmg 步骤异常
+  export CSC_IDENTITY_AUTO_DISCOVERY=false
   NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch}
 }
 
@@ -34,8 +36,14 @@ usage() {
   cat <<'EOF'
 Usage:
   bash bin/build.sh win
+  bash bin/build.sh mac-arm-dmg      # M 系列 .dmg 安装包
+  bash bin/build.sh mac-arm-app      # M 系列 .app 应用包
   bash bin/build.sh mac-intel-dmg
-  bash bin/build.sh mac-arm-app
+
+快捷命令（package.json）:
+  pnpm dist:mac-arm-dmg              # 同 mac-arm-dmg
+  pnpm dist:mac-arm-app              # 同 mac-arm-app
+  pnpm run:mac-arm-app               # 运行已打包的 .app
 
 Targets:
   win               Build Windows .exe installer

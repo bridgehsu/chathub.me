@@ -1,16 +1,17 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type { AppRelease, ReleaseArtifact } from "./types.js";
+import type { ReleasePlatform } from "./releasePlatforms.js";
 import { TokenStore } from "./tokenStore.js";
 
 export function listReleases(
-  filters: { platform?: "mac" | "win"; channel?: string } = {},
+  filters: { platform?: ReleasePlatform; channel?: string } = {},
   client: ApiClient = apiClient
 ): Promise<AppRelease[]> {
   return client.get<AppRelease[]>("/releases", { query: filters });
 }
 
 export function listReleaseArtifacts(
-  filters: { platform?: "mac" | "win" } = {},
+  filters: { platform?: ReleasePlatform } = {},
   client: ApiClient = apiClient
 ): Promise<ReleaseArtifact[]> {
   return client.get<ReleaseArtifact[]>("/release-artifacts", { query: filters });
@@ -18,7 +19,7 @@ export function listReleaseArtifacts(
 
 export interface UploadReleaseArtifactParams {
   file: File;
-  platform: "mac" | "win";
+  platform: ReleasePlatform;
 }
 
 export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams): Promise<ReleaseArtifact> {
@@ -49,7 +50,7 @@ export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams)
 }
 
 export interface PublishReleaseReq {
-  platform: "mac" | "win";
+  platform: ReleasePlatform;
   version: string;
   artifact_id: string;
   mandatory: boolean;

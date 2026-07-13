@@ -23,7 +23,7 @@ beforeAll(async () => {
   await prisma.appRelease.create({
     data: {
       tenantId: null,
-      platform: "mac",
+      platform: "mac_arm64",
       version: "2.0.0",
       channel: "stable",
       downloadUrl: "https://example.com/hx-2.0.0.dmg",
@@ -44,7 +44,7 @@ describe("updates check", () => {
   it("returns must_update when current version is below min_supported_version", async () => {
     const r = await app.inject({
       method: "GET",
-      url: "/updates/check?platform=mac&current_version=1.0.0&channel=stable"
+      url: "/updates/check?platform=mac_arm64&current_version=1.0.0&channel=stable"
     });
     expect(r.statusCode).toBe(200);
     const body = r.json();
@@ -57,7 +57,7 @@ describe("updates check", () => {
   it("allows usage when current version meets min_supported_version", async () => {
     const r = await app.inject({
       method: "GET",
-      url: "/updates/check?platform=mac&current_version=1.6.0&channel=stable"
+      url: "/updates/check?platform=mac_arm64&current_version=1.6.0&channel=stable"
     });
     expect(r.statusCode).toBe(200);
     expect(r.json().data.must_update).toBe(false);

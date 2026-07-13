@@ -360,9 +360,13 @@ export interface CustomerRow {
 }
 
 // ─── #8 版本发布 ──────────────────────────────────────────────────────────────
+import type { ReleasePlatform } from "./releasePlatforms.js";
+
+export type { ReleasePlatform };
+
 export interface ReleaseArtifact {
   id: string;
-  platform: "mac" | "win";
+  platform: ReleasePlatform;
   filename: string;
   bucket_key: string;
   download_url: string;
@@ -375,7 +379,7 @@ export interface ReleaseArtifact {
 
 export interface AppRelease {
   id: string;
-  platform: "mac" | "win";
+  platform: ReleasePlatform;
   version: string;
   channel: string;
   download_url: string;

@@ -1,9 +1,10 @@
 import type { PrismaClient } from "@prisma/client";
+import type { ReleasePlatform } from "./platforms.js";
 
-const PLATFORMS = ["mac", "win"] as const;
 const SEMVER = /^\d+\.\d+\.\d+$/;
 
-export type ReleasePlatform = (typeof PLATFORMS)[number];
+export type { ReleasePlatform } from "./platforms.js";
+export { isValidReleasePlatform, normalizeReleasePlatform } from "./platforms.js";
 
 export interface UpdateCheckData {
   update_available: boolean;
@@ -25,10 +26,6 @@ export function cmpVer(a: string, b: string): number {
   const B = parseVer(b);
   for (let i = 0; i < 3; i++) if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1;
   return 0;
-}
-
-export function isValidReleasePlatform(platform: string): platform is ReleasePlatform {
-  return PLATFORMS.includes(platform as ReleasePlatform);
 }
 
 export function isValidSemver(version: string): boolean {

@@ -1,7 +1,8 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type { UpdateCheckResult } from "./types.js";
+import type { ReleasePlatform } from "./releasePlatforms.js";
 
-export type ReleasePlatform = "mac" | "win";
+export type { ReleasePlatform } from "./releasePlatforms.js";
 
 export interface CheckForUpdatesParams {
   platform: ReleasePlatform;
