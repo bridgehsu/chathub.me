@@ -506,6 +506,19 @@ function normalizeArchiveTraceConfig(payload) {
     };
 }
 function registerIpc() {
+    electron_1.ipcMain.handle("hx:app:get-meta", () => ({
+        version: electron_1.app.getVersion(),
+        release_platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : null
+    }));
+    electron_1.ipcMain.handle("hx:updates:open-download", async (_e, payload) => {
+        const url = payload && typeof payload === "object" && typeof payload.url === "string"
+            ? payload.url.trim()
+            : "";
+        if (!url || !/^https?:\/\//i.test(url))
+            return { ok: false, error: "invalid_url" };
+        await electron_1.shell.openExternal(url);
+        return { ok: true };
+    });
     electron_1.ipcMain.handle("hx:wa:open-environment", async (_e, payload) => {
         if (!WA_ENABLED)
             return { opened: false, error: "wa_disabled" };
