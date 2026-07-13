@@ -10,7 +10,7 @@ BACKEND_DIR="${REMOTE_DIR}/apps/backend"
 COMPOSE_FILE="${BACKEND_DIR}/docker-compose.yml"
 IMAGE_NAME="${IMAGE_NAME:-hx-backend:latest}"
 
-SSH_PASSWORD="${SSH_PASSWORD:-${PASSWORD:-}}"
+SSH_PASSWORD="${SSH_PASSWORD:-${PASSWORD:-Go8^eahKf2*mad&1kJi}}"
 
 LOCAL_ENV_FILE="${ROOT_DIR}/apps/backend/.env"
 if [[ -f "${LOCAL_ENV_FILE}" ]]; then
@@ -66,18 +66,14 @@ sshpass -p "${SSH_PASSWORD}" rsync -az \
 
 REMOTE_ENV_FILE="${BACKEND_DIR}/.env"
 
-sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cat > '${REMOTE_ENV_FILE}' <<'EOF'
-NODE_ENV=production
-BACKEND_PORT=${BACKEND_PORT:-4000}
-HX_MASTER_KEY=${HX_MASTER_KEY:?set HX_MASTER_KEY}
-HX_LOOKUP_KEY=${HX_LOOKUP_KEY:?set HX_LOOKUP_KEY}
-HX_JWT_SECRET=${HX_JWT_SECRET:?set HX_JWT_SECRET}
-HX_CORS_ORIGINS=${HX_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174}
-GOOGLE_TRANSLATE_API_KEY=${GOOGLE_TRANSLATE_API_KEY:-}
-EOF"
+echo "Uploading .env to remote"
+sshpass -p "${SSH_PASSWORD}" rsync -az \
+  -e "${RSYNC_SSH_CMD}" \
+  "${LOCAL_ENV_FILE}" \
+  "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_ENV_FILE}"
 
 echo "Deploying backend with docker compose"
-sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate"
+sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans"
 
 echo "Checking service status"
 sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40"

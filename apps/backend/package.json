@@ -11,7 +11,8 @@
     "test": "vitest run",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "seed": "tsx prisma/seed.ts"
+    "seed": "tsx prisma/seed.ts",
+    "deploy": "bash bin/depoly.sh"
   },
   "dependencies": {
     "@elevenlabs/elevenlabs-js": "^2.56.0",

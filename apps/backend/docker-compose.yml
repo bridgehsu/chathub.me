@@ -1,28 +1,10 @@
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-hx}
-      POSTGRES_USER: ${POSTGRES_USER:-hx}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
-    volumes:
-      - pg-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hx} -d ${POSTGRES_DB:-hx}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
   backend:
     image: hx-backend:latest
     build:
       context: ../..
       dockerfile: apps/backend/Dockerfile
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     ports:
       - "${BACKEND_PORT:-4000}:4000"
     volumes:
@@ -31,14 +13,18 @@ services:
       NODE_ENV: production
       PORT: 4000
       HOST: 0.0.0.0
-      # 契约 §1.3：生产/staging 用 PostgreSQL；容器启动时执行 prisma migrate deploy（PG 方言迁移）
-      DATABASE_URL: postgresql://${POSTGRES_USER:-hx}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hx}
+      DATABASE_URL: ${DATABASE_URL}
       HX_MASTER_KEY: ${HX_MASTER_KEY}
       HX_LOOKUP_KEY: ${HX_LOOKUP_KEY}
       HX_JWT_SECRET: ${HX_JWT_SECRET}
-      HX_CORS_ORIGINS: ${HX_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174}
       GOOGLE_TRANSLATE_API_KEY: ${GOOGLE_TRANSLATE_API_KEY:-}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://192.168.1.200:9000}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-root}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-hx-translator}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://192.168.1.200:9000}
 
 volumes:
   backend-data:
-  pg-data:

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:22-bullseye-slim AS base
 
 ENV PNPM_HOME="/pnpm"
@@ -10,12 +11,14 @@ WORKDIR /app
 
 FROM base AS deps
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY apps ./apps
+# 只 COPY backend 和 packages，跳过 desktop/admin-web 等，避免安装 electron/ffmpeg
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/backend ./apps/backend
 COPY packages ./packages
-COPY eslint.config.js tsconfig.base.json ./
 
-RUN pnpm install --frozen-lockfile
+# 只安装 backend 及其依赖，pnpm store 挂载缓存避免重复下载
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --filter @hx/backend...
 
 FROM deps AS build
 
@@ -42,4 +45,4 @@ EXPOSE 4000
 
 WORKDIR /app/apps/backend
 
-CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --schema prisma/schema.prisma && node dist/src/server.js"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma db push --schema prisma/schema.prisma --accept-data-loss && node dist/src/server.js"]
