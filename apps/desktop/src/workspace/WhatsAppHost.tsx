@@ -2,8 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Badge, Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
+import { apiClient } from "../api/apiClient";
 
 type WaStatus = { state: string; urlHost: string; title: string };
+type ArchiveTraceStatus = {
+  enabled?: boolean;
+  installed?: boolean;
+  last_error?: string | null;
+  captured_message_count?: number;
+  synced_message_count?: number;
+  synced_operation_count?: number;
+  synced_group_count?: number;
+  failed_sync_count?: number;
+};
 
 const STATE_LABEL: Record<string, string> = {
   disabled: "未启用",
@@ -19,6 +30,13 @@ const STATE_TONE: Record<string, "neutral" | "info" | "success" | "warning" | "d
   error: "danger",
   crashed: "danger"
 };
+
+function archiveApiBaseUrl(): string {
+  const proxyTarget = import.meta.env.VITE_API_PROXY_TARGET;
+  if (proxyTarget) return proxyTarget;
+  if (/^https?:\/\//i.test(apiClient.baseUrl)) return apiClient.baseUrl;
+  return "http://127.0.0.1:4000";
+}
 
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
@@ -39,6 +57,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
+  const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
   const [showDiag, setShowDiag] = useState(
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("diag")
   );
@@ -77,6 +96,19 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         window.setTimeout(syncNativeBounds, 100);
       }
       setStatus(await wa.getStatus());
+      const accessToken = apiClient.tokens.getAccess();
+      if (accessToken) {
+        const traceResult = await wa.archiveTrace.start({
+          tenant_id: user.tenant_id,
+          user_id: user.user_id,
+          role: user.role,
+          account_env_id: accountEnvId,
+          access_token: accessToken,
+          api_base_url: archiveApiBaseUrl()
+        });
+        const traceStatus = (traceResult as { status?: ArchiveTraceStatus }).status;
+        if (traceStatus) setArchiveTrace(traceStatus);
+      }
     });
     return () => { cancelled = true; };
   }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, active, showDiag, syncNativeBounds]);
@@ -93,6 +125,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     if (!wa) return;
     const s = await wa.recentDlp.status();
     if (s && !("error" in s)) setDlp(s as RecentDlpStatus);
+  };
+  const refreshArchiveTrace = async () => {
+    if (!wa) return;
+    const s = await wa.archiveTrace.status();
+    const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
+    if (traceStatus) setArchiveTrace(traceStatus);
   };
   const enableDlp = async () => {
     if (!wa) return;
@@ -177,6 +215,17 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         </Button>
         <Button variant="ghost" onClick={() => wa?.openDevTools()}>DevTools</Button>
         <Button variant="ghost" onClick={clearSession}>清除会话</Button>
+      </div>
+      <div className="hx-wa__bar" style={{ borderTop: "none" }}>
+        <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>客户/群聊留痕归档</span>
+        <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>{archiveTrace?.enabled ? "已启动" : "未启动"}</Badge>
+        <Badge tone={archiveTrace?.installed ? "success" : "warning"}>{archiveTrace?.installed ? "已注入" : "等待 WhatsApp Store"}</Badge>
+        <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
+          消息 {archiveTrace?.synced_message_count ?? 0} / 操作 {archiveTrace?.synced_operation_count ?? 0} / 群 {archiveTrace?.synced_group_count ?? 0} / 失败 {archiveTrace?.failed_sync_count ?? 0}
+        </span>
+        {archiveTrace?.last_error ? <Badge tone="danger">同步异常</Badge> : null}
+        <div className="hx-wa__spacer" />
+        <Button variant="ghost" onClick={refreshArchiveTrace}>刷新归档状态</Button>
       </div>
       <div className="hx-wa__bar" style={{ borderTop: "none" }}>
         <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>Visible Privacy Redaction</span>

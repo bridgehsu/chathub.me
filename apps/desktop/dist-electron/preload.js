@@ -40,6 +40,11 @@ const wa = {
         scan: () => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-scan"),
         unlock: (role) => electron_1.ipcRenderer.invoke("hx:wa:recentdlp-unlock", { role })
     },
+    archiveTrace: {
+        start: (input) => electron_1.ipcRenderer.invoke("hx:wa:archive-trace-start", input),
+        stop: () => electron_1.ipcRenderer.invoke("hx:wa:archive-trace-stop"),
+        status: () => electron_1.ipcRenderer.invoke("hx:wa:archive-trace-status")
+    },
     readComposeText: () => electron_1.ipcRenderer.invoke("hx:wa:read-compose-text"),
     onStatus: (cb) => {
         const handler = (_e, p) => cb(p);

@@ -67,6 +67,11 @@ interface HxWaBridge {
     scan(): Promise<Record<string, unknown> | { error: string }>;
     unlock(role: string): Promise<Record<string, unknown> | { error: string }>;
   };
+  archiveTrace: {
+    start(input: { tenant_id: string; user_id: string; role?: string; account_env_id: string; access_token: string; api_base_url?: string }): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+    stop(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+    status(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+  };
   onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
   readComposeText(): Promise<{ ok?: boolean; text?: string; has_compose?: boolean; error?: string; reason?: string }>;
 }

@@ -4,6 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const pkg = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
+/** 开发时代理到远程/线上后端，避免浏览器跨域。 */
+const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || "http://192.168.1.65:4000";
+
 export default defineConfig({
   plugins: [react()],
   base: "./",
@@ -17,5 +20,19 @@ export default defineConfig({
       { find: "@hx/shared-types", replacement: pkg("../../packages/shared-types/src/index.ts") }
     ]
   },
-  server: { port: 5175 }
+  server: {
+    port: 5175,
+    proxy: {
+      "/api": {
+        target: API_PROXY_TARGET,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, ""),
+        ws: true
+      },
+      "/media": {
+        target: API_PROXY_TARGET,
+        changeOrigin: true
+      }
+    }
+  }
 });
