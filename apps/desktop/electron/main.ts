@@ -1,3 +1,4 @@
+import "./runtime-env";
 import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";

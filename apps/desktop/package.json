@@ -4,9 +4,9 @@
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --mode development",
     "start": "electron .",
-    "build": "tsc --noEmit -p tsconfig.json && vite build && tsc -p electron/tsconfig.json",
+    "build": "tsc --noEmit -p tsconfig.json && vite build --mode production && tsc -p electron/tsconfig.json",
     "build:main": "tsc -p electron/tsconfig.json",
     "pack:dir": "pnpm run build && electron-builder --dir",
     "dist": "pnpm run build && electron-builder",
@@ -21,9 +21,15 @@
       "output": "release"
     },
     "electronDist": "node_modules/electron/dist",
+    "asarUnpack": [
+      "**/node_modules/ffmpeg-static/**"
+    ],
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      ".env.development",
+      ".env.production",
+      ".env.test",
       "package.json"
     ],
     "asar": true,
@@ -36,6 +42,11 @@
             "x64"
           ]
         }
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg"
       ]
     },
     "nsis": {
