@@ -14,7 +14,7 @@ import {
     detectFileType,
     getObjectStream
 } from "./minio.js";
-import { parseTextSegments } from "./text-utils.js";
+import { parseTextSegments, textMaterialName } from "./text-utils.js";
 import { createTextMediaBatch, createTextMediaRecord } from "./text-service.js";
 
 /** 默认文件大小限制（MB）*/
@@ -304,7 +304,8 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         };
 
         if (record.type === "text" && parsed.data.content !== undefined) {
-            const buffer = Buffer.from(parsed.data.content.trim(), "utf8");
+            const trimmed = parsed.data.content.trim();
+            const buffer = Buffer.from(trimmed, "utf8");
             const limitMb = await getSizeLimitMb(prisma, u.tenant_id, "text");
             if (buffer.length > limitMb * 1024 * 1024) {
                 return reply.status(413).send({
@@ -316,6 +317,9 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
             }
             await uploadObject(record.bucketKey, buffer, "text/plain");
             patchData.size = buffer.length;
+            if (parsed.data.name === undefined) {
+                patchData.name = textMaterialName(trimmed);
+            }
         }
 
         const updated = await prisma.mediaFile.update({

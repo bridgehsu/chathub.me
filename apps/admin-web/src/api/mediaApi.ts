@@ -90,6 +90,13 @@ export interface PatchMediaFileParams {
   name?: string;
   remark?: string | null;
   access_mode?: "public" | "presigned";
+  /** 文字素材正文（覆写 MinIO 中的 txt） */
+  content?: string;
+}
+
+export async function fetchMediaFileText(id: string, client: ApiClient = apiClient): Promise<string> {
+  const blob = await client.fetchBlob(`/media-files/${encodeURIComponent(id)}/content`);
+  return blob.text();
 }
 
 export function patchMediaFile(
