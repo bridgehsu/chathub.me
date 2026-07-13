@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${PROJECT_DIR}"
+
+TARGET="${1:-help}"
+
+clean() {
+  rm -rf dist dist-electron release
+}
+
+build_app() {
+  pnpm run build
+}
+
+build_windows_exe() {
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --win --x64
+}
+
+build_macos_dmg() {
+  local arch="${1:-x64}"
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch}
+}
+
+build_macos_app() {
+  local arch="${1:-arm64}"
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch}
+}
+
+usage() {
+  cat <<'EOF'
+Usage:
+  bash bin/build.sh win
+  bash bin/build.sh mac-intel-dmg
+  bash bin/build.sh mac-arm-app
+
+Targets:
+  win               Build Windows .exe installer
+  mac-intel-dmg     Build Intel Mac .dmg
+  mac-arm-dmg       Build Apple Silicon .dmg
+  mac-arm-app       Build Apple Silicon .app bundle
+  mac-intel-app     Build Intel .app bundle
+  all               Build win + mac-intel-dmg + mac-arm-app
+EOF
+}
+
+case "${TARGET}" in
+  win)
+    clean
+    build_app
+    build_windows_exe
+    ;;
+  mac-intel-dmg)
+    clean
+    build_app
+    build_macos_dmg x64
+    ;;
+  mac-arm-dmg)
+    clean
+    build_app
+    build_macos_dmg arm64
+    ;;
+  mac-arm-app)
+    clean
+    build_app
+    build_macos_app arm64
+    ;;
+  mac-intel-app)
+    clean
+    build_app
+    build_macos_app x64
+    ;;
+  all)
+    clean
+    build_app
+    build_windows_exe
+    build_macos_dmg x64
+    build_macos_app arm64
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "Unknown target: ${TARGET}"
+    usage
+    exit 1
+    ;;
+esac
+
+if [[ "${TARGET}" != "help" && "${TARGET}" != "-h" && "${TARGET}" != "--help" && -n "${TARGET}" ]]; then
+  echo "Build finished. Output is in ${PROJECT_DIR}/release"
+fi
