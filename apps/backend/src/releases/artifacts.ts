@@ -90,6 +90,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
       }
 
       const fields = data.fields as Record<string, { value: string }> | undefined;
+      req.log.info({ fields, fieldKeys: Object.keys(fields ?? {}), platform: fields?.platform }, "upload fields debug");
       const platformRaw = fields?.platform?.value ?? "";
       if (!isPlatform(platformRaw)) {
         return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });

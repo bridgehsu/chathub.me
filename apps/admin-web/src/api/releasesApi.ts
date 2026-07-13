@@ -23,8 +23,8 @@ export interface UploadReleaseArtifactParams {
 
 export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams): Promise<ReleaseArtifact> {
   const form = new FormData();
-  form.append("file", params.file, params.file.name);
   form.append("platform", params.platform);
+  form.append("file", params.file, params.file.name);
 
   const tokens = apiClient.tokens as TokenStore;
   const access = tokens.getAccess();
