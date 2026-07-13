@@ -55,6 +55,7 @@ const audio_convert_js_1 = require("./audio-convert.js");
 const wa_material_send_js_1 = require("./wa-material-send.js");
 const wa_voice_send_js_1 = require("./wa-voice-send.js");
 const wa_compose_read_js_1 = require("./wa-compose-read.js");
+const wa_archive_trace_js_1 = require("./wa-archive-trace.js");
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
  * 安全基线：contextIsolation 开、nodeIntegration 关、sandbox 开、webSecurity 开、webviewTag 关。
@@ -89,13 +90,14 @@ let backendAccessTokenAt = 0;
 let sendGuardTimer = null;
 let sendGuardNativeTimer = null;
 let recentDlpTimer = null;
+const archiveTrace = new wa_archive_trace_js_1.WhatsAppArchiveTrace();
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
 function diagLog(action, meta) {
     const line = JSON.stringify({ ts: new Date().toISOString(), action, ...meta });
     console.log("[hx][diag]", line);
 }
 function backendBaseUrl() {
-    return (process.env.HX_BACKEND_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    return (process.env.HX_BACKEND_URL || "http://192.168.1.65:4000").replace(/\/+$/, "");
 }
 /** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
 function resolveBackendMediaUrl(audioUrl) {
@@ -383,6 +385,7 @@ function destroyCachedWaView(entry) {
 }
 function closeAllWhatsAppViews(reason) {
     stopSafetyTimers();
+    archiveTrace.stop();
     sendGuardDesired = false;
     recentDlpDesired = false;
     const count = cachedWaViews.size;
@@ -482,6 +485,23 @@ function activateWhatsAppView(entry) {
 function isNum(v) {
     return typeof v === "number" && Number.isFinite(v);
 }
+function normalizeArchiveTraceConfig(payload) {
+    const p = (payload && typeof payload === "object" ? payload : {});
+    const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
+    const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id.trim() : "";
+    const accessToken = typeof p.access_token === "string" ? p.access_token.trim() : "";
+    if (!tenantId || !userId || !accountEnvId || !accessToken)
+        return null;
+    return {
+        tenantId,
+        userId,
+        role: typeof p.role === "string" ? p.role : undefined,
+        accountEnvId,
+        accessToken,
+        baseUrl: typeof p.api_base_url === "string" && p.api_base_url.trim() ? p.api_base_url.trim() : backendBaseUrl()
+    };
+}
 function registerIpc() {
     electron_1.ipcMain.handle("hx:wa:open-environment", async (_e, payload) => {
         if (!WA_ENABLED)
@@ -563,6 +583,28 @@ function registerIpc() {
             title: wc && !wc.isDestroyed() ? wc.getTitle() : ""
         };
     });
+    electron_1.ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload) => {
+        if (!WA_ENABLED || !waView || waView.webContents.isDestroyed())
+            return { ok: false, error: "wa_view_not_ready" };
+        const config = normalizeArchiveTraceConfig(payload);
+        if (!config)
+            return { ok: false, error: "invalid_archive_trace_config" };
+        try {
+            const status = await archiveTrace.start(waView.webContents, config);
+            diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
+            return { ok: true, status };
+        }
+        catch (error) {
+            diagLog("archive_trace_start_error", { error: String(error) });
+            return { ok: false, error: String(error) };
+        }
+    });
+    electron_1.ipcMain.handle("hx:wa:archive-trace-stop", async () => {
+        const status = archiveTrace.stop();
+        diagLog("archive_trace_stopped", { no_chat_text_logged: true });
+        return { ok: true, status };
+    });
+    electron_1.ipcMain.handle("hx:wa:archive-trace-status", async () => ({ ok: true, status: archiveTrace.getStatus() }));
     electron_1.ipcMain.handle("hx:wa:clear-session", async (_e, payload) => {
         const p = payload;
         if (!p || p.confirm !== true)

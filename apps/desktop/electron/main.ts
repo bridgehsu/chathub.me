@@ -71,6 +71,7 @@ import { convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
 import { buildSendMediaInjection } from "./wa-material-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
+import { WhatsAppArchiveTrace, type ArchiveTraceConfig } from "./wa-archive-trace.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -119,6 +120,7 @@ let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
+const archiveTrace = new WhatsAppArchiveTrace();
 
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
 function diagLog(action: string, meta?: Record<string, string | number | boolean>): void {
@@ -127,7 +129,7 @@ function diagLog(action: string, meta?: Record<string, string | number | boolean
 }
 
 function backendBaseUrl(): string {
-  return (process.env.HX_BACKEND_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+  return (process.env.HX_BACKEND_URL || "http://192.168.1.65:4000").replace(/\/+$/, "");
 }
 
 /** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
@@ -398,6 +400,7 @@ function destroyCachedWaView(entry: CachedWaView): void {
 
 function closeAllWhatsAppViews(reason: string): void {
   stopSafetyTimers();
+  archiveTrace.stop();
   sendGuardDesired = false;
   recentDlpDesired = false;
   const count = cachedWaViews.size;
@@ -496,6 +499,23 @@ function isNum(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+function normalizeArchiveTraceConfig(payload: unknown): ArchiveTraceConfig | null {
+  const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
+  const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
+  const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id.trim() : "";
+  const accessToken = typeof p.access_token === "string" ? p.access_token.trim() : "";
+  if (!tenantId || !userId || !accountEnvId || !accessToken) return null;
+  return {
+    tenantId,
+    userId,
+    role: typeof p.role === "string" ? p.role : undefined,
+    accountEnvId,
+    accessToken,
+    baseUrl: typeof p.api_base_url === "string" && p.api_base_url.trim() ? p.api_base_url.trim() : backendBaseUrl()
+  };
+}
+
 function registerIpc(): void {
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
@@ -574,6 +594,28 @@ function registerIpc(): void {
       title: wc && !wc.isDestroyed() ? wc.getTitle() : ""
     };
   });
+
+  ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload: unknown) => {
+    if (!WA_ENABLED || !waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_view_not_ready" };
+    const config = normalizeArchiveTraceConfig(payload);
+    if (!config) return { ok: false, error: "invalid_archive_trace_config" };
+    try {
+      const status = await archiveTrace.start(waView.webContents, config);
+      diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
+      return { ok: true, status };
+    } catch (error) {
+      diagLog("archive_trace_start_error", { error: String(error) });
+      return { ok: false, error: String(error) };
+    }
+  });
+
+  ipcMain.handle("hx:wa:archive-trace-stop", async () => {
+    const status = archiveTrace.stop();
+    diagLog("archive_trace_stopped", { no_chat_text_logged: true });
+    return { ok: true, status };
+  });
+
+  ipcMain.handle("hx:wa:archive-trace-status", async () => ({ ok: true, status: archiveTrace.getStatus() }));
 
   ipcMain.handle("hx:wa:clear-session", async (_e, payload: unknown) => {
     const p = payload as Record<string, unknown>;

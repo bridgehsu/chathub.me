@@ -47,6 +47,11 @@ const wa = {
     scan: () => ipcRenderer.invoke("hx:wa:recentdlp-scan"),
     unlock: (role: string) => ipcRenderer.invoke("hx:wa:recentdlp-unlock", { role })
   },
+  archiveTrace: {
+    start: (input: { tenant_id: string; user_id: string; role?: string; account_env_id: string; access_token: string; api_base_url?: string }) => ipcRenderer.invoke("hx:wa:archive-trace-start", input),
+    stop: () => ipcRenderer.invoke("hx:wa:archive-trace-stop"),
+    status: () => ipcRenderer.invoke("hx:wa:archive-trace-status")
+  },
   readComposeText: () => ipcRenderer.invoke("hx:wa:read-compose-text"),
   onStatus: (cb: (p: WaStatus) => void) => {
     const handler = (_e: unknown, p: WaStatus) => cb(p);
