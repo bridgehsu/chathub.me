@@ -16,16 +16,13 @@ import { notifyReleaseChanged } from "./hub.js";
 
 const PLATFORMS = ["mac", "win"] as const;
 const SEMVER = /^\d+\.\d+\.\d+$/;
-const SHA256 = /^[a-f0-9]{64}$/i;
 
 const publishSchema = z
   .object({
     platform: z.enum(PLATFORMS),
     version: z.string().regex(SEMVER),
     channel: z.string().min(1).max(32).default("stable"),
-    download_url: z.string().min(1).max(2048),
-    sha256: z.string().regex(SHA256),
-    file_size: z.number().int().positive().optional(),
+    artifact_id: z.string().min(1),
     mandatory: z.boolean().default(false),
     min_supported_version: z.string().regex(SEMVER).optional(),
     release_notes: z.string().max(4096).optional()
@@ -98,15 +95,25 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
         }
       });
       if (dup) return reply.status(409).send({ ok: false, error: "conflict", reqId: req.id });
+
+      const artifact = await prisma.releaseArtifact.findUnique({ where: { id: d.artifact_id } });
+      if (!artifact) {
+        return reply.status(400).send({ ok: false, error: "artifact_not_found", reqId: req.id });
+      }
+      if (artifact.platform !== d.platform) {
+        return reply.status(400).send({ ok: false, error: "artifact_platform_mismatch", reqId: req.id });
+      }
+
       const created = await prisma.appRelease.create({
         data: {
           tenantId: null,
           platform: d.platform,
           version: d.version,
           channel: d.channel,
-          downloadUrl: d.download_url,
-          fileSize: d.file_size ?? null,
-          sha256: d.sha256,
+          downloadUrl: artifact.downloadUrl,
+          fileSize: artifact.fileSize,
+          sha256: artifact.sha256,
+          artifactId: artifact.id,
           mandatory: d.mandatory,
           minSupportedVer: d.min_supported_version ?? null,
           releaseNotes: d.release_notes ?? null,
