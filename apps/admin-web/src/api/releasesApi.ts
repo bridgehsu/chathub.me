@@ -1,5 +1,6 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type { AppRelease } from "./types.js";
+import type { AppRelease, ReleaseArtifact } from "./types.js";
+import { TokenStore } from "./tokenStore.js";
 
 export function listReleases(
   filters: { platform?: "mac" | "win"; channel?: string } = {},
@@ -8,12 +9,49 @@ export function listReleases(
   return client.get<AppRelease[]>("/releases", { query: filters });
 }
 
+export function listReleaseArtifacts(
+  filters: { platform?: "mac" | "win" } = {},
+  client: ApiClient = apiClient
+): Promise<ReleaseArtifact[]> {
+  return client.get<ReleaseArtifact[]>("/release-artifacts", { query: filters });
+}
+
+export interface UploadReleaseArtifactParams {
+  file: File;
+  platform: "mac" | "win";
+}
+
+export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams): Promise<ReleaseArtifact> {
+  const form = new FormData();
+  form.append("file", params.file, params.file.name);
+  form.append("platform", params.platform);
+
+  const tokens = apiClient.tokens as TokenStore;
+  const access = tokens.getAccess();
+  const baseUrl = apiClient.baseUrl;
+
+  const res = await fetch(`${baseUrl}/release-artifacts/upload`, {
+    method: "POST",
+    headers: access ? { authorization: `Bearer ${access}` } : {},
+    body: form
+  });
+
+  const json = await res.json() as {
+    ok: boolean;
+    data?: ReleaseArtifact;
+    error?: string;
+    message?: string;
+  };
+  if (!res.ok || !json.ok || !json.data) {
+    throw new Error(json.message ?? json.error ?? "上传失败");
+  }
+  return json.data;
+}
+
 export interface PublishReleaseReq {
   platform: "mac" | "win";
   version: string;
-  download_url: string;
-  sha256: string;
-  file_size?: number;
+  artifact_id: string;
   mandatory: boolean;
   min_supported_version?: string;
   release_notes?: string;

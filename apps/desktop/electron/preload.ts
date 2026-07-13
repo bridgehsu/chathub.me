@@ -81,11 +81,19 @@ const tts = {
   sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string }) => ipcRenderer.invoke("hx:tts:send-audio-url", input)
 };
 
+const updates = {
+  getAppMeta: (): Promise<{ version: string; release_platform: "mac" | "win" | null }> =>
+    ipcRenderer.invoke("hx:app:get-meta"),
+  openDownload: (url: string): Promise<{ ok?: boolean; error?: string }> =>
+    ipcRenderer.invoke("hx:updates:open-download", { url })
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
   platform: process.platform,
   wa,
   materials,
-  tts
+  tts,
+  updates
 });

@@ -65,6 +65,22 @@ html, body, #root { height: 100%; margin: 0; }
 }
 .hx-login__status b { color: var(--hx-accent-green-400); font-weight: var(--hx-fw-medium); }
 
+.hx-force-update__card { max-width: 480px; }
+.hx-force-update__notes {
+  padding: var(--hx-space-3);
+  border-radius: var(--hx-radius-md);
+  border: 1px solid var(--hx-border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+.hx-force-update__notes pre {
+  margin: var(--hx-space-2) 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: var(--hx-fs-13);
+  color: var(--hx-text-secondary);
+}
+
 .hx-authbar {
   min-width: 1440px;
   height: 40px;

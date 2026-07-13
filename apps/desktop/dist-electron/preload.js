@@ -62,11 +62,16 @@ const materials = {
 const tts = {
     sendAudioToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:tts:send-audio-url", input)
 };
+const updates = {
+    getAppMeta: () => electron_1.ipcRenderer.invoke("hx:app:get-meta"),
+    openDownload: (url) => electron_1.ipcRenderer.invoke("hx:updates:open-download", { url })
+};
 electron_1.contextBridge.exposeInMainWorld("hx", {
     appName: "HX Translator",
     stage: "MVP2",
     platform: process.platform,
     wa,
     materials,
-    tts
+    tts,
+    updates
 });

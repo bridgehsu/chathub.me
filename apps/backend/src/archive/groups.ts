@@ -5,7 +5,6 @@ import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { hasCapability, type Role } from "../rbac/matrix.js";
 
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
@@ -41,8 +40,6 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
-const mask = (v: string | null): string | null => (v ? `•••${v.length > 4 ? v.slice(-4) : v}` : null);
-
 export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -126,7 +123,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { id: g.id, status: "dissolved" } });
   });
 
-  // ── 群档案列表（脱敏，支持 状态/环境/时间 筛选） ──
+  // ── 群档案列表（明文，支持 状态/环境/时间 筛选） ──
   app.get<{ Querystring: Record<string, string | undefined> }>(
     "/archive/groups",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
@@ -143,7 +140,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const rows = await prisma.archivedGroup.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
       const data = rows.map((g) => ({
         id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
-        group_masked: mask(dec(g.groupIdEnc)) ?? "", creator_masked: mask(dec(g.creatorEnc)),
+        group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
         updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
@@ -153,7 +150,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // ── 群详情（群 id/创建人原文按 SENSITIVE_VIEW） ──
+  // ── 群详情（明文） ──
   app.get<{ Params: { id: string } }>(
     "/archive/groups/:id",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
@@ -161,13 +158,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const u = req.user!;
       const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
-      if (canSee) {
-        await writeAudit(prisma, {
-          tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
-          resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
-        });
-      }
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
+        resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
+      });
       const base = {
         id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
         member_count: g.memberCount, status: g.status,
@@ -175,9 +169,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
         dissolved_at: g.dissolvedAt ? g.dissolvedAt.toISOString() : null, captured_at: g.capturedAt.toISOString()
       };
-      const data = canSee
-        ? { ...base, group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc) }
-        : { ...base, group_masked: mask(dec(g.groupIdEnc)) ?? "", creator_masked: mask(dec(g.creatorEnc)) };
+      const data = { ...base, group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc) };
       return reply.send({ ok: true, data });
     }
   );
@@ -190,13 +182,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const u = req.user!;
       const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
       const events = await prisma.archivedGroupEvent.findMany({ where: { groupId: g.id }, orderBy: { occurredAt: "asc" } });
       return reply.send({
         ok: true,
         data: events.map((e) => ({
           event: e.event, operator_user_id: e.operatorUserId, member_count: e.memberCount,
-          title: canSee ? dec(e.titleEnc) : undefined, occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
+          title: dec(e.titleEnc), occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
         }))
       });
     }

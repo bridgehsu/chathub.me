@@ -360,6 +360,19 @@ export interface CustomerRow {
 }
 
 // ─── #8 版本发布 ──────────────────────────────────────────────────────────────
+export interface ReleaseArtifact {
+  id: string;
+  platform: "mac" | "win";
+  filename: string;
+  bucket_key: string;
+  download_url: string;
+  sha256: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_by: string;
+  created_at: string;
+}
+
 export interface AppRelease {
   id: string;
   platform: "mac" | "win";
@@ -388,10 +401,14 @@ export interface ArchivedMessageRow {
   chat_type: ChatType;
   direction: MsgDir;
   type: MsgType;
-  self_masked: string | null;
-  peer_masked: string | null;
+  self_account: string | null;
+  peer_account: string | null;
+  // backward-compatible fields for older backend responses
+  self_masked?: string | null;
+  peer_masked?: string | null;
   group_name: string | null;
-  preview: string;
+  body: string;
+  preview?: string;
   edited: boolean;
   edit_count: number;
   deleted: boolean;

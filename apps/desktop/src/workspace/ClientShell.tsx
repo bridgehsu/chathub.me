@@ -30,6 +30,7 @@ import {
   loadDesktopTranslationPolicy,
   resolveDesktopTranslationPolicy
 } from "../api/translationPolicy";
+import { useUpdateGate } from "../app/UpdateProvider";
 import { createLocalSessionEnvironment, loadSessionEnvironments, saveLocalSessionEnvironments } from "./sessionEnvironments";
 import { defaultTranslationSettings } from "@hx/mock-data";
 
@@ -51,6 +52,7 @@ export interface ClientShellProps {
 
 /** 客户端四栏主外壳（T2.2 骨架）。五个区域在 T2.3–T2.7 逐步填充。 */
 export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) {
+  const { currentVersion } = useUpdateGate();
   const open = new URLSearchParams(window.location.search).get("open");
   const ws = useWorkspace({
     activePanel: open === "ai" ? "ai" : null,
@@ -210,6 +212,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     <div className="hx-root hx-starfield hx-shell-wrap">
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
+        <span>当前版本 <b>{currentVersion}</b></span>
         <span>角色 <b>{user.role}</b></span>
         <span>Tenant <b>{user.tenant_id}</b></span>
         <span>Backend <b>{backendOnline ? "online" : "offline"}</b></span>

@@ -5,14 +5,12 @@ import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { hasCapability } from "../rbac/matrix.js";
-import type { Role } from "../rbac/matrix.js";
 
 /*
  * MVP7 客户留痕 · 聊天记录归档。
  * - 正文/编辑内容/账户原文 一律 AES 加密；账户/会话另存 HMAC；operator 从 token 写（防伪造）。
  * - 上行按 fingerprint 幂等：已存在则跳过、不覆盖真实正文（架构 §9）；编辑/删除走 /archive/operations 增量更新 + 追加修订。
- * - 列表/详情脱敏；原文与账户号仅 SENSITIVE_VIEW 解密并写审计。附件、导出本轮不做（契约预留）。
+ * - 管理后台按明文字段返回（无脱敏）；附件、导出本轮不做（契约预留）。
  */
 
 const CHAT_TYPES = ["group", "direct"] as const;
@@ -64,13 +62,6 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
-const mask = (v: string | null): string | null => {
-  if (!v) return null;
-  const tail = v.length > 4 ? v.slice(-4) : v;
-  return `•••${tail}`;
-};
-const preview = (v: string | null): string => (v ? v.slice(0, 48) : "");
-
 export async function archiveRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -168,7 +159,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { id: m.id, op: d.op } });
   });
 
-  // ── 后台查看列表（脱敏，多筛选） ──
+  // ── 后台查看列表（明文，多筛选） ──
   app.get<{ Querystring: Record<string, string | undefined> }>(
     "/archive/messages",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
@@ -195,8 +186,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const rows = await prisma.archivedMessage.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
       const data = rows.map((m) => ({
         id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
-        self_masked: mask(dec(m.selfAccountEnc)), peer_masked: mask(dec(m.peerAccountEnc)), group_name: dec(m.groupNameEnc),
-        preview: m.deleted ? "" : preview(dec(m.edited ? m.editedBodyEnc : m.bodyEnc)),
+        self_account: dec(m.selfAccountEnc), peer_account: dec(m.peerAccountEnc), group_name: dec(m.groupNameEnc),
+        body: m.deleted ? "" : dec(m.edited ? m.editedBodyEnc : m.bodyEnc),
         edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
         sent_at: m.sentAt ? m.sentAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
       }));
@@ -204,7 +195,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // ── 详情（正文/账户原文按 SENSITIVE_VIEW） ──
+  // ── 详情（明文） ──
   app.get<{ Params: { id: string } }>(
     "/archive/messages/:id",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
@@ -212,26 +203,21 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const u = req.user!;
       const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
       if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
-      if (canSee) {
-        await writeAudit(prisma, {
-          tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_VIEWED",
-          resourceType: "archived_message", resourceId: m.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
-        });
-      }
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_VIEWED",
+        resourceType: "archived_message", resourceId: m.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
+      });
       const base = {
         id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
         group_name: dec(m.groupNameEnc), edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
         sent_at: m.sentAt ? m.sentAt.toISOString() : null, edited_at: m.editedAt ? m.editedAt.toISOString() : null,
         deleted_at: m.deletedAt ? m.deletedAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
       };
-      const detail = canSee
-        ? {
-            ...base,
-            self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc), peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
-            body: dec(m.bodyEnc), edited_body: dec(m.editedBodyEnc)
-          }
-        : { ...base, self_masked: mask(dec(m.selfAccountEnc)), peer_masked: mask(dec(m.peerAccountEnc)) };
+      const detail = {
+        ...base,
+        self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc), peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
+        body: dec(m.bodyEnc), edited_body: dec(m.editedBodyEnc)
+      };
       return reply.send({ ok: true, data: detail });
     }
   );
@@ -244,13 +230,12 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const u = req.user!;
       const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
       if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-      const canSee = hasCapability(u.role as Role, "SENSITIVE_VIEW");
       const revs = await prisma.archivedMessageRevision.findMany({ where: { messageId: m.id }, orderBy: { revision: "asc" } });
       return reply.send({
         ok: true,
         data: revs.map((r) => ({
           revision: r.revision, op: r.op, operator_user_id: r.operatorUserId,
-          content: canSee ? dec(r.bodyEnc) : preview(dec(r.bodyEnc)) ? "•••" : null,
+          content: dec(r.bodyEnc),
           occurred_at: r.occurredAt.toISOString(), captured_at: r.capturedAt.toISOString()
         }))
       });

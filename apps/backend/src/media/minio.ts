@@ -42,6 +42,14 @@ export function buildObjectKey(tenantId: string, type: string, filename: string)
     return `media/${tenantId}/${type}/${ym}/${randomUUID()}${ext}`;
 }
 
+/** 生成安装包 object key：releases/{platform}/{YYYYMM}/{uuid}-{filename} */
+export function buildReleaseObjectKey(platform: string, filename: string): string {
+    const ext = path.extname(filename) || "";
+    const base = path.basename(filename, ext).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "installer";
+    const ym = new Date().toISOString().slice(0, 7).replace("-", "");
+    return `releases/${platform}/${ym}/${randomUUID()}-${base}${ext}`;
+}
+
 /** 上传文件 Buffer 到 MinIO */
 export async function uploadObject(
     key: string,
