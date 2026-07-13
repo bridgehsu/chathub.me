@@ -41,6 +41,12 @@ const SUPPORTED_ACTION_TYPES = new Set([
   "DLP_LEVEL_3_ALERT_ONLY",
   "MATERIAL_IMAGE_SENT",
   "MATERIAL_IMAGE_ATTACH",
+  "MATERIAL_VIDEO_SENT",
+  "MATERIAL_VIDEO_ATTACH",
+  "MATERIAL_FILE_SENT",
+  "MATERIAL_FILE_ATTACH",
+  "MATERIAL_TEXT_SENT",
+  "MATERIAL_TEXT_ATTACH",
   "TTS_AUDIO_SENT",
   "TTS_AUDIO_ATTACH"
 ]);
@@ -112,7 +118,8 @@ const ALLOWED_META_KEYS = new Set([
   "audit_failure_does_not_disable_dlp",
   "audit_failure_does_not_allow_sensitive_send",
   "material_id",
-  "material_name"
+  "material_name",
+  "media_type"
 ]);
 
 const COUNT_OBJECT_KEYS = new Set(["counts", "sensitive_counts", "policy_counts"]);

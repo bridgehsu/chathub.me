@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+require("./runtime-env");
 const electron_1 = require("electron");
 const path = __importStar(require("node:path"));
 const fs = __importStar(require("node:fs"));
@@ -53,6 +54,7 @@ const audit_pipeline_js_1 = require("./audit-pipeline.js");
 const materials_store_js_1 = require("./materials-store.js");
 const audio_convert_js_1 = require("./audio-convert.js");
 const wa_material_send_js_1 = require("./wa-material-send.js");
+const wa_text_send_js_1 = require("./wa-text-send.js");
 const wa_voice_send_js_1 = require("./wa-voice-send.js");
 const wa_compose_read_js_1 = require("./wa-compose-read.js");
 const wa_archive_trace_js_1 = require("./wa-archive-trace.js");
@@ -1053,6 +1055,77 @@ function registerIpc() {
                 reason_code: sent ? "auto_send" : "attach_only",
                 no_chat_text_logged: true
             }, "material_send");
+            if (result && typeof result === "object")
+                return { ok: true, ...result };
+            return { ok: false, error: "send_failed", result };
+        }
+        catch (e) {
+            return { ok: false, error: String(e) };
+        }
+    });
+    /** 从后台素材库 URL 拉取（仅内存）并发送到 WhatsApp，不落盘本地。 */
+    electron_1.ipcMain.handle("hx:materials:send-remote-to-wa", async (_e, payload) => {
+        const p = (payload && typeof payload === "object" ? payload : {});
+        const fileUrl = typeof p.file_url === "string" ? p.file_url : "";
+        const mediaType = typeof p.type === "string" ? p.type : "file";
+        const fileName = typeof p.name === "string" ? p.name : "material";
+        const mimeType = typeof p.mime_type === "string" ? p.mime_type : "application/octet-stream";
+        const accessToken = typeof p.access_token === "string" ? p.access_token : "";
+        const mediaId = typeof p.media_id === "string" ? p.media_id : "";
+        const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+        if (!mediaId && !fileUrl)
+            return { ok: false, error: "missing_media_id" };
+        if (!waView)
+            return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+        try {
+            const headers = {};
+            if (accessToken)
+                headers.authorization = `Bearer ${accessToken}`;
+            const downloadUrl = mediaId
+                ? `${backendBaseUrl()}/media-files/${encodeURIComponent(mediaId)}/content`
+                : resolveBackendMediaUrl(fileUrl);
+            const res = await fetch(downloadUrl, { headers });
+            if (!res.ok)
+                return { ok: false, error: "remote_fetch_failed", status: res.status };
+            diagLog("remote_material_send_requested", {
+                media_id: mediaId,
+                media_type: mediaType,
+                account_env_id: accountEnvId,
+                no_chat_text_logged: true
+            });
+            let result;
+            if (mediaType === "text") {
+                const text = await res.text();
+                result = await execWA((0, wa_text_send_js_1.buildSendTextInjection)(text));
+            }
+            else {
+                const buffer = Buffer.from(await res.arrayBuffer());
+                const mediaKind = mediaType === "video" ? "video" : mediaType === "file" ? "file" : "image";
+                result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)({
+                    base64: buffer.toString("base64"),
+                    mimeType: mimeType || res.headers.get("content-type") || "application/octet-stream",
+                    fileName,
+                    mediaKind
+                }));
+            }
+            const sent = Boolean(result && typeof result === "object" && result.sent);
+            const actionType = mediaType === "text"
+                ? sent ? "MATERIAL_TEXT_SENT" : "MATERIAL_TEXT_ATTACH"
+                : mediaType === "video"
+                    ? sent ? "MATERIAL_VIDEO_SENT" : "MATERIAL_VIDEO_ATTACH"
+                    : mediaType === "file"
+                        ? sent ? "MATERIAL_FILE_SENT" : "MATERIAL_FILE_ATTACH"
+                        : sent ? "MATERIAL_IMAGE_SENT" : "MATERIAL_IMAGE_ATTACH";
+            void auditSafetyRawEvent({
+                action_type: actionType,
+                account_env_id: accountEnvId,
+                material_id: mediaId,
+                material_name: fileName,
+                media_type: mediaType,
+                sent_to_platform: sent,
+                reason_code: sent ? "auto_send" : "attach_only",
+                no_chat_text_logged: true
+            }, "remote_material_send");
             if (result && typeof result === "object")
                 return { ok: true, ...result };
             return { ok: false, error: "send_failed", result };

@@ -434,6 +434,38 @@ html, body, #root { height: 100%; margin: 0; }
   border-radius: var(--hx-radius-sm);
   background: var(--hx-bg-space-800);
 }
+.hx-materials-card__icon {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+  border-radius: var(--hx-radius-sm);
+  background: var(--hx-bg-space-800);
+  color: var(--hx-text-secondary);
+}
+.hx-materials-search {
+  gap: var(--hx-space-2);
+  flex-wrap: wrap;
+}
+.hx-materials-search .hx-input-wrap { flex: 1; min-width: 120px; }
+.hx-materials-card__remark {
+  color: var(--hx-text-muted);
+  font-size: var(--hx-fs-11);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hx-materials-pagination {
+  justify-content: center;
+  align-items: center;
+  gap: var(--hx-space-3);
+}
+.hx-materials-page-info {
+  color: var(--hx-text-secondary);
+  font-size: var(--hx-fs-12);
+}
 .hx-materials-card__meta {
   display: flex;
   flex-direction: column;

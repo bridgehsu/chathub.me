@@ -85,6 +85,15 @@ interface HxMaterialsBridge {
   getFolder(): Promise<{ folder?: string; error?: string }>;
   pickFolder(): Promise<{ folder?: string; items?: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; thumbnailDataUrl: string }>; cancelled?: boolean; error?: string }>;
   sendToWhatsApp(input: { id: string; account_env_id?: string }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
+  sendRemoteToWhatsApp(input: {
+    media_id: string;
+    type: string;
+    name: string;
+    mime_type: string;
+    file_url?: string;
+    access_token?: string;
+    account_env_id?: string;
+  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
 }
 
 declare global {

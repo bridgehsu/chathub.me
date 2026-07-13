@@ -70,6 +70,7 @@ import {
 } from "./materials-store.js";
 import { convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
 import { buildSendMediaInjection } from "./wa-material-send.js";
+import { buildSendTextInjection } from "./wa-text-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig } from "./wa-archive-trace.js";
@@ -1021,6 +1022,77 @@ function registerIpc(): void {
         reason_code: sent ? "auto_send" : "attach_only",
         no_chat_text_logged: true
       }, "material_send");
+      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
+      return { ok: false, error: "send_failed", result };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+
+  /** 从后台素材库 URL 拉取（仅内存）并发送到 WhatsApp，不落盘本地。 */
+  ipcMain.handle("hx:materials:send-remote-to-wa", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const fileUrl = typeof p.file_url === "string" ? p.file_url : "";
+    const mediaType = typeof p.type === "string" ? p.type : "file";
+    const fileName = typeof p.name === "string" ? p.name : "material";
+    const mimeType = typeof p.mime_type === "string" ? p.mime_type : "application/octet-stream";
+    const accessToken = typeof p.access_token === "string" ? p.access_token : "";
+    const mediaId = typeof p.media_id === "string" ? p.media_id : "";
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+    if (!mediaId && !fileUrl) return { ok: false, error: "missing_media_id" };
+    if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
+
+    try {
+      const headers: Record<string, string> = {};
+      if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+      const downloadUrl = mediaId
+        ? `${backendBaseUrl()}/media-files/${encodeURIComponent(mediaId)}/content`
+        : resolveBackendMediaUrl(fileUrl);
+      const res = await fetch(downloadUrl, { headers });
+      if (!res.ok) return { ok: false, error: "remote_fetch_failed", status: res.status };
+
+      diagLog("remote_material_send_requested", {
+        media_id: mediaId,
+        media_type: mediaType,
+        account_env_id: accountEnvId,
+        no_chat_text_logged: true
+      });
+
+      let result: unknown;
+      if (mediaType === "text") {
+        const text = await res.text();
+        result = await execWA(buildSendTextInjection(text));
+      } else {
+        const buffer = Buffer.from(await res.arrayBuffer());
+        const mediaKind = mediaType === "video" ? "video" : mediaType === "file" ? "file" : "image";
+        result = await execWA(buildSendMediaInjection({
+          base64: buffer.toString("base64"),
+          mimeType: mimeType || res.headers.get("content-type") || "application/octet-stream",
+          fileName,
+          mediaKind
+        }));
+      }
+
+      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      const actionType =
+        mediaType === "text"
+          ? sent ? "MATERIAL_TEXT_SENT" : "MATERIAL_TEXT_ATTACH"
+          : mediaType === "video"
+            ? sent ? "MATERIAL_VIDEO_SENT" : "MATERIAL_VIDEO_ATTACH"
+            : mediaType === "file"
+              ? sent ? "MATERIAL_FILE_SENT" : "MATERIAL_FILE_ATTACH"
+              : sent ? "MATERIAL_IMAGE_SENT" : "MATERIAL_IMAGE_ATTACH";
+      void auditSafetyRawEvent({
+        action_type: actionType,
+        account_env_id: accountEnvId,
+        material_id: mediaId,
+        material_name: fileName,
+        media_type: mediaType,
+        sent_to_platform: sent,
+        reason_code: sent ? "auto_send" : "attach_only",
+        no_chat_text_logged: true
+      }, "remote_material_send");
+
       if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
       return { ok: false, error: "send_failed", result };
     } catch (e) {

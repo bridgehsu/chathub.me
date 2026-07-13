@@ -11,7 +11,8 @@ import {
   deleteObject,
   presignedUrl,
   publicUrl,
-  detectFileType
+  detectFileType,
+  getObjectStream
 } from "./minio.js";
 
 /** 默认文件大小限制（MB）*/
@@ -198,6 +199,23 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
     });
 
     return reply.send({ ok: true });
+  });
+
+  // GET /media-files/:id/content — 鉴权代理下载（客户端走此后端 URL，避免直连 MinIO 内网地址）
+  app.get<{ Params: { id: string } }>("/media-files/:id/content", { preHandler: [requireAuth, requirePermission("MEDIA_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const record = await prisma.mediaFile.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id, status: "active" } });
+    if (!record) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+
+    try {
+      const stream = await getObjectStream(record.bucketKey);
+      return reply
+        .header("Content-Type", record.mimeType || "application/octet-stream")
+        .header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`)
+        .send(stream);
+    } catch {
+      return reply.status(404).send({ ok: false, error: "object_not_found", reqId: req.id });
+    }
   });
 
   // GET /media-files/:id/url — 获取访问 URL

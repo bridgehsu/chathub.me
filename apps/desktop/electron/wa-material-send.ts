@@ -7,6 +7,8 @@ export interface MaterialSendPayload {
   base64: string;
   mimeType: string;
   fileName: string;
+  /** image | video | file | audio — 控制 WhatsApp 附件菜单与 file input 选择 */
+  mediaKind?: "image" | "video" | "file" | "audio";
 }
 
 function jsString(value: string): string {
@@ -22,12 +24,14 @@ export function buildSendMediaInjection(payload: MaterialSendPayload): string {
   const b64 = jsString(payload.base64);
   const mime = jsString(payload.mimeType);
   const name = jsString(payload.fileName);
-  const isAudio = payload.mimeType.startsWith("audio/");
+  const isAudio = payload.mimeType.startsWith("audio/") || payload.mediaKind === "audio";
+  const mediaKind = payload.mediaKind ?? (isAudio ? "audio" : "image");
   return `(async function(){
     var B64=${b64};
     var MIME=${mime};
     var NAME=${name};
     var IS_AUDIO=${isAudio ? "true" : "false"};
+    var MEDIA_KIND=${jsString(mediaKind)};
     function bytesFromB64(b64){
       var bin=atob(b64);
       var arr=new Uint8Array(bin.length);
@@ -35,13 +39,15 @@ export function buildSendMediaInjection(payload: MaterialSendPayload): string {
       return arr;
     }
     function sleep(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
-    function findFileInput(preferAudio){
+    function findFileInput(kind){
       var inputs=Array.from(document.querySelectorAll('input[type="file"]'));
       for(var i=0;i<inputs.length;i++){
         var el=inputs[i];
         var accept=(el.getAttribute('accept')||'').toLowerCase();
-        if(preferAudio && (accept.indexOf('audio')>=0||accept.indexOf('*')>=0)) return el;
-        if(!preferAudio && (accept.indexOf('image')>=0||accept.indexOf('*')>=0||accept==='')) return el;
+        if(kind==='file' && (accept.indexOf('*')>=0||accept.indexOf('.')>=0||accept.indexOf('application')>=0)) return el;
+        if(kind==='video' && (accept.indexOf('video')>=0||accept.indexOf('*')>=0)) return el;
+        if(kind==='audio' && (accept.indexOf('audio')>=0||accept.indexOf('*')>=0)) return el;
+        if(kind==='image' && (accept.indexOf('image')>=0||accept.indexOf('*')>=0||accept==='')) return el;
       }
       return inputs[0]||null;
     }
@@ -140,16 +146,16 @@ export function buildSendMediaInjection(payload: MaterialSendPayload): string {
     try{
       openAttachMenu();
       await sleep(250);
-      if(IS_AUDIO){
+      if(IS_AUDIO || MEDIA_KIND==='file'){
         openAttachMenuItem([/document|文件|audio|音频|voice|语音/i]);
       }else{
         openAttachMenuItem([/photos|videos|照片|视频|图片/i]);
       }
       await sleep(250);
-      var input=findFileInput(IS_AUDIO);
+      var input=findFileInput(IS_AUDIO?'audio':MEDIA_KIND);
       if(!input){
         await sleep(200);
-        input=findFileInput(IS_AUDIO)||findFileInput(false);
+        input=findFileInput(IS_AUDIO?'audio':MEDIA_KIND)||findFileInput('image');
       }
       if(!input) return { ok:false, reason:'file_input_not_found', no_chat_text_logged:true };
       var bytes=bytesFromB64(B64);

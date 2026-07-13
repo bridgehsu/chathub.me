@@ -56,7 +56,8 @@ const materials = {
     list: () => electron_1.ipcRenderer.invoke("hx:materials:list"),
     getFolder: () => electron_1.ipcRenderer.invoke("hx:materials:get-folder"),
     pickFolder: () => electron_1.ipcRenderer.invoke("hx:materials:pick-folder"),
-    sendToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:materials:send-to-wa", input)
+    sendToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:materials:send-to-wa", input),
+    sendRemoteToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:materials:send-remote-to-wa", input)
 };
 const tts = {
     sendAudioToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:tts:send-audio-url", input)

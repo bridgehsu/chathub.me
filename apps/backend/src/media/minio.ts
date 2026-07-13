@@ -60,6 +60,12 @@ export async function deleteObject(key: string): Promise<void> {
   await client.removeObject(getBucket(), key);
 }
 
+/** 从 MinIO 读取 object 流（供后端代理下载）。 */
+export async function getObjectStream(key: string): Promise<NodeJS.ReadableStream> {
+  const client = getMinioClient();
+  return client.getObject(getBucket(), key);
+}
+
 /** 生成 presigned 临时访问 URL（默认 1 小时）*/
 export async function presignedUrl(key: string, expirySeconds = 3600): Promise<string> {
   const client = getMinioClient();
