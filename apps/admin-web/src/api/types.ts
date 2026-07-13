@@ -438,3 +438,35 @@ export interface MyTakeoverState {
   env_id: string | null;
   since: string | null;
 }
+
+// ─── 素材管理 ─────────────────────────────────────────────────────────────────
+export type MediaFileType = "image" | "video" | "text" | "file";
+export type MediaAccessMode = "public" | "presigned";
+
+export interface MediaFile {
+  id: string;
+  name: string;
+  type: MediaFileType;
+  mime_type: string;
+  size: number;
+  bucket_key: string;
+  access_mode: MediaAccessMode;
+  status: "active" | "deleted";
+  uploaded_by: string;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MediaFileUrl {
+  url: string;
+  access_mode: MediaAccessMode;
+  expires_in: number | null;
+}
+
+export interface MediaSizeConfig {
+  image: number;
+  video: number;
+  text: number;
+  file: number;
+}

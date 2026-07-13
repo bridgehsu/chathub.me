@@ -20,6 +20,7 @@ import { ChatArchivePage } from "../pages/ChatArchivePage";
 import { AssignmentPage } from "../pages/AssignmentPage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
+import { FilesPage } from "../pages/FilesPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -40,7 +41,8 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "chat-archive": "chatArchive",
   "assignment": "assignment",
   "takeover": "takeover",
-  "releases": "releases"
+  "releases": "releases",
+  "materials": "mediaFiles"
 };
 
 export function AdminShell() {
@@ -107,6 +109,7 @@ export function AdminShell() {
           {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
+          {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
         </div>
       </main>
     </div>

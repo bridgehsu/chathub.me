@@ -1,0 +1,104 @@
+import { apiClient, type ApiClient } from "./apiClient.js";
+import type { MediaFile, MediaFileUrl, MediaSizeConfig } from "./types.js";
+import { TokenStore } from "./tokenStore.js";
+
+export interface ListMediaFilesParams {
+  type?: string;
+  keyword?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface ListMediaFilesResult {
+  data: MediaFile[];
+  pagination: { page: number; page_size: number; returned: number; total: number };
+}
+
+export async function listMediaFiles(
+  params: ListMediaFilesParams = {},
+  client: ApiClient = apiClient
+): Promise<ListMediaFilesResult> {
+  const env = await client.getEnvelope<MediaFile[]>("/media-files", {
+    query: {
+      type: params.type,
+      keyword: params.keyword,
+      page: params.page,
+      page_size: params.page_size
+    }
+  });
+  return {
+    data: env.data ?? [],
+    pagination: (env as unknown as { pagination: ListMediaFilesResult["pagination"] }).pagination ?? { page: 1, page_size: 20, returned: 0, total: 0 }
+  };
+}
+
+export interface UploadMediaFileParams {
+  file: File;
+  accessMode: "public" | "presigned";
+  remark?: string;
+}
+
+/** 上传文件（multipart），直接用 fetch 发送 FormData，不经过 apiClient（不支持 FormData）*/
+export async function uploadMediaFile(params: UploadMediaFileParams): Promise<MediaFile> {
+  const form = new FormData();
+  form.append("file", params.file, params.file.name);
+  form.append("access_mode", params.accessMode);
+  if (params.remark) form.append("remark", params.remark);
+
+  const tokens = apiClient.tokens as TokenStore;
+  const access = tokens.getAccess();
+  const baseUrl = apiClient.baseUrl;
+
+  const res = await fetch(`${baseUrl}/media-files/upload`, {
+    method: "POST",
+    headers: access ? { authorization: `Bearer ${access}` } : {},
+    body: form
+  });
+
+  const json = await res.json() as { ok: boolean; data?: MediaFile; error?: string; message?: string };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.message ?? json.error ?? "上传失败");
+  }
+  return json.data!;
+}
+
+export interface PatchMediaFileParams {
+  name?: string;
+  remark?: string | null;
+  access_mode?: "public" | "presigned";
+}
+
+export function patchMediaFile(
+  id: string,
+  body: PatchMediaFileParams,
+  client: ApiClient = apiClient
+): Promise<MediaFile> {
+  return client.patch<MediaFile>(`/media-files/${id}`, body);
+}
+
+export function deleteMediaFile(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<void> {
+  return client.del(`/media-files/${id}`);
+}
+
+export function getMediaFileUrl(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<MediaFileUrl> {
+  return client.get<MediaFileUrl>(`/media-files/${id}/url`);
+}
+
+export function getSizeConfig(
+  client: ApiClient = apiClient
+): Promise<MediaSizeConfig> {
+  return client.get<MediaSizeConfig>("/media-files/size-config");
+}
+
+export function updateSizeConfig(
+  body: Partial<MediaSizeConfig>,
+  client: ApiClient = apiClient
+): Promise<void> {
+  return client.put("/media-files/size-config", body);
+}

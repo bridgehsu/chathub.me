@@ -1,0 +1,249 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { getPrisma } from "../db.js";
+import { requireAuth } from "../auth/middleware.js";
+import { requirePermission } from "../rbac/middleware.js";
+import { writeAudit } from "../audit/write.js";
+import { encryptJson, decryptJson } from "../crypto/encryption.js";
+import {
+  buildObjectKey,
+  uploadObject,
+  deleteObject,
+  presignedUrl,
+  publicUrl,
+  detectFileType
+} from "./minio.js";
+
+/** 默认文件大小限制（MB）*/
+const DEFAULT_SIZE_LIMITS: Record<string, number> = {
+  image: 10,
+  video: 200,
+  text: 5,
+  file: 50
+};
+
+const SIZE_CONFIG_KEYS = {
+  image: "MEDIA_MAX_SIZE_IMAGE",
+  video: "MEDIA_MAX_SIZE_VIDEO",
+  text: "MEDIA_MAX_SIZE_TEXT",
+  file: "MEDIA_MAX_SIZE_FILE"
+} as const;
+
+async function getSizeLimitMb(prisma: ReturnType<typeof getPrisma>, tenantId: string, type: string): Promise<number> {
+  const key = SIZE_CONFIG_KEYS[type as keyof typeof SIZE_CONFIG_KEYS];
+  if (!key) return 50;
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { tenantId_key: { tenantId, key } } });
+    if (row) return decryptJson<number>(row.valueEncrypted);
+  } catch { /* fallback */ }
+  return DEFAULT_SIZE_LIMITS[type] ?? 50;
+}
+
+const patchSchema = z.object({
+  name: z.string().min(1).max(255).optional(),
+  remark: z.string().max(500).nullable().optional(),
+  access_mode: z.enum(["public", "presigned"]).optional()
+});
+
+const sizeConfigSchema = z.object({
+  image: z.number().int().min(1).max(2048).optional(),
+  video: z.number().int().min(1).max(20480).optional(),
+  text: z.number().int().min(1).max(100).optional(),
+  file: z.number().int().min(1).max(2048).optional()
+});
+
+function toDto(f: {
+  id: string; name: string; type: string; mimeType: string; size: number;
+  bucketKey: string; accessMode: string; status: string; uploadedBy: string;
+  remark: string | null; createdAt: Date; updatedAt: Date;
+}) {
+  return {
+    id: f.id,
+    name: f.name,
+    type: f.type,
+    mime_type: f.mimeType,
+    size: f.size,
+    bucket_key: f.bucketKey,
+    access_mode: f.accessMode,
+    status: f.status,
+    uploaded_by: f.uploadedBy,
+    remark: f.remark,
+    created_at: f.createdAt.toISOString(),
+    updated_at: f.updatedAt.toISOString()
+  };
+}
+
+export async function mediaRoutes(app: FastifyInstance): Promise<void> {
+  const prisma = getPrisma();
+
+  // GET /media-files — 列表（分页 + type 筛选 + 关键词）
+  app.get("/media-files", { preHandler: [requireAuth, requirePermission("MEDIA_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const query = req.query as { type?: string; keyword?: string; page?: string; page_size?: string };
+    const page = Math.max(1, parseInt(query.page ?? "1"));
+    const pageSize = Math.min(100, Math.max(1, parseInt(query.page_size ?? "20")));
+    const where = {
+      tenantId: u.tenant_id,
+      status: "active",
+      ...(query.type ? { type: query.type } : {}),
+      ...(query.keyword ? { name: { contains: query.keyword } } : {})
+    };
+    const [total, rows] = await Promise.all([
+      prisma.mediaFile.count({ where }),
+      prisma.mediaFile.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * pageSize,
+        take: pageSize
+      })
+    ]);
+    return reply.send({
+      ok: true,
+      data: rows.map(toDto),
+      pagination: { page, page_size: pageSize, returned: rows.length, total }
+    });
+  });
+
+  // POST /media-files/upload — 上传文件
+  app.post("/media-files/upload", { preHandler: [requireAuth, requirePermission("MEDIA_WRITE")] }, async (req, reply) => {
+    const u = req.user!;
+    const data = await req.file();
+    if (!data) return reply.status(400).send({ ok: false, error: "no_file", reqId: req.id });
+
+    const mimeType = data.mimetype || "application/octet-stream";
+    const fileType = detectFileType(mimeType);
+    const filename = data.filename || "upload";
+
+    // 读取 buffer
+    const chunks: Buffer[] = [];
+    for await (const chunk of data.file) chunks.push(chunk as Buffer);
+    const buffer = Buffer.concat(chunks);
+
+    // 大小校验
+    const limitMb = await getSizeLimitMb(prisma, u.tenant_id, fileType);
+    if (buffer.length > limitMb * 1024 * 1024) {
+      return reply.status(413).send({ ok: false, error: "file_too_large", message: `超过 ${fileType} 上限 ${limitMb}MB`, reqId: req.id });
+    }
+
+    // accessMode / remark 从 fields 读取
+    const fields = data.fields as Record<string, { value: string }> | undefined;
+    const accessMode = fields?.access_mode?.value === "public" ? "public" : "presigned";
+    const remark = fields?.remark?.value ?? null;
+
+    const bucketKey = buildObjectKey(u.tenant_id, fileType, filename);
+    await uploadObject(bucketKey, buffer, mimeType);
+
+    const record = await prisma.mediaFile.create({
+      data: {
+        tenantId: u.tenant_id,
+        name: filename,
+        type: fileType,
+        mimeType,
+        size: buffer.length,
+        bucketKey,
+        accessMode,
+        uploadedBy: u.sub,
+        remark
+      }
+    });
+
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role,
+      actionType: "MEDIA_UPLOAD", reasonCode: "MEDIA_UPLOAD",
+      resourceType: "media_file", resourceId: record.id,
+      metadata: { success: true, type: fileType, size: buffer.length },
+      ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+
+    return reply.status(201).send({ ok: true, data: toDto(record) });
+  });
+
+  // PATCH /media-files/:id — 修改名称 / 备注 / 访问模式
+  app.patch<{ Params: { id: string } }>("/media-files/:id", { preHandler: [requireAuth, requirePermission("MEDIA_WRITE")] }, async (req, reply) => {
+    const u = req.user!;
+    const parsed = patchSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+
+    const record = await prisma.mediaFile.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id, status: "active" } });
+    if (!record) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+
+    const updated = await prisma.mediaFile.update({
+      where: { id: record.id },
+      data: {
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.remark !== undefined ? { remark: parsed.data.remark } : {}),
+        ...(parsed.data.access_mode !== undefined ? { accessMode: parsed.data.access_mode } : {})
+      }
+    });
+
+    return reply.send({ ok: true, data: toDto(updated) });
+  });
+
+  // DELETE /media-files/:id — 软删除 + 同步删 MinIO object
+  app.delete<{ Params: { id: string } }>("/media-files/:id", { preHandler: [requireAuth, requirePermission("MEDIA_WRITE")] }, async (req, reply) => {
+    const u = req.user!;
+    const record = await prisma.mediaFile.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id, status: "active" } });
+    if (!record) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+
+    await prisma.mediaFile.update({ where: { id: record.id }, data: { status: "deleted" } });
+
+    try { await deleteObject(record.bucketKey); } catch { /* MinIO 删除失败不阻断响应 */ }
+
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role,
+      actionType: "MEDIA_DELETE", reasonCode: "MEDIA_DELETE",
+      resourceType: "media_file", resourceId: record.id,
+      metadata: { success: true },
+      ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+
+    return reply.send({ ok: true });
+  });
+
+  // GET /media-files/:id/url — 获取访问 URL
+  app.get<{ Params: { id: string } }>("/media-files/:id/url", { preHandler: [requireAuth, requirePermission("MEDIA_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const record = await prisma.mediaFile.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id, status: "active" } });
+    if (!record) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+
+    const url = record.accessMode === "public"
+      ? publicUrl(record.bucketKey)
+      : await presignedUrl(record.bucketKey, 3600);
+
+    return reply.send({ ok: true, data: { url, access_mode: record.accessMode, expires_in: record.accessMode === "presigned" ? 3600 : null } });
+  });
+
+  // GET /media-files/size-config — 读取文件大小限制配置
+  app.get("/media-files/size-config", { preHandler: [requireAuth, requirePermission("MEDIA_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const result: Record<string, number> = {};
+    for (const [type, key] of Object.entries(SIZE_CONFIG_KEYS)) {
+      try {
+        const row = await prisma.systemSetting.findUnique({ where: { tenantId_key: { tenantId: u.tenant_id, key } } });
+        result[type] = row ? decryptJson<number>(row.valueEncrypted) : DEFAULT_SIZE_LIMITS[type];
+      } catch {
+        result[type] = DEFAULT_SIZE_LIMITS[type];
+      }
+    }
+    return reply.send({ ok: true, data: result });
+  });
+
+  // PUT /media-files/size-config — 更新大小限制（Admin 专属）
+  app.put("/media-files/size-config", { preHandler: [requireAuth, requirePermission("SETTINGS_UPDATE")] }, async (req, reply) => {
+    const u = req.user!;
+    const parsed = sizeConfigSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+
+    for (const [type, value] of Object.entries(parsed.data)) {
+      if (value === undefined) continue;
+      const key = SIZE_CONFIG_KEYS[type as keyof typeof SIZE_CONFIG_KEYS];
+      await prisma.systemSetting.upsert({
+        where: { tenantId_key: { tenantId: u.tenant_id, key } },
+        update: { valueEncrypted: encryptJson(value), updatedBy: u.sub },
+        create: { tenantId: u.tenant_id, key, valueEncrypted: encryptJson(value), updatedBy: u.sub }
+      });
+    }
+
+    return reply.send({ ok: true });
+  });
+}

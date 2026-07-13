@@ -657,6 +657,27 @@ model TakeoverSession {
   @@map("takeover_sessions")
 }
 
+// ── 素材管理（MinIO 文件存储）──
+model MediaFile {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  name       String
+  type       String                         // image | video | text | file
+  mimeType   String   @map("mime_type")
+  size       Int                            // 字节数
+  bucketKey  String   @map("bucket_key")   // MinIO object key
+  accessMode String   @default("presigned") @map("access_mode") // public | presigned
+  status     String   @default("active")   // active | deleted
+  uploadedBy String   @map("uploaded_by")  // userId
+  remark     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, type, status], map: "ix_media_tenant_type_status")
+  @@index([tenantId, createdAt],    map: "ix_media_tenant_created")
+  @@map("media_files")
+}
+
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──
 model TtsApiKey {
   id              String   @id @default(cuid())

@@ -25,13 +25,14 @@ import { archiveGroupRoutes } from "./archive/groups.js";
 import { takeoverRoutes } from "./takeover/routes.js";
 import fastifyWebsocket from "@fastify/websocket";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
+import { mediaRoutes } from "./media/routes.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
 import { ttsStorageRoot } from "./tts/utils/storage.js";
 
 /** 构建 Fastify 实例（供测试 inject 与 start 复用）。 */
-export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
+export async function buildServer(_config: AppConfig): Promise<FastifyInstance> {
   const app = Fastify({
     logger: loggerOptions,
     genReqId: () => randomUUID(),
@@ -107,6 +108,7 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
 
   void app.register(ttsAdminRoutes);
   void app.register(ttsClientRoutes);
+  void app.register(mediaRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());

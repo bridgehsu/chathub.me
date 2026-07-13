@@ -61,6 +61,7 @@ export interface NavCaps {
   assignment: boolean;
   takeover: boolean;
   releases: boolean;
+  mediaFiles: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -80,6 +81,7 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     chatArchive: can(matrix, role, "ARCHIVE_READ"),
     assignment: can(matrix, role, "ASSIGNMENT_READ"),
     takeover: can(matrix, role, "TAKEOVER_CONTROL"),
-    releases: can(matrix, role, "RELEASE_READ")
+    releases: can(matrix, role, "RELEASE_READ"),
+    mediaFiles: can(matrix, role, "MEDIA_READ")
   };
 }
