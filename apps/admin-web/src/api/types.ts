@@ -388,10 +388,10 @@ export interface ArchivedMessageRow {
   chat_type: ChatType;
   direction: MsgDir;
   type: MsgType;
-  self_masked: string | null;
-  peer_masked: string | null;
+  self_account: string | null;
+  peer_account: string | null;
   group_name: string | null;
-  preview: string;
+  body: string;
   edited: boolean;
   edit_count: number;
   deleted: boolean;

@@ -1,6 +1,5 @@
 /*
- * #2 聊天归档管理页。接入 GET /archive/messages。
- * 红线：只展示脱敏字段（self_masked / peer_masked / preview），不展示原文。
+ * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
  */
 import { useMemo, useState } from "react";
 import { Table, Select, Input, Badge, Alert, Button } from "@hx/ui";
@@ -30,16 +29,16 @@ const cols: TableColumn<ArchivedMessageRow>[] = [
   { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
   { key: "chat_type", header: "类型", render: (r) => r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge> },
   { key: "direction", header: "方向", render: (r) => r.direction === "in" ? "收到" : "发送" },
-  { key: "self_masked", header: "我方账户", render: (r) => r.self_masked ?? "—" },
-  { key: "peer_masked", header: "对方账户", render: (r) => r.peer_masked ?? "—" },
+  { key: "self_account", header: "我方账户", render: (r) => r.self_account ?? "—" },
+  { key: "peer_account", header: "对方账户", render: (r) => r.peer_account ?? "—" },
   {
-    key: "preview",
-    header: "内容预览（脱敏）",
+    key: "body",
+    header: "消息内容",
     render: (r) => (
       <span className="hx-page-sub">
         {r.deleted ? <Badge tone="danger">已删除</Badge> : null}
         {r.edited ? <Badge tone="neutral">已编辑×{r.edit_count}</Badge> : null}
-        {" "}{r.preview}
+        {" "}{r.body}
       </span>
     )
   }
@@ -64,7 +63,7 @@ export function ChatArchivePage() {
     <div>
       <div className="hx-page-title">聊天归档</div>
       <Alert tone="info">
-        只读 · 仅展示脱敏预览（self_masked / peer_masked / preview）。原文查看需 SENSITIVE_VIEW 权限并写审计。
+        只读 · 展示原始账户和消息内容（不脱敏）。
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>

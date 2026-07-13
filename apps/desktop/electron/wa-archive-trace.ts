@@ -40,6 +40,7 @@ type RawTraceMessage = {
   selfAccount?: string;
   selfName?: string;
   peerName?: string;
+  ack?: number;
 };
 
 type RawTraceGroup = {
@@ -58,21 +59,44 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v1") return { installed: true, reused: true, queue_size: w.__hxArchiveTrace.queue.length };
-  const state = { version: "mvp7-archive-v1", queue: [], installed_at: new Date().toISOString(), attached: false };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v5") return { installed: true, reused: true, queue_size: w.__hxArchiveTrace.queue.length };
+  const state = { version: "mvp7-archive-v5", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
     if (!value) return "";
     if (typeof value === "string") return value;
-    if (typeof value === "object") return value._serialized || value.id || "";
+    if (typeof value === "object") {
+      const user = typeof value.user === "string" ? value.user : "";
+      const server = typeof value.server === "string" ? value.server : "";
+      const direct = value._serialized || value._id || (user && server ? (user + "@" + server) : "") || user || server;
+      if (typeof direct === "string" && direct) return direct;
+      if (value.id && value.id !== value) {
+        const nested = serializedId(value.id);
+        if (nested) return nested;
+      }
+      if (typeof value.toString === "function") {
+        const str = String(value);
+        if (str && str !== "[object Object]") return str;
+      }
+      return "";
+    }
     return "";
   };
   const readString = (value) => typeof value === "string" ? value : "";
   const readNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const readBoolean = (value) => value === true;
   const getSelf = () => {
-    const conn = w.Store?.Conn || {};
+    let conn = w.Store?.Conn;
+    if (!conn) {
+      try {
+        if (typeof w.require === "function") {
+          const userPrefs = w.require('WAWebUserPrefsMeUser');
+          conn = { wid: userPrefs.getMeUser(), pushname: userPrefs.getPushname() };
+        }
+      } catch (e) {}
+    }
+    conn = conn || {};
     return {
       account: serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user),
       name: readString(conn.pushname) || readString(conn.name)
@@ -83,6 +107,14 @@ const TRACE_INJECTION = String.raw`
     return match?.[1] || "";
   };
   const resolveChatId = (msg) => {
+    const directChatId =
+      serializedId(msg.chatId)
+      || serializedId(msg.chat?.id)
+      || serializedId(msg.chat)
+      || serializedId(msg.peerJid)
+      || serializedId(msg.remote)
+      || serializedId(msg.id?.remote);
+    if (directChatId) return directChatId;
     const idGroup = groupIdFromMessageId(serializedId(msg.id));
     if (idGroup) return idGroup;
     const from = serializedId(msg.from) || readString(msg.from);
@@ -92,7 +124,16 @@ const TRACE_INJECTION = String.raw`
     return readBoolean(msg.fromMe) ? to : from;
   };
   const readChat = (chatId) => {
-    const chat = chatId ? w.Store?.Chat?.get?.(chatId) : undefined;
+    let chat;
+    if (chatId) {
+      if (w.Store?.Chat) {
+        chat = w.Store.Chat.get(chatId);
+      } else {
+        try {
+          if (typeof w.require === "function") chat = w.require('WAWebCollections').Chat.get(chatId);
+        } catch (e) {}
+      }
+    }
     const participants = chat?.participants;
     return {
       title: readString(chat?.name) || readString(chat?.formattedTitle) || readString(chat?.contact?.name),
@@ -105,32 +146,71 @@ const TRACE_INJECTION = String.raw`
     state.queue.push({ ...event, capturedAt: new Date().toISOString() });
     if (state.queue.length > 1000) state.queue.splice(0, state.queue.length - 1000);
   };
-  const normalizeMessage = (input) => {
+  const wasSeen = (key) => {
+    if (!key) return false;
+    if (state.seen[key]) return true;
+    state.seen[key] = Date.now();
+    const keys = Object.keys(state.seen);
+    if (keys.length > 2000) keys.slice(0, keys.length - 2000).forEach((k) => { delete state.seen[k]; });
+    return false;
+  };
+  const messageData = (input) => {
     const model = typeof w.WWebJS?.getMessageModel === "function" ? w.WWebJS.getMessageModel(input) : input;
-    const msg = model && typeof model === "object" ? model : {};
-    const id = serializedId(msg.id);
+    const raw = model && typeof model === "object" ? model : {};
+    const attrs = raw.attributes && typeof raw.attributes === "object" ? raw.attributes : {};
+    return { ...attrs, ...raw, id: raw.id || attrs.id };
+  };
+  const normalizeMessage = (input) => {
+    const msg = messageData(input);
+    const id =
+      serializedId(msg.id)
+      || serializedId(msg.key)
+      || serializedId(msg.msgKey)
+      || serializedId(msg.__x_id)
+      || "";
     const chatId = resolveChatId(msg);
     const from = serializedId(msg.from) || readString(msg.from);
     const to = serializedId(msg.to) || readString(msg.to);
     const author = serializedId(msg.author) || readString(msg.author);
     const self = getSelf();
     const chat = chatId.endsWith("@g.us") ? readChat(chatId) : {};
+    const body = readString(msg.body) || readString(msg.__x_body) || readString(msg.caption) || readString(msg.conversation) || readString(msg.text);
+    const timestamp = readNumber(msg.timestamp) ?? readNumber(msg.t) ?? readNumber(msg.__x_t);
+    const stableId = id || ("tmp:" + chatId + ":" + from + ":" + to + ":" + (timestamp || "0") + ":" + body.slice(0, 32));
     return {
-      id,
+      id: stableId,
       chatId,
       from,
       to,
       author,
-      fromMe: readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe),
-      body: readString(msg.body) || readString(msg.caption) || readString(msg.conversation),
-      type: readString(msg.type) || "chat",
-      timestamp: readNumber(msg.timestamp) ?? readNumber(msg.t),
+      fromMe: readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self),
+      body,
+      type: readString(msg.type) || readString(msg.__x_type) || "chat",
+      timestamp,
       isGroup: chatId.endsWith("@g.us"),
       groupName: chat.title || "",
       selfAccount: self.account,
       selfName: self.name,
-      peerName: readString(msg.senderObj?.pushname) || readString(msg.senderObj?.name) || readString(msg.contact?.pushname)
+      peerName: readString(msg.senderObj?.pushname) || readString(msg.senderObj?.name) || readString(msg.contact?.pushname),
+      ack: readNumber(msg.ack)
     };
+  };
+  const isRecentNewMessage = (msg, message) => {
+    if (!message.id || !message.chatId) return false;
+    if (msg?.isNewMsg === true) return true;
+    if (message.fromMe === true && (message.body || message.type !== "chat")) return true;
+    if (typeof message.ack === "number" && message.ack >= 0) return true;
+    if (typeof message.timestamp !== "number") return false;
+    return message.timestamp >= state.installed_unix - 30;
+  };
+  const enqueueCreatedMessage = (msg) => {
+    const data = messageData(msg);
+    if (data?.type === "ciphertext") return;
+    const message = normalizeMessage(msg);
+    if (!isRecentNewMessage(data, message)) return;
+    if (wasSeen("message:create:" + message.id)) return;
+    enqueue({ kind: "message", event: "created", message });
+    enqueueGroupFromMessage(message);
   };
   const enqueueGroupFromMessage = (message) => {
     if (!message.isGroup || !message.chatId) return;
@@ -150,25 +230,40 @@ const TRACE_INJECTION = String.raw`
   };
   const attach = () => {
     if (state.attached) return true;
-    if (typeof w.Store?.Msg?.on !== "function") return false;
-    w.Store.Msg.on("add", (msg) => {
-      if (msg?.isNewMsg !== true) return;
-      if (msg.type === "ciphertext") return;
-      const message = normalizeMessage(msg);
-      enqueue({ kind: "message", event: "created", message });
-      enqueueGroupFromMessage(message);
-    });
-    w.Store.Msg.on("change:body", (msg) => {
+    const getStoreMsg = () => {
+      if (w.Store?.Msg) return w.Store.Msg;
+      try {
+        if (typeof w.require === "function") return w.require('WAWebCollections').Msg;
+      } catch (e) { /* ignore */ }
+      return null;
+    };
+    const getStoreChat = () => {
+      if (w.Store?.Chat) return w.Store.Chat;
+      try {
+        if (typeof w.require === "function") return w.require('WAWebCollections').Chat;
+      } catch (e) { /* ignore */ }
+      return null;
+    };
+    const storeMsg = getStoreMsg();
+    const storeChat = getStoreChat();
+    
+    if (!storeMsg || typeof storeMsg.on !== "function") return false;
+    
+    storeMsg.on("add", enqueueCreatedMessage);
+    storeMsg.on("change:ack", enqueueCreatedMessage);
+    storeMsg.on("change:body", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
+      if (wasSeen("message:update:" + message.id + ":" + message.body)) return;
       enqueue({ kind: "message", event: "updated", message });
     });
-    w.Store.Msg.on("change:type", (msg) => {
+    storeMsg.on("change:type", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
+      if (wasSeen("message:update_type:" + message.id + ":" + message.type)) return;
       enqueue({ kind: "message", event: "updated", message });
     });
-    if (typeof w.Store?.Chat?.on === "function") {
+    if (storeChat && typeof storeChat.on === "function") {
       const emitGroup = (chat) => {
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
@@ -179,9 +274,9 @@ const TRACE_INJECTION = String.raw`
           group: { groupId, title: c.title, creator: c.creator, creatorName: c.creatorName, memberCount: c.memberCount, updatedAt: new Date().toISOString() }
         });
       };
-      w.Store.Chat.on("change:name", emitGroup);
-      w.Store.Chat.on("change:participants", emitGroup);
-      w.Store.Chat.on("remove", (chat) => {
+      storeChat.on("change:name", emitGroup);
+      storeChat.on("change:participants", emitGroup);
+      storeChat.on("remove", (chat) => {
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
         enqueue({ kind: "group", event: "dissolved", group: { groupId, dissolvedAt: new Date().toISOString() } });
@@ -190,10 +285,42 @@ const TRACE_INJECTION = String.raw`
     state.attached = true;
     return true;
   };
+  const storeMessages = () => {
+    let store = w.Store?.Msg;
+    if (!store) {
+      try {
+        if (typeof w.require === "function") store = w.require('WAWebCollections').Msg;
+      } catch (e) {}
+    }
+    if (!store) return [];
+    if (typeof store.getModelsArray === "function") return store.getModelsArray();
+    if (typeof store.getModels === "function") return store.getModels();
+    if (Array.isArray(store.models)) return store.models;
+    if (Array.isArray(store._models)) return store._models;
+    if (Array.isArray(store)) return store;
+    return [];
+  };
+  const scanRecentMessages = () => {
+    const models = storeMessages();
+    if (!Array.isArray(models) || models.length === 0) return;
+    const recent = models.slice(-80);
+    for (const msg of recent) enqueueCreatedMessage(msg);
+  };
+  const startScanner = () => {
+    if (state.scanner_started) return;
+    state.scanner_started = true;
+    scanRecentMessages();
+    state.scan_interval = w.setInterval(scanRecentMessages, 1200);
+  };
   if (!attach()) {
     state.interval = w.setInterval(() => {
-      if (attach() && state.interval) w.clearInterval(state.interval);
+      if (attach() && state.interval) {
+        w.clearInterval(state.interval);
+        startScanner();
+      }
     }, 1000);
+  } else {
+    startScanner();
   }
   return { installed: true, reused: false, attached: state.attached, queue_size: state.queue.length };
 })()
@@ -202,7 +329,7 @@ const TRACE_INJECTION = String.raw`
 const DRAIN_INJECTION = String.raw`
 (() => {
   const state = window.__hxArchiveTrace;
-  if (!state?.queue) return [];
+  if (!state?.queue) return { missing: true };
   return state.queue.splice(0, 200);
 })()
 `;
@@ -286,8 +413,8 @@ export class WhatsAppArchiveTrace {
 
   private async install(): Promise<void> {
     if (!this.wc || this.wc.isDestroyed()) throw new Error("wa_view_not_ready");
-    const result = await this.wc.executeJavaScript(TRACE_INJECTION, true) as { installed?: boolean };
-    this.installed = result?.installed === true;
+    const result = await this.wc.executeJavaScript(TRACE_INJECTION, true) as { installed?: boolean; attached?: boolean };
+    this.installed = result?.installed === true && result?.attached === true;
     this.status.installed = this.installed;
   }
 
@@ -296,7 +423,13 @@ export class WhatsAppArchiveTrace {
     this.syncing = true;
     try {
       if (!this.installed) await this.install();
-      const drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[];
+      const drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[] | { missing?: boolean };
+      if (!Array.isArray(drained)) {
+        this.installed = false;
+        this.status.installed = false;
+        await this.install();
+        return;
+      }
       const events = [...this.pendingEvents, ...(Array.isArray(drained) ? drained : [])];
       this.pendingEvents = [];
       if (events.length === 0) return;
@@ -381,23 +514,31 @@ export class WhatsAppArchiveTrace {
     if (!config || !group.groupId) return;
     const key = `${group.groupId}:${group.title || ""}:${group.memberCount ?? ""}:${event}`;
     if (this.syncedGroupRefs.get(group.groupId) === key) return;
-    const path = event === "dissolved" ? "/archive/groups/dissolve" : "/archive/groups";
-    const body = event === "dissolved"
-      ? { group_id: group.groupId, dissolved_at: group.dissolvedAt || new Date().toISOString() }
-      : {
-          env_id: config.accountEnvId,
-          platform: "whatsapp",
-          group_id: group.groupId,
-          title: group.title || undefined,
-          creator: group.creator || undefined,
-          creator_name: group.creatorName || undefined,
-          member_count: group.memberCount,
-          event: event === "created" ? "created" : "updated",
-          created_at: group.createdAt,
-          updated_at: group.updatedAt || new Date().toISOString()
-        };
-    const res = await this.post(path, body);
-    if (!res.ok && !(event === "dissolved" && res.status === 404)) throw new Error(`archive_group_failed:${res.status}`);
+    const occurredAt = group.dissolvedAt || group.updatedAt || group.createdAt || new Date().toISOString();
+    const eventLabel = event === "created" ? "群聊创建" : event === "dissolved" ? "群聊解散" : "群聊信息更新";
+    const details = [
+      eventLabel,
+      group.title ? `标题：${group.title}` : "",
+      group.creatorName ? `创建人：${group.creatorName}` : "",
+      typeof group.memberCount === "number" ? `人数：${group.memberCount}` : ""
+    ].filter(Boolean).join("；");
+    const item = {
+      env_id: config.accountEnvId,
+      platform: "whatsapp",
+      chat_type: "group",
+      conversation_id: group.groupId,
+      group_name: group.title || undefined,
+      direction: "in",
+      type: "system",
+      self_account: undefined,
+      peer_account: group.creator || group.groupId,
+      peer_name: group.creatorName || undefined,
+      body: details || eventLabel,
+      fingerprint: `wa:group-event:${sha256([group.groupId, event, group.title || "", group.memberCount ?? "", occurredAt].join("|"))}`,
+      sent_at: occurredAt
+    };
+    const res = await this.post("/archive/messages", { items: [item] });
+    if (!res.ok) throw new Error(`archive_group_event_message_failed:${res.status}`);
     if (res.ok) {
       this.syncedGroupRefs.set(group.groupId, key);
       this.status.synced_group_count++;

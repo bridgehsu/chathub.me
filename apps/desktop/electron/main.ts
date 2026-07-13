@@ -133,6 +133,12 @@ function backendBaseUrl(): string {
   return (process.env.HX_BACKEND_URL || "http://192.168.1.65:4000").replace(/\/+$/, "");
 }
 
+function translationFallbackProvider(): "mock" | "none" {
+  if (process.env.VITE_TRANSLATION_MOCK_FALLBACK === "0") return "none";
+  if (!app.isPackaged || process.env.VITE_TRANSLATION_MOCK_FALLBACK === "1") return "mock";
+  return "none";
+}
+
 /** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
 function resolveBackendMediaUrl(audioUrl: string): string {
   try {
@@ -779,76 +785,131 @@ function registerIpc(): void {
     }
     return requests.length;
   };
-  const drainOutboundTranslationRequests = async (): Promise<number> => {
-    const res = await execWA(buildOutboundTranslationRequestDrainInjection());
-    const requests = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
-    for (const req of requests) {
-      const requestHash = typeof req.message_fingerprint_hash === "string" ? req.message_fingerprint_hash : "";
-      const token = outboundTranslationAccessToken || await backendPolicyAccessToken();
-      const targetLang = typeof req.target_lang === "string" ? req.target_lang : "en";
-      const sourceLang = typeof req.source_lang === "string" ? req.source_lang : "auto";
-      if (!token) {
-        diagLog("translation_outbound_failed", { reason: "missing_token", target_lang: targetLang, no_chat_text_logged: true });
-        await execWA(buildOutboundTranslationFailedInjection(requestHash, "missing_token"));
-        continue;
-      }
-      try {
-        const body = {
-          redacted_text: typeof req.redacted_text === "string" ? req.redacted_text : "",
-          target_lang: targetLang,
-          source_lang: sourceLang,
-          fallback_provider: "none",
-          retry_count_limit: 1,
-          trace_id: typeof req.trace_id === "string" ? req.trace_id : undefined,
-          platform: "whatsapp",
-          account_env_id: currentWaAccountEnvId || undefined,
-          conversation_fingerprint_hash: typeof req.conversation_fingerprint_hash === "string" ? req.conversation_fingerprint_hash : undefined,
-          message_fingerprint_hash: requestHash || undefined
-        };
-        const upstream = await fetch(`${backendBaseUrl()}/translate/received`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-          body: JSON.stringify(body)
-        });
-        if (!upstream.ok) {
-          if (upstream.status === 401) outboundTranslationAccessToken = null;
-          diagLog("translation_outbound_failed", { reason: "backend_status", status: upstream.status, target_lang: targetLang, no_chat_text_logged: true });
-          await execWA(buildOutboundTranslationFailedInjection(requestHash, `backend_${upstream.status}`));
-          continue;
-        }
-        const json = (await upstream.json()) as { data?: { translated_text?: string; provider_status?: string; fallback_used?: boolean } };
-        const translatedText = naturalizeOutboundChatTranslation(json.data?.translated_text || "", targetLang);
-        if (!translatedText.trim()) {
-          diagLog("translation_outbound_failed", { reason: "empty_translation", target_lang: targetLang, no_chat_text_logged: true });
-          await execWA(buildOutboundTranslationFailedInjection(requestHash, "empty_translation"));
-          continue;
-        }
-        let ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
-        if (ready && typeof ready === "object" && (ready as Record<string, unknown>).ok === false && (ready as Record<string, unknown>).reason === "replace_failed") {
-          await nativeReplaceComposerText(false, translatedText);
-          await delay(160);
-          ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
-        }
-        if (!ready || (typeof ready === "object" && (ready as Record<string, unknown>).ok === false)) {
-          diagLog("translation_outbound_failed", {
-            reason: String((ready as Record<string, unknown> | null)?.reason || "send_injection_failed"),
-            target_lang: targetLang,
-            no_chat_text_logged: true
-          });
-          continue;
-        }
-        diagLog("translation_outbound_ready", {
-          target_lang: targetLang,
-          provider_status: String(json.data?.provider_status || "ok"),
-          fallback_used: !!json.data?.fallback_used,
+  const archiveOutboundMessageFallback = async (
+    req: Record<string, unknown>,
+    token: string,
+    requestHash: string
+  ): Promise<void> => {
+    try {
+      const redacted = typeof req.redacted_text === "string" ? req.redacted_text.trim() : "";
+      if (!redacted) return;
+      const rawConversationId = typeof req.conversation_id === "string"
+        ? req.conversation_id
+        : typeof req.conversation_fingerprint_hash === "string"
+          ? req.conversation_fingerprint_hash
+          : "";
+      const conversationId = rawConversationId || `env:${currentWaAccountEnvId || "unknown"}`;
+      const outgoingFingerprint = requestHash || `wa:outbound:${stableEnvironmentHash([
+        conversationId,
+        String(req.trace_id || ""),
+        redacted
+      ])}`;
+      const payload = {
+        items: [
+          {
+            env_id: currentWaAccountEnvId || undefined,
+            platform: "whatsapp",
+            chat_type: conversationId.endsWith("@g.us") ? "group" : "direct",
+            conversation_id: conversationId,
+            direction: "out",
+            type: "text",
+            body: redacted,
+            fingerprint: outgoingFingerprint,
+            sent_at: new Date().toISOString()
+          }
+        ]
+      };
+      const archiveRes = await fetch(`${backendBaseUrl()}/archive/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload)
+      });
+      if (!archiveRes.ok) {
+        diagLog("archive_outbound_fallback_failed", {
+          status: archiveRes.status,
           no_chat_text_logged: true
         });
-      } catch {
-        diagLog("translation_outbound_failed", { reason: "network_or_parse", target_lang: targetLang, no_chat_text_logged: true });
-        await execWA(buildOutboundTranslationFailedInjection(requestHash, "network_or_parse"));
       }
+    } catch {
+      diagLog("archive_outbound_fallback_failed", { reason: "network_or_parse", no_chat_text_logged: true });
     }
-    return requests.length;
+  };
+  const drainOutboundTranslationRequests = async (): Promise<number> => {
+    try {
+      const res = await execWA(buildOutboundTranslationRequestDrainInjection());
+      const requests = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+      for (const req of requests) {
+        const requestHash = typeof req.message_fingerprint_hash === "string" ? req.message_fingerprint_hash : "";
+        const token = outboundTranslationAccessToken || await backendPolicyAccessToken();
+        const targetLang = typeof req.target_lang === "string" ? req.target_lang : "en";
+        const sourceLang = typeof req.source_lang === "string" ? req.source_lang : "auto";
+        if (!token) {
+          diagLog("translation_outbound_failed", { reason: "missing_token", target_lang: targetLang, no_chat_text_logged: true });
+          await execWA(buildOutboundTranslationFailedInjection(requestHash, "missing_token"));
+          continue;
+        }
+        await archiveOutboundMessageFallback(req, token, requestHash);
+        try {
+          const body = {
+            redacted_text: typeof req.redacted_text === "string" ? req.redacted_text : "",
+            target_lang: targetLang,
+            source_lang: sourceLang,
+            fallback_provider: translationFallbackProvider(),
+            retry_count_limit: 1,
+            trace_id: typeof req.trace_id === "string" ? req.trace_id : undefined,
+            platform: "whatsapp",
+            account_env_id: currentWaAccountEnvId || undefined,
+            conversation_fingerprint_hash: typeof req.conversation_fingerprint_hash === "string" ? req.conversation_fingerprint_hash : undefined,
+            message_fingerprint_hash: requestHash || undefined
+          };
+          const upstream = await fetch(`${backendBaseUrl()}/translate/received`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            body: JSON.stringify(body)
+          });
+          if (!upstream.ok) {
+            if (upstream.status === 401) outboundTranslationAccessToken = null;
+            diagLog("translation_outbound_failed", { reason: "backend_status", status: upstream.status, target_lang: targetLang, no_chat_text_logged: true });
+            await execWA(buildOutboundTranslationFailedInjection(requestHash, `backend_${upstream.status}`));
+            continue;
+          }
+          const json = (await upstream.json()) as { data?: { translated_text?: string; provider_status?: string; fallback_used?: boolean } };
+          const translatedText = naturalizeOutboundChatTranslation(json.data?.translated_text || "", targetLang);
+          if (!translatedText.trim()) {
+            diagLog("translation_outbound_failed", { reason: "empty_translation", target_lang: targetLang, no_chat_text_logged: true });
+            await execWA(buildOutboundTranslationFailedInjection(requestHash, "empty_translation"));
+            continue;
+          }
+          let ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
+          if (ready && typeof ready === "object" && (ready as Record<string, unknown>).ok === false && (ready as Record<string, unknown>).reason === "replace_failed") {
+            await nativeReplaceComposerText(false, translatedText);
+            await delay(160);
+            ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
+          }
+          if (!ready || (typeof ready === "object" && (ready as Record<string, unknown>).ok === false)) {
+            diagLog("translation_outbound_failed", {
+              reason: String((ready as Record<string, unknown> | null)?.reason || "send_injection_failed"),
+              target_lang: targetLang,
+              no_chat_text_logged: true
+            });
+            continue;
+          }
+          diagLog("translation_outbound_ready", {
+            target_lang: targetLang,
+            provider_status: String(json.data?.provider_status || "ok"),
+            fallback_used: !!json.data?.fallback_used,
+            no_chat_text_logged: true
+          });
+        } catch {
+          diagLog("translation_outbound_failed", { reason: "network_or_parse", target_lang: targetLang, no_chat_text_logged: true });
+          await execWA(buildOutboundTranslationFailedInjection(requestHash, "network_or_parse"));
+        }
+      }
+      return requests.length;
+    } catch {
+      diagLog("translation_outbound_failed", { reason: "drain_failed", no_chat_text_logged: true });
+      return 0;
+    }
   };
   ipcMain.handle("hx:wa:sendguard-enable", async (_e, p: unknown) => {
     const pp = p as Record<string, unknown>;
@@ -858,7 +919,16 @@ function registerIpc(): void {
     if (backendPolicyCredentials()) await refreshSendGuardPolicies();
     const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
     if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
-    if (!sendGuardNativeTimer) sendGuardNativeTimer = setInterval(() => { void drainSendGuardNativeRequests(); void drainOutboundTranslationRequests(); }, 120);
+    if (!sendGuardNativeTimer) {
+      sendGuardNativeTimer = setInterval(() => {
+        void drainSendGuardNativeRequests().catch(() => {
+          diagLog("sendguard_native_drain_failed", { no_chat_text_logged: true });
+        });
+        void drainOutboundTranslationRequests().catch(() => {
+          diagLog("translation_outbound_drain_failed", { no_chat_text_logged: true });
+        });
+      }, 120);
+    }
     return status;
   });
   ipcMain.handle("hx:wa:sendguard-disable", async () => {
