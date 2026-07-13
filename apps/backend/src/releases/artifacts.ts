@@ -6,14 +6,11 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { buildReleaseObjectKey, publicUrl, uploadObject } from "../media/minio.js";
-
-const PLATFORMS = ["mac", "win"] as const;
-type Platform = (typeof PLATFORMS)[number];
-
-const PLATFORM_EXTENSIONS: Record<Platform, string[]> = {
-  mac: [".dmg", ".zip"],
-  win: [".exe", ".msi", ".zip"]
-};
+import {
+  type ReleasePlatform,
+  RELEASE_PLATFORM_EXTENSIONS,
+  isValidReleasePlatform
+} from "./platforms.js";
 
 const MAX_INSTALLER_BYTES = 512 * 1024 * 1024;
 
@@ -45,13 +42,9 @@ function toDto(r: ArtifactRow): Record<string, unknown> {
   };
 }
 
-function isPlatform(v: string): v is Platform {
-  return (PLATFORMS as readonly string[]).includes(v);
-}
-
-function extensionAllowed(platform: Platform, filename: string): boolean {
+function extensionAllowed(platform: ReleasePlatform, filename: string): boolean {
   const ext = path.extname(filename).toLowerCase();
-  return PLATFORM_EXTENSIONS[platform].includes(ext);
+  return RELEASE_PLATFORM_EXTENSIONS[platform].includes(ext);
 }
 
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
@@ -65,7 +58,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
     async (req, reply) => {
       const where: Record<string, unknown> = { tenantId: null };
       if (req.query.platform) {
-        if (!isPlatform(req.query.platform)) {
+        if (!isValidReleasePlatform(req.query.platform)) {
           return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
         }
         where.platform = req.query.platform;
@@ -91,7 +84,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
 
       const fields = data.fields as Record<string, { value: string }> | undefined;
       const platformRaw = fields?.platform?.value ?? "";
-      if (!isPlatform(platformRaw)) {
+      if (!isValidReleasePlatform(platformRaw)) {
         return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });
       }
       const platform = platformRaw;
@@ -101,7 +94,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         return reply.status(400).send({
           ok: false,
           error: "invalid_extension",
-          message: `平台 ${platform} 仅支持 ${PLATFORM_EXTENSIONS[platform].join(", ")}`,
+          message: `平台 ${platform} 仅支持 ${RELEASE_PLATFORM_EXTENSIONS[platform].join(", ")}`,
           reqId: req.id
         });
       }

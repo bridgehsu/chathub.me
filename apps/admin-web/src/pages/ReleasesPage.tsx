@@ -18,17 +18,15 @@ import {
 } from "../api/releasesApi";
 import { ApiError } from "../api/errors";
 import type { AppRelease, ReleaseArtifact } from "../api/types";
+import {
+  PLATFORM_FILTER_OPTS,
+  PUBLISH_PLATFORM_OPTS,
+  platformLabel,
+  uploadAccept,
+  type ReleasePlatform
+} from "../api/releasePlatforms";
 
-const PLATFORM_OPTS = [
-  { value: "", label: "全部平台" },
-  { value: "mac", label: "macOS" },
-  { value: "win", label: "Windows" }
-];
-
-const PUBLISH_PLATFORM_OPTS = [
-  { value: "mac", label: "macOS" },
-  { value: "win", label: "Windows" }
-];
+const PLATFORM_OPTS = PLATFORM_FILTER_OPTS;
 
 const statusBadge = (s: AppRelease["status"]) => {
   if (s === "published") return <Badge tone="success">已发布</Badge>;
@@ -43,7 +41,7 @@ const formatBytes = (n: number) => {
 };
 
 const EMPTY_FORM: PublishReleaseReq = {
-  platform: "mac",
+  platform: "mac_arm64",
   version: "",
   artifact_id: "",
   mandatory: false,
@@ -55,7 +53,7 @@ export function ReleasesPage() {
   const { user, matrix } = useAuth();
   const canPublish = can(matrix, user?.role ?? null, "RELEASE_PUBLISH");
 
-  const [platformFilter, setPlatformFilter] = useState<"" | "mac" | "win">("");
+  const [platformFilter, setPlatformFilter] = useState<"" | ReleasePlatform>("");
   const { data: releases, loading, error, reload } = useAsync(
     () => listReleases(platformFilter ? { platform: platformFilter } : {}),
     [platformFilter]
@@ -71,7 +69,7 @@ export function ReleasesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   // 安装包上传
-  const [uploadPlatform, setUploadPlatform] = useState<"mac" | "win">("mac");
+  const [uploadPlatform, setUploadPlatform] = useState<ReleasePlatform>("mac_arm64");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -151,7 +149,7 @@ export function ReleasesPage() {
 
   const releaseCols: TableColumn<AppRelease>[] = [
     { key: "published_at", header: "发布时间", render: (r) => new Date(r.published_at).toLocaleString() },
-    { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{r.platform === "mac" ? "macOS" : "Windows"}</Badge> },
+    { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{platformLabel(r.platform)}</Badge> },
     { key: "version", header: "版本号" },
     { key: "mandatory", header: "强制更新", render: (r) => r.mandatory ? <Badge tone="danger">强制</Badge> : "否" },
     { key: "min_supported_version", header: "最低支持版本", render: (r) => r.min_supported_version ?? "—" },
@@ -169,7 +167,7 @@ export function ReleasesPage() {
 
   const artifactCols: TableColumn<ReleaseArtifact>[] = [
     { key: "created_at", header: "上传时间", render: (r) => new Date(r.created_at).toLocaleString() },
-    { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{r.platform === "mac" ? "macOS" : "Windows"}</Badge> },
+    { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{platformLabel(r.platform)}</Badge> },
     { key: "filename", header: "文件名" },
     { key: "file_size", header: "大小", render: (r) => formatBytes(r.file_size) },
     {
@@ -206,14 +204,14 @@ export function ReleasesPage() {
               <Select
                 options={PUBLISH_PLATFORM_OPTS}
                 value={uploadPlatform}
-                onChange={(e) => setUploadPlatform(e.target.value as "mac" | "win")}
+                onChange={(e) => setUploadPlatform(e.target.value as ReleasePlatform)}
               />
             </label>
             <label>
               <div className="hx-page-sub">安装包文件</div>
               <input
                 type="file"
-                accept={uploadPlatform === "mac" ? ".dmg,.zip" : ".exe,.msi,.zip"}
+                accept={uploadAccept(uploadPlatform)}
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
               />
             </label>
@@ -248,7 +246,7 @@ export function ReleasesPage() {
         <Select
           options={PLATFORM_OPTS}
           value={platformFilter}
-          onChange={(e) => setPlatformFilter(e.target.value as "" | "mac" | "win")}
+          onChange={(e) => setPlatformFilter(e.target.value as "" | ReleasePlatform)}
         />
         {canPublish && (
           <Button onClick={() => setShowPublish(true)}>发布新版本</Button>
@@ -286,7 +284,7 @@ export function ReleasesPage() {
             <Select
               options={PUBLISH_PLATFORM_OPTS}
               value={form.platform}
-              onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value as "mac" | "win", artifact_id: "" }))}
+              onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value as ReleasePlatform, artifact_id: "" }))}
             />
           </label>
           <label>
@@ -306,7 +304,7 @@ export function ReleasesPage() {
               disabled={platformArtifacts.length === 0}
             />
             <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-              从已上传的安装包中选择。macOS 支持 .dmg / .zip，Windows 支持 .exe / .msi / .zip。
+              从已上传的安装包中选择。macOS（M/Intel）支持 .dmg / .zip；Windows（64 位）支持 .exe / .msi / .zip。暂不支持 32 位 Windows。
             </div>
           </label>
           {selectedArtifact && (

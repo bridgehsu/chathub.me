@@ -3,6 +3,7 @@ import { checkForUpdates } from "../api/updatesApi.js";
 import type { UpdateCheckResult } from "../api/types.js";
 import { openUpdateWatch } from "../api/updateSocket.js";
 import { getAppMeta } from "./appMeta.js";
+import type { ReleasePlatform } from "../api/releasePlatforms.js";
 import { ForceUpdateScreen } from "./ForceUpdateScreen.js";
 
 export type UpdateGateStatus = "checking" | "ok" | "must_update";
@@ -32,7 +33,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const [checking, setChecking] = useState(false);
   const [transport, setTransport] = useState<"websocket" | "polling" | "idle">("idle");
   const watchRef = useRef<ReturnType<typeof openUpdateWatch> | null>(null);
-  const metaRef = useRef<{ platform: "mac" | "win"; version: string } | null>(null);
+  const metaRef = useRef<{ platform: ReleasePlatform; version: string } | null>(null);
 
   const applyResult = useCallback(async (result: UpdateCheckResult) => {
     if (result.must_update) {

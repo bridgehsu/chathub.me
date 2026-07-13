@@ -11,6 +11,9 @@
     "pack:dir": "pnpm run build && electron-builder --dir",
     "dist": "pnpm run build && electron-builder",
     "dist:win": "pnpm run build && electron-builder --win",
+    "dist:mac-arm-dmg": "bash bin/build-mac-arm-dmg.sh",
+    "dist:mac-arm-app": "bash bin/build.sh mac-arm-app",
+    "run:mac-arm-app": "bash bin/run-mac-arm-app.sh",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
     "test": "vitest run"
   },
@@ -47,7 +50,12 @@
     "mac": {
       "target": [
         "dmg"
-      ]
+      ],
+      "identity": null
+    },
+    "dmg": {
+      "title": "HX-Translator-${version}",
+      "format": "UDZO"
     },
     "nsis": {
       "oneClick": false,

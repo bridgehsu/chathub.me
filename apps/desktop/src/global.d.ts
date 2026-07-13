@@ -94,7 +94,7 @@ interface HxMaterialsBridge {
 }
 
 interface HxUpdatesBridge {
-  getAppMeta(): Promise<{ version: string; release_platform: "mac" | "win" | null }>;
+  getAppMeta(): Promise<{ version: string; release_platform: "mac_arm64" | "mac_x64" | "win_x64" | null }>;
   openDownload(url: string): Promise<{ ok?: boolean; error?: string }>;
 }
 

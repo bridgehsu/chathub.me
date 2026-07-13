@@ -1,4 +1,4 @@
-import type { ReleasePlatform } from "../api/updatesApi.js";
+import type { ReleasePlatform } from "../api/releasePlatforms.js";
 
 export interface AppMeta {
   version: string;
@@ -16,12 +16,6 @@ export async function getAppMeta(): Promise<AppMeta> {
   }
   return {
     version: "0.0.0",
-    releasePlatform: mapPlatform(window.hx?.platform)
+    releasePlatform: null
   };
-}
-
-function mapPlatform(raw?: string): ReleasePlatform | null {
-  if (raw === "darwin") return "mac";
-  if (raw === "win32") return "win";
-  return null;
 }

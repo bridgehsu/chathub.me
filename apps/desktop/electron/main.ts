@@ -528,7 +528,14 @@ function normalizeArchiveTraceConfig(payload: unknown): ArchiveTraceConfig | nul
 function registerIpc(): void {
   ipcMain.handle("hx:app:get-meta", () => ({
     version: app.getVersion(),
-    release_platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : null
+    release_platform:
+      process.platform === "win32"
+        ? "win_x64"
+        : process.platform === "darwin"
+          ? process.arch === "arm64"
+            ? "mac_arm64"
+            : "mac_x64"
+          : null
   }));
 
   ipcMain.handle("hx:updates:open-download", async (_e, payload: unknown) => {

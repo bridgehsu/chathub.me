@@ -1,14 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
 import { getPrisma } from "../db.js";
-import { computeUpdateCheck, isValidReleasePlatform, isValidSemver } from "./check.js";
+import { computeUpdateCheck, isValidSemver, normalizeReleasePlatform } from "./check.js";
 import { registerUpdateWatch, unregisterUpdateWatch, type UpdateWatchConn } from "./hub.js";
 
 const PUSH_INTERVAL_MS = 60_000;
 
 /*
  * GET /updates/stream（WebSocket，免鉴权）
- * 查询参数：platform=mac|win & current_version=x.y.z & channel=stable（可选）
+ * 查询参数：platform=mac_arm64|mac_x64|win_x64 & current_version=x.y.z & channel=stable（可选）
  * 推送：update.check（完整判定）、update.changed（后台发布/回滚触发）
  */
 export async function updateStreamRoutes(app: FastifyInstance): Promise<void> {
@@ -16,11 +16,12 @@ export async function updateStreamRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/updates/stream", { websocket: true }, (socket: WebSocket, req) => {
     const q = req.query as { platform?: string; current_version?: string; channel?: string } | undefined;
-    const platform = q?.platform ?? "";
+    const platformRaw = q?.platform ?? "";
     const current = q?.current_version ?? "";
     const channel = q?.channel ?? "stable";
+    const platform = normalizeReleasePlatform(platformRaw);
 
-    if (!isValidReleasePlatform(platform) || !isValidSemver(current)) {
+    if (!platform || !isValidSemver(current)) {
       socket.close(1008, "invalid_query");
       return;
     }

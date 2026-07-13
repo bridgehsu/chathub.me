@@ -491,7 +491,7 @@ model AssignmentState {
 model AppRelease {
   id              String    @id @default(cuid())
   tenantId        String?   @map("tenant_id")             // null=全局
-  platform        String                                  // mac|win
+  platform        String                                  // mac_arm64|mac_x64|win_x64
   version         String                                  // semver x.y.z
   channel         String    @default("stable")
   downloadUrl     String    @map("download_url")
@@ -513,7 +513,7 @@ model AppRelease {
 model ReleaseArtifact {
   id          String   @id @default(cuid())
   tenantId    String?  @map("tenant_id")                 // null=全局
-  platform    String                                     // mac|win
+  platform    String                                     // mac_arm64|mac_x64|win_x64
   filename    String
   bucketKey   String   @map("bucket_key")
   downloadUrl String   @map("download_url")

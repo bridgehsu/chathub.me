@@ -4,8 +4,9 @@ import { getPrisma } from "../db.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { computeUpdateCheck, isValidReleasePlatform, isValidSemver } from "./check.js";
+import { computeUpdateCheck, isValidSemver, normalizeReleasePlatform } from "./check.js";
 import { notifyReleaseChanged } from "./hub.js";
+import { RELEASE_PLATFORMS } from "./platforms.js";
 
 /*
  * MVP11/18 版本发布 · 强制更新。
@@ -14,12 +15,11 @@ import { notifyReleaseChanged } from "./hub.js";
  * 发布均为全局（tenantId=null），以便未登录客户端可查。
  */
 
-const PLATFORMS = ["mac", "win"] as const;
 const SEMVER = /^\d+\.\d+\.\d+$/;
 
 const publishSchema = z
   .object({
-    platform: z.enum(PLATFORMS),
+    platform: z.enum(RELEASE_PLATFORMS),
     version: z.string().regex(SEMVER),
     channel: z.string().min(1).max(32).default("stable"),
     artifact_id: z.string().min(1),
@@ -172,10 +172,11 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
       const platform = req.query.platform ?? "";
       const current = req.query.current_version ?? "";
       const channel = req.query.channel ?? "stable";
-      if (!isValidReleasePlatform(platform) || !isValidSemver(current)) {
+      const normalized = normalizeReleasePlatform(platform);
+      if (!normalized || !isValidSemver(current)) {
         return bad(reply, req);
       }
-      const data = await computeUpdateCheck(prisma, platform, current, channel);
+      const data = await computeUpdateCheck(prisma, normalized, current, channel);
       return reply.send({ ok: true, data });
     }
   );
