@@ -44,8 +44,21 @@ async function getSizeLimitMb(prisma: ReturnType<typeof getPrisma>, tenantId: st
 const patchSchema = z.object({
     name: z.string().min(1).max(255).optional(),
     remark: z.string().max(500).nullable().optional(),
+    access_mode: z.enum(["public", "presigned"]).optional(),
+    content: z.string().min(1).max(100_000).optional()
+});
+
+const uploadTextSchema = z.object({
+    content: z.string().min(1).max(100_000),
+    remark: z.string().max(500).nullable().optional(),
     access_mode: z.enum(["public", "presigned"]).optional()
 });
+
+function textMaterialName(content: string): string {
+    const normalized = content.trim().replace(/\s+/g, " ");
+    if (normalized.length <= 255) return normalized;
+    return `${normalized.slice(0, 252)}...`;
+}
 
 const sizeConfigSchema = z.object({
     image: z.number().int().min(1).max(2048).optional(),
@@ -104,6 +117,55 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
             data: rows.map(toDto),
             pagination: {page, page_size: pageSize, returned: rows.length, total}
         });
+    });
+
+    // POST /media-files/upload-text — 上传文字素材（内容为一段话，名称默认等于文字内容）
+    app.post("/media-files/upload-text", { preHandler: [requireAuth, requirePermission("MEDIA_WRITE")] }, async (req, reply) => {
+        const u = req.user!;
+        const parsed = uploadTextSchema.safeParse(req.body);
+        if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+
+        const content = parsed.data.content.trim();
+        const buffer = Buffer.from(content, "utf8");
+        const limitMb = await getSizeLimitMb(prisma, u.tenant_id, "text");
+        if (buffer.length > limitMb * 1024 * 1024) {
+            return reply.status(413).send({
+                ok: false,
+                error: "file_too_large",
+                message: `超过 text 上限 ${limitMb}MB`,
+                reqId: req.id
+            });
+        }
+
+        const accessMode = parsed.data.access_mode === "public" ? "public" : "presigned";
+        const remark = parsed.data.remark ?? null;
+        const filename = `${textMaterialName(content).slice(0, 80) || "text"}.txt`;
+        const bucketKey = buildObjectKey(u.tenant_id, "text", filename);
+        await uploadObject(bucketKey, buffer, "text/plain");
+
+        const record = await prisma.mediaFile.create({
+            data: {
+                tenantId: u.tenant_id,
+                name: textMaterialName(content),
+                type: "text",
+                mimeType: "text/plain",
+                size: buffer.length,
+                bucketKey,
+                accessMode,
+                uploadedBy: u.sub,
+                remark
+            }
+        });
+
+        await writeAudit(prisma, {
+            tenantId: u.tenant_id, userId: u.sub, role: u.role,
+            actionType: "MEDIA_UPLOAD", reasonCode: "MEDIA_UPLOAD",
+            resourceType: "media_file", resourceId: record.id,
+            metadata: { success: true, type: "text", size: buffer.length },
+            ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+        });
+
+        return reply.status(201).send({ ok: true, data: toDto(record) });
     });
 
     // POST /media-files/upload — 上传文件
@@ -182,13 +244,35 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         });
         if (!record) return reply.status(404).send({ok: false, error: "not_found", reqId: req.id});
 
+        const patchData: {
+            name?: string;
+            remark?: string | null;
+            accessMode?: string;
+            size?: number;
+        } = {
+            ...(parsed.data.name !== undefined ? {name: parsed.data.name} : {}),
+            ...(parsed.data.remark !== undefined ? {remark: parsed.data.remark} : {}),
+            ...(parsed.data.access_mode !== undefined ? {accessMode: parsed.data.access_mode} : {})
+        };
+
+        if (record.type === "text" && parsed.data.content !== undefined) {
+            const buffer = Buffer.from(parsed.data.content.trim(), "utf8");
+            const limitMb = await getSizeLimitMb(prisma, u.tenant_id, "text");
+            if (buffer.length > limitMb * 1024 * 1024) {
+                return reply.status(413).send({
+                    ok: false,
+                    error: "file_too_large",
+                    message: `超过 text 上限 ${limitMb}MB`,
+                    reqId: req.id
+                });
+            }
+            await uploadObject(record.bucketKey, buffer, "text/plain");
+            patchData.size = buffer.length;
+        }
+
         const updated = await prisma.mediaFile.update({
             where: {id: record.id},
-            data: {
-                ...(parsed.data.name !== undefined ? {name: parsed.data.name} : {}),
-                ...(parsed.data.remark !== undefined ? {remark: parsed.data.remark} : {}),
-                ...(parsed.data.access_mode !== undefined ? {accessMode: parsed.data.access_mode} : {})
-            }
+            data: patchData
         });
 
         return reply.send({ok: true, data: toDto(updated)});

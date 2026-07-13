@@ -70,6 +70,7 @@ import {
 } from "./materials-store.js";
 import { convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
 import { buildSendMediaInjection } from "./wa-material-send.js";
+import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "./wa-file-send.js";
 import { buildSendTextInjection } from "./wa-text-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
@@ -1039,6 +1040,9 @@ function registerIpc(): void {
     const accessToken = typeof p.access_token === "string" ? p.access_token : "";
     const mediaId = typeof p.media_id === "string" ? p.media_id : "";
     const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+    const apiBase = typeof p.api_base_url === "string" && p.api_base_url.trim()
+      ? p.api_base_url.trim().replace(/\/+$/, "")
+      : backendBaseUrl();
     if (!mediaId && !fileUrl) return { ok: false, error: "missing_media_id" };
     if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
 
@@ -1046,10 +1050,20 @@ function registerIpc(): void {
       const headers: Record<string, string> = {};
       if (accessToken) headers.authorization = `Bearer ${accessToken}`;
       const downloadUrl = mediaId
-        ? `${backendBaseUrl()}/media-files/${encodeURIComponent(mediaId)}/content`
+        ? `${apiBase}/media-files/${encodeURIComponent(mediaId)}/content`
         : resolveBackendMediaUrl(fileUrl);
       const res = await fetch(downloadUrl, { headers });
-      if (!res.ok) return { ok: false, error: "remote_fetch_failed", status: res.status };
+      if (!res.ok) {
+        diagLog("remote_material_fetch_failed", {
+          media_id: mediaId,
+          status: res.status,
+          api_base: apiBase,
+          no_chat_text_logged: true
+        });
+        if (res.status === 401) return { ok: false, error: "unauthorized", status: res.status };
+        if (res.status === 404) return { ok: false, error: "media_not_found", status: res.status };
+        return { ok: false, error: "remote_fetch_failed", status: res.status };
+      }
 
       diagLog("remote_material_send_requested", {
         media_id: mediaId,
@@ -1064,16 +1078,58 @@ function registerIpc(): void {
         result = await execWA(buildSendTextInjection(text));
       } else {
         const buffer = Buffer.from(await res.arrayBuffer());
-        const mediaKind = mediaType === "video" ? "video" : mediaType === "file" ? "file" : "image";
-        result = await execWA(buildSendMediaInjection({
-          base64: buffer.toString("base64"),
-          mimeType: mimeType || res.headers.get("content-type") || "application/octet-stream",
+        const resolvedName = ensureMaterialFileName(
           fileName,
-          mediaKind
-        }));
+          mimeType || res.headers.get("content-type") || "application/octet-stream"
+        );
+        const resolvedMime = resolveMaterialMimeType(
+          resolvedName,
+          mimeType || res.headers.get("content-type") || "application/octet-stream"
+        );
+        const injectionPayload = {
+          base64: buffer.toString("base64"),
+          mimeType: resolvedMime,
+          fileName: resolvedName,
+          mediaKind: mediaType === "video" ? "video" as const : mediaType === "file" ? "file" as const : "image" as const
+        };
+        if (mediaType === "file") {
+          result = await execWA(buildSendDocumentInjection({
+            base64: injectionPayload.base64,
+            mimeType: injectionPayload.mimeType,
+            fileName: injectionPayload.fileName
+          }));
+          const sendResult = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+          const storeFailed = !sendResult?.sent
+            && (
+              sendResult?.reason === "require_unavailable"
+              || sendResult?.reason === "document_send_failed"
+            );
+          if (storeFailed) {
+            result = await execWA(buildSendMediaInjection(injectionPayload));
+          }
+        } else if (mediaType === "video") {
+          result = await execWA(buildSendVideoInjection({
+            base64: injectionPayload.base64,
+            mimeType: injectionPayload.mimeType,
+            fileName: injectionPayload.fileName
+          }));
+          const sendResult = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+          const storeFailed = !sendResult?.sent
+            && (
+              sendResult?.reason === "require_unavailable"
+              || sendResult?.reason === "video_send_failed"
+            );
+          if (storeFailed) {
+            result = await execWA(buildSendMediaInjection(injectionPayload));
+          }
+        } else {
+          result = await execWA(buildSendMediaInjection(injectionPayload));
+        }
       }
 
-      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      const resultObj = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+      const sent = Boolean(resultObj?.sent);
+      const attached = Boolean(resultObj?.attached);
       const actionType =
         mediaType === "text"
           ? sent ? "MATERIAL_TEXT_SENT" : "MATERIAL_TEXT_ATTACH"
@@ -1093,7 +1149,16 @@ function registerIpc(): void {
         no_chat_text_logged: true
       }, "remote_material_send");
 
-      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
+      if (resultObj) {
+        if (sent) return { ok: true, sent: true, ...resultObj };
+        if (attached) return { ok: true, sent: false, ...resultObj };
+        return {
+          ok: false,
+          sent: false,
+          error: String(resultObj.reason ?? resultObj.error ?? "send_failed"),
+          ...resultObj
+        };
+      }
       return { ok: false, error: "send_failed", result };
     } catch (e) {
       return { ok: false, error: String(e) };

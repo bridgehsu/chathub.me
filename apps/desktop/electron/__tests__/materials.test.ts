@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { listMaterialImages, resolveMaterialPath } from "../materials-store";
 import { buildSendMaterialImageInjection, buildSendMediaInjection } from "../wa-material-send";
 import { buildSendVoiceNoteInjection } from "../wa-voice-send";
+import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "../wa-file-send";
 
 describe("materials-store", () => {
   it("lists image files and blocks path traversal", () => {
@@ -54,5 +55,39 @@ describe("wa-material-send", () => {
     expect(code).toContain("audio/ogg; codecs=opus");
     expect(code).toContain("WAWebSendMsgChatAction");
     expect(code).toContain("no_chat_text_logged");
+  });
+
+  it("builds document injection with store API", () => {
+    const code = buildSendDocumentInjection({
+      base64: "aGVsbG8=",
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      fileName: "report.docx"
+    });
+    expect(code).toContain("asDocument:true");
+    expect(code).toContain("type:'document'");
+    expect(code).toContain("waitForMessageAck");
+    expect(code).toContain("detectSendFailureToast");
+    expect(code).toContain("report.docx");
+    expect(code).toContain("no_chat_text_logged");
+  });
+
+  it("builds video injection with store API", () => {
+    const code = buildSendVideoInjection({
+      base64: "aGVsbG8=",
+      mimeType: "video/mp4",
+      fileName: "clip.mp4"
+    });
+    expect(code).toContain("type:'video'");
+    expect(code).toContain("video_store_api");
+    expect(code).toContain("clip.mp4");
+  });
+});
+
+describe("wa-file-send helpers", () => {
+  it("resolves docx mime from extension", () => {
+    expect(resolveMaterialMimeType("a.docx", "application/octet-stream")).toBe(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    expect(ensureMaterialFileName("report", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")).toBe("report.docx");
   });
 });

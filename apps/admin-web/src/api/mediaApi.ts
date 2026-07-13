@@ -38,6 +38,21 @@ export interface UploadMediaFileParams {
   remark?: string;
 }
 
+export interface UploadMediaTextParams {
+  content: string;
+  accessMode?: "public" | "presigned";
+  remark?: string;
+}
+
+/** 上传文字素材（JSON）*/
+export async function uploadMediaText(params: UploadMediaTextParams): Promise<MediaFile> {
+  return apiClient.post<MediaFile>("/media-files/upload-text", {
+    content: params.content,
+    access_mode: params.accessMode ?? "presigned",
+    remark: params.remark ?? null
+  });
+}
+
 /** 上传文件（multipart），直接用 fetch 发送 FormData，不经过 apiClient（不支持 FormData）*/
 export async function uploadMediaFile(params: UploadMediaFileParams): Promise<MediaFile> {
   const form = new FormData();

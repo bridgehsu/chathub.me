@@ -35,3 +35,8 @@ export function getMediaFileUrl(id: string): Promise<MediaFileUrl> {
 export function fetchMediaFileContent(id: string): Promise<Blob> {
   return apiClient.fetchBlob(`/media-files/${encodeURIComponent(id)}/content`);
 }
+
+export async function fetchMediaFileText(id: string): Promise<string> {
+  const blob = await fetchMediaFileContent(id);
+  return blob.text();
+}

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Input, SafetyNotice, Tabs } from "@hx/ui";
 import { ApiError } from "../../api/errors";
 import { apiClient } from "../../api/apiClient";
-import { listMediaFiles, fetchMediaFileContent } from "../../api/mediaApi";
+import { listMediaFiles, fetchMediaFileContent, fetchMediaFileText } from "../../api/mediaApi";
+import { resolveElectronApiBaseUrl } from "../../api/resolveApiBaseUrl";
 import type { MediaFile, MediaFileType } from "../../api/types";
 
 export interface MaterialPanelProps {
@@ -34,28 +35,54 @@ function formatSize(bytes: number): string {
 
 function MaterialThumb({ item }: { item: MediaFile }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [textPreview, setTextPreview] = useState<string | null>(null);
 
   useEffect(() => {
-    if (item.type !== "image") return;
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    void fetchMediaFileContent(item.id)
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setPreviewUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setPreviewUrl(null);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
+    if (item.type === "image") {
+      let cancelled = false;
+      let objectUrl: string | null = null;
+      void fetchMediaFileContent(item.id)
+        .then((blob) => {
+          if (cancelled) return;
+          objectUrl = URL.createObjectURL(blob);
+          setPreviewUrl(objectUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setPreviewUrl(null);
+        });
+      return () => {
+        cancelled = true;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      };
+    }
+
+    if (item.type === "text") {
+      let cancelled = false;
+      void fetchMediaFileText(item.id)
+        .then((text) => {
+          if (!cancelled) setTextPreview(text.trim());
+        })
+        .catch(() => {
+          if (!cancelled) setTextPreview(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    return undefined;
   }, [item.id, item.type]);
 
   if (item.type === "image" && previewUrl) {
     return <img className="hx-materials-card__img" src={previewUrl} alt={item.name} loading="lazy" />;
+  }
+
+  if (item.type === "text") {
+    return (
+      <div className="hx-materials-card__text" aria-hidden>
+        {textPreview ?? item.name}
+      </div>
+    );
   }
 
   return (
@@ -126,14 +153,30 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
         name: item.name,
         mime_type: item.mime_type,
         access_token: access,
+        api_base_url: resolveElectronApiBaseUrl(),
         account_env_id: accountEnvId
       });
       if (!res.ok) {
-        setError(res.reason ?? res.error ?? "发送失败");
+        const platformErr = typeof (res as { platform_error?: string }).platform_error === "string"
+          ? (res as { platform_error?: string }).platform_error
+          : undefined;
+        const msg =
+          res.error === "unauthorized"
+            ? "登录态已失效，请重新登录。"
+            : res.error === "media_not_found"
+              ? "素材不存在或已被删除。"
+              : res.error === "remote_fetch_failed"
+                ? `素材下载失败（HTTP ${(res as { status?: number }).status ?? "?"}），请确认后端已部署最新版本。`
+                : res.error === "platform_send_failed" || res.reason === "platform_send_failed"
+                  ? `WhatsApp 发送失败${platformErr ? `：${platformErr}` : "，请检查文件格式与大小后重试。"}`
+                  : res.reason === "message_ack_failed" || res.reason === "message_ack_timeout"
+                    ? "WhatsApp 未确认发送成功，请检查网络或文件大小后重试。"
+                    : res.reason ?? res.error ?? "发送失败";
+        setError(msg);
         return;
       }
       if (res.sent) {
-        setNotice(`已发送：${item.name}`);
+        setNotice(item.type === "text" ? "文字已发送" : `已发送：${item.name}`);
       } else {
         setNotice(`素材已附加到 WhatsApp，请手动确认发送（${res.reason ?? "等待发送按钮"}）`);
       }
@@ -188,15 +231,15 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
             <button
               key={item.id}
               type="button"
-              className="hx-materials-card"
+              className={`hx-materials-card${item.type === "text" ? " hx-materials-card--text" : ""}`}
               disabled={!waMode || sendingId !== null}
-              title={`发送 ${item.name}`}
+              title={item.type === "text" ? "点击发送文字" : `发送 ${item.name}`}
               onClick={() => void sendMaterial(item)}
             >
               <MaterialThumb item={item} />
               <div className="hx-materials-card__meta">
-                <span className="hx-materials-card__name">{item.name}</span>
-                <span className="hx-materials-card__size">{formatSize(item.size)}</span>
+                {item.type !== "text" && <span className="hx-materials-card__name">{item.name}</span>}
+                {item.type !== "text" && <span className="hx-materials-card__size">{formatSize(item.size)}</span>}
                 {item.remark && <span className="hx-materials-card__remark">{item.remark}</span>}
               </div>
               {sendingId === item.id && <span className="hx-materials-card__sending">发送中…</span>}

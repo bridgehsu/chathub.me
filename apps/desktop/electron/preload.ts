@@ -72,6 +72,7 @@ const materials = {
     mime_type: string;
     file_url?: string;
     access_token?: string;
+    api_base_url?: string;
     account_env_id?: string;
   }) => ipcRenderer.invoke("hx:materials:send-remote-to-wa", input)
 };

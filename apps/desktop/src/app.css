@@ -445,6 +445,25 @@ html, body, #root { height: 100%; margin: 0; }
   background: var(--hx-bg-space-800);
   color: var(--hx-text-secondary);
 }
+.hx-materials-card--text {
+  grid-column: 1 / -1;
+  text-align: left;
+}
+.hx-materials-card__text {
+  width: 100%;
+  min-height: 72px;
+  max-height: 120px;
+  overflow: hidden;
+  padding: var(--hx-space-2);
+  border-radius: var(--hx-radius-sm);
+  background: var(--hx-bg-space-800);
+  color: var(--hx-text-primary);
+  font-size: var(--hx-font-size-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
 .hx-materials-search {
   gap: var(--hx-space-2);
   flex-wrap: wrap;

@@ -92,8 +92,9 @@ interface HxMaterialsBridge {
     mime_type: string;
     file_url?: string;
     access_token?: string;
+    api_base_url?: string;
     account_env_id?: string;
-  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
+  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; status?: number }>;
 }
 
 declare global {

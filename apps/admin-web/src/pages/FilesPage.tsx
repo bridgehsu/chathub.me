@@ -2,7 +2,7 @@
  * 素材管理页：Table 展示 + 上传 / 编辑 / 删除 / 预览
  */
 import { useState, useRef, useCallback } from "react";
-import { Table, Button, Badge, Alert, Input, Modal, Select } from "@hx/ui";
+import { Table, Button, Badge, Alert, Input, Modal, Select, Tabs, Textarea } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
@@ -11,6 +11,7 @@ import { AsyncView } from "../components/AsyncView";
 import {
   listMediaFiles,
   uploadMediaFile,
+  uploadMediaText,
   patchMediaFile,
   deleteMediaFile,
   getMediaFileUrl,
@@ -23,7 +24,13 @@ import type { MediaFile, MediaFileType, MediaAccessMode, MediaSizeConfig } from 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function truncateText(text: string, max = 80): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  return `${t.slice(0, max)}…`;
 }
 
 const TYPE_LABELS: Record<MediaFileType, string> = {
@@ -55,6 +62,13 @@ const ACCESS_OPTS = [
   { value: "public", label: "公开访问" }
 ];
 
+const UPLOAD_TAB_ITEMS = [
+  { key: "file", label: "文件上传" },
+  { key: "text", label: "文字素材" }
+] as const;
+
+type UploadTabKey = (typeof UPLOAD_TAB_ITEMS)[number]["key"];
+
 // ── 主组件 ────────────────────────────────────────────────────────────────────
 
 export function FilesPage() {
@@ -79,18 +93,30 @@ export function FilesPage() {
 
   // ── 上传弹窗 ──────────────────────────────────────────────────────────────
   const [showUpload, setShowUpload] = useState(false);
+  const [uploadTab, setUploadTab] = useState<UploadTabKey>("file");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadText, setUploadText] = useState("");
   const [uploadAccessMode, setUploadAccessMode] = useState<MediaAccessMode>("presigned");
   const [uploadRemark, setUploadRemark] = useState("");
   const [uploading, setUploading] = useState(false);
   const [sizeConfig, setSizeConfig] = useState<MediaSizeConfig | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const resetUploadForm = useCallback(() => {
+    setUploadFile(null);
+    setUploadText("");
+    setUploadRemark("");
+    setUploadAccessMode("presigned");
+    setUploadTab("file");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }, []);
+
   const openUpload = useCallback(async () => {
     setActionError(null);
+    resetUploadForm();
     try { setSizeConfig(await getSizeConfig()); } catch { /* 忽略，后端会校验 */ }
     setShowUpload(true);
-  }, []);
+  }, [resetUploadForm]);
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
@@ -108,17 +134,22 @@ export function FilesPage() {
     }
   }
 
+  const canSubmitUpload = uploadTab === "text" ? uploadText.trim().length > 0 : Boolean(uploadFile);
+
   async function handleUpload() {
-    if (!uploadFile) return;
     setUploading(true);
     setActionError(null);
     try {
-      await uploadMediaFile({ file: uploadFile, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
+      if (uploadTab === "text") {
+        const content = uploadText.trim();
+        if (!content) return;
+        await uploadMediaText({ content, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
+      } else {
+        if (!uploadFile) return;
+        await uploadMediaFile({ file: uploadFile, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
+      }
       setShowUpload(false);
-      setUploadFile(null);
-      setUploadRemark("");
-      setUploadAccessMode("presigned");
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      resetUploadForm();
       reload();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "上传失败");
@@ -159,7 +190,7 @@ export function FilesPage() {
 
   // ── 删除 ──────────────────────────────────────────────────────────────────
   async function handleDelete(f: MediaFile) {
-    if (!confirm(`确认删除文件「${f.name}」？此操作不可恢复。`)) return;
+    if (!confirm(`确认删除「${truncateText(f.name, 40)}」？此操作不可恢复。`)) return;
     setActionError(null);
     try {
       await deleteMediaFile(f.id);
@@ -195,11 +226,13 @@ export function FilesPage() {
   const cols: TableColumn<MediaFile>[] = [
     {
       key: "name",
-      header: "文件名",
+      header: "名称 / 内容",
       render: (r) => (
-        <span style={{ display: "flex", alignItems: "center", gap: "var(--hx-space-1)" }}>
+        <span style={{ display: "flex", alignItems: "flex-start", gap: "var(--hx-space-1)", maxWidth: 360 }}>
           <span>{TYPE_ICONS[r.type]}</span>
-          <span>{r.name}</span>
+          <span style={{ wordBreak: "break-word" }}>
+            {r.type === "text" ? truncateText(r.name, 120) : r.name}
+          </span>
         </span>
       )
     },
@@ -240,8 +273,8 @@ export function FilesPage() {
       header: "操作",
       render: (r) => (
         <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
-          <Button variant="ghost" onClick={() => void handlePreview(r)}>预览</Button>
-          <Button variant="ghost" onClick={() => void handleCopyUrl(r)}>复制链接</Button>
+          {r.type !== "text" && <Button variant="ghost" onClick={() => void handlePreview(r)}>预览</Button>}
+          {r.type !== "text" && <Button variant="ghost" onClick={() => void handleCopyUrl(r)}>复制链接</Button>}
           {canWrite && <Button variant="ghost" onClick={() => openEdit(r)}>编辑</Button>}
           {canWrite && <Button variant="ghost" onClick={() => void handleDelete(r)}>删除</Button>}
         </span>
@@ -260,13 +293,13 @@ export function FilesPage() {
           onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}
         />
         <Input
-          placeholder="搜索文件名…"
+          placeholder="搜索名称或文字内容…"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") { setSearchKw(keyword); setPage(1); } }}
         />
         <Button variant="ghost" onClick={() => { setSearchKw(keyword); setPage(1); }}>搜索</Button>
-        {canWrite && <Button onClick={() => void openUpload()}>上传文件</Button>}
+        {canWrite && <Button onClick={() => void openUpload()}>上传素材</Button>}
         <Button variant="ghost" onClick={reload}>刷新</Button>
       </div>
 
@@ -277,7 +310,7 @@ export function FilesPage() {
       )}
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
-        <AsyncView loading={loading} error={error} data={files} onRetry={reload} isEmpty={(d) => d.length === 0} emptyTitle="暂无素材文件">
+        <AsyncView loading={loading} error={error} data={files} onRetry={reload} isEmpty={(d) => d.length === 0} emptyTitle="暂无素材">
           {(d) => <Table columns={cols} rows={d} rowKey={(r) => r.id} />}
         </AsyncView>
       </div>
@@ -294,38 +327,57 @@ export function FilesPage() {
       {/* 上传弹窗 */}
       <Modal
         open={showUpload}
-        title="上传文件"
-        onClose={() => { setShowUpload(false); setUploadFile(null); setActionError(null); }}
+        title="上传素材"
+        onClose={() => { setShowUpload(false); resetUploadForm(); setActionError(null); }}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button
               onClick={() => void handleUpload()}
-              disabled={uploading || !uploadFile}
+              disabled={uploading || !canSubmitUpload}
             >
               {uploading ? "上传中…" : "确认上传"}
             </Button>
-            <Button variant="ghost" onClick={() => { setShowUpload(false); setUploadFile(null); setActionError(null); }}>取消</Button>
+            <Button variant="ghost" onClick={() => { setShowUpload(false); resetUploadForm(); setActionError(null); }}>取消</Button>
           </span>
         }
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-3)" }}>
           {actionError && <Alert tone="danger">{actionError}</Alert>}
 
-          <label>
-            <div className="hx-page-sub">选择文件 *</div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              style={{ marginTop: "var(--hx-space-1)" }}
-              onChange={handleFileSelect}
-              accept="image/*,video/*,text/plain,application/*"
+          <Tabs
+            items={[...UPLOAD_TAB_ITEMS]}
+            value={uploadTab}
+            onChange={(key) => {
+              setUploadTab(key as UploadTabKey);
+              setActionError(null);
+            }}
+          />
+
+          {uploadTab === "file" ? (
+            <label>
+              <div className="hx-page-sub">选择文件 *</div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                style={{ marginTop: "var(--hx-space-1)" }}
+                onChange={handleFileSelect}
+                accept="image/*,video/*,application/*"
+              />
+              {sizeConfig && (
+                <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+                  图片≤{sizeConfig.image}MB · 视频≤{sizeConfig.video}MB · 文件≤{sizeConfig.file}MB
+                </div>
+              )}
+            </label>
+          ) : (
+            <Textarea
+              label="文字内容 *"
+              value={uploadText}
+              onChange={(e) => setUploadText(e.target.value)}
+              placeholder="输入要保存为素材的文字内容，上传后名称默认等于这段文字…"
+              rows={6}
             />
-            {sizeConfig && (
-              <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-                图片≤{sizeConfig.image}MB · 视频≤{sizeConfig.video}MB · 文字≤{sizeConfig.text}MB · 文件≤{sizeConfig.file}MB
-              </div>
-            )}
-          </label>
+          )}
 
           <label>
             <div className="hx-page-sub">访问模式</div>
@@ -350,7 +402,7 @@ export function FilesPage() {
       {/* 编辑弹窗 */}
       <Modal
         open={!!editTarget}
-        title="编辑文件信息"
+        title={editTarget?.type === "text" ? "编辑文字素材" : "编辑文件信息"}
         onClose={() => { setEditTarget(null); setActionError(null); }}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
@@ -365,8 +417,8 @@ export function FilesPage() {
           {actionError && <Alert tone="danger">{actionError}</Alert>}
 
           <label>
-            <div className="hx-page-sub">文件名 *</div>
-            <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="文件名" />
+            <div className="hx-page-sub">{editTarget?.type === "text" ? "素材名称（上传后仍可修改）" : "文件名 *"}</div>
+            <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="名称" />
           </label>
 
           <label>

@@ -54,6 +54,7 @@ const audit_pipeline_js_1 = require("./audit-pipeline.js");
 const materials_store_js_1 = require("./materials-store.js");
 const audio_convert_js_1 = require("./audio-convert.js");
 const wa_material_send_js_1 = require("./wa-material-send.js");
+const wa_file_send_js_1 = require("./wa-file-send.js");
 const wa_text_send_js_1 = require("./wa-text-send.js");
 const wa_voice_send_js_1 = require("./wa-voice-send.js");
 const wa_compose_read_js_1 = require("./wa-compose-read.js");
@@ -1073,6 +1074,9 @@ function registerIpc() {
         const accessToken = typeof p.access_token === "string" ? p.access_token : "";
         const mediaId = typeof p.media_id === "string" ? p.media_id : "";
         const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+        const apiBase = typeof p.api_base_url === "string" && p.api_base_url.trim()
+            ? p.api_base_url.trim().replace(/\/+$/, "")
+            : backendBaseUrl();
         if (!mediaId && !fileUrl)
             return { ok: false, error: "missing_media_id" };
         if (!waView)
@@ -1082,11 +1086,22 @@ function registerIpc() {
             if (accessToken)
                 headers.authorization = `Bearer ${accessToken}`;
             const downloadUrl = mediaId
-                ? `${backendBaseUrl()}/media-files/${encodeURIComponent(mediaId)}/content`
+                ? `${apiBase}/media-files/${encodeURIComponent(mediaId)}/content`
                 : resolveBackendMediaUrl(fileUrl);
             const res = await fetch(downloadUrl, { headers });
-            if (!res.ok)
+            if (!res.ok) {
+                diagLog("remote_material_fetch_failed", {
+                    media_id: mediaId,
+                    status: res.status,
+                    api_base: apiBase,
+                    no_chat_text_logged: true
+                });
+                if (res.status === 401)
+                    return { ok: false, error: "unauthorized", status: res.status };
+                if (res.status === 404)
+                    return { ok: false, error: "media_not_found", status: res.status };
                 return { ok: false, error: "remote_fetch_failed", status: res.status };
+            }
             diagLog("remote_material_send_requested", {
                 media_id: mediaId,
                 media_type: mediaType,
@@ -1100,15 +1115,49 @@ function registerIpc() {
             }
             else {
                 const buffer = Buffer.from(await res.arrayBuffer());
-                const mediaKind = mediaType === "video" ? "video" : mediaType === "file" ? "file" : "image";
-                result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)({
+                const resolvedName = (0, wa_file_send_js_1.ensureMaterialFileName)(fileName, mimeType || res.headers.get("content-type") || "application/octet-stream");
+                const resolvedMime = (0, wa_file_send_js_1.resolveMaterialMimeType)(resolvedName, mimeType || res.headers.get("content-type") || "application/octet-stream");
+                const injectionPayload = {
                     base64: buffer.toString("base64"),
-                    mimeType: mimeType || res.headers.get("content-type") || "application/octet-stream",
-                    fileName,
-                    mediaKind
-                }));
+                    mimeType: resolvedMime,
+                    fileName: resolvedName,
+                    mediaKind: mediaType === "video" ? "video" : mediaType === "file" ? "file" : "image"
+                };
+                if (mediaType === "file") {
+                    result = await execWA((0, wa_file_send_js_1.buildSendDocumentInjection)({
+                        base64: injectionPayload.base64,
+                        mimeType: injectionPayload.mimeType,
+                        fileName: injectionPayload.fileName
+                    }));
+                    const sendResult = result && typeof result === "object" ? result : null;
+                    const storeFailed = !sendResult?.sent
+                        && (sendResult?.reason === "require_unavailable"
+                            || sendResult?.reason === "document_send_failed");
+                    if (storeFailed) {
+                        result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)(injectionPayload));
+                    }
+                }
+                else if (mediaType === "video") {
+                    result = await execWA((0, wa_file_send_js_1.buildSendVideoInjection)({
+                        base64: injectionPayload.base64,
+                        mimeType: injectionPayload.mimeType,
+                        fileName: injectionPayload.fileName
+                    }));
+                    const sendResult = result && typeof result === "object" ? result : null;
+                    const storeFailed = !sendResult?.sent
+                        && (sendResult?.reason === "require_unavailable"
+                            || sendResult?.reason === "video_send_failed");
+                    if (storeFailed) {
+                        result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)(injectionPayload));
+                    }
+                }
+                else {
+                    result = await execWA((0, wa_material_send_js_1.buildSendMediaInjection)(injectionPayload));
+                }
             }
-            const sent = Boolean(result && typeof result === "object" && result.sent);
+            const resultObj = result && typeof result === "object" ? result : null;
+            const sent = Boolean(resultObj?.sent);
+            const attached = Boolean(resultObj?.attached);
             const actionType = mediaType === "text"
                 ? sent ? "MATERIAL_TEXT_SENT" : "MATERIAL_TEXT_ATTACH"
                 : mediaType === "video"
@@ -1126,8 +1175,18 @@ function registerIpc() {
                 reason_code: sent ? "auto_send" : "attach_only",
                 no_chat_text_logged: true
             }, "remote_material_send");
-            if (result && typeof result === "object")
-                return { ok: true, ...result };
+            if (resultObj) {
+                if (sent)
+                    return { ok: true, sent: true, ...resultObj };
+                if (attached)
+                    return { ok: true, sent: false, ...resultObj };
+                return {
+                    ok: false,
+                    sent: false,
+                    error: String(resultObj.reason ?? resultObj.error ?? "send_failed"),
+                    ...resultObj
+                };
+            }
             return { ok: false, error: "send_failed", result };
         }
         catch (e) {
