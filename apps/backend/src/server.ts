@@ -40,18 +40,12 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
 
   await registerOpenApi(app);
 
-  // CORS（admin-web dev）：仅回显白名单内的 Origin；无新依赖；preflight 直接 204。
-  const allowedOrigins = new Set(config.HX_CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
+  // CORS：允许所有来源
   app.addHook("onRequest", async (req, reply) => {
-    const origin = req.headers.origin;
-    if (origin && allowedOrigins.has(origin)) {
-      reply.header("access-control-allow-origin", origin);
-      reply.header("vary", "Origin");
-      reply.header("access-control-allow-credentials", "false");
-      reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
-      reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-      reply.header("access-control-max-age", "600");
-    }
+    reply.header("access-control-allow-origin", "*");
+    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
+    reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    reply.header("access-control-max-age", "600");
     if (req.method === "OPTIONS") {
       reply.status(204).send();
     }

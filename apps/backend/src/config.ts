@@ -7,8 +7,6 @@ const schema = z.object({
   HX_JWT_SECRET: z.string().min(16, "HX_JWT_SECRET too short"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL required"),
   PORT: z.coerce.number().default(4000),
-  // 逗号分隔的允许跨域来源（admin-web dev）。仅回显白名单内的 Origin，不使用通配符。
-  HX_CORS_ORIGINS: z.string().default("http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"),
   // MVP5: backend-only Google Cloud Translation API key. Never expose to Desktop/Admin Web.
   GOOGLE_TRANSLATE_API_KEY: z.string().optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development")
