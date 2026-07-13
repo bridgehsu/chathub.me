@@ -32,6 +32,7 @@ interface RequestOptions {
   body?: unknown;
   /** 是否附带 access token。登录/刷新等无需鉴权时传 false。默认 true。 */
   auth?: boolean;
+  query?: Record<string, string | number | undefined>;
 }
 
 function resolveBaseUrl(explicit?: string): string {
@@ -65,6 +66,12 @@ export class ApiClient {
   get<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "GET" });
   }
+  fetchBlob(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<Blob> {
+    return this.requestBlob(path, { ...opts, method: "GET" });
+  }
+  getEnvelope<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<ApiEnvelope<T>> {
+    return this.requestEnvelope<T>(path, { ...opts, method: "GET" });
+  }
   post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "POST", body });
   }
@@ -92,6 +99,21 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<T> {
+    const env = await this.requestEnvelope<T>(path, opts, isRefreshRetry);
+    return env.data as T;
+  }
+
+  private buildUrl(path: string, query?: RequestOptions["query"]): string {
+    if (!query) return this.baseUrl + path;
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const s = qs.toString();
+    return this.baseUrl + path + (s ? `?${s}` : "");
+  }
+
+  private async requestEnvelope<T>(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<ApiEnvelope<T>> {
     const auth = opts.auth ?? true;
     const headers: Record<string, string> = {};
     if (opts.body !== undefined) headers["content-type"] = "application/json";
@@ -100,7 +122,7 @@ export class ApiClient {
       if (access) headers["authorization"] = `Bearer ${access}`;
     }
 
-    const res = await this.doFetch(this.baseUrl + path, {
+    const res = await this.doFetch(this.buildUrl(path, opts.query), {
       method: opts.method ?? "GET",
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
@@ -108,12 +130,39 @@ export class ApiClient {
 
     if (res.status === 401 && auth && !isRefreshRetry) {
       const refreshed = await this.tryRefresh();
-      if (refreshed) return this.request<T>(path, opts, true);
+      if (refreshed) return this.requestEnvelope<T>(path, opts, true);
       this.handleUnauthorized();
       throw new ApiError("unauthorized", 401);
     }
 
-    return this.parse<T>(res);
+    return this.parseEnvelope<T>(res);
+  }
+
+  private async requestBlob(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<Blob> {
+    const auth = opts.auth ?? true;
+    const headers: Record<string, string> = {};
+    if (auth) {
+      const access = this.tokens.getAccess();
+      if (access) headers["authorization"] = `Bearer ${access}`;
+    }
+
+    const res = await this.doFetch(this.buildUrl(path, opts.query), {
+      method: opts.method ?? "GET",
+      headers
+    });
+
+    if (res.status === 401 && auth && !isRefreshRetry) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) return this.requestBlob(path, opts, true);
+      this.handleUnauthorized();
+      throw new ApiError("unauthorized", 401);
+    }
+
+    if (!res.ok) {
+      throw new ApiError(codeFromStatus(res.status), res.status);
+    }
+
+    return res.blob();
   }
 
   private async requestForm<T>(
@@ -145,7 +194,7 @@ export class ApiClient {
     return this.parse<T>(res);
   }
 
-  private async parse<T>(res: Response): Promise<T> {
+  private async parseEnvelope<T>(res: Response): Promise<ApiEnvelope<T>> {
     let json: ApiEnvelope<T> | undefined;
     try {
       json = (await res.json()) as ApiEnvelope<T>;
@@ -161,6 +210,11 @@ export class ApiClient {
         serverMessage
       );
     }
+    return json ?? ({ ok: true } as ApiEnvelope<T>);
+  }
+
+  private async parse<T>(res: Response): Promise<T> {
+    const json = await this.parseEnvelope<T>(res);
     return (json?.data ?? (json as unknown)) as T;
   }
 

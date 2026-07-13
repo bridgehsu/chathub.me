@@ -3,6 +3,7 @@ import { Button, Badge, Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
+import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
 type WaStatus = { state: string; urlHost: string; title: string };
 type ArchiveTraceStatus = {
@@ -32,10 +33,7 @@ const STATE_TONE: Record<string, "neutral" | "info" | "success" | "warning" | "d
 };
 
 function archiveApiBaseUrl(): string {
-  const proxyTarget = import.meta.env.VITE_API_PROXY_TARGET;
-  if (proxyTarget) return proxyTarget;
-  if (/^https?:\/\//i.test(apiClient.baseUrl)) return apiClient.baseUrl;
-  return "http://127.0.0.1:4000";
+  return resolveElectronApiBaseUrl();
 }
 
 export interface WhatsAppHostProps {

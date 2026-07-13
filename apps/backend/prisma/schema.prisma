@@ -503,9 +503,27 @@ model AppRelease {
   status          String    @default("published")         // draft|published|rolled_back
   publishedBy     String?   @map("published_by")
   publishedAt     DateTime  @default(now()) @map("published_at")
+  artifactId      String?   @map("artifact_id")           // 关联安装包记录
   @@unique([platform, channel, version], map: "uq_release_ver")
   @@index([platform, status], map: "ix_release_platform")
   @@map("app_releases")
+}
+
+// 安装包上传记录（MinIO）；发布版本时从下拉选择，禁止手填 URL/SHA256。
+model ReleaseArtifact {
+  id          String   @id @default(cuid())
+  tenantId    String?  @map("tenant_id")                 // null=全局
+  platform    String                                     // mac|win
+  filename    String
+  bucketKey   String   @map("bucket_key")
+  downloadUrl String   @map("download_url")
+  sha256      String
+  fileSize    Int      @map("file_size")
+  mimeType    String   @map("mime_type")
+  uploadedBy  String   @map("uploaded_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  @@index([platform, createdAt(sort: Desc)], map: "ix_release_artifact_platform")
+  @@map("release_artifacts")
 }
 
 // ── #2 客户留痕 · 聊天记录归档（MVP7）──
@@ -655,6 +673,27 @@ model TakeoverSession {
   releasedAt   DateTime? @map("released_at")
   @@index([tenantId, targetUserId, status], map: "ix_takeover_target")
   @@map("takeover_sessions")
+}
+
+// ── 素材管理（MinIO 文件存储）──
+model MediaFile {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  name       String
+  type       String                         // image | video | text | file
+  mimeType   String   @map("mime_type")
+  size       Int                            // 字节数
+  bucketKey  String   @map("bucket_key")   // MinIO object key
+  accessMode String   @default("presigned") @map("access_mode") // public | presigned
+  status     String   @default("active")   // active | deleted
+  uploadedBy String   @map("uploaded_by")  // userId
+  remark     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, type, status], map: "ix_media_tenant_type_status")
+  @@index([tenantId, createdAt],    map: "ix_media_tenant_created")
+  @@map("media_files")
 }
 
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──

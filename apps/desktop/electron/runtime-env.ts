@@ -26,11 +26,11 @@ function parseEnvFile(content: string): Record<string, string> {
   return out;
 }
 
-function loadEnvFile(filePath: string): void {
+function loadEnvFile(filePath: string, override = false): void {
   if (!fs.existsSync(filePath)) return;
   const parsed = parseEnvFile(fs.readFileSync(filePath, "utf8"));
   for (const [key, value] of Object.entries(parsed)) {
-    if (process.env[key] === undefined) process.env[key] = value;
+    if (override || process.env[key] === undefined) process.env[key] = value;
   }
 }
 
@@ -41,10 +41,14 @@ function candidateRoots(): string[] {
 
 function loadDesktopEnv(): void {
   const mode = resolveMode();
-  const files = [".env", `.env.${mode}`, ".env.local", `.env.${mode}.local`];
+  const baseFiles = [".env", `.env.${mode}`];
+  const localFiles = [".env.local", `.env.${mode}.local`];
   for (const root of candidateRoots()) {
-    for (const file of files) {
-      loadEnvFile(path.join(root, file));
+    for (const file of baseFiles) {
+      loadEnvFile(path.join(root, file), false);
+    }
+    for (const file of localFiles) {
+      loadEnvFile(path.join(root, file), true);
     }
   }
 }

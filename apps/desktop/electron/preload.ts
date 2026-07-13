@@ -64,11 +64,28 @@ const materials = {
   list: () => ipcRenderer.invoke("hx:materials:list"),
   getFolder: () => ipcRenderer.invoke("hx:materials:get-folder"),
   pickFolder: () => ipcRenderer.invoke("hx:materials:pick-folder"),
-  sendToWhatsApp: (input: { id: string; account_env_id?: string }) => ipcRenderer.invoke("hx:materials:send-to-wa", input)
+  sendToWhatsApp: (input: { id: string; account_env_id?: string }) => ipcRenderer.invoke("hx:materials:send-to-wa", input),
+  sendRemoteToWhatsApp: (input: {
+    media_id: string;
+    type: string;
+    name: string;
+    mime_type: string;
+    file_url?: string;
+    access_token?: string;
+    api_base_url?: string;
+    account_env_id?: string;
+  }) => ipcRenderer.invoke("hx:materials:send-remote-to-wa", input)
 };
 
 const tts = {
   sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string }) => ipcRenderer.invoke("hx:tts:send-audio-url", input)
+};
+
+const updates = {
+  getAppMeta: (): Promise<{ version: string; release_platform: "mac" | "win" | null }> =>
+    ipcRenderer.invoke("hx:app:get-meta"),
+  openDownload: (url: string): Promise<{ ok?: boolean; error?: string }> =>
+    ipcRenderer.invoke("hx:updates:open-download", { url })
 };
 
 contextBridge.exposeInMainWorld("hx", {
@@ -77,5 +94,6 @@ contextBridge.exposeInMainWorld("hx", {
   platform: process.platform,
   wa,
   materials,
-  tts
+  tts,
+  updates
 });

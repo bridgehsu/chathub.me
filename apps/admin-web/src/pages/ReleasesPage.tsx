@@ -1,17 +1,23 @@
 /*
- * #8 版本发布管理。接入 GET /releases、POST /releases、POST /releases/:id/rollback。
- * 仅 Admin（RELEASE_PUBLISH）可发布/回滚；Admin/Manager（RELEASE_READ）可查看。
+ * #8 版本发布管理。安装包先上传到 MinIO，发布时从下拉选择 artifact（禁止手填 URL/SHA256）。
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, Select, Switch } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listReleases, publishRelease, rollbackRelease, type PublishReleaseReq } from "../api/releasesApi";
+import {
+  listReleases,
+  listReleaseArtifacts,
+  uploadReleaseArtifact,
+  publishRelease,
+  rollbackRelease,
+  type PublishReleaseReq
+} from "../api/releasesApi";
 import { ApiError } from "../api/errors";
-import type { AppRelease } from "../api/types";
+import type { AppRelease, ReleaseArtifact } from "../api/types";
 
 const PLATFORM_OPTS = [
   { value: "", label: "全部平台" },
@@ -30,11 +36,16 @@ const statusBadge = (s: AppRelease["status"]) => {
   return <Badge tone="neutral">草稿</Badge>;
 };
 
+const formatBytes = (n: number) => {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 const EMPTY_FORM: PublishReleaseReq = {
   platform: "mac",
   version: "",
-  download_url: "",
-  sha256: "",
+  artifact_id: "",
   mandatory: false,
   min_supported_version: "",
   release_notes: ""
@@ -50,7 +61,37 @@ export function ReleasesPage() {
     [platformFilter]
   );
 
+  const {
+    data: artifacts,
+    loading: artifactsLoading,
+    error: artifactsError,
+    reload: reloadArtifacts
+  } = useAsync(() => listReleaseArtifacts({}), []);
+
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // 安装包上传
+  const [uploadPlatform, setUploadPlatform] = useState<"mac" | "win">("mac");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+
+  async function handleUploadArtifact() {
+    if (!uploadFile) return;
+    setUploading(true);
+    setActionError(null);
+    setUploadSuccess(null);
+    try {
+      const created = await uploadReleaseArtifact({ file: uploadFile, platform: uploadPlatform });
+      setUploadFile(null);
+      setUploadSuccess(`已上传 ${created.filename}，SHA256 已保存`);
+      reloadArtifacts();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "上传失败");
+    } finally {
+      setUploading(false);
+    }
+  }
 
   async function handleRollback(id: string) {
     setActionError(null);
@@ -67,8 +108,29 @@ export function ReleasesPage() {
   const [form, setForm] = useState<PublishReleaseReq>({ ...EMPTY_FORM });
   const [publishing, setPublishing] = useState(false);
 
+  const platformArtifacts = useMemo(
+    () => (artifacts ?? []).filter((a) => a.platform === form.platform),
+    [artifacts, form.platform]
+  );
+
+  const selectedArtifact = useMemo(
+    () => platformArtifacts.find((a) => a.id === form.artifact_id) ?? null,
+    [platformArtifacts, form.artifact_id]
+  );
+
+  const artifactOptions = useMemo(
+    () => [
+      { value: "", label: platformArtifacts.length ? "选择安装包…" : "暂无安装包，请先上传" },
+      ...platformArtifacts.map((a) => ({
+        value: a.id,
+        label: `${a.filename} · ${formatBytes(a.file_size)} · ${new Date(a.created_at).toLocaleString()}`
+      }))
+    ],
+    [platformArtifacts]
+  );
+
   async function handlePublish() {
-    if (!form.version || !form.download_url || !form.sha256) return;
+    if (!form.version || !form.artifact_id) return;
     setPublishing(true);
     setActionError(null);
     try {
@@ -87,7 +149,7 @@ export function ReleasesPage() {
     }
   }
 
-  const cols: TableColumn<AppRelease>[] = [
+  const releaseCols: TableColumn<AppRelease>[] = [
     { key: "published_at", header: "发布时间", render: (r) => new Date(r.published_at).toLocaleString() },
     { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{r.platform === "mac" ? "macOS" : "Windows"}</Badge> },
     { key: "version", header: "版本号" },
@@ -105,11 +167,84 @@ export function ReleasesPage() {
     }
   ];
 
+  const artifactCols: TableColumn<ReleaseArtifact>[] = [
+    { key: "created_at", header: "上传时间", render: (r) => new Date(r.created_at).toLocaleString() },
+    { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{r.platform === "mac" ? "macOS" : "Windows"}</Badge> },
+    { key: "filename", header: "文件名" },
+    { key: "file_size", header: "大小", render: (r) => formatBytes(r.file_size) },
+    {
+      key: "sha256",
+      header: "SHA256",
+      render: (r) => (
+        <code style={{ fontSize: "0.75rem", wordBreak: "break-all" }}>{r.sha256.slice(0, 16)}…</code>
+      )
+    },
+    {
+      key: "download_url",
+      header: "下载地址",
+      render: (r) => (
+        <a href={r.download_url} target="_blank" rel="noreferrer" style={{ fontSize: "0.85rem" }}>
+          打开
+        </a>
+      )
+    }
+  ];
+
   return (
     <div>
       <div className="hx-page-title">版本发布</div>
 
-      <div className="hx-page-actions">
+      {canPublish && (
+        <div style={{ marginTop: "var(--hx-space-3)", padding: "var(--hx-space-3)", border: "1px solid var(--hx-border)", borderRadius: "var(--hx-radius-md)" }}>
+          <div className="hx-page-sub" style={{ marginBottom: "var(--hx-space-2)", fontWeight: 600 }}>上传安装包</div>
+          <div className="hx-page-sub" style={{ marginBottom: "var(--hx-space-2)" }}>
+            安装包会上传到 MinIO，自动生成下载地址与 SHA256 并写入数据库。发布新版本时只能从下方列表中选择，不能手动填写。
+          </div>
+          <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap", alignItems: "flex-end" }}>
+            <label>
+              <div className="hx-page-sub">目标平台</div>
+              <Select
+                options={PUBLISH_PLATFORM_OPTS}
+                value={uploadPlatform}
+                onChange={(e) => setUploadPlatform(e.target.value as "mac" | "win")}
+              />
+            </label>
+            <label>
+              <div className="hx-page-sub">安装包文件</div>
+              <input
+                type="file"
+                accept={uploadPlatform === "mac" ? ".dmg,.zip" : ".exe,.msi,.zip"}
+                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+              />
+            </label>
+            <Button onClick={() => void handleUploadArtifact()} disabled={uploading || !uploadFile}>
+              {uploading ? "上传中…" : "上传到 MinIO"}
+            </Button>
+          </div>
+          {uploadSuccess && (
+            <div style={{ marginTop: "var(--hx-space-2)" }}>
+              <Alert tone="success">{uploadSuccess}</Alert>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-4)", fontWeight: 600 }}>已上传安装包</div>
+      <div style={{ marginTop: "var(--hx-space-2)" }}>
+        <AsyncView
+          loading={artifactsLoading}
+          error={artifactsError}
+          data={artifacts}
+          onRetry={reloadArtifacts}
+          isEmpty={(d) => d.length === 0}
+          emptyTitle="暂无安装包"
+        >
+          {(d) => <Table columns={artifactCols} rows={d} rowKey={(r) => r.id} />}
+        </AsyncView>
+      </div>
+
+      <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-4)", fontWeight: 600 }}>版本发布记录</div>
+      <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-2)" }}>
         <Select
           options={PLATFORM_OPTS}
           value={platformFilter}
@@ -118,18 +253,17 @@ export function ReleasesPage() {
         {canPublish && (
           <Button onClick={() => setShowPublish(true)}>发布新版本</Button>
         )}
-        <Button variant="ghost" onClick={reload}>刷新</Button>
+        <Button variant="ghost" onClick={() => { reload(); reloadArtifacts(); }}>刷新</Button>
       </div>
 
       {actionError && <div style={{ marginTop: "var(--hx-space-2)" }}><Alert tone="danger">{actionError}</Alert></div>}
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
         <AsyncView loading={loading} error={error} data={releases} onRetry={reload} isEmpty={(d) => d.length === 0} emptyTitle="暂无版本记录">
-          {(d) => <Table columns={cols} rows={d} rowKey={(r) => r.id} />}
+          {(d) => <Table columns={releaseCols} rows={d} rowKey={(r) => r.id} />}
         </AsyncView>
       </div>
 
-      {/* 发布弹窗 */}
       <Modal
         open={showPublish}
         title="发布新版本"
@@ -138,7 +272,7 @@ export function ReleasesPage() {
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button
               onClick={() => void handlePublish()}
-              disabled={publishing || !form.version || !form.download_url || !form.sha256}
+              disabled={publishing || !form.version || !form.artifact_id}
             >
               {publishing ? "发布中…" : "确认发布"}
             </Button>
@@ -152,7 +286,7 @@ export function ReleasesPage() {
             <Select
               options={PUBLISH_PLATFORM_OPTS}
               value={form.platform}
-              onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value as "mac" | "win" }))}
+              onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value as "mac" | "win", artifact_id: "" }))}
             />
           </label>
           <label>
@@ -164,36 +298,36 @@ export function ReleasesPage() {
             />
           </label>
           <label>
-            <div className="hx-page-sub">下载地址 *</div>
-            <Input
-              value={form.download_url}
-              onChange={(e) => setForm((f) => ({ ...f, download_url: e.target.value }))}
-              placeholder="https://..."
+            <div className="hx-page-sub">安装包 *</div>
+            <Select
+              options={artifactOptions}
+              value={form.artifact_id}
+              onChange={(e) => setForm((f) => ({ ...f, artifact_id: e.target.value }))}
+              disabled={platformArtifacts.length === 0}
             />
+            <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+              从已上传的安装包中选择。macOS 支持 .dmg / .zip，Windows 支持 .exe / .msi / .zip。
+            </div>
           </label>
+          {selectedArtifact && (
+            <>
+              <label>
+                <div className="hx-page-sub">下载地址（只读）</div>
+                <Input value={selectedArtifact.download_url} readOnly />
+              </label>
+              <label>
+                <div className="hx-page-sub">SHA256（只读）</div>
+                <Input value={selectedArtifact.sha256} readOnly />
+              </label>
+              <div className="hx-page-sub">文件大小：{formatBytes(selectedArtifact.file_size)}</div>
+            </>
+          )}
           <label>
-            <div className="hx-page-sub">SHA256 校验和 *</div>
-            <Input
-              value={form.sha256}
-              onChange={(e) => setForm((f) => ({ ...f, sha256: e.target.value }))}
-              placeholder="64 位十六进制"
-            />
-          </label>
-          <label>
-            <div className="hx-page-sub">包大小（字节，可选）</div>
-            <Input
-              type="number"
-              value={form.file_size ?? ""}
-              onChange={(e) => setForm((f) => ({ ...f, file_size: e.target.value ? Number(e.target.value) : undefined }))}
-              placeholder="可选"
-            />
-          </label>
-          <label>
-            <div className="hx-page-sub">最低支持版本（低于此版强制）</div>
+            <div className="hx-page-sub">最低支持版本（低于此版强制拦截）</div>
             <Input
               value={form.min_supported_version ?? ""}
               onChange={(e) => setForm((f) => ({ ...f, min_supported_version: e.target.value }))}
-              placeholder="如 1.2.0"
+              placeholder="如 1.2.0（semver：主.次.修订）"
             />
           </label>
           <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
@@ -201,7 +335,7 @@ export function ReleasesPage() {
               checked={form.mandatory}
               onChange={(v) => setForm((f) => ({ ...f, mandatory: v }))}
             />
-            <span className="hx-page-sub">强制更新（低于此版拦截）</span>
+            <span className="hx-page-sub">新版本强制更新（低于最新版 latest 也拦截）</span>
           </label>
           <label>
             <div className="hx-page-sub">更新说明</div>

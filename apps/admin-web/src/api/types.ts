@@ -360,6 +360,19 @@ export interface CustomerRow {
 }
 
 // ─── #8 版本发布 ──────────────────────────────────────────────────────────────
+export interface ReleaseArtifact {
+  id: string;
+  platform: "mac" | "win";
+  filename: string;
+  bucket_key: string;
+  download_url: string;
+  sha256: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_by: string;
+  created_at: string;
+}
+
 export interface AppRelease {
   id: string;
   platform: "mac" | "win";
@@ -437,4 +450,36 @@ export interface MyTakeoverState {
   by_user_id: string | null;
   env_id: string | null;
   since: string | null;
+}
+
+// ─── 素材管理 ─────────────────────────────────────────────────────────────────
+export type MediaFileType = "image" | "video" | "text" | "file";
+export type MediaAccessMode = "public" | "presigned";
+
+export interface MediaFile {
+  id: string;
+  name: string;
+  type: MediaFileType;
+  mime_type: string;
+  size: number;
+  bucket_key: string;
+  access_mode: MediaAccessMode;
+  status: "active" | "deleted";
+  uploaded_by: string;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MediaFileUrl {
+  url: string;
+  access_mode: MediaAccessMode;
+  expires_in: number | null;
+}
+
+export interface MediaSizeConfig {
+  image: number;
+  video: number;
+  text: number;
+  file: number;
 }

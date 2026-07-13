@@ -4,6 +4,8 @@ import { getPrisma } from "../db.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
+import { computeUpdateCheck, isValidReleasePlatform, isValidSemver } from "./check.js";
+import { notifyReleaseChanged } from "./hub.js";
 
 /*
  * MVP11/18 版本发布 · 强制更新。
@@ -14,16 +16,13 @@ import { requirePermission } from "../rbac/middleware.js";
 
 const PLATFORMS = ["mac", "win"] as const;
 const SEMVER = /^\d+\.\d+\.\d+$/;
-const SHA256 = /^[a-f0-9]{64}$/i;
 
 const publishSchema = z
   .object({
     platform: z.enum(PLATFORMS),
     version: z.string().regex(SEMVER),
     channel: z.string().min(1).max(32).default("stable"),
-    download_url: z.string().min(1).max(2048),
-    sha256: z.string().regex(SHA256),
-    file_size: z.number().int().positive().optional(),
+    artifact_id: z.string().min(1),
     mandatory: z.boolean().default(false),
     min_supported_version: z.string().regex(SEMVER).optional(),
     release_notes: z.string().max(4096).optional()
@@ -33,18 +32,6 @@ const publishSchema = z
 const bad = (reply: FastifyReply, req: FastifyRequest) =>
   reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
-
-function parseVer(v: string): [number, number, number] {
-  const p = v.split(".").map((n) => parseInt(n, 10));
-  return [p[0] || 0, p[1] || 0, p[2] || 0];
-}
-/** semver 比较：a<b→-1, a=b→0, a>b→1。 */
-function cmpVer(a: string, b: string): number {
-  const A = parseVer(a);
-  const B = parseVer(b);
-  for (let i = 0; i < 3; i++) if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1;
-  return 0;
-}
 
 interface ReleaseRow {
   id: string;
@@ -108,15 +95,25 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
         }
       });
       if (dup) return reply.status(409).send({ ok: false, error: "conflict", reqId: req.id });
+
+      const artifact = await prisma.releaseArtifact.findUnique({ where: { id: d.artifact_id } });
+      if (!artifact) {
+        return reply.status(400).send({ ok: false, error: "artifact_not_found", reqId: req.id });
+      }
+      if (artifact.platform !== d.platform) {
+        return reply.status(400).send({ ok: false, error: "artifact_platform_mismatch", reqId: req.id });
+      }
+
       const created = await prisma.appRelease.create({
         data: {
           tenantId: null,
           platform: d.platform,
           version: d.version,
           channel: d.channel,
-          downloadUrl: d.download_url,
-          fileSize: d.file_size ?? null,
-          sha256: d.sha256,
+          downloadUrl: artifact.downloadUrl,
+          fileSize: artifact.fileSize,
+          sha256: artifact.sha256,
+          artifactId: artifact.id,
           mandatory: d.mandatory,
           minSupportedVer: d.min_supported_version ?? null,
           releaseNotes: d.release_notes ?? null,
@@ -135,6 +132,7 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
         ip: req.ip,
         userAgent: ua(req)
       });
+      notifyReleaseChanged(d.platform, d.channel);
       return reply.status(201).send({ ok: true, data: toDto(created as ReleaseRow) });
     }
   );
@@ -162,6 +160,7 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
         ip: req.ip,
         userAgent: ua(req)
       });
+      notifyReleaseChanged(r.platform, r.channel);
       return reply.send({ ok: true, data: toDto(updated as ReleaseRow) });
     }
   );
@@ -170,39 +169,14 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { platform?: string; current_version?: string; channel?: string } }>(
     "/updates/check",
     async (req, reply) => {
-      const platform = req.query.platform;
-      const current = req.query.current_version;
+      const platform = req.query.platform ?? "";
+      const current = req.query.current_version ?? "";
       const channel = req.query.channel ?? "stable";
-      if (
-        !platform ||
-        !PLATFORMS.includes(platform as (typeof PLATFORMS)[number]) ||
-        !current ||
-        !SEMVER.test(current)
-      ) {
+      if (!isValidReleasePlatform(platform) || !isValidSemver(current)) {
         return bad(reply, req);
       }
-      const published = await prisma.appRelease.findMany({
-        where: { tenantId: null, platform, channel, status: "published" }
-      });
-      if (published.length === 0) {
-        return reply.send({ ok: true, data: { update_available: false, must_update: false } });
-      }
-      const latest = published.reduce((a, b) => (cmpVer(a.version, b.version) >= 0 ? a : b));
-      const updateAvailable = cmpVer(current, latest.version) < 0;
-      const belowMin = latest.minSupportedVer ? cmpVer(current, latest.minSupportedVer) < 0 : false;
-      const mustUpdate = belowMin || (latest.mandatory && updateAvailable);
-      return reply.send({
-        ok: true,
-        data: {
-          update_available: updateAvailable,
-          must_update: mustUpdate,
-          latest_version: latest.version,
-          download_url: latest.downloadUrl,
-          sha256: latest.sha256,
-          file_size: latest.fileSize,
-          release_notes: latest.releaseNotes
-        }
-      });
+      const data = await computeUpdateCheck(prisma, platform, current, channel);
+      return reply.send({ ok: true, data });
     }
   );
 }

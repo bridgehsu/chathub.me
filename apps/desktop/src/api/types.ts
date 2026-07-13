@@ -15,6 +15,37 @@ export interface ApiEnvelope<T> {
   message?: string;
   reason_code?: string;
   reqId?: string;
+  pagination?: MediaPagination;
+}
+
+export interface MediaPagination {
+  page: number;
+  page_size: number;
+  returned: number;
+  total: number;
+}
+
+export type MediaFileType = "image" | "video" | "text" | "file";
+
+export interface MediaFile {
+  id: string;
+  name: string;
+  type: MediaFileType;
+  mime_type: string;
+  size: number;
+  bucket_key: string;
+  access_mode: "public" | "presigned";
+  status: "active" | "deleted";
+  uploaded_by: string;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MediaFileUrl {
+  url: string;
+  access_mode: "public" | "presigned";
+  expires_in: number | null;
 }
 
 /** /auth/me 返回形态（user_id）。 */
@@ -41,6 +72,17 @@ export interface LoginResult {
   access: string;
   refresh: string;
   user: LoginUser;
+}
+
+/** GET /updates/check 响应（免鉴权）。 */
+export interface UpdateCheckResult {
+  update_available: boolean;
+  must_update: boolean;
+  latest_version?: string;
+  download_url?: string;
+  sha256?: string;
+  file_size?: number | null;
+  release_notes?: string | null;
 }
 
 export type CapabilityMatrix = Record<string, Record<Role, boolean>>;

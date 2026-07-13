@@ -9,7 +9,16 @@ const schema = z.object({
   PORT: z.coerce.number().default(4000),
   // MVP5: backend-only Google Cloud Translation API key. Never expose to Desktop/Admin Web.
   GOOGLE_TRANSLATE_API_KEY: z.string().optional(),
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development")
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  // MinIO 配置
+  MINIO_ENDPOINT: z.string().default("http://minio:9000"),
+  MINIO_ROOT_USER: z.string().default("root"),
+  MINIO_ROOT_PASSWORD: z.string().default(""),
+  MINIO_BUCKET: z.string().default("hx-translator"),
+  MINIO_REGION: z.string().default("us-east-1"),
+  MINIO_USE_SSL: z.string().default("false"),
+  // 文件公开访问时使用的外部 URL（与 MINIO_ENDPOINT 可不同，如 CDN/公网地址）
+  MINIO_PUBLIC_URL: z.string().optional()
 });
 
 function base64Bytes(v: string): number {

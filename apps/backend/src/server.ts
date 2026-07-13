@@ -20,18 +20,21 @@ import { imRoutes } from "./im/routes.js";
 import { realtimeRoutes } from "./im/realtime.js";
 import { assignmentRoutes } from "./assignment/routes.js";
 import { releaseRoutes } from "./releases/routes.js";
+import { releaseArtifactRoutes } from "./releases/artifacts.js";
+import { updateStreamRoutes } from "./releases/stream.js";
 import { archiveRoutes } from "./archive/routes.js";
 import { archiveGroupRoutes } from "./archive/groups.js";
 import { takeoverRoutes } from "./takeover/routes.js";
 import fastifyWebsocket from "@fastify/websocket";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
+import { mediaRoutes } from "./media/routes.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
 import { ttsStorageRoot } from "./tts/utils/storage.js";
 
 /** 构建 Fastify 实例（供测试 inject 与 start 复用）。 */
-export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
+export async function buildServer(_config: AppConfig): Promise<FastifyInstance> {
   const app = Fastify({
     logger: loggerOptions,
     genReqId: () => randomUUID(),
@@ -89,6 +92,15 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   void app.register(qualityRoutes);
   void app.register(imRoutes);
   void app.register(assignmentRoutes);
+
+  // 安装包上传需更大 multipart 限制（512MB）
+  await app.register(async function releaseArtifactScope(scope) {
+    await scope.register(fastifyMultipart, {
+      limits: { fileSize: 512 * 1024 * 1024, files: 1 }
+    });
+    await scope.register(releaseArtifactRoutes);
+  });
+
   void app.register(releaseRoutes);
   void app.register(archiveRoutes);
   void app.register(archiveGroupRoutes);
@@ -97,6 +109,7 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
   // 内部 IM 实时通道（WebSocket）
   await app.register(fastifyWebsocket);
   void app.register(realtimeRoutes);
+  void app.register(updateStreamRoutes);
 
   await app.register(fastifyMultipart, {
     limits: {
@@ -107,6 +120,7 @@ export async function buildServer(config: AppConfig): Promise<FastifyInstance> {
 
   void app.register(ttsAdminRoutes);
   void app.register(ttsClientRoutes);
+  void app.register(mediaRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());
