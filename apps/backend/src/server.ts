@@ -20,6 +20,7 @@ import { imRoutes } from "./im/routes.js";
 import { realtimeRoutes } from "./im/realtime.js";
 import { assignmentRoutes } from "./assignment/routes.js";
 import { releaseRoutes } from "./releases/routes.js";
+import { updateStreamRoutes } from "./releases/stream.js";
 import { archiveRoutes } from "./archive/routes.js";
 import { archiveGroupRoutes } from "./archive/groups.js";
 import { takeoverRoutes } from "./takeover/routes.js";
@@ -98,6 +99,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   // 内部 IM 实时通道（WebSocket）
   await app.register(fastifyWebsocket);
   void app.register(realtimeRoutes);
+  void app.register(updateStreamRoutes);
 
   await app.register(fastifyMultipart, {
     limits: {

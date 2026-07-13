@@ -1,5 +1,5 @@
 import "./runtime-env";
-import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -520,6 +520,20 @@ function normalizeArchiveTraceConfig(payload: unknown): ArchiveTraceConfig | nul
 }
 
 function registerIpc(): void {
+  ipcMain.handle("hx:app:get-meta", () => ({
+    version: app.getVersion(),
+    release_platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : null
+  }));
+
+  ipcMain.handle("hx:updates:open-download", async (_e, payload: unknown) => {
+    const url = payload && typeof payload === "object" && typeof (payload as { url?: unknown }).url === "string"
+      ? (payload as { url: string }).url.trim()
+      : "";
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: "invalid_url" };
+    await shell.openExternal(url);
+    return { ok: true };
+  });
+
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
     const env = normalizeEnvironmentPayload(payload);

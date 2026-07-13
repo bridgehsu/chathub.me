@@ -74,4 +74,15 @@ export interface LoginResult {
   user: LoginUser;
 }
 
+/** GET /updates/check 响应（免鉴权）。 */
+export interface UpdateCheckResult {
+  update_available: boolean;
+  must_update: boolean;
+  latest_version?: string;
+  download_url?: string;
+  sha256?: string;
+  file_size?: number | null;
+  release_notes?: string | null;
+}
+
 export type CapabilityMatrix = Record<string, Record<Role, boolean>>;

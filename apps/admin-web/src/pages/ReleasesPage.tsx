@@ -168,16 +168,25 @@ export function ReleasesPage() {
             <Input
               value={form.download_url}
               onChange={(e) => setForm((f) => ({ ...f, download_url: e.target.value }))}
-              placeholder="https://..."
+              placeholder="https://cdn.example.com/releases/HX-Translator-1.4.0-mac.dmg"
             />
+            <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+              安装包的 HTTPS 直链。macOS 填 .dmg / .zip，Windows 填 .exe / .msi。客户端点击「下载」会在浏览器打开此地址。
+            </div>
           </label>
           <label>
             <div className="hx-page-sub">SHA256 校验和 *</div>
             <Input
               value={form.sha256}
-              onChange={(e) => setForm((f) => ({ ...f, sha256: e.target.value }))}
-              placeholder="64 位十六进制"
+              onChange={(e) => setForm((f) => ({ ...f, sha256: e.target.value.toLowerCase() }))}
+              placeholder="64 位小写十六进制，如 a1b2c3..."
             />
+            <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+              对<b>完整安装包文件</b>计算 SHA256。终端示例：
+              macOS/Linux <code>shasum -a 256 安装包.dmg</code>；
+              Windows PowerShell <code>Get-FileHash 安装包.exe -Algorithm SHA256</code>。
+              填输出的 64 位 hex（不含空格）。后续 electron-updater 自动安装时会用来校验完整性。
+            </div>
           </label>
           <label>
             <div className="hx-page-sub">包大小（字节，可选）</div>
@@ -189,19 +198,22 @@ export function ReleasesPage() {
             />
           </label>
           <label>
-            <div className="hx-page-sub">最低支持版本（低于此版强制）</div>
+            <div className="hx-page-sub">最低支持版本（低于此版强制拦截）</div>
             <Input
               value={form.min_supported_version ?? ""}
               onChange={(e) => setForm((f) => ({ ...f, min_supported_version: e.target.value }))}
-              placeholder="如 1.2.0"
+              placeholder="如 1.2.0（semver：主.次.修订）"
             />
+            <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+              客户端当前版本 &lt; 此值时，无论是否勾选「强制更新」都会 must_update。例：填 1.2.0 则 1.1.9 会被拦截，1.2.0 可用。
+            </div>
           </label>
           <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
             <Switch
               checked={form.mandatory}
               onChange={(v) => setForm((f) => ({ ...f, mandatory: v }))}
             />
-            <span className="hx-page-sub">强制更新（低于此版拦截）</span>
+            <span className="hx-page-sub">新版本强制更新（低于最新版 latest 也拦截）</span>
           </label>
           <label>
             <div className="hx-page-sub">更新说明</div>

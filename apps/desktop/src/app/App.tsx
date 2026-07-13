@@ -2,6 +2,7 @@ import { Gallery } from "@hx/ui";
 import { LoginScreen } from "../screens/LoginScreen";
 import { ClientShell } from "../workspace/ClientShell";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
+import { UpdateProvider } from "./UpdateProvider";
 
 /** ?gallery 仍可访问 T1 组件总览页（设计参照，不删除）。 */
 const params = new URLSearchParams(window.location.search);
@@ -12,9 +13,11 @@ export function App() {
     return <Gallery appName="HX Translator 客户端（Electron）" appTag="HX 客户端" />;
   }
   return (
-    <AuthProvider>
-      <AuthedApp />
-    </AuthProvider>
+    <UpdateProvider>
+      <AuthProvider>
+        <AuthedApp />
+      </AuthProvider>
+    </UpdateProvider>
   );
 }
 
