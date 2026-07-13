@@ -11,7 +11,6 @@ import { AsyncView } from "../components/AsyncView";
 import {
   listMediaFiles,
   uploadMediaFile,
-  uploadMediaText,
   patchMediaFile,
   deleteMediaFile,
   getMediaFileUrl,
@@ -67,7 +66,21 @@ const UPLOAD_TAB_ITEMS = [
   { key: "text", label: "文字素材" }
 ] as const;
 
+const TEXT_UPLOAD_TAB_ITEMS = [
+  { key: "type", label: "输入文字" },
+  { key: "txt", label: "上传 txt" }
+] as const;
+
 type UploadTabKey = (typeof UPLOAD_TAB_ITEMS)[number]["key"];
+type TextUploadTabKey = (typeof TEXT_UPLOAD_TAB_ITEMS)[number]["key"];
+
+/** 与后端 parseTextSegments 一致：按换行拆分，忽略空行。 */
+function parseTextSegments(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
 
 // ── 主组件 ────────────────────────────────────────────────────────────────────
 
@@ -94,21 +107,29 @@ export function FilesPage() {
   // ── 上传弹窗 ──────────────────────────────────────────────────────────────
   const [showUpload, setShowUpload] = useState(false);
   const [uploadTab, setUploadTab] = useState<UploadTabKey>("file");
+  const [textUploadTab, setTextUploadTab] = useState<TextUploadTabKey>("type");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadText, setUploadText] = useState("");
+  const [txtPreview, setTxtPreview] = useState<string[]>([]);
   const [uploadAccessMode, setUploadAccessMode] = useState<MediaAccessMode>("presigned");
   const [uploadRemark, setUploadRemark] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [sizeConfig, setSizeConfig] = useState<MediaSizeConfig | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const txtInputRef = useRef<HTMLInputElement>(null);
 
   const resetUploadForm = useCallback(() => {
     setUploadFile(null);
     setUploadText("");
+    setTxtPreview([]);
     setUploadRemark("");
     setUploadAccessMode("presigned");
     setUploadTab("file");
+    setTextUploadTab("type");
+    setUploadSuccess(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (txtInputRef.current) txtInputRef.current.value = "";
   }, []);
 
   const openUpload = useCallback(async () => {
@@ -134,22 +155,83 @@ export function FilesPage() {
     }
   }
 
-  const canSubmitUpload = uploadTab === "text" ? uploadText.trim().length > 0 : Boolean(uploadFile);
+  function handleTxtFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0] ?? null;
+    setUploadFile(f);
+    setTxtPreview([]);
+    setActionError(null);
+    if (!f) return;
+
+    if (!f.name.toLowerCase().endsWith(".txt") && f.type !== "text/plain") {
+      setActionError("请上传 .txt 文件");
+      setUploadFile(null);
+      e.target.value = "";
+      return;
+    }
+
+    if (sizeConfig && f.size > sizeConfig.text * 1024 * 1024) {
+      setActionError(`文件超出文字素材上限 ${sizeConfig.text}MB`);
+      setUploadFile(null);
+      e.target.value = "";
+      return;
+    }
+
+    void f.text().then((raw) => {
+      const segments = parseTextSegments(raw);
+      setTxtPreview(segments);
+      if (segments.length === 0) {
+        setActionError("txt 文件中没有有效文字段落（空行会被忽略）");
+      }
+    }).catch(() => {
+      setActionError("无法读取 txt 文件");
+      setUploadFile(null);
+      e.target.value = "";
+    });
+  }
+
+  const canSubmitUpload = uploadTab === "text"
+    ? textUploadTab === "type"
+      ? uploadText.trim().length > 0
+      : Boolean(uploadFile) && txtPreview.length > 0
+    : Boolean(uploadFile);
 
   async function handleUpload() {
     setUploading(true);
     setActionError(null);
+    setUploadSuccess(null);
     try {
+      let successMsg = "上传成功";
       if (uploadTab === "text") {
-        const content = uploadText.trim();
-        if (!content) return;
-        await uploadMediaText({ content, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
+        if (textUploadTab === "type") {
+          const content = uploadText.trim();
+          if (!content) return;
+          const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+          const file = new File([blob], `typed-text-${Date.now()}.txt`, { type: "text/plain" });
+          await uploadMediaFile({
+            file,
+            accessMode: uploadAccessMode,
+            remark: uploadRemark || undefined
+          });
+          successMsg = "已上传 1 条文字素材";
+        } else {
+          if (!uploadFile || txtPreview.length === 0) return;
+          const res = await uploadMediaFile({
+            file: uploadFile,
+            accessMode: uploadAccessMode,
+            remark: uploadRemark || undefined,
+            splitTextLines: true,
+            sourceLabel: uploadFile.name
+          });
+          const total = res.total ?? res.files?.length ?? txtPreview.length;
+          successMsg = `已批量上传 ${total} 条文字素材`;
+        }
       } else {
         if (!uploadFile) return;
         await uploadMediaFile({ file: uploadFile, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
       }
       setShowUpload(false);
       resetUploadForm();
+      setUploadSuccess(successMsg);
       reload();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "上传失败");
@@ -309,6 +391,12 @@ export function FilesPage() {
         </div>
       )}
 
+      {uploadSuccess && (
+        <div style={{ marginTop: "var(--hx-space-2)" }}>
+          <Alert tone="success">{uploadSuccess}</Alert>
+        </div>
+      )}
+
       <div style={{ marginTop: "var(--hx-space-3)" }}>
         <AsyncView loading={loading} error={error} data={files} onRetry={reload} isEmpty={(d) => d.length === 0} emptyTitle="暂无素材">
           {(d) => <Table columns={cols} rows={d} rowKey={(r) => r.id} />}
@@ -350,6 +438,10 @@ export function FilesPage() {
             onChange={(key) => {
               setUploadTab(key as UploadTabKey);
               setActionError(null);
+              setUploadFile(null);
+              setTxtPreview([]);
+              if (fileInputRef.current) fileInputRef.current.value = "";
+              if (txtInputRef.current) txtInputRef.current.value = "";
             }}
           />
 
@@ -370,14 +462,83 @@ export function FilesPage() {
               )}
             </label>
           ) : (
-            <Textarea
-              label="文字内容 *"
-              value={uploadText}
-              onChange={(e) => setUploadText(e.target.value)}
-              placeholder="输入要保存为素材的文字内容，上传后名称默认等于这段文字…"
-              rows={6}
-            />
+            <>
+              <Tabs
+                items={[...TEXT_UPLOAD_TAB_ITEMS]}
+                value={textUploadTab}
+                onChange={(key) => {
+                  setTextUploadTab(key as TextUploadTabKey);
+                  setActionError(null);
+                  setUploadFile(null);
+                  setTxtPreview([]);
+                  if (txtInputRef.current) txtInputRef.current.value = "";
+                }}
+              />
+
+              {textUploadTab === "type" ? (
+                <Textarea
+                  label="文字内容 *"
+                  value={uploadText}
+                  onChange={(e) => setUploadText(e.target.value)}
+                  placeholder="输入文字内容，上传后将转为 .txt 存入素材库（整段为一条素材）…"
+                  rows={6}
+                />
+              ) : (
+                <>
+                  <label>
+                    <div className="hx-page-sub">选择 .txt 文件 *</div>
+                    <input
+                      ref={txtInputRef}
+                      type="file"
+                      accept=".txt,text/plain"
+                      style={{ marginTop: "var(--hx-space-1)" }}
+                      onChange={handleTxtFileSelect}
+                    />
+                    {sizeConfig && (
+                      <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
+                        文字素材≤{sizeConfig.text}MB · 按换行拆分，每行一条素材
+                      </div>
+                    )}
+                  </label>
+
+                  {txtPreview.length > 0 && (
+                    <div>
+                      <div className="hx-page-sub">预览（共 {txtPreview.length} 条，上传后自动标注序号）</div>
+                      <div
+                        style={{
+                          marginTop: "var(--hx-space-1)",
+                          maxHeight: 160,
+                          overflow: "auto",
+                          padding: "var(--hx-space-2)",
+                          borderRadius: "var(--hx-radius-md)",
+                          border: "1px solid var(--hx-border-subtle)",
+                          fontSize: "var(--hx-font-size-sm)"
+                        }}
+                      >
+                        {txtPreview.map((seg, i) => (
+                          <div key={i} style={{ marginBottom: "var(--hx-space-1)" }}>
+                            <Badge tone="neutral">#{i + 1}</Badge>{" "}
+                            {truncateText(seg, 100)}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
           )}
+
+          <label>
+            <div className="hx-page-sub">
+              {uploadTab === "text" && textUploadTab === "txt" ? "批次备注（可选，会附加到每条素材）" : "备注（可选）"}
+            </div>
+            <Input
+              value={uploadRemark}
+              onChange={(e) => setUploadRemark(e.target.value)}
+              placeholder={uploadTab === "text" && textUploadTab === "txt" ? "例如：活动话术批次 A" : "说明用途或来源…"}
+            />
+          </label>
 
           <label>
             <div className="hx-page-sub">访问模式</div>
@@ -385,15 +546,6 @@ export function FilesPage() {
               options={ACCESS_OPTS}
               value={uploadAccessMode}
               onChange={(e) => setUploadAccessMode(e.target.value as MediaAccessMode)}
-            />
-          </label>
-
-          <label>
-            <div className="hx-page-sub">备注（可选）</div>
-            <Input
-              value={uploadRemark}
-              onChange={(e) => setUploadRemark(e.target.value)}
-              placeholder="说明用途或来源…"
             />
           </label>
         </div>

@@ -14,6 +14,8 @@ import {
     detectFileType,
     getObjectStream
 } from "./minio.js";
+import { parseTextSegments } from "./text-utils.js";
+import { createTextMediaBatch, createTextMediaRecord } from "./text-service.js";
 
 /** 默认文件大小限制（MB）*/
 const DEFAULT_SIZE_LIMITS: Record<string, number> = {
@@ -53,12 +55,6 @@ const uploadTextSchema = z.object({
     remark: z.string().max(500).nullable().optional(),
     access_mode: z.enum(["public", "presigned"]).optional()
 });
-
-function textMaterialName(content: string): string {
-    const normalized = content.trim().replace(/\s+/g, " ");
-    if (normalized.length <= 255) return normalized;
-    return `${normalized.slice(0, 252)}...`;
-}
 
 const sizeConfigSchema = z.object({
     image: z.number().int().min(1).max(2048).optional(),
@@ -119,7 +115,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         });
     });
 
-    // POST /media-files/upload-text — 上传文字素材（内容为一段话，名称默认等于文字内容）
+    // POST /media-files/upload-text — 上传单条文字（兼容旧接口；推荐走 /upload multipart）
     app.post("/media-files/upload-text", { preHandler: [requireAuth, requirePermission("MEDIA_WRITE")] }, async (req, reply) => {
         const u = req.user!;
         const parsed = uploadTextSchema.safeParse(req.body);
@@ -138,23 +134,13 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         }
 
         const accessMode = parsed.data.access_mode === "public" ? "public" : "presigned";
-        const remark = parsed.data.remark ?? null;
-        const filename = `${textMaterialName(content).slice(0, 80) || "text"}.txt`;
-        const bucketKey = buildObjectKey(u.tenant_id, "text", filename);
-        await uploadObject(bucketKey, buffer, "text/plain");
-
-        const record = await prisma.mediaFile.create({
-            data: {
-                tenantId: u.tenant_id,
-                name: textMaterialName(content),
-                type: "text",
-                mimeType: "text/plain",
-                size: buffer.length,
-                bucketKey,
-                accessMode,
-                uploadedBy: u.sub,
-                remark
-            }
+        const record = await createTextMediaRecord(prisma, {
+            tenantId: u.tenant_id,
+            uploadedBy: u.sub,
+            content,
+            accessMode,
+            remark: parsed.data.remark ?? null,
+            sourceFilename: "typed-text.txt"
         });
 
         await writeAudit(prisma, {
@@ -194,10 +180,72 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
             });
         }
 
-        // accessMode / remark 从 fields 读取
+        // accessMode / remark / 文字批量参数 从 fields 读取
         const fields = data.fields as Record<string, { value: string }> | undefined;
         const accessMode = fields?.access_mode?.value === "public" ? "public" : "presigned";
         const remark = fields?.remark?.value ?? null;
+        const splitTextLines = fields?.split_text_lines?.value === "true";
+        const sourceLabel = fields?.source_label?.value?.trim() || filename;
+
+        // txt 按行拆分批量上传
+        if (fileType === "text" && splitTextLines) {
+            const segments = parseTextSegments(buffer.toString("utf8"));
+            if (segments.length === 0) {
+                return reply.status(400).send({
+                    ok: false,
+                    error: "empty_text",
+                    message: "txt 文件中没有有效文字段落",
+                    reqId: req.id
+                });
+            }
+
+            const records = await createTextMediaBatch(prisma, {
+                tenantId: u.tenant_id,
+                uploadedBy: u.sub,
+                segments,
+                accessMode,
+                remark,
+                sourceLabel
+            });
+
+            await writeAudit(prisma, {
+                tenantId: u.tenant_id, userId: u.sub, role: u.role,
+                actionType: "MEDIA_UPLOAD", reasonCode: "MEDIA_UPLOAD",
+                resourceType: "media_file", resourceId: records[0]!.id,
+                metadata: { success: true, type: "text", batch: true, total: records.length, source: sourceLabel },
+                ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+            });
+
+            return reply.status(201).send({
+                ok: true,
+                data: records.map(toDto),
+                batch: true,
+                total: records.length
+            });
+        }
+
+        // 单条文字素材（输入框转 txt 或整份 txt 不拆分）
+        if (fileType === "text") {
+            const content = buffer.toString("utf8");
+            const record = await createTextMediaRecord(prisma, {
+                tenantId: u.tenant_id,
+                uploadedBy: u.sub,
+                content,
+                accessMode,
+                remark,
+                sourceFilename: filename.replace(/\.txt$/i, "") || "text"
+            });
+
+            await writeAudit(prisma, {
+                tenantId: u.tenant_id, userId: u.sub, role: u.role,
+                actionType: "MEDIA_UPLOAD", reasonCode: "MEDIA_UPLOAD",
+                resourceType: "media_file", resourceId: record.id,
+                metadata: { success: true, type: "text", size: record.size },
+                ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+            });
+
+            return reply.status(201).send({ ok: true, data: toDto(record) });
+        }
 
         const bucketKey = buildObjectKey(u.tenant_id, fileType, filename);
         await uploadObject(bucketKey, buffer, mimeType);

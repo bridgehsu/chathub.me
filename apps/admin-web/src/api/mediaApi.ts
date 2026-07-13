@@ -36,29 +36,27 @@ export interface UploadMediaFileParams {
   file: File;
   accessMode: "public" | "presigned";
   remark?: string;
+  /** txt 按换行拆分为多条文字素材 */
+  splitTextLines?: boolean;
+  /** 批量标注来源（默认取文件名） */
+  sourceLabel?: string;
 }
 
-export interface UploadMediaTextParams {
-  content: string;
-  accessMode?: "public" | "presigned";
-  remark?: string;
-}
-
-/** 上传文字素材（JSON）*/
-export async function uploadMediaText(params: UploadMediaTextParams): Promise<MediaFile> {
-  return apiClient.post<MediaFile>("/media-files/upload-text", {
-    content: params.content,
-    access_mode: params.accessMode ?? "presigned",
-    remark: params.remark ?? null
-  });
+export interface UploadMediaFileResult {
+  file?: MediaFile;
+  files?: MediaFile[];
+  batch?: boolean;
+  total?: number;
 }
 
 /** 上传文件（multipart），直接用 fetch 发送 FormData，不经过 apiClient（不支持 FormData）*/
-export async function uploadMediaFile(params: UploadMediaFileParams): Promise<MediaFile> {
+export async function uploadMediaFile(params: UploadMediaFileParams): Promise<UploadMediaFileResult> {
   const form = new FormData();
   form.append("file", params.file, params.file.name);
   form.append("access_mode", params.accessMode);
   if (params.remark) form.append("remark", params.remark);
+  if (params.splitTextLines) form.append("split_text_lines", "true");
+  if (params.sourceLabel) form.append("source_label", params.sourceLabel);
 
   const tokens = apiClient.tokens as TokenStore;
   const access = tokens.getAccess();
@@ -70,11 +68,22 @@ export async function uploadMediaFile(params: UploadMediaFileParams): Promise<Me
     body: form
   });
 
-  const json = await res.json() as { ok: boolean; data?: MediaFile; error?: string; message?: string };
+  const json = await res.json() as {
+    ok: boolean;
+    data?: MediaFile | MediaFile[];
+    batch?: boolean;
+    total?: number;
+    error?: string;
+    message?: string;
+  };
   if (!res.ok || !json.ok) {
     throw new Error(json.message ?? json.error ?? "上传失败");
   }
-  return json.data!;
+
+  if (json.batch && Array.isArray(json.data)) {
+    return { files: json.data, batch: true, total: json.total ?? json.data.length };
+  }
+  return { file: json.data as MediaFile };
 }
 
 export interface PatchMediaFileParams {
