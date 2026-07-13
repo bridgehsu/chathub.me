@@ -23,14 +23,27 @@ const DIR_OPTS = [
 
 const PAGE_SIZE = 20;
 
+function rowSelfAccount(row: ArchivedMessageRow): string {
+  return row.self_account ?? row.self_masked ?? "—";
+}
+
+function rowPeerAccount(row: ArchivedMessageRow): string {
+  return row.peer_account ?? row.peer_masked ?? "—";
+}
+
+function rowBody(row: ArchivedMessageRow): string {
+  const text = (row.body ?? row.preview ?? "").trim();
+  return text || "—";
+}
+
 const cols: TableColumn<ArchivedMessageRow>[] = [
   { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
   { key: "sent_at", header: "消息时间", render: (r) => r.sent_at ? new Date(r.sent_at).toLocaleString() : "—" },
   { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
   { key: "chat_type", header: "类型", render: (r) => r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge> },
   { key: "direction", header: "方向", render: (r) => r.direction === "in" ? "收到" : "发送" },
-  { key: "self_account", header: "我方账户", render: (r) => r.self_account ?? "—" },
-  { key: "peer_account", header: "对方账户", render: (r) => r.peer_account ?? "—" },
+  { key: "self_account", header: "我方账户", render: (r) => rowSelfAccount(r) },
+  { key: "peer_account", header: "对方账户", render: (r) => rowPeerAccount(r) },
   {
     key: "body",
     header: "消息内容",
@@ -38,7 +51,7 @@ const cols: TableColumn<ArchivedMessageRow>[] = [
       <span className="hx-page-sub">
         {r.deleted ? <Badge tone="danger">已删除</Badge> : null}
         {r.edited ? <Badge tone="neutral">已编辑×{r.edit_count}</Badge> : null}
-        {" "}{r.body}
+        {" "}{rowBody(r)}
       </span>
     )
   }

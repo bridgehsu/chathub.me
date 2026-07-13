@@ -403,8 +403,12 @@ export interface ArchivedMessageRow {
   type: MsgType;
   self_account: string | null;
   peer_account: string | null;
+  // backward-compatible fields for older backend responses
+  self_masked?: string | null;
+  peer_masked?: string | null;
   group_name: string | null;
   body: string;
+  preview?: string;
   edited: boolean;
   edit_count: number;
   deleted: boolean;
