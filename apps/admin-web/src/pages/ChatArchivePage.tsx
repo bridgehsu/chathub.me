@@ -1,13 +1,14 @@
 /*
  * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
+ * base64 / data URL 消息内容支持缩略预览与详情弹窗。
  */
 import { useMemo, useState } from "react";
-import { Table, Select, Input, Badge, Alert, Button } from "@hx/ui";
+import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
 import { listArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
-import type { ArchivedMessageRow } from "../api/types";
+import type { ArchivedMessageRow, MsgType } from "../api/types";
 
 const CHAT_TYPE_OPTS = [
   { value: "", label: "全部类型" },
@@ -23,6 +24,10 @@ const DIR_OPTS = [
 
 const PAGE_SIZE = 20;
 
+type BodyMedia =
+  | { kind: "text"; text: string }
+  | { kind: "image" | "audio" | "video" | "binary"; src: string; mime: string; label: string };
+
 function rowSelfAccount(row: ArchivedMessageRow): string {
   return row.self_account ?? row.self_masked ?? "—";
 }
@@ -31,35 +36,151 @@ function rowPeerAccount(row: ArchivedMessageRow): string {
   return row.peer_account ?? row.peer_masked ?? "—";
 }
 
-function rowBody(row: ArchivedMessageRow): string {
-  const text = (row.body ?? row.preview ?? "").trim();
-  return text || "—";
+type MediaKind = Exclude<BodyMedia["kind"], "text">;
+
+function looksLikeBase64(value: string): boolean {
+  const t = value.replace(/\s/g, "");
+  if (t.length < 64) return false;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(t);
 }
 
-const cols: TableColumn<ArchivedMessageRow>[] = [
-  { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
-  { key: "sent_at", header: "消息时间", render: (r) => r.sent_at ? new Date(r.sent_at).toLocaleString() : "—" },
-  { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
-  { key: "chat_type", header: "类型", render: (r) => r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge> },
-  { key: "direction", header: "方向", render: (r) => r.direction === "in" ? "收到" : "发送" },
-  { key: "self_account", header: "我方账户", render: (r) => rowSelfAccount(r) },
-  { key: "peer_account", header: "对方账户", render: (r) => rowPeerAccount(r) },
-  {
-    key: "body",
-    header: "消息内容",
-    render: (r) => (
-      <span className="hx-page-sub">
-        {r.deleted ? <Badge tone="danger">已删除</Badge> : null}
-        {r.edited ? <Badge tone="neutral">已编辑×{r.edit_count}</Badge> : null}
-        {" "}{rowBody(r)}
-      </span>
-    )
+function sniffMime(b64: string, typeHint?: MsgType): string {
+  if (b64.startsWith("/9j/")) return "image/jpeg";
+  if (b64.startsWith("iVBOR")) return "image/png";
+  if (b64.startsWith("R0lGOD")) return "image/gif";
+  if (b64.startsWith("UklGR")) {
+    // RIFF：语音多为 wav，图片多为 webp
+    if (typeHint === "voice") return "audio/wav";
+    return "image/webp";
   }
-];
+  if (b64.startsWith("T2dnUw") || b64.startsWith("GkXf")) return "audio/ogg";
+  if (typeHint === "image" || typeHint === "sticker") return "image/jpeg";
+  if (typeHint === "video") return "video/mp4";
+  if (typeHint === "voice") return "audio/ogg";
+  return "application/octet-stream";
+}
+
+function mediaKindFromMime(mime: string): MediaKind {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+  return "binary";
+}
+
+function mediaLabel(kind: MediaKind, mime: string): string {
+  if (kind === "image") return "图片";
+  if (kind === "audio") return "语音/音频";
+  if (kind === "video") return "视频";
+  return mime && mime !== "application/octet-stream" ? mime : "Base64";
+}
+
+function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
+  const text = (body ?? "").trim();
+  if (!text) return { kind: "text", text: "—" };
+
+  const dataUrl = /^data:([\w.+/-]+);base64,([\s\S]+)$/i.exec(text);
+  if (dataUrl) {
+    const mime = dataUrl[1].toLowerCase();
+    const kind = mediaKindFromMime(mime);
+    return { kind, src: `data:${mime};base64,${dataUrl[2].replace(/\s/g, "")}`, mime, label: mediaLabel(kind, mime) };
+  }
+
+  const compact = text.replace(/\s/g, "");
+  if (!looksLikeBase64(compact)) return { kind: "text", text };
+
+  const mime = sniffMime(compact, type);
+  const kind = mediaKindFromMime(mime);
+  return { kind, src: `data:${mime};base64,${compact}`, mime, label: mediaLabel(kind, mime) };
+}
+
+function BodyCell({
+  row,
+  onOpen
+}: {
+  row: ArchivedMessageRow;
+  onOpen: (row: ArchivedMessageRow, media: BodyMedia) => void;
+}) {
+  const raw = row.body ?? row.preview ?? "";
+  const media = parseMessageBody(raw, row.type);
+
+  return (
+    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 280 }}>
+      {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
+      {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
+      {media.kind === "text" ? (
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={media.text}>
+          {media.text}
+        </span>
+      ) : (
+        <>
+          {media.kind === "image" ? (
+            <img
+              src={media.src}
+              alt={media.label}
+              style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0 }}
+              onClick={() => onOpen(row, media)}
+            />
+          ) : (
+            <Badge tone="info">{media.label}</Badge>
+          )}
+          <button
+            type="button"
+            className="hx-page-sub"
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "var(--hx-accent, #3b82f6)",
+              cursor: "pointer",
+              textDecoration: "underline",
+              whiteSpace: "nowrap"
+            }}
+            onClick={() => onOpen(row, media)}
+          >
+            查看详情
+          </button>
+        </>
+      )}
+    </span>
+  );
+}
+
+function MediaDetail({ media }: { media: BodyMedia }) {
+  if (media.kind === "text") {
+    return <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13 }}>{media.text}</pre>;
+  }
+  if (media.kind === "image") {
+    return (
+      <img
+        src={media.src}
+        alt={media.label}
+        style={{ display: "block", maxWidth: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6 }}
+      />
+    );
+  }
+  if (media.kind === "audio") {
+    return <audio src={media.src} controls style={{ width: "100%" }} />;
+  }
+  if (media.kind === "video") {
+    return <video src={media.src} controls style={{ width: "100%", maxHeight: "70vh" }} />;
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="hx-page-sub">类型：{media.mime || "未知"}（无法直接预览）</div>
+      <a href={media.src} download={`archive-media.${media.mime.split("/")[1] || "bin"}`}>
+        <Button variant="secondary">下载文件</Button>
+      </a>
+      <pre style={{ margin: 0, maxHeight: 200, overflow: "auto", fontSize: 11, wordBreak: "break-all" }}>
+        {media.src.slice(0, 500)}…
+      </pre>
+    </div>
+  );
+}
 
 export function ChatArchivePage() {
   const [filters, setFilters] = useState<ArchiveFilters>({});
   const [page, setPage] = useState(1);
+  const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
 
   const query = useMemo<ArchiveFilters>(() => ({ ...filters, page, page_size: PAGE_SIZE }), [filters, page]);
   const { data, loading, error, reload } = useAsync(() => listArchivedMessages(query), [query]);
@@ -69,40 +190,131 @@ export function ChatArchivePage() {
     setFilters((f) => ({ ...f, ...patch }));
   }
 
+  const cols = useMemo<TableColumn<ArchivedMessageRow>[]>(
+    () => [
+      { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
+      { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
+      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
+      {
+        key: "chat_type",
+        header: "类型",
+        render: (r) => (r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge>)
+      },
+      { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
+      { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
+      { key: "self_account", header: "我方账户", render: (r) => rowSelfAccount(r) },
+      { key: "self_name", header: "我方账户名称", render: (r) => r.self_name?.trim() || "—" },
+      { key: "peer_account", header: "对方账户", render: (r) => rowPeerAccount(r) },
+      { key: "peer_name", header: "对方账户名称", render: (r) => r.peer_name?.trim() || "—" },
+      {
+        key: "body",
+        header: "消息内容",
+        render: (r) => <BodyCell row={r} onOpen={(row, media) => setDetail({ row, media })} />
+      }
+    ],
+    []
+  );
+
   const total = data?.pagination?.filtered_total ?? 0;
   const hasNext = page * PAGE_SIZE < total;
 
   return (
     <div>
       <div className="hx-page-title">聊天归档</div>
-      <Alert tone="info">
-        只读 · 展示原始账户和消息内容（不脱敏）。
-      </Alert>
+      <Alert tone="info">只读 · 展示原始账户和消息内容（不脱敏）。Base64 媒体可预览并查看详情。</Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
-        <Select options={CHAT_TYPE_OPTS} value={filters.chat_type ?? ""} onChange={(e) => setFilter({ chat_type: e.target.value as ArchiveFilters["chat_type"] || undefined })} />
-        <Select options={DIR_OPTS} value={filters.direction ?? ""} onChange={(e) => setFilter({ direction: e.target.value as ArchiveFilters["direction"] || undefined })} />
-        <Input placeholder="客服 user_id" value={filters.operator_user_id ?? ""} onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })} />
+        <Select
+          options={CHAT_TYPE_OPTS}
+          value={filters.chat_type ?? ""}
+          onChange={(e) => setFilter({ chat_type: (e.target.value as ArchiveFilters["chat_type"]) || undefined })}
+        />
+        <Select
+          options={DIR_OPTS}
+          value={filters.direction ?? ""}
+          onChange={(e) => setFilter({ direction: (e.target.value as ArchiveFilters["direction"]) || undefined })}
+        />
+        <Input
+          placeholder="客服 user_id"
+          value={filters.operator_user_id ?? ""}
+          onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
+        />
         <Input placeholder="env_id" value={filters.env_id ?? ""} onChange={(e) => setFilter({ env_id: e.target.value || undefined })} />
         <Input type="date" value={filters.date_from ?? ""} onChange={(e) => setFilter({ date_from: e.target.value || undefined })} />
         <Input type="date" value={filters.date_to ?? ""} onChange={(e) => setFilter({ date_to: e.target.value || undefined })} />
-        <Button variant="ghost" onClick={reload}>刷新</Button>
+        <Button variant="ghost" onClick={reload}>
+          刷新
+        </Button>
       </div>
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
-        <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={(d) => (d.data ?? []).length === 0} emptyTitle="暂无归档记录">
+        <AsyncView
+          loading={loading}
+          error={error}
+          data={data}
+          onRetry={reload}
+          isEmpty={(d) => (d.data ?? []).length === 0}
+          emptyTitle="暂无归档记录"
+        >
           {(d) => (
             <>
               <Table columns={cols} rows={d.data ?? []} rowKey={(r) => r.id} />
               <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", alignItems: "center" }}>
-                <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>上一页</Button>
-                <span className="hx-page-sub">第 {page} 页 · 共 {total} 条</span>
-                <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>下一页</Button>
+                <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  上一页
+                </Button>
+                <span className="hx-page-sub">
+                  第 {page} 页 · 共 {total} 条
+                </span>
+                <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
+                  下一页
+                </Button>
               </div>
             </>
           )}
         </AsyncView>
       </div>
+
+      <Modal
+        open={!!detail}
+        title={detail && detail.media.kind !== "text" ? `消息详情 · ${detail.media.label}` : "消息详情"}
+        onClose={() => setDetail(null)}
+        footer={
+          <Button variant="ghost" onClick={() => setDetail(null)}>
+            关闭
+          </Button>
+        }
+      >
+        {detail ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+              <span>消息类型</span>
+              <span>{detail.row.type}</span>
+              <span>方向</span>
+              <span>{detail.row.direction === "in" ? "收到" : "发送"}</span>
+              <span>我方</span>
+              <span>
+                {rowSelfAccount(detail.row)}
+                {detail.row.self_name ? `（${detail.row.self_name}）` : ""}
+              </span>
+              <span>对方</span>
+              <span>
+                {rowPeerAccount(detail.row)}
+                {detail.row.peer_name ? `（${detail.row.peer_name}）` : ""}
+              </span>
+              {detail.row.chat_type === "group" ? (
+                <>
+                  <span>群名称</span>
+                  <span>{detail.row.group_name?.trim() || "—"}</span>
+                </>
+              ) : null}
+              <span>消息时间</span>
+              <span>{detail.row.sent_at ? new Date(detail.row.sent_at).toLocaleString() : "—"}</span>
+            </div>
+            <MediaDetail media={detail.media} />
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }
