@@ -18,12 +18,19 @@ export const PUBLISH_PLATFORM_OPTS = RELEASE_PLATFORMS.map((p) => ({
   label: RELEASE_PLATFORM_LABELS[p]
 }));
 
-export function platformLabel(platform: string): string {
-  if (platform in RELEASE_PLATFORM_LABELS) {
-    return RELEASE_PLATFORM_LABELS[platform as ReleasePlatform];
+/** 旧值 mac/win 与细分平台归一，方便列表筛选与下拉匹配。 */
+export function normalizeReleasePlatform(platform: string): ReleasePlatform | null {
+  if ((RELEASE_PLATFORMS as readonly string[]).includes(platform)) {
+    return platform as ReleasePlatform;
   }
-  if (platform === "mac") return RELEASE_PLATFORM_LABELS.mac_arm64;
-  if (platform === "win") return RELEASE_PLATFORM_LABELS.win_x64;
+  if (platform === "mac") return "mac_arm64";
+  if (platform === "win") return "win_x64";
+  return null;
+}
+
+export function platformLabel(platform: string): string {
+  const normalized = normalizeReleasePlatform(platform);
+  if (normalized) return RELEASE_PLATFORM_LABELS[normalized];
   return platform;
 }
 

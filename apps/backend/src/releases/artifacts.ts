@@ -9,7 +9,8 @@ import { buildReleaseObjectKey, publicUrl, uploadObject } from "../media/minio.j
 import {
   type ReleasePlatform,
   RELEASE_PLATFORM_EXTENSIONS,
-  isValidReleasePlatform
+  isValidReleasePlatform,
+  normalizeReleasePlatform
 } from "./platforms.js";
 
 const MAX_INSTALLER_BYTES = 512 * 1024 * 1024;
@@ -30,7 +31,7 @@ interface ArtifactRow {
 function toDto(r: ArtifactRow): Record<string, unknown> {
   return {
     id: r.id,
-    platform: r.platform,
+    platform: normalizeReleasePlatform(r.platform) ?? r.platform,
     filename: r.filename,
     bucket_key: r.bucketKey,
     download_url: r.downloadUrl,
@@ -40,6 +41,16 @@ function toDto(r: ArtifactRow): Record<string, unknown> {
     uploaded_by: r.uploadedBy,
     created_at: r.createdAt.toISOString()
   };
+}
+
+function fieldValue(
+  fields: Record<string, { value?: string } | Array<{ value?: string }> | undefined> | undefined,
+  key: string
+): string {
+  const raw = fields?.[key];
+  if (!raw) return "";
+  const part = Array.isArray(raw) ? raw[0] : raw;
+  return typeof part?.value === "string" ? part.value.trim() : "";
 }
 
 function extensionAllowed(platform: ReleasePlatform, filename: string): boolean {
@@ -82,11 +93,15 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         return reply.status(400).send({ ok: false, error: "no_file", reqId: req.id });
       }
 
-      const fields = data.fields as Record<string, { value: string }> | undefined;
-      req.log.info({ fields, fieldKeys: Object.keys(fields ?? {}), platform: fields?.platform }, "upload fields debug");
-      const platformRaw = fields?.platform?.value ?? "";
+      const fields = data.fields as Record<string, { value?: string } | Array<{ value?: string }> | undefined> | undefined;
+      const platformRaw = fieldValue(fields, "platform");
       if (!isValidReleasePlatform(platformRaw)) {
-        return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });
+        return reply.status(400).send({
+          ok: false,
+          error: "invalid_platform",
+          message: "请选择有效目标平台：mac_arm64 / mac_x64 / win_x64",
+          reqId: req.id
+        });
       }
       const platform = platformRaw;
 
