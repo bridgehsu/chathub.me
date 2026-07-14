@@ -375,6 +375,8 @@ export interface ReleaseArtifact {
   mime_type: string;
   uploaded_by: string;
   created_at: string;
+  /** 是否已被任一版本记录关联（关联中不可删除） */
+  in_use?: boolean;
 }
 
 export interface AppRelease {
@@ -391,6 +393,7 @@ export interface AppRelease {
   status: "draft" | "published" | "rolled_back";
   published_by: string | null;
   published_at: string;
+  artifact_id?: string | null;
 }
 
 // ─── #2 聊天归档 ──────────────────────────────────────────────────────────────

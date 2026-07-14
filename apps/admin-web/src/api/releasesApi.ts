@@ -71,3 +71,19 @@ export function rollbackRelease(
 ): Promise<AppRelease> {
   return client.post<AppRelease>(`/releases/${id}/rollback`);
 }
+
+/** 仅已回滚版本可删 */
+export function deleteRelease(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<{ id: string }> {
+  return client.del<{ id: string }>(`/releases/${id}`);
+}
+
+/** 仅未被版本关联的安装包可删 */
+export function deleteReleaseArtifact(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<{ id: string }> {
+  return client.del<{ id: string }>(`/release-artifacts/${id}`);
+}

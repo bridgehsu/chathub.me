@@ -384,11 +384,17 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
         const b = await prisma.imMessage.findUnique({ where: { id: req.query.before }, select: { createdAt: true } });
         beforeDate = b?.createdAt;
       }
+      const q = req.query.q?.trim();
       const rows = await prisma.imMessage.findMany({
         where: {
           conversationId: req.params.id,
           ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
-          ...(req.query.q ? { deleted: false, body: { contains: req.query.q } } : {})
+          ...(q
+            ? {
+                deleted: false,
+                OR: [{ body: { contains: q } }, { editedBody: { contains: q } }]
+              }
+            : {})
         },
         orderBy: { createdAt: "desc" },
         take: limit

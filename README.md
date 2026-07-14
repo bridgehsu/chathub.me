@@ -87,5 +87,13 @@ mc anonymous set download myminio/hx-translator
 **验证**
 ```shell
 mc anonymous get myminio/hx-translator
-
 ```
+
+## 桌面端打包命令
+```shell
+bash bin/build.sh win
+bash bin/build.sh mac-intel-dmg
+bash bin/build.sh mac-arm-app
+bash bin/build.sh all
+```
+

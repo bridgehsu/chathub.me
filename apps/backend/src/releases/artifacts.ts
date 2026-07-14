@@ -5,7 +5,7 @@ import { getPrisma } from "../db.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { buildReleaseObjectKey, publicUrl, uploadObject } from "../media/minio.js";
+import { buildReleaseObjectKey, deleteObject, publicUrl, uploadObject } from "../media/minio.js";
 import {
   type ReleasePlatform,
   RELEASE_PLATFORM_EXTENSIONS,
@@ -28,7 +28,7 @@ interface ArtifactRow {
   createdAt: Date;
 }
 
-function toDto(r: ArtifactRow): Record<string, unknown> {
+function toDto(r: ArtifactRow, inUse = false): Record<string, unknown> {
   return {
     id: r.id,
     platform: normalizeReleasePlatform(r.platform) ?? r.platform,
@@ -39,7 +39,8 @@ function toDto(r: ArtifactRow): Record<string, unknown> {
     file_size: r.fileSize,
     mime_type: r.mimeType,
     uploaded_by: r.uploadedBy,
-    created_at: r.createdAt.toISOString()
+    created_at: r.createdAt.toISOString(),
+    in_use: inUse
   };
 }
 
@@ -79,7 +80,20 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         orderBy: { createdAt: "desc" },
         take: 100
       });
-      return reply.send({ ok: true, data: (rows as ArtifactRow[]).map(toDto) });
+      const ids = rows.map((r) => r.id);
+      const linked = ids.length
+        ? await prisma.appRelease.findMany({
+            where: { artifactId: { in: ids } },
+            select: { artifactId: true }
+          })
+        : [];
+      const inUseIds = new Set(
+        linked.map((r) => r.artifactId).filter((id): id is string => Boolean(id))
+      );
+      return reply.send({
+        ok: true,
+        data: (rows as ArtifactRow[]).map((r) => toDto(r, inUseIds.has(r.id)))
+      });
     }
   );
 
@@ -167,7 +181,50 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         userAgent: ua(req)
       });
 
-      return reply.status(201).send({ ok: true, data: toDto(created as ArtifactRow) });
+      return reply.status(201).send({ ok: true, data: toDto(created as ArtifactRow, false) });
+    }
+  );
+
+  // 删除安装包：仅未被任何版本关联时可删；同时删除 MinIO 对象
+  app.delete<{ Params: { id: string } }>(
+    "/release-artifacts/:id",
+    { preHandler: [requireAuth, requirePermission("RELEASE_PUBLISH")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const artifact = await prisma.releaseArtifact.findUnique({ where: { id: req.params.id } });
+      if (!artifact) {
+        return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      }
+      const linked = await prisma.appRelease.count({ where: { artifactId: artifact.id } });
+      if (linked > 0) {
+        return reply.status(400).send({
+          ok: false,
+          error: "artifact_in_use",
+          message: "该安装包已被版本关联，无法删除",
+          reqId: req.id
+        });
+      }
+
+      try {
+        await deleteObject(artifact.bucketKey);
+      } catch {
+        // MinIO 删除失败不阻断 DB 清理（对象可能已不存在）
+        req.log.warn({ bucketKey: artifact.bucketKey }, "release_artifact_minio_delete_failed");
+      }
+
+      await prisma.releaseArtifact.delete({ where: { id: artifact.id } });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "RELEASE_ARTIFACT_DELETED",
+        resourceType: "release_artifact",
+        resourceId: artifact.id,
+        metadata: { success: true, platform: artifact.platform, filename: artifact.filename },
+        ip: req.ip,
+        userAgent: ua(req)
+      });
+      return reply.send({ ok: true, data: { id: artifact.id } });
     }
   );
 }

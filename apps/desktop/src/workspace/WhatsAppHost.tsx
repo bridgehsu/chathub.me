@@ -71,10 +71,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     wa.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
   }, [wa]);
 
+  // 仅用 ref 读最新可见性，避免把 active/showDiag 放进 openEnvironment 依赖：
+  // 否则抽屉/内聊开关会反复 activate（主进程强制 setVisible(true)），盖住 React，也干扰「重新加载」。
+  const visibleRef = useRef(active && !showDiag);
+  visibleRef.current = active && !showDiag;
+
   useEffect(() => {
     if (!wa) return;
     let cancelled = false;
-    const nativeVisible = active && !showDiag;
     setStatus({ state: "loading", urlHost: "", title: "" });
     void wa.openEnvironment({
       tenant_id: user.tenant_id,
@@ -87,6 +91,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         setStatus({ state: "error", urlHost: "", title: "" });
         return;
       }
+      const nativeVisible = visibleRef.current;
       wa.setVisible(nativeVisible);
       if (nativeVisible) {
         syncNativeBounds();
@@ -109,7 +114,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
       }
     });
     return () => { cancelled = true; };
-  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, active, showDiag, syncNativeBounds]);
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, syncNativeBounds]);
 
   const refreshGuard = async () => {
     if (!wa) return;
@@ -207,7 +212,19 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
           <span>标题 <b>{status.title || "—"}</b></span>
         </div>
         <div className="hx-wa__spacer" />
-        <Button variant="secondary" onClick={() => wa?.reload()}>重新加载</Button>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            if (!wa) return;
+            setStatus((s) => ({ ...s, state: "loading" }));
+            wa.reload();
+            window.setTimeout(() => {
+              void wa.getStatus().then(setStatus);
+            }, 400);
+          }}
+        >
+          重新加载
+        </Button>
         <Button variant={showDiag ? "primary" : "ghost"} onClick={showDiag ? () => setShowDiag(false) : runDiagnostic}>
           {showDiag ? "关闭诊断" : "运行诊断"}
         </Button>
