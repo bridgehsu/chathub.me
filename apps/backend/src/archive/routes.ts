@@ -68,6 +68,20 @@ async function operatorNameMap(tenantId: string, userIds: Array<string | null | 
   });
   return new Map(users.map((u) => [u.id, u.username]));
 }
+
+/** WhatsApp JID / 纯数字号：不适合当展示名 */
+function looksLikeWaId(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const t = value.trim();
+  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t);
+}
+
+/** 展示名：优先可读名称，不回退到原始账号 id */
+function displayPersonLabel(name: string | null | undefined, fallback: string): string {
+  const n = name?.trim();
+  if (n && !looksLikeWaId(n)) return n;
+  return fallback;
+}
 const enc = (v: string | undefined | null) => (v == null ? null : encryptJson(v));
 const dec = (v: string | null): string | null => {
   if (v == null) return null;
@@ -360,6 +374,9 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         return at - bt;
       });
       const capped = grouped.slice(0, 300);
+      const names = await operatorNameMap(u.tenant_id, [operatorUserId]);
+      const operatorName = names.get(operatorUserId) ?? null;
+      const csLabel = displayPersonLabel(operatorName, "客服");
       const data = await Promise.all(
         capped.map(async (g) => {
           const sample = await prisma.archivedMessage.findFirst({
@@ -371,17 +388,19 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           const selfAccount = dec(sample?.selfAccountEnc ?? null);
           const peerAccount = dec(sample?.peerAccountEnc ?? null);
           const groupName = dec(sample?.groupNameEnc ?? null);
-          const selfLabel = selfName || selfAccount || "我方";
-          const peerLabel = peerName || peerAccount || "对方";
+          // 单聊标题：客服名称 + 对方名称（不用原始账号 id）
+          const peerLabel = displayPersonLabel(peerName, "对方");
           const title =
             chatType === "group"
-              ? `${groupName || "群聊"}的聊天记录`
-              : `${selfLabel}和${peerLabel}的聊天记录`;
+              ? `${displayPersonLabel(groupName, "群聊")}的聊天记录`
+              : `${csLabel}和${peerLabel}的聊天记录`;
           const lastAt = g._max.sentAt || g._max.capturedAt;
           return {
             conversation_ref: g.conversationRef,
             chat_type: chatType,
             title,
+            operator_user_id: operatorUserId,
+            operator_name: operatorName,
             self_name: selfName,
             peer_name: peerName,
             self_account: selfAccount,
@@ -425,20 +444,44 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const sample = rows[rows.length - 1]!;
       const selfName = dec(sample.selfNameEnc);
       const peerName = dec(sample.peerNameEnc);
-      const selfAccount = dec(sample.selfAccountEnc);
-      const peerAccount = dec(sample.peerAccountEnc);
       const groupName = dec(sample.groupNameEnc);
-      const selfLabel = selfName || selfAccount || "我方";
-      const peerLabel = peerName || peerAccount || "对方";
+      const opNames = await operatorNameMap(u.tenant_id, [operator_user_id]);
+      const operatorName = opNames.get(operator_user_id) ?? null;
+      const csLabel = displayPersonLabel(operatorName, "客服");
+      const peerLabel = displayPersonLabel(peerName, "对方");
+      const groupLabel = displayPersonLabel(groupName, "群聊");
       const title =
         chat_type === "group"
-          ? `${groupName || "群聊"}的聊天记录`
-          : `${selfLabel}和${peerLabel}的聊天记录`;
+          ? `${groupLabel}的聊天记录`
+          : `${csLabel}和${peerLabel}的聊天记录`;
       const messages = rows.map((m) => {
         const direction = m.direction as "in" | "out";
-        const sName = dec(m.selfNameEnc);
         const pName = dec(m.peerNameEnc);
-        const sender_name = (direction === "out" ? sName : pName)?.trim() || (direction === "out" ? selfLabel : peerLabel);
+        const sName = dec(m.selfNameEnc);
+        let sender_name: string;
+        if (chat_type === "group") {
+          // 群聊：发送者 = 该条消息的实际发言人名称（我方用 self_name，成员用 peer_name）
+          if (direction === "out") {
+            sender_name = displayPersonLabel(sName, "") || csLabel;
+          } else {
+            const candidate = displayPersonLabel(pName, "");
+            sender_name = candidate && candidate !== groupLabel ? candidate : "群成员";
+          }
+        } else if (direction === "out") {
+          // 单聊发送：客服名称
+          sender_name = csLabel;
+          if (sender_name === "客服") {
+            const selfReadable = displayPersonLabel(sName, "");
+            if (selfReadable) sender_name = selfReadable;
+          }
+        } else {
+          sender_name = displayPersonLabel(pName, peerLabel);
+        }
+        if (looksLikeWaId(sender_name) || sender_name === groupLabel) {
+          sender_name = direction === "out"
+            ? (chat_type === "group" ? displayPersonLabel(sName, csLabel) : csLabel)
+            : (chat_type === "group" ? "群成员" : "对方");
+        }
         return {
           id: m.id,
           direction,
@@ -473,6 +516,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           title,
           chat_type,
           operator_user_id,
+          operator_name: operatorName,
           conversation_ref,
           self_name: selfName,
           peer_name: peerName,

@@ -66,9 +66,9 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v13") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v14") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
-  const state = { version: "mvp7-archive-v13", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v14", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -410,13 +410,49 @@ const TRACE_INJECTION = String.raw`
         return readString(el?.getAttribute?.("title")) || readString(el?.textContent);
       } catch (e) { return ""; }
     })();
+    const fromMe = readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self);
+    const resolveContactName = (wid) => {
+      if (!wid) return "";
+      try {
+        const collections = typeof w.require === "function" ? w.require("WAWebCollections") : null;
+        const Contact = collections?.Contact || w.Store?.Contact;
+        if (!Contact) return "";
+        let c = Contact.get?.(wid);
+        if (!c && typeof w.require === "function") {
+          try {
+            const factory = w.require("WAWebWidFactory");
+            c = Contact.get?.(factory.createWid(wid));
+          } catch (e) { /* ignore */ }
+        }
+        return readString(c?.pushname)
+          || readString(c?.name)
+          || readString(c?.formattedName)
+          || readString(c?.displayName)
+          || readString(c?.verifiedName)
+          || "";
+      } catch (e) {
+        return "";
+      }
+    };
+    // 群聊发送者名称：成员用 author 联系人昵称；我方用 pushname
+    const peerName = fromMe
+      ? ""
+      : (
+        readString(msg.senderObj?.pushname)
+        || readString(msg.senderObj?.name)
+        || readString(msg.notifyName)
+        || readString(msg.contact?.pushname)
+        || readString(msg.contact?.name)
+        || resolveContactName(author || from)
+        || ""
+      );
     return {
       id: stableId,
       chatId,
       from,
       to,
       author,
-      fromMe: readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self),
+      fromMe,
       body,
       type,
       timestamp,
@@ -424,7 +460,7 @@ const TRACE_INJECTION = String.raw`
       groupName: chat.title || headerTitle || "",
       selfAccount: self.account,
       selfName: self.name,
-      peerName: readString(msg.senderObj?.pushname) || readString(msg.senderObj?.name) || readString(msg.contact?.pushname),
+      peerName,
       ack: readNumber(msg.ack)
     };
   };
@@ -1084,7 +1120,10 @@ export class WhatsAppArchiveTrace {
       self_account: selfAccount || undefined,
       self_name: message.selfName || undefined,
       peer_account: peerAccount || undefined,
-      peer_name: isGroup ? (message.groupName || message.peerName || undefined) : message.peerName || undefined,
+      // 群聊 peer_name=实际发送成员名；群名只放 group_name，避免导出把群名/账号 id 当成发送者
+      peer_name: isGroup
+        ? (message.fromMe ? undefined : (message.peerName || undefined))
+        : message.peerName || undefined,
       fingerprint: fp,
       sent_at: isoFromTimestamp(message.timestamp)
     };

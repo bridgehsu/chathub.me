@@ -47,8 +47,38 @@ function fmtWxTime(iso: string | null | undefined): string {
 }
 
 function looksLikeUrl(text: string): string | null {
-  const m = /^(https?:\/\/\S+)/i.exec(text.trim());
-  return m ? m[1]! : null;
+  const atStart = /^(https?:\/\/\S+)/i.exec(text.trim());
+  if (atStart) return atStart[1]!;
+  const anywhere = /(https?:\/\/[^\s<>"']+)/i.exec(text);
+  return anywhere ? anywhere[1]! : null;
+}
+
+function filenameFromUrl(url: string): string {
+  try {
+    const path = new URL(url).pathname;
+    const name = decodeURIComponent(path.split("/").pop() || "");
+    return name || "附件";
+  } catch {
+    const seg = url.split("?")[0]?.split("/").pop() || "";
+    try {
+      return decodeURIComponent(seg) || "附件";
+    } catch {
+      return seg || "附件";
+    }
+  }
+}
+
+type MediaKind = "image" | "video" | "audio" | "pdf" | "text" | "file";
+
+function detectMediaKind(url: string, type: MsgType): MediaKind {
+  const path = url.split("?")[0]?.toLowerCase() || "";
+  if (type === "image" || type === "sticker" || /\.(png|jpe?g|gif|webp)$/i.test(path)) return "image";
+  if (type === "video" || /\.(mp4|webm|mov|m4v)$/i.test(path)) return "video";
+  if (type === "voice" || /\.(ogg|opus|mp3|wav|m4a)$/i.test(path)) return "audio";
+  if (/\.pdf$/i.test(path)) return "pdf";
+  if (/\.(txt|md|csv|log|json)$/i.test(path)) return "text";
+  if (type === "file") return "file";
+  return "file";
 }
 
 function mediaHint(type: MsgType, body: string): string {
@@ -61,26 +91,113 @@ function mediaHint(type: MsgType, body: string): string {
   return body || "—";
 }
 
-function renderBody(msg: ArchiveExportMessage) {
+function FileCard({
+  url,
+  kind,
+  caption,
+  onPreview
+}: {
+  url: string;
+  kind: MediaKind;
+  caption?: string;
+  onPreview: (url: string, kind: MediaKind, name: string) => void;
+}) {
+  const name = filenameFromUrl(url);
+  return (
+    <div className="hx-wx-file">
+      <div className="hx-wx-file__name">
+        {kind === "file" ? "文件" : kind === "pdf" ? "PDF" : kind === "text" ? "文本" : kind === "audio" ? "音频" : "附件"}
+        ：{name}
+      </div>
+      <div className="hx-wx-file__actions">
+        <button type="button" onClick={() => onPreview(url, kind, name)}>
+          预览
+        </button>
+        <a href={url} target="_blank" rel="noreferrer">
+          打开
+        </a>
+        <a href={url} target="_blank" rel="noreferrer" download={name}>
+          下载
+        </a>
+      </div>
+      {kind === "pdf" || kind === "text" || kind === "file" ? (
+        <iframe className="hx-wx-file__frame" title={name} src={url} />
+      ) : null}
+      {kind === "image" ? <img src={url} alt={name} /> : null}
+      {kind === "video" ? <video src={url} controls playsInline preload="metadata" /> : null}
+      {kind === "audio" ? <audio src={url} controls style={{ width: "100%" }} /> : null}
+      {caption ? <div style={{ marginTop: 6, fontSize: 13 }}>{caption}</div> : null}
+    </div>
+  );
+}
+
+function FilePreviewModal({
+  open,
+  url,
+  kind,
+  name,
+  onClose
+}: {
+  open: boolean;
+  url: string;
+  kind: MediaKind;
+  name: string;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <div className="hx-wx-file-modal" onClick={onClose}>
+      <div className="hx-wx-file-modal__panel" onClick={(e) => e.stopPropagation()}>
+        <div className="hx-wx-file-modal__header">
+          <span>{name}</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <a href={url} target="_blank" rel="noreferrer" download={name} style={{ fontSize: 13, color: "#576b95" }}>
+              下载
+            </a>
+            <button type="button" className="hx-iconbtn" aria-label="关闭" onClick={onClose}>
+              ✕
+            </button>
+          </div>
+        </div>
+        <div className="hx-wx-file-modal__body">
+          {kind === "image" ? <img src={url} alt={name} /> : null}
+          {kind === "video" ? <video src={url} controls playsInline preload="metadata" style={{ width: "100%" }} /> : null}
+          {kind === "audio" ? <audio src={url} controls style={{ width: "100%" }} /> : null}
+          {kind === "pdf" || kind === "text" || kind === "file" ? <iframe title={name} src={url} /> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function renderBody(
+  msg: ArchiveExportMessage,
+  onPreview: (url: string, kind: MediaKind, name: string) => void
+) {
   if (msg.deleted) return <span style={{ color: "#999" }}>[已删除]</span>;
   const raw = (msg.body || "").trim();
   const url = looksLikeUrl(raw);
   if (url) {
-    const caption = raw.slice(url.length).trim();
-    const isImg = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(url) || msg.type === "image" || msg.type === "sticker";
-    const isVid = /\.(mp4|webm|mov)(\?|$)/i.test(url) || msg.type === "video";
-    return (
-      <div>
-        {isImg ? <img src={url} alt="图片" /> : null}
-        {isVid ? <video src={url} controls playsInline preload="metadata" /> : null}
-        {!isImg && !isVid ? (
-          <a href={url} target="_blank" rel="noreferrer">
-            {mediaHint(msg.type, url)}
-          </a>
-        ) : null}
-        {caption ? <div style={{ marginTop: 4 }}>{caption}</div> : null}
-      </div>
-    );
+    const caption = raw.replace(url, "").trim() || undefined;
+    const kind = detectMediaKind(url, msg.type);
+    if (kind === "image" && (msg.type === "image" || msg.type === "sticker" || /\.(png|jpe?g|gif|webp)(\?|$)/i.test(url))) {
+      return (
+        <div>
+          <img src={url} alt="图片" style={{ cursor: "pointer" }} onClick={() => onPreview(url, "image", filenameFromUrl(url))} />
+          {caption ? <div style={{ marginTop: 4 }}>{caption}</div> : null}
+        </div>
+      );
+    }
+    if (kind === "video") {
+      return (
+        <div>
+          <video src={url} controls playsInline preload="metadata" />
+          {caption ? <div style={{ marginTop: 4 }}>{caption}</div> : null}
+        </div>
+      );
+    }
+    // 文件 / PDF / 文本 / 音频 / 无扩展名的归档附件
+    return <FileCard url={url} kind={kind} caption={caption} onPreview={onPreview} />;
   }
   if (raw.length > 80 && /^[A-Za-z0-9+/=\s]+$/.test(raw) && (msg.type === "image" || msg.type === "sticker" || msg.type === "video")) {
     return <span>{mediaHint(msg.type, "")}</span>;
@@ -89,36 +206,48 @@ function renderBody(msg: ArchiveExportMessage) {
 }
 
 function WxHistoryView({ payload }: { payload: ArchiveExportPayload }) {
+  const [preview, setPreview] = useState<{ url: string; kind: MediaKind; name: string } | null>(null);
   return (
-    <div className="hx-wx-history hx-wx-print-root">
-      <div className="hx-wx-history__title">{payload.title}</div>
-      <div className="hx-wx-history__list">
-        {payload.messages.map((msg, idx) => {
-          const prev = idx > 0 ? payload.messages[idx - 1] : null;
-          const showAvatar = !prev || prev.sender_name !== msg.sender_name;
-          const name = msg.sender_name || "—";
-          return (
-            <div className="hx-wx-msg" key={msg.id}>
-              <div
-                className={`hx-wx-msg__avatar${showAvatar ? "" : " is-spacer"}`}
-                style={{ background: avatarColor(name) }}
-                aria-hidden={!showAvatar}
-              >
-                {avatarLetter(name)}
-              </div>
-              <div>
-                <div className="hx-wx-msg__meta">
-                  <span className="hx-wx-msg__name">{name}</span>
-                  <span className="hx-wx-msg__time">{fmtWxTime(msg.sent_at || msg.captured_at)}</span>
+    <>
+      <div className="hx-wx-history hx-wx-print-root">
+        <div className="hx-wx-history__title">{payload.title}</div>
+        <div className="hx-wx-history__list">
+          {payload.messages.map((msg, idx) => {
+            const prev = idx > 0 ? payload.messages[idx - 1] : null;
+            const showAvatar = !prev || prev.sender_name !== msg.sender_name;
+            const name = msg.sender_name || "—";
+            return (
+              <div className="hx-wx-msg" key={msg.id}>
+                <div
+                  className={`hx-wx-msg__avatar${showAvatar ? "" : " is-spacer"}`}
+                  style={{ background: avatarColor(name) }}
+                  aria-hidden={!showAvatar}
+                >
+                  {avatarLetter(name)}
                 </div>
-                <div className="hx-wx-msg__body">{renderBody(msg)}</div>
+                <div>
+                  <div className="hx-wx-msg__meta">
+                    <span className="hx-wx-msg__name">{name}</span>
+                    <span className="hx-wx-msg__time">{fmtWxTime(msg.sent_at || msg.captured_at)}</span>
+                  </div>
+                  <div className="hx-wx-msg__body">
+                    {renderBody(msg, (url, kind, fileName) => setPreview({ url, kind, name: fileName }))}
+                  </div>
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+        <div className="hx-wx-history__end">·</div>
       </div>
-      <div className="hx-wx-history__end">·</div>
-    </div>
+      <FilePreviewModal
+        open={!!preview}
+        url={preview?.url || ""}
+        kind={preview?.kind || "file"}
+        name={preview?.name || "附件"}
+        onClose={() => setPreview(null)}
+      />
+    </>
   );
 }
 
@@ -138,12 +267,29 @@ function buildExportHtml(payload: ArchiveExportPayload): string {
       else {
         const raw = (msg.body || "").trim();
         const url = looksLikeUrl(raw);
-        if (url && (msg.type === "image" || msg.type === "sticker" || /\.(png|jpe?g|gif|webp)(\?|$)/i.test(url))) {
-          bodyHtml = `<img src="${escape(url)}" style="max-width:220px;max-height:180px;border-radius:4px" alt="" />`;
-        } else if (url && (msg.type === "video" || /\.(mp4|webm|mov)(\?|$)/i.test(url))) {
-          bodyHtml = `<video src="${escape(url)}" controls style="max-width:220px"></video>`;
-        } else if (url) {
-          bodyHtml = `<a href="${escape(url)}">${escape(mediaHint(msg.type, url))}</a>`;
+        if (url) {
+          const kind = detectMediaKind(url, msg.type);
+          const fileName = escape(filenameFromUrl(url));
+          const caption = escape(raw.replace(url, "").trim());
+          if (kind === "image") {
+            bodyHtml = `<img src="${escape(url)}" style="max-width:220px;max-height:180px;border-radius:4px" alt="" />`;
+          } else if (kind === "video") {
+            bodyHtml = `<video src="${escape(url)}" controls style="max-width:220px"></video>`;
+          } else if (kind === "audio") {
+            bodyHtml = `<audio src="${escape(url)}" controls style="width:100%"></audio>`;
+          } else if (kind === "pdf" || kind === "text") {
+            bodyHtml = `<div style="border:1px solid #e5e5e5;border-radius:8px;padding:10px;background:#fafafa;max-width:320px">
+              <div style="font-size:13px;margin-bottom:6px">${fileName}</div>
+              <div style="margin-bottom:8px"><a href="${escape(url)}" target="_blank">打开</a> · <a href="${escape(url)}" download>下载</a></div>
+              <iframe src="${escape(url)}" style="width:100%;height:220px;border:1px solid #eee;border-radius:4px;background:#fff"></iframe>
+            </div>`;
+          } else {
+            bodyHtml = `<div style="border:1px solid #e5e5e5;border-radius:8px;padding:10px;background:#fafafa;max-width:320px">
+              <div style="font-size:13px;margin-bottom:6px">文件：${fileName}</div>
+              <a href="${escape(url)}" target="_blank">预览/打开</a> · <a href="${escape(url)}" download>下载</a>
+            </div>`;
+          }
+          if (caption) bodyHtml += `<div style="margin-top:6px;font-size:13px">${caption}</div>`;
         } else {
           bodyHtml = escape(mediaHint(msg.type, raw));
         }
@@ -360,8 +506,8 @@ export function ChatArchiveExportDialog({ open, onClose }: { open: boolean; onCl
                       <strong>{c.title}</strong>
                       <div className="hx-page-sub">
                         {chatType === "group"
-                          ? c.group_name || "—"
-                          : `${c.peer_name || c.peer_account || "对方"} · ${c.self_name || c.self_account || "我方"}`}
+                          ? c.group_name || "群聊"
+                          : `${c.operator_name?.trim() || operatorName || "客服"} · ${c.peer_name?.trim() || "对方"}`}
                       </div>
                     </span>
                     <span className="hx-archive-export-item__meta">
