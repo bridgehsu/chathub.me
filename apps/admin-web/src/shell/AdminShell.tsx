@@ -17,6 +17,7 @@ import { TranslationBlockedTermsPage } from "../pages/TranslationBlockedTermsPag
 import { TranslationQualityStatsPage } from "../pages/TranslationQualityStatsPage";
 import { TtsSettingsPage } from "../pages/TtsSettingsPage";
 import { ChatArchivePage } from "../pages/ChatArchivePage";
+import { GroupArchivePage } from "../pages/GroupArchivePage";
 import { AssignmentPage } from "../pages/AssignmentPage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
@@ -39,6 +40,7 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "translation-quality-stats": "translationQualityStats",
   "tts-settings": "ttsSettings",
   "chat-archive": "chatArchive",
+  "group-archive": "groupArchive",
   "assignment": "assignment",
   "takeover": "takeover",
   "releases": "releases",
@@ -106,6 +108,7 @@ export function AdminShell() {
           {nav.active === "translation-quality-stats" && caps.translationQualityStats && <TranslationQualityStatsPage />}
           {nav.active === "tts-settings" && caps.ttsSettings && <TtsSettingsPage />}
           {nav.active === "chat-archive" && caps.chatArchive && <ChatArchivePage />}
+          {nav.active === "group-archive" && caps.groupArchive && <GroupArchivePage />}
           {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
