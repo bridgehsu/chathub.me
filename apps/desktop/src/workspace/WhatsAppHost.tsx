@@ -206,7 +206,27 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
   const clearSession = async () => {
     if (!wa) return;
     if (!window.confirm("确认清除 WhatsApp 登录会话？清除后需重新扫码登录。")) return;
-    await wa.clearSession();
+    const cleared = await wa.clearSession();
+    // 清除后主进程会销毁 WebContents，需重新打开环境才能干净加载扫码页。
+    if (cleared && (cleared as { cleared?: boolean }).cleared) {
+      setStatus({ state: "loading", urlHost: "", title: "" });
+      const res = await wa.openEnvironment({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: accountEnvId
+      });
+      if (!res.opened) {
+        setStatus({ state: "error", urlHost: "", title: "" });
+        return;
+      }
+      wa.setVisible(visibleRef.current);
+      if (visibleRef.current) {
+        syncNativeBounds();
+        requestAnimationFrame(syncNativeBounds);
+      }
+      setStatus(await wa.getStatus());
+    }
   };
 
   return (
