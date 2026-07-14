@@ -1,5 +1,8 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type {
+  ArchiveExportConversation,
+  ArchiveExportOperator,
+  ArchiveExportPayload,
   ArchivedGroupEventRow,
   ArchivedGroupRow,
   ArchivedMessageRow,
@@ -71,4 +74,30 @@ export function getArchivedGroupEvents(
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupEventRow[]> {
   return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`);
+}
+
+export function listArchiveExportOperators(
+  chatType: "direct" | "group",
+  client: ApiClient = apiClient
+): Promise<ArchiveExportOperator[]> {
+  return client.get<ArchiveExportOperator[]>("/archive/export/operators", {
+    query: { chat_type: chatType }
+  });
+}
+
+export function listArchiveExportConversations(
+  chatType: "direct" | "group",
+  operatorUserId: string,
+  client: ApiClient = apiClient
+): Promise<ArchiveExportConversation[]> {
+  return client.get<ArchiveExportConversation[]>("/archive/export/conversations", {
+    query: { chat_type: chatType, operator_user_id: operatorUserId }
+  });
+}
+
+export function exportArchiveConversation(
+  input: { chat_type: "direct" | "group"; operator_user_id: string; conversation_ref: string },
+  client: ApiClient = apiClient
+): Promise<ArchiveExportPayload> {
+  return client.post<ArchiveExportPayload>("/archive/export", input);
 }

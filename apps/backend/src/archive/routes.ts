@@ -56,6 +56,18 @@ const retentionSchema = z.object({ days: z.number().int().min(0).max(3650), reas
 const bad = (reply: FastifyReply, req: FastifyRequest) =>
   reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
+
+/** 批量解析操作客服 user_id → username（客服名称） */
+async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return new Map();
+  const prisma = getPrisma();
+  const users = await prisma.user.findMany({
+    where: { tenantId, id: { in: ids } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
 const enc = (v: string | undefined | null) => (v == null ? null : encryptJson(v));
 const dec = (v: string | null): string | null => {
   if (v == null) return null;
@@ -222,8 +234,12 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       }
       const total = await prisma.archivedMessage.count({ where });
       const rows = await prisma.archivedMessage.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const names = await operatorNameMap(u.tenant_id, rows.map((m) => m.operatorUserId));
       const data = rows.map((m) => ({
-        id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
+        id: m.id,
+        operator_user_id: m.operatorUserId,
+        operator_name: m.operatorUserId ? names.get(m.operatorUserId) ?? null : null,
+        env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
         self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc),
         peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
         group_name: dec(m.groupNameEnc),
@@ -247,8 +263,12 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_VIEWED",
         resourceType: "archived_message", resourceId: m.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
       });
+      const names = await operatorNameMap(u.tenant_id, [m.operatorUserId]);
       const base = {
-        id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
+        id: m.id,
+        operator_user_id: m.operatorUserId,
+        operator_name: m.operatorUserId ? names.get(m.operatorUserId) ?? null : null,
+        env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
         group_name: dec(m.groupNameEnc), edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
         sent_at: m.sentAt ? m.sentAt.toISOString() : null, edited_at: m.editedAt ? m.editedAt.toISOString() : null,
         deleted_at: m.deletedAt ? m.deletedAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
@@ -278,6 +298,187 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           content: dec(r.bodyEnc),
           occurred_at: r.occurredAt.toISOString(), captured_at: r.capturedAt.toISOString()
         }))
+      });
+    }
+  );
+
+  // ── 导出：按类型列出有归档数据的客服 ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/export/operators",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_EXPORT")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const chatType = req.query.chat_type;
+      if (chatType !== "direct" && chatType !== "group") return bad(reply, req);
+      const grouped = await prisma.archivedMessage.groupBy({
+        by: ["operatorUserId", "conversationRef"],
+        where: { tenantId: u.tenant_id, chatType, operatorUserId: { not: null } },
+        _count: { _all: true },
+        _max: { capturedAt: true }
+      });
+      const byOp = new Map<string, { message_count: number; conversation_count: number; last: Date | null }>();
+      for (const g of grouped) {
+        const id = g.operatorUserId!;
+        const cur = byOp.get(id) || { message_count: 0, conversation_count: 0, last: null as Date | null };
+        cur.message_count += g._count._all;
+        cur.conversation_count += 1;
+        if (g._max.capturedAt && (!cur.last || g._max.capturedAt > cur.last)) cur.last = g._max.capturedAt;
+        byOp.set(id, cur);
+      }
+      const names = await operatorNameMap(u.tenant_id, [...byOp.keys()]);
+      const data = [...byOp.entries()]
+        .map(([operator_user_id, v]) => ({
+          operator_user_id,
+          operator_name: names.get(operator_user_id) ?? null,
+          message_count: v.message_count,
+          conversation_count: v.conversation_count,
+          last_captured_at: v.last ? v.last.toISOString() : null
+        }))
+        .sort((a, b) => (b.last_captured_at || "").localeCompare(a.last_captured_at || ""));
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  // ── 导出：某客服下的会话/群列表 ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/export/conversations",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_EXPORT")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const chatType = req.query.chat_type;
+      const operatorUserId = req.query.operator_user_id;
+      if ((chatType !== "direct" && chatType !== "group") || !operatorUserId) return bad(reply, req);
+      const grouped = await prisma.archivedMessage.groupBy({
+        by: ["conversationRef"],
+        where: { tenantId: u.tenant_id, chatType, operatorUserId },
+        _count: { _all: true },
+        _max: { sentAt: true, capturedAt: true }
+      });
+      grouped.sort((a, b) => {
+        const at = (b._max.sentAt || b._max.capturedAt)?.getTime() ?? 0;
+        const bt = (a._max.sentAt || a._max.capturedAt)?.getTime() ?? 0;
+        return at - bt;
+      });
+      const capped = grouped.slice(0, 300);
+      const data = await Promise.all(
+        capped.map(async (g) => {
+          const sample = await prisma.archivedMessage.findFirst({
+            where: { tenantId: u.tenant_id, chatType, operatorUserId, conversationRef: g.conversationRef },
+            orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }]
+          });
+          const selfName = dec(sample?.selfNameEnc ?? null);
+          const peerName = dec(sample?.peerNameEnc ?? null);
+          const selfAccount = dec(sample?.selfAccountEnc ?? null);
+          const peerAccount = dec(sample?.peerAccountEnc ?? null);
+          const groupName = dec(sample?.groupNameEnc ?? null);
+          const selfLabel = selfName || selfAccount || "我方";
+          const peerLabel = peerName || peerAccount || "对方";
+          const title =
+            chatType === "group"
+              ? `${groupName || "群聊"}的聊天记录`
+              : `${selfLabel}和${peerLabel}的聊天记录`;
+          const lastAt = g._max.sentAt || g._max.capturedAt;
+          return {
+            conversation_ref: g.conversationRef,
+            chat_type: chatType,
+            title,
+            self_name: selfName,
+            peer_name: peerName,
+            self_account: selfAccount,
+            peer_account: peerAccount,
+            group_name: groupName,
+            message_count: g._count._all,
+            last_at: lastAt ? lastAt.toISOString() : null
+          };
+        })
+      );
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  // ── 导出：拉取会话全文（微信式展示用） ──
+  app.post(
+    "/archive/export",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_EXPORT")] },
+    async (req, reply) => {
+      const parsed = z
+        .object({
+          chat_type: z.enum(CHAT_TYPES),
+          operator_user_id: z.string().min(1).max(64),
+          conversation_ref: z.string().min(1).max(128)
+        })
+        .safeParse(req.body);
+      if (!parsed.success) return bad(reply, req);
+      const u = req.user!;
+      const { chat_type, operator_user_id, conversation_ref } = parsed.data;
+      const rows = await prisma.archivedMessage.findMany({
+        where: {
+          tenantId: u.tenant_id,
+          chatType: chat_type,
+          operatorUserId: operator_user_id,
+          conversationRef: conversation_ref
+        },
+        orderBy: [{ sentAt: "asc" }, { capturedAt: "asc" }],
+        take: 5000
+      });
+      if (rows.length === 0) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const sample = rows[rows.length - 1]!;
+      const selfName = dec(sample.selfNameEnc);
+      const peerName = dec(sample.peerNameEnc);
+      const selfAccount = dec(sample.selfAccountEnc);
+      const peerAccount = dec(sample.peerAccountEnc);
+      const groupName = dec(sample.groupNameEnc);
+      const selfLabel = selfName || selfAccount || "我方";
+      const peerLabel = peerName || peerAccount || "对方";
+      const title =
+        chat_type === "group"
+          ? `${groupName || "群聊"}的聊天记录`
+          : `${selfLabel}和${peerLabel}的聊天记录`;
+      const messages = rows.map((m) => {
+        const direction = m.direction as "in" | "out";
+        const sName = dec(m.selfNameEnc);
+        const pName = dec(m.peerNameEnc);
+        const sender_name = (direction === "out" ? sName : pName)?.trim() || (direction === "out" ? selfLabel : peerLabel);
+        return {
+          id: m.id,
+          direction,
+          type: m.type,
+          sender_name,
+          body: m.deleted ? "" : dec(m.edited ? m.editedBodyEnc : m.bodyEnc),
+          deleted: m.deleted,
+          edited: m.edited,
+          sent_at: m.sentAt ? m.sentAt.toISOString() : null,
+          captured_at: m.capturedAt.toISOString()
+        };
+      });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "ARCHIVE_EXPORTED",
+        resourceType: "archived_message",
+        resourceId: conversation_ref.slice(0, 64),
+        metadata: {
+          success: true,
+          message_count_involved: messages.length,
+          conversation_fingerprint_hash: conversation_ref,
+          no_chat_text_logged: true
+        },
+        ip: req.ip,
+        userAgent: ua(req)
+      });
+      return reply.send({
+        ok: true,
+        data: {
+          title,
+          chat_type,
+          operator_user_id,
+          conversation_ref,
+          self_name: selfName,
+          peer_name: peerName,
+          group_name: groupName,
+          messages
+        }
       });
     }
   );

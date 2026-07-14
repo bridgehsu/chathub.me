@@ -401,9 +401,55 @@ export type ChatType = "group" | "direct";
 export type MsgDir = "in" | "out";
 export type MsgType = "text" | "image" | "video" | "file" | "voice" | "emoji" | "sticker" | "system";
 
+export interface ArchiveExportOperator {
+  operator_user_id: string;
+  operator_name: string | null;
+  message_count: number;
+  conversation_count: number;
+  last_captured_at: string | null;
+}
+
+export interface ArchiveExportConversation {
+  conversation_ref: string;
+  chat_type: ChatType;
+  title: string;
+  self_name: string | null;
+  peer_name: string | null;
+  self_account: string | null;
+  peer_account: string | null;
+  group_name: string | null;
+  message_count: number;
+  last_at: string | null;
+}
+
+export interface ArchiveExportMessage {
+  id: string;
+  direction: MsgDir;
+  type: MsgType;
+  sender_name: string;
+  body: string | null;
+  deleted: boolean;
+  edited: boolean;
+  sent_at: string | null;
+  captured_at: string;
+}
+
+export interface ArchiveExportPayload {
+  title: string;
+  chat_type: ChatType;
+  operator_user_id: string;
+  conversation_ref: string;
+  self_name: string | null;
+  peer_name: string | null;
+  group_name: string | null;
+  messages: ArchiveExportMessage[];
+}
+
 export interface ArchivedMessageRow {
   id: string;
   operator_user_id: string | null;
+  /** 操作客服用户名（HX username） */
+  operator_name?: string | null;
   env_id: string | null;
   chat_type: ChatType;
   direction: MsgDir;

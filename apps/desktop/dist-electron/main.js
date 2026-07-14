@@ -312,10 +312,57 @@ async function auditVisibleRedaction(actionType, result) {
         evidence_scope: "json_only"
     }, "visible_redaction");
 }
+function isWhatsAppDocumentUrl(url) {
+    try {
+        const host = new URL(url).hostname;
+        return host === "web.whatsapp.com" || host.endsWith(".whatsapp.com");
+    }
+    catch {
+        return false;
+    }
+}
+function waProxyRules() {
+    return (process.env.HX_WA_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
+}
+async function applyWaSessionProxy(ses) {
+    const rules = waProxyRules();
+    if (!rules) {
+        await ses.setProxy({ mode: "system" });
+        diagLog("wa_proxy_mode", { mode: "system" });
+        return;
+    }
+    await ses.setProxy({ proxyRules: rules, proxyBypassRules: "<-loopback>" });
+    try {
+        const normalized = rules.includes("://") ? rules : `http://${rules}`;
+        const u = new URL(normalized);
+        diagLog("wa_proxy_mode", {
+            mode: "fixed_servers",
+            scheme: u.protocol.replace(":", ""),
+            host: u.hostname,
+            port: u.port || ""
+        });
+    }
+    catch {
+        diagLog("wa_proxy_mode", { mode: "fixed_servers", host: "unparsed" });
+    }
+}
+function resolveWaViewState(entry, wc) {
+    if (!wc || wc.isDestroyed())
+        return "disabled";
+    if (wc.isLoading())
+        return "loading";
+    if (entry?.lastLoadError)
+        return "error";
+    const url = wc.getURL();
+    if (url && !isWhatsAppDocumentUrl(url) && url !== "about:blank")
+        return "error";
+    return "loaded";
+}
 function sendStatus(state) {
     if (!win || win.isDestroyed())
         return;
     const wc = waView?.webContents;
+    const entry = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
     const urlHost = (() => {
         try {
             return wc ? new URL(wc.getURL() || WA_URL).host : "";
@@ -325,7 +372,28 @@ function sendStatus(state) {
         }
     })();
     const title = wc && !wc.isDestroyed() ? wc.getTitle() : "";
-    win.webContents.send("hx:wa:status", { state, urlHost, title });
+    const err = entry?.lastLoadError;
+    win.webContents.send("hx:wa:status", {
+        state,
+        urlHost,
+        title,
+        errorCode: err?.code,
+        errorDesc: err?.desc,
+        proxyConfigured: Boolean(waProxyRules())
+    });
+}
+function reloadWhatsAppView() {
+    if (!waView || waView.webContents.isDestroyed()) {
+        sendStatus("disabled");
+        return;
+    }
+    const entry = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+    if (entry)
+        entry.lastLoadError = null;
+    sendStatus("loading");
+    // 失败后 chrome-error 页上 reload 往往无效；始终回到 WhatsApp 入口。
+    void waView.webContents.loadURL(WA_URL);
+    diagLog("wa_reload");
 }
 function stableEnvironmentHash(parts) {
     return (0, node_crypto_1.createHash)("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
@@ -409,11 +477,12 @@ function closeAllWhatsAppViews(reason) {
 // 用干净的现代 Chrome 桌面 UA 呈现（本容器即 Chromium，仅做 UA 规范化以被 WhatsApp Web 识别为受支持引擎；非风控绕过）。
 const CHROME_MAJOR = (process.versions.chrome || "130").split(".")[0];
 const WA_USER_AGENT = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
-function createWhatsAppView(partition, environmentHash, accountEnvId) {
+async function createWhatsAppView(partition, environmentHash, accountEnvId) {
     if (!WA_ENABLED)
         return null;
     const ses = electron_1.session.fromPartition(partition);
     ses.setUserAgent(WA_USER_AGENT);
+    await applyWaSessionProxy(ses);
     const view = new electron_1.WebContentsView({
         webPreferences: {
             session: ses,
@@ -424,7 +493,15 @@ function createWhatsAppView(partition, environmentHash, accountEnvId) {
             webSecurity: true
         }
     });
-    const entry = { view, partition, environmentHash, accountEnvId, createdAt: Date.now(), lastActivatedAt: 0 };
+    const entry = {
+        view,
+        partition,
+        environmentHash,
+        accountEnvId,
+        createdAt: Date.now(),
+        lastActivatedAt: 0,
+        lastLoadError: null
+    };
     cachedWaViews.set(environmentHash, entry);
     win.contentView.addChildView(view);
     view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
@@ -435,8 +512,21 @@ function createWhatsAppView(partition, environmentHash, accountEnvId) {
             sendStatus(state);
     };
     const auditCtx = { account_env_id: accountEnvId || "unknown" };
-    wc.on("did-start-loading", () => sendCurrentStatus("loading"));
+    wc.on("did-start-loading", () => {
+        entry.lastLoadError = null;
+        sendCurrentStatus("loading");
+    });
     wc.on("did-finish-load", () => {
+        const url = wc.getURL();
+        // 失败后常落到 chrome-error://… 并触发 finish；不能误报「已加载」。
+        if (!isWhatsAppDocumentUrl(url)) {
+            if (!entry.lastLoadError) {
+                entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
+            }
+            sendCurrentStatus("error");
+            return;
+        }
+        entry.lastLoadError = null;
         sendCurrentStatus("loaded");
         // 常驻默认脱敏：每次加载完成即启用 Visible Privacy Redaction（默认 ON）+ observer。
         // body-observer 会在 WhatsApp 应用外壳/会话渲染后自动增量脱敏；enable 幂等，重复加载安全。
@@ -459,7 +549,11 @@ function createWhatsAppView(partition, environmentHash, accountEnvId) {
                 .catch((e) => diagLog("recentdlp_reenable_error", { error: String(e) }));
         }
     });
-    wc.on("did-fail-load", (_e, code, desc) => {
+    wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
+        // -3 ERR_ABORTED：被新导航打断，忽略。
+        if (!isMainFrame || code === -3)
+            return;
+        entry.lastLoadError = { code, desc };
         diagLog("wa_load_failed", { code, desc });
         sendCurrentStatus("error");
     });
@@ -472,7 +566,11 @@ function createWhatsAppView(partition, environmentHash, accountEnvId) {
             sendStatus("crashed");
         }
     });
-    wc.on("page-title-updated", () => sendCurrentStatus("loaded"));
+    wc.on("page-title-updated", () => {
+        if (currentWaEnvironmentHash !== environmentHash)
+            return;
+        sendStatus(resolveWaViewState(entry, wc));
+    });
     wc.setUserAgent(WA_USER_AGENT);
     void wc.loadURL(WA_URL);
     diagLog("wa_view_created", { environment_hash: environmentHash, diagnosticVersion: diagnostic_1.DIAGNOSTIC_VERSION });
@@ -488,7 +586,7 @@ function activateWhatsAppView(entry) {
     // 这里强制 show 会与 overlay 竞态，把 WebContentsView 盖在 React 之上。
     const wc = entry.view.webContents;
     if (!wc.isDestroyed())
-        sendStatus(wc.isLoading() ? "loading" : "loaded");
+        sendStatus(resolveWaViewState(entry, wc));
 }
 function isNum(v) {
     return typeof v === "number" && Number.isFinite(v);
@@ -537,17 +635,17 @@ function registerIpc() {
         if (!env)
             return { opened: false, error: "invalid_environment" };
         const cached = cachedWaViews.get(env.environmentHash);
-        if (cached && currentWaPartition === env.partition) {
-            activateWhatsAppView(cached);
-            diagLog("wa_environment_reused", { environment_hash: env.environmentHash, no_chat_text_logged: true });
-            return { opened: true, reused: true, environment_hash: env.environmentHash };
-        }
         if (cached) {
+            const samePartition = currentWaPartition === env.partition;
+            await applyWaSessionProxy(electron_1.session.fromPartition(cached.partition));
             activateWhatsAppView(cached);
-            diagLog("wa_environment_reactivated", { environment_hash: env.environmentHash, no_chat_text_logged: true });
+            diagLog(samePartition ? "wa_environment_reused" : "wa_environment_reactivated", {
+                environment_hash: env.environmentHash,
+                no_chat_text_logged: true
+            });
             return { opened: true, reused: true, environment_hash: env.environmentHash };
         }
-        const created = createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId);
+        const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId);
         if (!created)
             return { opened: false, error: "wa_disabled" };
         activateWhatsAppView(created);
@@ -578,12 +676,7 @@ function registerIpc() {
         waView.setVisible(visible === true);
     });
     electron_1.ipcMain.on("hx:wa:reload", () => {
-        if (!waView) {
-            sendStatus("disabled");
-            return;
-        }
-        waView?.webContents.reload();
-        diagLog("wa_reload");
+        reloadWhatsAppView();
     });
     electron_1.ipcMain.on("hx:wa:open-devtools", () => {
         if (electron_1.app.isPackaged)
@@ -593,10 +686,12 @@ function registerIpc() {
     });
     electron_1.ipcMain.handle("hx:wa:get-status", () => {
         if (!WA_ENABLED)
-            return { state: "disabled", urlHost: "", title: "" };
+            return { state: "disabled", urlHost: "", title: "", proxyConfigured: Boolean(waProxyRules()) };
         const wc = waView?.webContents;
-        if (!wc || wc.isDestroyed())
-            return { state: "disabled", urlHost: "", title: "" };
+        const entry = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+        if (!wc || wc.isDestroyed()) {
+            return { state: "disabled", urlHost: "", title: "", proxyConfigured: Boolean(waProxyRules()) };
+        }
         let urlHost = "";
         try {
             urlHost = new URL(wc.getURL() || WA_URL).host;
@@ -604,10 +699,14 @@ function registerIpc() {
         catch {
             urlHost = "";
         }
+        const err = entry?.lastLoadError;
         return {
-            state: wc?.isLoading() ? "loading" : "loaded",
+            state: resolveWaViewState(entry, wc),
             urlHost,
-            title: wc && !wc.isDestroyed() ? wc.getTitle() : ""
+            title: wc.getTitle(),
+            errorCode: err?.code,
+            errorDesc: err?.desc,
+            proxyConfigured: Boolean(waProxyRules())
         };
     });
     electron_1.ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload) => {
@@ -641,7 +740,7 @@ function registerIpc() {
         const ses = electron_1.session.fromPartition(currentWaPartition);
         await ses.clearStorageData();
         diagLog("wa_clear_session", { environment_hash: currentWaEnvironmentHash || "unknown" }); // 不含聊天正文
-        waView?.webContents.reload();
+        reloadWhatsAppView();
         return { cleared: true };
     });
     // 只读诊断采样：main 端注入版本化只读脚本，仅计数，不取正文、不改 DOM。

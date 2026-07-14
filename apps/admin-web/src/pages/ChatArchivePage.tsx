@@ -9,6 +9,9 @@ import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
 import { listArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
 import type { ArchivedMessageRow, MsgType } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
+import { can } from "../auth/rbac";
+import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
 
 const CHAT_TYPE_OPTS = [
   { value: "", label: "全部类型" },
@@ -34,6 +37,12 @@ function rowSelfAccount(row: ArchivedMessageRow): string {
 
 function rowPeerAccount(row: ArchivedMessageRow): string {
   return row.peer_account ?? row.peer_masked ?? "—";
+}
+
+/** 发送 → 我方名称；收到 → 对方名称 */
+function rowSenderName(row: ArchivedMessageRow): string {
+  const name = row.direction === "out" ? row.self_name : row.peer_name;
+  return name?.trim() || "—";
 }
 
 type MediaKind = Exclude<BodyMedia["kind"], "text">;
@@ -217,9 +226,12 @@ function MediaDetail({ media }: { media: BodyMedia }) {
 }
 
 export function ChatArchivePage() {
+  const { user, matrix } = useAuth();
+  const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
   const [filters, setFilters] = useState<ArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const query = useMemo<ArchiveFilters>(() => ({ ...filters, page, page_size: PAGE_SIZE }), [filters, page]);
   const { data, loading, error, reload } = useAsync(() => listArchivedMessages(query), [query]);
@@ -233,7 +245,8 @@ export function ChatArchivePage() {
     () => [
       { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
       { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
-      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
+      { key: "operator_name", header: "客服名称", render: (r) => r.operator_name?.trim() || "—" },
+      { key: "operator_user_id", header: "客服 ID", render: (r) => r.operator_user_id ?? "—" },
       {
         key: "chat_type",
         header: "类型",
@@ -241,10 +254,9 @@ export function ChatArchivePage() {
       },
       { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
       { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
+      { key: "sender_name", header: "发送者名称", render: (r) => rowSenderName(r) },
       { key: "self_account", header: "我方账户", render: (r) => rowSelfAccount(r) },
-      { key: "self_name", header: "我方账户名称", render: (r) => r.self_name?.trim() || "—" },
       { key: "peer_account", header: "对方账户", render: (r) => rowPeerAccount(r) },
-      { key: "peer_name", header: "对方账户名称", render: (r) => r.peer_name?.trim() || "—" },
       {
         key: "body",
         header: "消息内容",
@@ -284,6 +296,11 @@ export function ChatArchivePage() {
         <Button variant="ghost" onClick={reload}>
           刷新
         </Button>
+        {canExport ? (
+          <Button variant="primary" onClick={() => setExportOpen(true)}>
+            导出
+          </Button>
+        ) : null}
       </div>
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
@@ -314,6 +331,8 @@ export function ChatArchivePage() {
         </AsyncView>
       </div>
 
+      <ChatArchiveExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />
+
       <Modal
         open={!!detail}
         title={detail && detail.media.kind !== "text" ? `消息详情 · ${detail.media.label}` : "消息详情"}
@@ -327,20 +346,20 @@ export function ChatArchivePage() {
         {detail ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+              <span>客服名称</span>
+              <span>{detail.row.operator_name?.trim() || "—"}</span>
+              <span>客服 ID</span>
+              <span>{detail.row.operator_user_id ?? "—"}</span>
               <span>消息类型</span>
               <span>{detail.row.type}</span>
               <span>方向</span>
               <span>{detail.row.direction === "in" ? "收到" : "发送"}</span>
-              <span>我方</span>
-              <span>
-                {rowSelfAccount(detail.row)}
-                {detail.row.self_name ? `（${detail.row.self_name}）` : ""}
-              </span>
-              <span>对方</span>
-              <span>
-                {rowPeerAccount(detail.row)}
-                {detail.row.peer_name ? `（${detail.row.peer_name}）` : ""}
-              </span>
+              <span>发送者名称</span>
+              <span>{rowSenderName(detail.row)}</span>
+              <span>我方账户</span>
+              <span>{rowSelfAccount(detail.row)}</span>
+              <span>对方账户</span>
+              <span>{rowPeerAccount(detail.row)}</span>
               {detail.row.chat_type === "group" ? (
                 <>
                   <span>群名称</span>
