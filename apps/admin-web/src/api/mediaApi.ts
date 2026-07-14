@@ -96,7 +96,8 @@ export interface PatchMediaFileParams {
 
 export async function fetchMediaFileText(id: string, client: ApiClient = apiClient): Promise<string> {
   const blob = await client.fetchBlob(`/media-files/${encodeURIComponent(id)}/content`);
-  return blob.text();
+  const { readFileAsDecodedText } = await import("../textEncoding.js");
+  return readFileAsDecodedText(blob);
 }
 
 export function patchMediaFile(

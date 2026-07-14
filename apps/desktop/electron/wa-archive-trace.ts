@@ -42,7 +42,9 @@ type RawTraceMessage = {
   selfName?: string;
   peerName?: string;
   ack?: number;
-  /** 媒体二进制（base64，不含 data: 前缀）；主进程落盘上传 */
+  /** 页面侧已抽出媒体，主进程按 id 再取 */
+  hasMedia?: boolean;
+  /** 媒体二进制（base64）；仅主进程内存/落盘使用，不经 drain 批量回传 */
   mediaBase64?: string;
   mediaMime?: string;
   mediaFilename?: string;
@@ -64,8 +66,9 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v12") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
-  const state = { version: "mvp7-archive-v12", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v13") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
+  const state = { version: "mvp7-archive-v13", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -241,6 +244,16 @@ const TRACE_INJECTION = String.raw`
     };
   };
   const enqueue = (event) => {
+    // 媒体二进制只放 mediaById，队列里只留轻量字段
+    if (event && event.kind === "message" && event.message && event.message.mediaBase64 && event.message.id) {
+      state.mediaById[event.message.id] = {
+        base64: event.message.mediaBase64,
+        mime: event.message.mediaMime || "",
+        filename: event.message.mediaFilename || ""
+      };
+      event.message.hasMedia = true;
+      delete event.message.mediaBase64;
+    }
     state.queue.push({ ...event, capturedAt: new Date().toISOString() });
     if (state.queue.length > 1000) state.queue.splice(0, state.queue.length - 1000);
   };
@@ -418,7 +431,7 @@ const TRACE_INJECTION = String.raw`
   const isRecentNewMessage = (msg, message) => {
     if (!message.id || !message.chatId) return false;
     if (msg?.isNewMsg === true) return true;
-    // 自己发出的消息一律采集（不要求 body/type），避免出站漏档
+    // 自己发出的消息一律采集（不要求 body），避免出站漏档
     if (message.fromMe === true) return true;
     if (typeof message.ack === "number" && message.ack >= 1) return true;
     if (typeof message.timestamp !== "number") return false;
@@ -433,6 +446,10 @@ const TRACE_INJECTION = String.raw`
     const type = (message.type || "").toLowerCase();
     const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
     if (mediaTypes.includes(type)) {
+      // 先立刻入队轻量事件；媒体异步写入 mediaById，不阻塞、不塞进 drain 载荷
+      message.hasMedia = true;
+      enqueue({ kind: "message", event: "created", message: { ...message } });
+      enqueueGroupFromMessage(message);
       void (async () => {
         let media = null;
         for (let i = 0; i < 10; i++) {
@@ -440,13 +457,13 @@ const TRACE_INJECTION = String.raw`
           if (media && media.base64) break;
           await new Promise((r) => setTimeout(r, 400));
         }
-        if (media && media.base64) {
-          message.mediaBase64 = media.base64;
-          message.mediaMime = media.mime;
-          message.mediaFilename = media.filename;
+        if (media && media.base64 && message.id) {
+          state.mediaById[message.id] = {
+            base64: media.base64,
+            mime: media.mime || "",
+            filename: media.filename || ""
+          };
         }
-        enqueue({ kind: "message", event: "created", message });
-        enqueueGroupFromMessage(message);
       })();
       return;
     }
@@ -492,15 +509,21 @@ const TRACE_INJECTION = String.raw`
     
     storeMsg.on("add", enqueueCreatedMessage);
     storeMsg.on("change:ack", enqueueCreatedMessage);
+    // 部分出站消息 id/fromMe 在后续字段变更后才就绪
+    storeMsg.on("change:id", enqueueCreatedMessage);
+    storeMsg.on("change:fromMe", enqueueCreatedMessage);
     storeMsg.on("change:body", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
-      if (wasSeen("message:update:" + message.id + ":" + message.body)) return;
+      // 出站空 body→有正文时，按 create 再试一次（避免仅 update 被跳过）
+      if (message.fromMe === true) enqueueCreatedMessage(msg);
+      if (wasSeen("message:update:" + message.id + ":" + (message.body || "").slice(0, 64))) return;
       enqueue({ kind: "message", event: "updated", message });
     });
     storeMsg.on("change:type", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
+      if (message.fromMe === true) enqueueCreatedMessage(msg);
       if (wasSeen("message:update_type:" + message.id + ":" + message.type)) return;
       enqueue({ kind: "message", event: "updated", message });
     });
@@ -630,7 +653,23 @@ const DRAIN_INJECTION = String.raw`
 (() => {
   const state = window.__hxArchiveTrace;
   if (!state?.queue) return { missing: true };
-  return state.queue.splice(0, 200);
+  if (!state.mediaById) state.mediaById = {};
+  const batch = state.queue.splice(0, 200);
+  // 绝对禁止把 mediaBase64 塞进 IPC 回传：序列化失败时 splice 已执行，整批（含文本）会永久丢失
+  return batch.map((ev) => {
+    if (!ev || ev.kind !== "message" || !ev.message || !ev.message.mediaBase64) return ev;
+    const id = ev.message.id;
+    if (id) {
+      state.mediaById[id] = {
+        base64: ev.message.mediaBase64,
+        mime: ev.message.mediaMime || "",
+        filename: ev.message.mediaFilename || ""
+      };
+    }
+    const message = Object.assign({}, ev.message, { hasMedia: true });
+    delete message.mediaBase64;
+    return Object.assign({}, ev, { message: message });
+  });
 })()
 `;
 
@@ -890,14 +929,22 @@ export class WhatsAppArchiveTrace {
     this.syncing = true;
     try {
       if (!this.installed) await this.install();
-      const drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[] | { missing?: boolean };
+      let drained: RawTraceEvent[] | { missing?: boolean };
+      try {
+        drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[] | { missing?: boolean };
+      } catch (error) {
+        // 页面侧可能已 splice；勿整批丢弃主进程 pending。仅记错，下轮靠轻量 drain 恢复。
+        this.lastError = `archive_drain_ipc:${String(error)}`;
+        this.status.failed_sync_count++;
+        drained = [];
+      }
       if (!Array.isArray(drained)) {
         this.installed = false;
         this.status.installed = false;
         await this.install();
         return;
       }
-      const events = [...this.pendingEvents, ...(Array.isArray(drained) ? drained : [])];
+      const events = [...this.pendingEvents, ...drained];
       this.pendingEvents = [];
       if (events.length === 0) return;
       for (const event of events) {
@@ -917,6 +964,39 @@ export class WhatsAppArchiveTrace {
     } finally {
       this.syncing = false;
     }
+  }
+
+  /** 按消息 id 窥视页面 mediaById（不删除）；落盘成功后再 drop，避免上传失败丢文件。 */
+  private async peekPageMedia(messageId: string): Promise<{ base64: string; mime?: string; filename?: string } | null> {
+    if (!this.wc || this.wc.isDestroyed() || !messageId) return null;
+    try {
+      const peeked = await this.wc.executeJavaScript(
+        `(() => {
+          const state = window.__hxArchiveTrace;
+          if (!state?.mediaById) return null;
+          const m = state.mediaById[${JSON.stringify(messageId)}];
+          return m && typeof m.base64 === "string" && m.base64 ? m : null;
+        })()`,
+        true
+      ) as { base64?: string; mime?: string; filename?: string } | null;
+      if (!peeked?.base64) return null;
+      return { base64: peeked.base64, mime: peeked.mime, filename: peeked.filename };
+    } catch (error) {
+      this.lastError = `archive_take_media:${String(error)}`;
+      return null;
+    }
+  }
+
+  private async dropPageMedia(messageId: string): Promise<void> {
+    if (!this.wc || this.wc.isDestroyed() || !messageId) return;
+    await this.wc.executeJavaScript(
+      `(() => {
+        const state = window.__hxArchiveTrace;
+        if (state?.mediaById) delete state.mediaById[${JSON.stringify(messageId)}];
+        return true;
+      })()`,
+      true
+    ).catch(() => undefined);
   }
 
   private async post(path: string, body: unknown): Promise<Response> {
@@ -945,6 +1025,23 @@ export class WhatsAppArchiveTrace {
     return typeof message.mediaBase64 === "string" && message.mediaBase64.length > 0;
   }
 
+  private async attachPageMediaIfNeeded(message: RawTraceMessage): Promise<void> {
+    if (message.mediaBase64 || !message.id) return;
+    const mediaTypes = ["image", "video", "file", "voice", "sticker"];
+    const want = message.hasMedia === true || mediaTypes.includes(msgType(message.type));
+    if (!want) return;
+    for (let i = 0; i < 6; i++) {
+      const media = await this.peekPageMedia(message.id);
+      if (media?.base64) {
+        message.mediaBase64 = media.base64;
+        message.mediaMime = media.mime || message.mediaMime;
+        message.mediaFilename = media.filename || message.mediaFilename;
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+
   private async syncMessage(event: "created" | "updated", message: RawTraceMessage): Promise<void> {
     const config = this.config;
     if (!config || !message.chatId) return;
@@ -964,6 +1061,8 @@ export class WhatsAppArchiveTrace {
     }
 
     if (previousBody != null) return;
+
+    await this.attachPageMediaIfNeeded(message);
 
     const isGroup = message.isGroup === true || message.chatId.endsWith("@g.us");
     const selfAccount =
@@ -1017,8 +1116,9 @@ export class WhatsAppArchiveTrace {
             sent_at: baseItem.sent_at
           }
         });
-        // 落盘成功后再释放，避免入队失败时丢媒体
+        // 落盘成功后再释放页面与内存中的媒体
         message.mediaBase64 = undefined;
+        if (message.id) await this.dropPageMedia(message.id);
       } catch (error) {
         this.messageBodiesByFingerprint.delete(fp);
         throw error;
@@ -1035,6 +1135,7 @@ export class WhatsAppArchiveTrace {
     await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.status.synced_message_count++;
+    if (message.id && message.hasMedia) await this.dropPageMedia(message.id);
   }
 
   private async syncGroup(event: "created" | "updated" | "dissolved", group: RawTraceGroup): Promise<void> {
