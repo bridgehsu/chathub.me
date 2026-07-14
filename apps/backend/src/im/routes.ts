@@ -8,32 +8,54 @@ import { requirePermission } from "../rbac/middleware.js";
 import * as hub from "./hub.js";
 
 /*
- * MVP15 内部 IM（REST 核心）。决议：消息明文存（可全文检索）、全量修订历史、附件本轮不做、
- * 会话内角色 owner/admin/member、同租户全体可聊。实时 /realtime WS 广播为下一增量。
+ * MVP15 内部 IM（REST 核心）。消息明文存、修订历史、附件走 MinIO（/im/attachments + message.storage_key）。
+ * 会话内角色 owner/admin/member、同租户全体可聊。实时 /realtime WS。
  * 能力：requirePermission("IM_ACCESS")；会话级权限（成员/角色）在 handler 内判定。
  */
 
 const CONV_TYPES = ["direct", "group"] as const;
-const MSG_TYPES = ["text", "image", "file", "system"] as const;
+const MSG_TYPES = ["text", "image", "video", "file", "system"] as const;
+const ATTACH_KINDS = ["image", "video", "file"] as const;
 
 const createConvSchema = z
   .object({
     type: z.enum(CONV_TYPES),
     peer_user_id: z.string().min(1).max(64).optional(), // direct 必填
-    title: z.string().min(1).max(128).optional(), // group 群名
+    title: z.string().min(1).max(20).optional(), // group 群名（最多 20 字）
     member_ids: z.array(z.string().min(1).max(64)).max(256).optional()
   })
   .strict();
 const sendMsgSchema = z
   .object({
     client_msg_id: z.string().min(1).max(128),
-    type: z.enum(MSG_TYPES).default("text"),
-    body: z.string().min(1).max(8192)
+    type: z.enum(MSG_TYPES).optional(),
+    body: z.string().max(8192).optional(),
+    attachment: z
+      .object({
+        storage_key: z.string().min(1).max(512),
+        kind: z.enum(ATTACH_KINDS),
+        mime_type: z.string().max(128).optional(),
+        size_bytes: z.number().int().positive().max(200 * 1024 * 1024).optional(),
+        file_name: z.string().max(255).optional()
+      })
+      .strict()
+      .optional()
   })
-  .strict();
+  .strict()
+  .superRefine((d, ctx) => {
+    if (d.attachment) {
+      if (d.type && d.type !== d.attachment.kind) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "type_kind_mismatch", path: ["type"] });
+      }
+      return;
+    }
+    if (!(d.body && d.body.trim())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "body_required", path: ["body"] });
+    }
+  });
 const editMsgSchema = z.object({ body: z.string().min(1).max(8192) }).strict();
 const addMembersSchema = z.object({ user_ids: z.array(z.string().min(1).max(64)).min(1).max(256) }).strict();
-const renameSchema = z.object({ title: z.string().min(1).max(128) }).strict();
+const renameSchema = z.object({ title: z.string().min(1).max(20) }).strict();
 const markReadSchema = z.object({ last_read_message_id: z.string().min(1).max(64) }).strict();
 const setMemberRoleSchema = z.object({ role: z.enum(["admin", "member"]) }).strict();
 const transferOwnerSchema = z.object({ user_id: z.string().min(1).max(64) }).strict();
@@ -99,11 +121,23 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     });
   }
 
+  function messagePreview(last: {
+    deleted: boolean; type: string; body: string | null; editedBody: string | null; edited: boolean; fileName: string | null;
+  }): string {
+    if (last.deleted) return "";
+    if (last.type === "image") return "[图片]";
+    if (last.type === "video") return "[视频]";
+    if (last.type === "file") return `[文件] ${last.fileName ?? ""}`.trim();
+    return ((last.edited ? last.editedBody : last.body) ?? "").slice(0, 64);
+  }
+
   function messageRow(m: {
     id: string; conversationId: string; senderId: string; type: string;
     body: string | null; editedBody: string | null; edited: boolean; deleted: boolean;
+    storageKey?: string | null; fileName?: string | null; mimeType?: string | null; fileSize?: number | null;
     createdAt: Date; editedAt: Date | null;
   }) {
+    const hasAttach = !m.deleted && !!m.storageKey && ["image", "video", "file"].includes(m.type);
     return {
       id: m.id,
       conversation_id: m.conversationId,
@@ -113,7 +147,16 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       edited: m.edited,
       deleted: m.deleted,
       created_at: m.createdAt.toISOString(),
-      edited_at: m.editedAt ? m.editedAt.toISOString() : null
+      edited_at: m.editedAt ? m.editedAt.toISOString() : null,
+      attachment: hasAttach
+        ? {
+            storage_key: m.storageKey!,
+            kind: m.type as "image" | "video" | "file",
+            mime_type: m.mimeType ?? null,
+            size_bytes: m.fileSize ?? null,
+            file_name: m.fileName ?? null
+          }
+        : null
     };
   }
 
@@ -158,7 +201,7 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
         member_count: memberCount,
         last_message: last
           ? {
-              preview: last.deleted ? "" : ((last.edited ? last.editedBody : last.body) ?? "").slice(0, 64),
+              preview: messagePreview(last),
               sender_id: last.senderId,
               created_at: last.createdAt.toISOString()
             }
@@ -478,7 +521,7 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // 发消息（幂等 client_msg_id）→ 持久化 + 写 revision 0
+  // 发消息（幂等 client_msg_id）→ 持久化 + 写 revision 0；附件须先 POST /im/attachments
   app.post<{ Params: { id: string } }>("/im/conversations/:id/messages", guard, async (req, reply) => {
     const parsed = sendMsgSchema.safeParse(req.body);
     if (!parsed.success) return bad(reply, req);
@@ -488,6 +531,15 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     if (conv.status === "dissolved") return reply.status(409).send({ ok: false, error: "conflict", reqId: req.id });
     if (!(await membership(conv.id, u.sub))) return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
     const d = parsed.data;
+    const att = d.attachment;
+    if (att) {
+      const prefix = `im/${u.tenant_id}/`;
+      if (!att.storage_key.startsWith(prefix)) return bad(reply, req);
+    }
+    const msgType = att ? att.kind : (d.type ?? "text");
+    const bodyText = (d.body?.trim() || (att ? att.file_name || `[${att.kind}]` : "")) || null;
+    if (!bodyText && !att) return bad(reply, req);
+
     const dup = await prisma.imMessage.findUnique({
       where: { conversationId_clientMsgId: { conversationId: conv.id, clientMsgId: d.client_msg_id } }
     });
@@ -495,12 +547,27 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     const created = await prisma.$transaction(async (tx) => {
       const m = await tx.imMessage.create({
         data: {
-          tenantId: u.tenant_id, conversationId: conv.id, senderId: u.sub,
-          clientMsgId: d.client_msg_id, type: d.type, body: d.body
+          tenantId: u.tenant_id,
+          conversationId: conv.id,
+          senderId: u.sub,
+          clientMsgId: d.client_msg_id,
+          type: msgType,
+          body: bodyText,
+          storageKey: att?.storage_key ?? null,
+          fileName: att?.file_name ?? null,
+          mimeType: att?.mime_type ?? null,
+          fileSize: att?.size_bytes ?? null
         }
       });
       await tx.imMessageRevision.create({
-        data: { tenantId: u.tenant_id, messageId: m.id, revision: 0, op: "create", body: d.body, occurredAt: m.createdAt }
+        data: {
+          tenantId: u.tenant_id,
+          messageId: m.id,
+          revision: 0,
+          op: "create",
+          body: bodyText,
+          occurredAt: m.createdAt
+        }
       });
       await tx.imConversation.update({ where: { id: conv.id }, data: { lastMsgAt: m.createdAt } });
       return m;
@@ -534,17 +601,28 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // 撤回/删除（发送者本人 / 会话 owner|admin）→ 软删 + 追加 delete 修订
+  // 本人撤回限发送后 5 分钟内；群主/管理员删他人消息不受此时限。
+  const RECALL_WINDOW_MS = 5 * 60 * 1000;
   app.delete<{ Params: { id: string } }>("/im/messages/:id", guard, async (req, reply) => {
     const u = req.user!;
     const msg = await prisma.imMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
     if (!msg) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
     if (msg.deleted) return reply.send({ ok: true, data: messageRow(msg) });
-    let allowed = msg.senderId === u.sub;
+    const isSelf = msg.senderId === u.sub;
+    let allowed = isSelf;
     if (!allowed) {
       const mem = await membership(msg.conversationId, u.sub);
       allowed = !!mem && ["owner", "admin"].includes(mem.role);
     }
     if (!allowed) return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+    if (isSelf && Date.now() - msg.createdAt.getTime() > RECALL_WINDOW_MS) {
+      return reply.status(409).send({
+        ok: false,
+        error: "conflict",
+        reason_code: "RECALL_WINDOW_EXPIRED",
+        reqId: req.id
+      });
+    }
     const nextRev = await prisma.imMessageRevision.count({ where: { messageId: msg.id } });
     const now = new Date();
     const snapshot = msg.edited ? msg.editedBody : msg.body;
@@ -558,7 +636,14 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     hub.sendToUsers(await activeMemberIds(updated.conversationId), "im.message_deleted", {
       conversation_id: updated.conversationId, message_id: updated.id
     });
-    return reply.send({ ok: true, data: messageRow(updated) });
+    // 本人撤回时把正文回传，便于客户端填回输入框重新发送（软删后 messageRow.body 为 null）
+    return reply.send({
+      ok: true,
+      data: {
+        ...messageRow(updated),
+        recalled_body: isSelf ? snapshot : null
+      }
+    });
   });
 
   // ─────────────────────── 目录 / 在线态 ───────────────────────
