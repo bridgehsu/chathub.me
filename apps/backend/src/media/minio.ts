@@ -59,6 +59,14 @@ export function buildReleaseObjectKey(platform: string, filename: string): strin
     return `releases/${platform}/${ym}/${randomUUID()}-${base}${ext}`;
 }
 
+/** 生成归档附件 object key：archive/{YYYYMM}/{uuid}-{filename} */
+export function buildArchiveObjectKey(filename: string): string {
+    const ext = path.extname(filename) || "";
+    const base = path.basename(filename, ext).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "archive";
+    const ym = new Date().toISOString().slice(0, 7).replace("-", "");
+    return `archive/${ym}/${randomUUID()}-${base}${ext}`;
+}
+
 /** 上传文件到 MinIO。支持 Buffer 或可读流。 */
 export async function uploadObject(
     key: string,

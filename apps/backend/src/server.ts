@@ -111,7 +111,12 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   });
 
   void app.register(releaseRoutes);
-  void app.register(archiveRoutes);
+  await app.register(async function archiveScope(scope) {
+    await scope.register(fastifyMultipart, {
+      limits: { fileSize: 512 * 1024 * 1024, files: 1 }
+    });
+    await scope.register(archiveRoutes);
+  });
   void app.register(archiveGroupRoutes);
   void app.register(takeoverRoutes);
 

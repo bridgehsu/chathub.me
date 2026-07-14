@@ -434,6 +434,36 @@ export interface RevisionRow {
   captured_at: string;
 }
 
+// ─── #4 群聊创建/解散留痕 ──────────────────────────────────────────────────────
+export type GroupArchiveStatus = "active" | "dissolved";
+
+export interface ArchivedGroupRow {
+  id: string;
+  operator_user_id: string | null;
+  env_id: string | null;
+  title: string | null;
+  group_id: string | null;
+  group_masked?: string | null;
+  creator: string | null;
+  creator_name: string | null;
+  creator_masked?: string | null;
+  member_count: number | null;
+  status: GroupArchiveStatus;
+  created_at_src: string | null;
+  updated_at_src: string | null;
+  dissolved_at: string | null;
+  captured_at: string;
+}
+
+export interface ArchivedGroupEventRow {
+  event: string;
+  operator_user_id: string | null;
+  member_count: number | null;
+  title: string | null;
+  occurred_at: string;
+  captured_at: string;
+}
+
 // ─── #3 管理员接管 ────────────────────────────────────────────────────────────
 export interface DeviceRow {
   id: string;
