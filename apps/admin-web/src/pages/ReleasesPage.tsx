@@ -21,6 +21,7 @@ import type { AppRelease, ReleaseArtifact } from "../api/types";
 import {
   PLATFORM_FILTER_OPTS,
   PUBLISH_PLATFORM_OPTS,
+  normalizeReleasePlatform,
   platformLabel,
   uploadAccept,
   type ReleasePlatform
@@ -107,7 +108,10 @@ export function ReleasesPage() {
   const [publishing, setPublishing] = useState(false);
 
   const platformArtifacts = useMemo(
-    () => (artifacts ?? []).filter((a) => a.platform === form.platform),
+    () =>
+      (artifacts ?? []).filter(
+        (a) => normalizeReleasePlatform(a.platform) === form.platform
+      ),
     [artifacts, form.platform]
   );
 
@@ -304,7 +308,10 @@ export function ReleasesPage() {
               disabled={platformArtifacts.length === 0}
             />
             <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-              从已上传的安装包中选择。macOS（M/Intel）支持 .dmg / .zip；Windows（64 位）支持 .exe / .msi / .zip。暂不支持 32 位 Windows。
+              从已上传的安装包中选择（按目标平台筛选）。macOS（M/Intel）支持 .dmg / .zip；Windows（64 位）支持 .exe / .msi / .zip。
+              {platformArtifacts.length === 0 && (artifacts?.length ?? 0) > 0
+                ? ` 当前选中平台暂无匹配包（已上传 ${artifacts!.length} 个，请确认上传时的目标平台一致）。`
+                : ""}
             </div>
           </label>
           {selectedArtifact && (

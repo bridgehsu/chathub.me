@@ -100,7 +100,7 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
       if (!artifact) {
         return reply.status(400).send({ ok: false, error: "artifact_not_found", reqId: req.id });
       }
-      if (artifact.platform !== d.platform) {
+      if ((normalizeReleasePlatform(artifact.platform) ?? artifact.platform) !== d.platform) {
         return reply.status(400).send({ ok: false, error: "artifact_platform_mismatch", reqId: req.id });
       }
 
