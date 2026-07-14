@@ -515,7 +515,13 @@ function normalizeArchiveTraceConfig(payload) {
 function registerIpc() {
     electron_1.ipcMain.handle("hx:app:get-meta", () => ({
         version: electron_1.app.getVersion(),
-        release_platform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : null
+        release_platform: process.platform === "win32"
+            ? "win_x64"
+            : process.platform === "darwin"
+                ? process.arch === "arm64"
+                    ? "mac_arm64"
+                    : "mac_x64"
+                : null
     }));
     electron_1.ipcMain.handle("hx:updates:open-download", async (_e, payload) => {
         const url = payload && typeof payload === "object" && typeof payload.url === "string"
