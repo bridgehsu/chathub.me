@@ -68,3 +68,24 @@ env -u ELECTRON_RUN_AS_NODE VITE_DEV_SERVER_URL=http://localhost:5175 pnpm --fil
 - 后端 API 文档（Swagger UI）：启动 backend 后访问 http://localhost:4000/docs
 
 > 红线：当前不接 WhatsApp/Telegram/Instagram、不接真实翻译/发送/鉴权/数据库/代理/指纹，不做 overlay 气泡翻译。
+
+
+
+
+## MinIO匿名读
+
+**先配置 MinIO 连接**
+```shell
+mc alias set myminio http://192.168.1.200:9000 root '<MINIO_ROOT_PASSWORD>'
+```
+
+**给 bucket 开公开读**
+```shell
+mc anonymous set download myminio/hx-translator
+```
+
+**验证**
+```shell
+mc anonymous get myminio/hx-translator
+
+```
