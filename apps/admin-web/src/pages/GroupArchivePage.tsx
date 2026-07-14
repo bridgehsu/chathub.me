@@ -1,0 +1,229 @@
+/*
+ * #4 群聊创建/解散留痕。接入 GET /archive/groups（及详情/事件流水）。
+ */
+import { useMemo, useState } from "react";
+import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
+import type { TableColumn } from "@hx/ui";
+import { useAsync } from "../hooks/useAsync";
+import { AsyncView } from "../components/AsyncView";
+import {
+  getArchivedGroup,
+  getArchivedGroupEvents,
+  listArchivedGroups,
+  type GroupArchiveFilters
+} from "../api/archiveApi";
+import type { ArchivedGroupEventRow, ArchivedGroupRow } from "../api/types";
+
+const STATUS_OPTS = [
+  { value: "", label: "全部状态" },
+  { value: "active", label: "活跃" },
+  { value: "dissolved", label: "已解散" }
+];
+
+const PAGE_SIZE = 20;
+
+const EVENT_LABEL: Record<string, string> = {
+  created: "创建",
+  updated: "更新",
+  title_changed: "标题变更",
+  member_count_changed: "人数变更",
+  dissolved: "解散"
+};
+
+function fmtTime(value: string | null | undefined): string {
+  return value ? new Date(value).toLocaleString() : "—";
+}
+
+export function GroupArchivePage() {
+  const [filters, setFilters] = useState<GroupArchiveFilters>({});
+  const [page, setPage] = useState(1);
+  const [detailId, setDetailId] = useState<string | null>(null);
+
+  const query = useMemo<GroupArchiveFilters>(() => ({ ...filters, page, page_size: PAGE_SIZE }), [filters, page]);
+  const { data, loading, error, reload } = useAsync(() => listArchivedGroups(query), [query]);
+
+  const detailQuery = useAsync(async () => {
+    if (!detailId) return null;
+    const [group, events] = await Promise.all([getArchivedGroup(detailId), getArchivedGroupEvents(detailId)]);
+    return { group, events };
+  }, [detailId]);
+
+  function setFilter(patch: Partial<GroupArchiveFilters>) {
+    setPage(1);
+    setFilters((f) => ({ ...f, ...patch }));
+  }
+
+  const cols = useMemo<TableColumn<ArchivedGroupRow>[]>(
+    () => [
+      { key: "captured_at", header: "采集时间", render: (r) => fmtTime(r.captured_at) },
+      { key: "title", header: "群标题", render: (r) => r.title?.trim() || "—" },
+      { key: "group_id", header: "群 ID", render: (r) => r.group_id ?? r.group_masked ?? "—" },
+      {
+        key: "status",
+        header: "状态",
+        render: (r) =>
+          r.status === "dissolved" ? <Badge tone="danger">已解散</Badge> : <Badge tone="success">活跃</Badge>
+      },
+      { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
+      { key: "creator", header: "创建人", render: (r) => r.creator ?? r.creator_masked ?? "—" },
+      { key: "creator_name", header: "创建人名称", render: (r) => r.creator_name?.trim() || "—" },
+      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
+      { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
+      { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
+      { key: "updated_at_src", header: "修改时间", render: (r) => fmtTime(r.updated_at_src) },
+      { key: "dissolved_at", header: "解散时间", render: (r) => fmtTime(r.dissolved_at) },
+      {
+        key: "id",
+        header: "操作",
+        render: (r) => (
+          <button
+            type="button"
+            className="hx-page-sub"
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "var(--hx-accent, #3b82f6)",
+              cursor: "pointer",
+              textDecoration: "underline"
+            }}
+            onClick={() => setDetailId(r.id)}
+          >
+            查看详情
+          </button>
+        )
+      }
+    ],
+    []
+  );
+
+  const eventCols = useMemo<TableColumn<ArchivedGroupEventRow>[]>(
+    () => [
+      { key: "occurred_at", header: "发生时间", render: (r) => fmtTime(r.occurred_at) },
+      { key: "event", header: "事件", render: (r) => EVENT_LABEL[r.event] ?? r.event },
+      { key: "title", header: "标题", render: (r) => r.title?.trim() || "—" },
+      { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
+      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" }
+    ],
+    []
+  );
+
+  const total = data?.pagination?.filtered_total ?? 0;
+  const hasNext = page * PAGE_SIZE < total;
+
+  return (
+    <div>
+      <div className="hx-page-title">群聊留痕</div>
+      <Alert tone="info">只读 · 群创建 / 更新 / 解散档案（#4 MVP9）。明文展示群 ID 与创建人。</Alert>
+
+      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
+        <Select
+          options={STATUS_OPTS}
+          value={filters.status ?? ""}
+          onChange={(e) => setFilter({ status: (e.target.value as GroupArchiveFilters["status"]) || undefined })}
+        />
+        <Input
+          placeholder="客服 user_id"
+          value={filters.operator_user_id ?? ""}
+          onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
+        />
+        <Input placeholder="env_id" value={filters.env_id ?? ""} onChange={(e) => setFilter({ env_id: e.target.value || undefined })} />
+        <Button variant="ghost" onClick={reload}>
+          刷新
+        </Button>
+      </div>
+
+      <div style={{ marginTop: "var(--hx-space-3)" }}>
+        <AsyncView
+          loading={loading}
+          error={error}
+          data={data}
+          onRetry={reload}
+          isEmpty={(d) => (d.data ?? []).length === 0}
+          emptyTitle="暂无群聊留痕"
+        >
+          {(d) => (
+            <>
+              <Table columns={cols} rows={d.data ?? []} rowKey={(r) => r.id} />
+              <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", alignItems: "center" }}>
+                <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  上一页
+                </Button>
+                <span className="hx-page-sub">
+                  第 {page} 页 · 共 {total} 条
+                </span>
+                <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
+                  下一页
+                </Button>
+              </div>
+            </>
+          )}
+        </AsyncView>
+      </div>
+
+      <Modal
+        open={!!detailId}
+        title="群聊详情"
+        onClose={() => setDetailId(null)}
+        footer={
+          <Button variant="ghost" onClick={() => setDetailId(null)}>
+            关闭
+          </Button>
+        }
+      >
+        <AsyncView
+          loading={detailQuery.loading}
+          error={detailQuery.error}
+          data={detailQuery.data}
+          onRetry={detailQuery.reload}
+          isEmpty={(d) => !d}
+          emptyTitle="暂无详情"
+        >
+          {(d) => (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+                <span>群标题</span>
+                <span>{d.group.title?.trim() || "—"}</span>
+                <span>群 ID</span>
+                <span>{d.group.group_id ?? "—"}</span>
+                <span>状态</span>
+                <span>{d.group.status === "dissolved" ? "已解散" : "活跃"}</span>
+                <span>人数</span>
+                <span>{d.group.member_count ?? "—"}</span>
+                <span>创建人</span>
+                <span>
+                  {d.group.creator ?? "—"}
+                  {d.group.creator_name ? `（${d.group.creator_name}）` : ""}
+                </span>
+                <span>客服</span>
+                <span>{d.group.operator_user_id ?? "—"}</span>
+                <span>环境</span>
+                <span>{d.group.env_id ?? "—"}</span>
+                <span>创建时间</span>
+                <span>{fmtTime(d.group.created_at_src)}</span>
+                <span>修改时间</span>
+                <span>{fmtTime(d.group.updated_at_src)}</span>
+                <span>解散时间</span>
+                <span>{fmtTime(d.group.dissolved_at)}</span>
+                <span>采集时间</span>
+                <span>{fmtTime(d.group.captured_at)}</span>
+              </div>
+              <div className="hx-page-sub" style={{ fontWeight: 600 }}>
+                事件流水
+              </div>
+              {(d.events ?? []).length === 0 ? (
+                <div className="hx-page-sub">暂无事件</div>
+              ) : (
+                <Table
+                  columns={eventCols}
+                  rows={d.events ?? []}
+                  rowKey={(r) => `${r.event}|${r.occurred_at}|${r.title ?? ""}|${r.member_count ?? ""}|${r.operator_user_id ?? ""}`}
+                />
+              )}
+            </div>
+          )}
+        </AsyncView>
+      </Modal>
+    </div>
+  );
+}

@@ -195,6 +195,7 @@ export const adminNavFull: NavItem[] = [
   { key: "tts-settings", label: "文字转语音", status: "active" },
   // Batch1
   { key: "chat-archive", label: "聊天归档", status: "active" },
+  { key: "group-archive", label: "群聊留痕", status: "active" },
   { key: "assignment", label: "客服分配", status: "active" },
   { key: "takeover", label: "管理员接管", status: "active" },
   { key: "releases", label: "版本发布", status: "active" },

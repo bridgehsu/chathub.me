@@ -1,5 +1,11 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type { ArchivedMessageRow, RevisionRow } from "./types.js";
+import type {
+  ArchivedGroupEventRow,
+  ArchivedGroupRow,
+  ArchivedMessageRow,
+  GroupArchiveStatus,
+  RevisionRow
+} from "./types.js";
 
 export interface ArchiveFilters {
   operator_user_id?: string;
@@ -9,6 +15,14 @@ export interface ArchiveFilters {
   deleted?: boolean;
   date_from?: string;
   date_to?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface GroupArchiveFilters {
+  operator_user_id?: string;
+  env_id?: string;
+  status?: GroupArchiveStatus;
   page?: number;
   page_size?: number;
 }
@@ -36,4 +50,25 @@ export function getMessageRevisions(
   client: ApiClient = apiClient
 ): Promise<RevisionRow[]> {
   return client.get<RevisionRow[]>(`/archive/messages/${id}/revisions`);
+}
+
+export function listArchivedGroups(
+  filters: GroupArchiveFilters = {},
+  client: ApiClient = apiClient
+) {
+  return client.getEnvelope<ArchivedGroupRow[]>("/archive/groups", { query: { ...filters } });
+}
+
+export function getArchivedGroup(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupRow> {
+  return client.get<ArchivedGroupRow>(`/archive/groups/${id}`);
+}
+
+export function getArchivedGroupEvents(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupEventRow[]> {
+  return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`);
 }
