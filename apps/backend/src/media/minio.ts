@@ -1,6 +1,7 @@
 import {Client} from "minio";
 import {randomUUID} from "node:crypto";
 import * as path from "node:path";
+import {Readable} from "node:stream";
 
 let _client: Client | null = null;
 
@@ -50,16 +51,21 @@ export function buildReleaseObjectKey(platform: string, filename: string): strin
     return `releases/${platform}/${ym}/${randomUUID()}-${base}${ext}`;
 }
 
-/** 上传文件 Buffer 到 MinIO */
+/** 上传文件到 MinIO。支持 Buffer 或可读流。 */
 export async function uploadObject(
     key: string,
-    buffer: Buffer,
-    mimeType: string
+    input: Buffer | Readable,
+    mimeType: string,
+    size?: number
 ): Promise<void> {
     const client = getMinioClient();
     const bucket = getBucket();
     await ensureBucket(client, bucket);
-    await client.putObject(bucket, key, buffer, buffer.length, {"Content-Type": mimeType});
+    if (Buffer.isBuffer(input)) {
+        await client.putObject(bucket, key, input, input.length, {"Content-Type": mimeType});
+        return;
+    }
+    await client.putObject(bucket, key, input, size, {"Content-Type": mimeType});
 }
 
 /** 删除 MinIO object */

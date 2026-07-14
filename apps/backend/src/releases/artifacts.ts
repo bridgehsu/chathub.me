@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import { Transform } from "node:stream";
 import { getPrisma } from "../db.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
@@ -129,30 +130,49 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         });
       }
 
-      const chunks: Buffer[] = [];
       const hash = createHash("sha256");
-      for await (const chunk of data.file) {
-        const buf = chunk as Buffer;
-        chunks.push(buf);
-        hash.update(buf);
-      }
-      const buffer = Buffer.concat(chunks);
-      if (buffer.length === 0) {
-        return reply.status(400).send({ ok: false, error: "empty_file", reqId: req.id });
-      }
-      if (buffer.length > MAX_INSTALLER_BYTES) {
-        return reply.status(413).send({
-          ok: false,
-          error: "file_too_large",
-          message: "安装包不能超过 512MB",
-          reqId: req.id
-        });
+      let fileSize = 0;
+      const sizeLimit = MAX_INSTALLER_BYTES;
+      let sizeExceeded = false;
+      const source = data.file as NodeJS.ReadableStream;
+      const tee = new Transform({
+        transform(chunk, _enc, callback) {
+          const buf = chunk as Buffer;
+          fileSize += buf.length;
+          if (fileSize > sizeLimit) {
+            sizeExceeded = true;
+            callback(new Error("file_too_large"));
+            return;
+          }
+          hash.update(buf);
+          callback(null, buf);
+        }
+      });
+
+      const uploadPromise = (async () => {
+        const bucketKey = buildReleaseObjectKey(platform, filename);
+        const mimeType = data.mimetype || "application/octet-stream";
+        await uploadObject(bucketKey, source.pipe(tee), mimeType);
+        return { bucketKey, mimeType };
+      })();
+
+      let bucketKey: string;
+      let mimeType: string;
+      try {
+        ({ bucketKey, mimeType } = await uploadPromise);
+      } catch (err) {
+        if (sizeExceeded || (err instanceof Error && err.message === "file_too_large")) {
+          return reply.status(413).send({
+            ok: false,
+            error: "file_too_large",
+            message: "安装包不能超过 512MB",
+            reqId: req.id
+          });
+        }
+        throw err;
       }
 
       const sha256 = hash.digest("hex");
-      const mimeType = data.mimetype || "application/octet-stream";
-      const bucketKey = buildReleaseObjectKey(platform, filename);
-      await uploadObject(bucketKey, buffer, mimeType);
       const downloadUrl = publicUrl(bucketKey);
 
       const created = await prisma.releaseArtifact.create({
@@ -163,7 +183,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
           bucketKey,
           downloadUrl,
           sha256,
-          fileSize: buffer.length,
+          fileSize,
           mimeType,
           uploadedBy: u.sub
         }
@@ -176,7 +196,7 @@ export async function releaseArtifactRoutes(app: FastifyInstance): Promise<void>
         actionType: "RELEASE_ARTIFACT_UPLOADED",
         resourceType: "release_artifact",
         resourceId: created.id,
-        metadata: { success: true, platform, filename, file_size: buffer.length },
+        metadata: { success: true, platform, filename, file_size: fileSize },
         ip: req.ip,
         userAgent: ua(req)
       });
