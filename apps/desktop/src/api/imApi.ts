@@ -118,6 +118,16 @@ export function removeMember(convId: string, userId: string): Promise<{ removed:
   return apiClient.del(`/im/conversations/${convId}/members/${userId}`);
 }
 
+/** 群主设置/取消管理员（role=admin|member）。 */
+export function setMemberRole(convId: string, userId: string, role: "admin" | "member"): Promise<{ user_id: string; role: string }> {
+  return apiClient.patch(`/im/conversations/${convId}/members/${userId}`, { role });
+}
+
+/** 群主转让：仅可转给当前管理员；本人变为管理员。 */
+export function transferOwnership(convId: string, userId: string): Promise<{ id: string; owner_user_id: string }> {
+  return apiClient.post(`/im/conversations/${convId}/transfer`, { user_id: userId });
+}
+
 export function listDirectory(): Promise<ImDirectoryUser[]> {
   return apiClient.get<ImDirectoryUser[]>("/im/users");
 }
