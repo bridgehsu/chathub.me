@@ -59,8 +59,8 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v5") return { installed: true, reused: true, queue_size: w.__hxArchiveTrace.queue.length };
-  const state = { version: "mvp7-archive-v5", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v7") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  const state = { version: "mvp7-archive-v7", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -107,6 +107,9 @@ const TRACE_INJECTION = String.raw`
     return match?.[1] || "";
   };
   const resolveChatId = (msg) => {
+    const idSerialized = serializedId(msg.id);
+    const idGroup = groupIdFromMessageId(idSerialized);
+    if (idGroup) return idGroup;
     const directChatId =
       serializedId(msg.chatId)
       || serializedId(msg.chat?.id)
@@ -115,13 +118,12 @@ const TRACE_INJECTION = String.raw`
       || serializedId(msg.remote)
       || serializedId(msg.id?.remote);
     if (directChatId) return directChatId;
-    const idGroup = groupIdFromMessageId(serializedId(msg.id));
-    if (idGroup) return idGroup;
     const from = serializedId(msg.from) || readString(msg.from);
     const to = serializedId(msg.to) || readString(msg.to);
     if (from.endsWith("@g.us")) return from;
     if (to.endsWith("@g.us")) return to;
-    return readBoolean(msg.fromMe) ? to : from;
+    const fromMe = readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe);
+    return fromMe ? to : from;
   };
   const readChat = (chatId) => {
     let chat;
@@ -198,8 +200,9 @@ const TRACE_INJECTION = String.raw`
   const isRecentNewMessage = (msg, message) => {
     if (!message.id || !message.chatId) return false;
     if (msg?.isNewMsg === true) return true;
-    if (message.fromMe === true && (message.body || message.type !== "chat")) return true;
-    if (typeof message.ack === "number" && message.ack >= 0) return true;
+    // 自己发出的消息一律采集（不要求 body/type），避免出站漏档
+    if (message.fromMe === true) return true;
+    if (typeof message.ack === "number" && message.ack >= 1) return true;
     if (typeof message.timestamp !== "number") return false;
     return message.timestamp >= state.installed_unix - 30;
   };
@@ -316,12 +319,15 @@ const TRACE_INJECTION = String.raw`
     state.interval = w.setInterval(() => {
       if (attach() && state.interval) {
         w.clearInterval(state.interval);
-        startScanner();
       }
+      // 即使事件监听未挂上，也启动轮询采集，避免发送消息完全漏档
+      startScanner();
     }, 1000);
   } else {
     startScanner();
   }
+  // 首次立即尝试轮询（Store 可能已有消息但事件未触发）
+  startScanner();
   return { installed: true, reused: false, attached: state.attached, queue_size: state.queue.length };
 })()
 `;
@@ -333,6 +339,118 @@ const DRAIN_INJECTION = String.raw`
   return state.queue.splice(0, 200);
 })()
 `;
+
+/** 读取当前激活会话的归档上下文（群/单聊、账户），供主进程出站兜底入库使用。 */
+export function buildActiveChatArchiveContextInjection(): string {
+  return String.raw`
+(() => {
+  const w = window;
+  const serializedId = (value) => {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    if (typeof value === "object") {
+      const user = typeof value.user === "string" ? value.user : "";
+      const server = typeof value.server === "string" ? value.server : "";
+      const direct = value._serialized || value._id || (user && server ? (user + "@" + server) : "") || user || server;
+      if (typeof direct === "string" && direct) return direct;
+      if (value.id && value.id !== value) {
+        const nested = serializedId(value.id);
+        if (nested) return nested;
+      }
+      if (typeof value.toString === "function") {
+        const str = String(value);
+        if (str && str !== "[object Object]") return str;
+      }
+    }
+    return "";
+  };
+  const readString = (value) => typeof value === "string" ? value : "";
+  const getCollections = () => {
+    try {
+      if (typeof w.require === "function") return w.require("WAWebCollections");
+    } catch (e) {}
+    return null;
+  };
+  const getSelf = () => {
+    try {
+      if (typeof w.require === "function") {
+        const me = w.require("WAWebUserPrefsMeUser");
+        return {
+          account: serializedId(me.getMeUser?.() || me.getMaybeMeUser?.()),
+          name: readString(me.getPushname?.())
+        };
+      }
+    } catch (e) {}
+    const conn = w.Store?.Conn || {};
+    return {
+      account: serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user),
+      name: readString(conn.pushname) || readString(conn.name)
+    };
+  };
+  const resolveActiveChat = () => {
+    const collections = getCollections();
+    const Chat = collections?.Chat || w.Store?.Chat;
+    if (!Chat) return null;
+    if (typeof Chat.getActive === "function") {
+      const active = Chat.getActive();
+      if (active) return active;
+    }
+    const models = typeof Chat.getModelsArray === "function"
+      ? Chat.getModelsArray()
+      : (typeof Chat.getModels === "function" ? Chat.getModels() : (Chat.models || []));
+    if (Array.isArray(models)) {
+      for (let i = models.length - 1; i >= 0; i--) {
+        const m = models[i];
+        if (m && (m.active === true || m.__x_active === true)) return m;
+      }
+    }
+    try {
+      const cmd = w.require("WAWebCmd");
+      if (cmd?.Cmd?.chat) return cmd.Cmd.chat;
+      if (cmd?.Cmd?.currentChat) return cmd.Cmd.currentChat;
+    } catch (e) {}
+    const msgEl = document.querySelector("#main [data-id]");
+    if (msgEl) {
+      const did = msgEl.getAttribute("data-id") || "";
+      const idx = did.lastIndexOf("_");
+      if (idx > 0) {
+        const remote = did.slice(0, idx);
+        try {
+          const wid = w.require("WAWebWidFactory").createWid(remote);
+          const chat = Chat.get?.(wid) || Chat.get?.(remote);
+          if (chat) return chat;
+        } catch (e) {}
+      }
+    }
+    return null;
+  };
+  const chat = resolveActiveChat();
+  if (!chat) return { ok: false, reason: "active_chat_missing" };
+  const conversationId = serializedId(chat.id) || serializedId(chat);
+  if (!conversationId) return { ok: false, reason: "conversation_id_missing" };
+  const isGroup = conversationId.endsWith("@g.us") || chat.isGroup === true || chat.__x_isGroup === true;
+  const self = getSelf();
+  const peerAccount = isGroup
+    ? conversationId
+    : (serializedId(chat.contact?.id) || serializedId(chat.id) || conversationId);
+  const peerName = readString(chat.name)
+    || readString(chat.formattedTitle)
+    || readString(chat.contact?.name)
+    || readString(chat.contact?.pushname)
+    || "";
+  return {
+    ok: true,
+    conversation_id: conversationId,
+    chat_type: isGroup ? "group" : "direct",
+    group_name: isGroup ? peerName || undefined : undefined,
+    self_account: self.account || undefined,
+    self_name: self.name || undefined,
+    peer_account: peerAccount || undefined,
+    peer_name: isGroup ? undefined : (peerName || undefined)
+  };
+})()
+`;
+}
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -414,7 +532,8 @@ export class WhatsAppArchiveTrace {
   private async install(): Promise<void> {
     if (!this.wc || this.wc.isDestroyed()) throw new Error("wa_view_not_ready");
     const result = await this.wc.executeJavaScript(TRACE_INJECTION, true) as { installed?: boolean; attached?: boolean };
-    this.installed = result?.installed === true && result?.attached === true;
+    // 轮询采集不依赖 Store.Msg.on；只要注入成功即可视为 installed
+    this.installed = result?.installed === true;
     this.status.installed = this.installed;
   }
 
@@ -455,7 +574,7 @@ export class WhatsAppArchiveTrace {
   private async post(path: string, body: unknown): Promise<Response> {
     const config = this.config;
     if (!config) throw new Error("archive_trace_not_configured");
-    return fetch(`${config.baseUrl}${path}`, {
+    const res = await fetch(`${config.baseUrl}${path}`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${config.accessToken}`,
@@ -463,6 +582,8 @@ export class WhatsAppArchiveTrace {
       },
       body: JSON.stringify(body)
     });
+    if (!res.ok) this.lastError = `archive_http_${res.status}:${path}`;
+    return res;
   }
 
   private async syncMessage(event: "created" | "updated", message: RawTraceMessage): Promise<void> {
@@ -485,8 +606,14 @@ export class WhatsAppArchiveTrace {
 
     if (previousBody != null) return;
     const isGroup = message.isGroup === true || message.chatId.endsWith("@g.us");
-    const selfAccount = message.selfAccount || (message.fromMe ? message.from : message.to) || "";
-    const peerAccount = isGroup ? (message.author || message.from || "") : (message.fromMe ? message.to : message.from) || "";
+    // 群聊：对方账户用群 id；单聊：发出用 to、收到用 from。self 优先取 Conn/me。
+    const selfAccount =
+      message.selfAccount
+      || (message.fromMe ? (message.author || message.from) : message.to)
+      || "";
+    const peerAccount = isGroup
+      ? (message.fromMe ? message.chatId : (message.author || message.from || message.chatId))
+      : ((message.fromMe ? message.to : message.from) || message.chatId || "");
     const item = {
       env_id: config.accountEnvId,
       platform: "whatsapp",
@@ -498,7 +625,7 @@ export class WhatsAppArchiveTrace {
       self_account: selfAccount || undefined,
       self_name: message.selfName || undefined,
       peer_account: peerAccount || undefined,
-      peer_name: message.peerName || undefined,
+      peer_name: isGroup ? (message.groupName || message.peerName || undefined) : message.peerName || undefined,
       body: body || undefined,
       fingerprint: fp,
       sent_at: isoFromTimestamp(message.timestamp)
