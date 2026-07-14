@@ -413,6 +413,8 @@ export interface ArchiveExportConversation {
   conversation_ref: string;
   chat_type: ChatType;
   title: string;
+  operator_user_id?: string;
+  operator_name?: string | null;
   self_name: string | null;
   peer_name: string | null;
   self_account: string | null;
@@ -438,6 +440,7 @@ export interface ArchiveExportPayload {
   title: string;
   chat_type: ChatType;
   operator_user_id: string;
+  operator_name?: string | null;
   conversation_ref: string;
   self_name: string | null;
   peer_name: string | null;

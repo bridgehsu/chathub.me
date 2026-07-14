@@ -2,7 +2,7 @@
  * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
  * 支持：HTTP(S) 媒体链接预览/下载；兼容历史 base64。
  */
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
@@ -39,10 +39,37 @@ function rowPeerAccount(row: ArchivedMessageRow): string {
   return row.peer_account ?? row.peer_masked ?? "—";
 }
 
-/** 发送 → 我方名称；收到 → 对方名称 */
+function looksLikeWaId(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const t = value.trim();
+  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t);
+}
+
+/** 单聊：发送→客服名，收到→对方名；群聊：一律该条消息发送者名称 */
 function rowSenderName(row: ArchivedMessageRow): string {
-  const name = row.direction === "out" ? row.self_name : row.peer_name;
-  return name?.trim() || "—";
+  if (row.chat_type === "group") {
+    if (row.direction === "out") {
+      const self = row.self_name?.trim();
+      if (self && !looksLikeWaId(self)) return self;
+      const op = row.operator_name?.trim();
+      if (op) return op;
+      return "—";
+    }
+    const peer = row.peer_name?.trim();
+    if (!peer || looksLikeWaId(peer)) return "—";
+    if (row.group_name?.trim() && peer === row.group_name.trim()) return "—";
+    return peer;
+  }
+  if (row.direction === "out") {
+    const op = row.operator_name?.trim();
+    if (op) return op;
+    const self = row.self_name?.trim();
+    if (self && !looksLikeWaId(self)) return self;
+    return "—";
+  }
+  const peer = row.peer_name?.trim();
+  if (!peer || looksLikeWaId(peer)) return "—";
+  return peer;
 }
 
 type MediaKind = Exclude<BodyMedia["kind"], "text">;
@@ -90,43 +117,99 @@ function mimeFromUrl(url: string, typeHint?: MsgType): string {
   if (/\.(ogg|opus)(\b|$)/.test(path)) return "audio/ogg";
   if (/\.(mp3)(\b|$)/.test(path)) return "audio/mpeg";
   if (/\.(wav)(\b|$)/.test(path)) return "audio/wav";
+  if (/\.(pdf)(\b|$)/.test(path)) return "application/pdf";
+  if (/\.(txt)(\b|$)/.test(path)) return "text/plain; charset=utf-8";
+  if (/\.(docx?|xlsx?|pptx?|zip|rar|7z)(\b|$)/.test(path)) return "application/octet-stream";
+  // 消息类型优先：文件消息即使扩展名像图片也按文件处理
+  if (typeHint === "file") return "application/octet-stream";
   if (typeHint === "video") return "video/mp4";
   if (typeHint === "voice") return "audio/ogg";
   if (typeHint === "image" || typeHint === "sticker") return "image/jpeg";
-  if (typeHint === "file") return "application/octet-stream";
   return "application/octet-stream";
+}
+
+function forcedMediaKind(type: MsgType | undefined, kindFromMime: MediaKind): MediaKind {
+  if (type === "video") return "video";
+  if (type === "voice") return "audio";
+  if (type === "image" || type === "sticker") return "image";
+  if (type === "file") return "file";
+  return kindFromMime;
+}
+
+function extractHttpUrl(text: string): { url: string; caption?: string } | null {
+  const atStart = /^(https?:\/\/\S+)/i.exec(text);
+  if (atStart) {
+    const url = atStart[1]!;
+    const caption = text.slice(url.length).trim() || undefined;
+    return { url, caption };
+  }
+  // 正文中任意位置的链接（兼容历史格式）
+  const anywhere = /(https?:\/\/[^\s<>"']+)/i.exec(text);
+  if (!anywhere) return null;
+  const url = anywhere[1]!;
+  const caption = text.replace(url, "").trim() || undefined;
+  return { url, caption };
+}
+
+function filenameFromUrl(url: string): string {
+  try {
+    const path = new URL(url).pathname;
+    const name = decodeURIComponent(path.split("/").pop() || "");
+    return name || "附件";
+  } catch {
+    const seg = url.split("?")[0]?.split("/").pop() || "";
+    try {
+      return decodeURIComponent(seg) || "附件";
+    } catch {
+      return seg || "附件";
+    }
+  }
 }
 
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) return { kind: "text", text: "—" };
 
-  // 上传成功后的公开链接（可带 caption 换行）
-  const urlMatch = /^(https?:\/\/\S+)/i.exec(text);
-  if (urlMatch) {
-    const url = urlMatch[1];
-    const caption = text.slice(url.length).trim() || undefined;
+  const extracted = extractHttpUrl(text);
+  if (extracted) {
+    const { url, caption } = extracted;
     const mime = mimeFromUrl(url, type);
-    const kind = mediaKindFromMime(mime);
-    // 按消息类型强制：type=video 即使用扩展名不准也按视频预览
-    const forcedKind: MediaKind =
-      type === "video" ? "video" : type === "voice" ? "audio" : type === "image" || type === "sticker" ? "image" : kind;
-    return { kind: forcedKind, src: url, mime, label: mediaLabel(forcedKind), caption };
+    const kind = forcedMediaKind(type, mediaKindFromMime(mime));
+    return { kind, src: url, mime, label: mediaLabel(kind), caption };
   }
 
   const dataUrl = /^data:([\w.+/-]+);base64,([\s\S]+)$/i.exec(text);
   if (dataUrl) {
     const mime = dataUrl[1].toLowerCase();
-    const kind = mediaKindFromMime(mime);
+    const kind = forcedMediaKind(type, mediaKindFromMime(mime));
     return { kind, src: `data:${mime};base64,${dataUrl[2].replace(/\s/g, "")}`, mime, label: mediaLabel(kind) };
+  }
+
+  // 文件占位正文（无 URL / 非 base64）保留可读提示
+  if (type === "file" && !looksLikeBase64(text.replace(/\s/g, ""))) {
+    return { kind: "text", text: text.startsWith("[") ? text : `[文件] ${text}` };
   }
 
   const compact = text.replace(/\s/g, "");
   if (!looksLikeBase64(compact)) return { kind: "text", text };
 
   const mime = sniffMime(compact, type);
-  const kind = mediaKindFromMime(mime);
+  const kind = forcedMediaKind(type, mediaKindFromMime(mime));
   return { kind, src: `data:${mime};base64,${compact}`, mime, label: mediaLabel(kind) };
+}
+
+function linkStyle(extra?: CSSProperties): CSSProperties {
+  return {
+    background: "none",
+    border: "none",
+    padding: 0,
+    color: "var(--hx-accent, #3b82f6)",
+    cursor: "pointer",
+    textDecoration: "underline",
+    whiteSpace: "nowrap",
+    font: "inherit",
+    ...extra
+  };
 }
 
 function BodyCell({
@@ -140,7 +223,7 @@ function BodyCell({
   const media = parseMessageBody(raw, row.type);
 
   return (
-    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 320 }}>
+    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 360 }}>
       {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
       {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
       {media.kind === "text" ? (
@@ -167,23 +250,26 @@ function BodyCell({
               onClick={() => onOpen(row, media)}
             />
           ) : null}
-          {media.kind !== "image" && media.kind !== "video" ? <Badge tone="info">{media.label}</Badge> : null}
-          <button
-            type="button"
-            className="hx-page-sub"
-            style={{
-              background: "none",
-              border: "none",
-              padding: 0,
-              color: "var(--hx-accent, #3b82f6)",
-              cursor: "pointer",
-              textDecoration: "underline",
-              whiteSpace: "nowrap"
-            }}
-            onClick={() => onOpen(row, media)}
-          >
-            查看详情
+          {media.kind === "file" || media.kind === "audio" ? (
+            <Badge tone="info">
+              {media.label}
+              {media.kind === "file" ? ` · ${filenameFromUrl(media.src)}` : ""}
+            </Badge>
+          ) : null}
+          <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onOpen(row, media)}>
+            {media.kind === "file" ? "预览" : "查看详情"}
           </button>
+          <a
+            href={media.src}
+            target="_blank"
+            rel="noreferrer"
+            download={media.kind === "file" ? filenameFromUrl(media.src) : undefined}
+            className="hx-page-sub"
+            style={linkStyle()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            下载
+          </a>
         </>
       )}
     </span>
@@ -194,6 +280,9 @@ function MediaDetail({ media }: { media: BodyMedia }) {
   if (media.kind === "text") {
     return <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13 }}>{media.text}</pre>;
   }
+  const fileName = filenameFromUrl(media.src);
+  const isPdf = media.mime.includes("pdf") || /\.pdf(\?|$)/i.test(media.src);
+  const isText = media.mime.startsWith("text/") || /\.txt(\?|$)/i.test(media.src);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {media.caption ? <div className="hx-page-sub">说明：{media.caption}</div> : null}
@@ -214,10 +303,28 @@ function MediaDetail({ media }: { media: BodyMedia }) {
           style={{ display: "block", width: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6, background: "#000" }}
         />
       ) : null}
-      {media.kind === "file" ? <div className="hx-page-sub">文件类型：{media.mime || "未知"}</div> : null}
-      <a href={media.src} target="_blank" rel="noreferrer" download>
-        <Button variant="secondary">下载 / 打开原文件</Button>
-      </a>
+      {media.kind === "file" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="hx-page-sub">
+            文件：{fileName}
+            {media.mime ? `（${media.mime}）` : ""}
+          </div>
+          {isPdf ? (
+            <iframe title={fileName} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle, #333)", borderRadius: 6 }} />
+          ) : null}
+          {isText ? (
+            <iframe title={fileName} src={media.src} style={{ width: "100%", height: "40vh", border: "1px solid var(--hx-border-subtle, #333)", borderRadius: 6, background: "#fff" }} />
+          ) : null}
+        </div>
+      ) : null}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <a href={media.src} target="_blank" rel="noreferrer" download={fileName} className="hx-btn hx-btn--secondary">
+          下载原文件
+        </a>
+        <a href={media.src} target="_blank" rel="noreferrer" className="hx-btn hx-btn--ghost">
+          新窗口打开
+        </a>
+      </div>
       <div className="hx-page-sub" style={{ wordBreak: "break-all" }}>
         {media.src}
       </div>
