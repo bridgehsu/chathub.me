@@ -43,7 +43,10 @@ export async function generateTtsAudio(
     throw new TTSError("请求过于频繁，请稍后再试", "rate_limited", 429);
   }
 
-  const access = await assertTemplateUsable(prisma, opts.tenantId, opts.userId, opts.role, opts.templateId);
+  const access = await assertTemplateUsable(prisma, opts.tenantId, opts.userId, opts.role, opts.templateId, {
+    // 仅管理端 testMode：Admin 可试听任意模板；桌面端 generate 不带 testMode，仍受启用/绑定约束。
+    adminPreview: opts.testMode === true && opts.role === "Admin"
+  });
   if (!access.ok) throw new TTSError("无权使用该模板", access.code, 403);
   const template = access.template;
 

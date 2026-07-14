@@ -403,8 +403,16 @@ export async function assertTemplateUsable(
   tenantId: string,
   userId: string,
   role: string,
-  templateId: string
+  templateId: string,
+  opts?: {
+    /**
+     * Admin 管理端试听：可预览任意模板（含未启用 / 他人专属声纹），
+     * 不视为桌面端可用；桌面 /tts/generate 不得传此选项。
+     */
+    adminPreview?: boolean;
+  }
 ) {
+  const adminPreview = opts?.adminPreview === true && role === "Admin";
   const template = await prisma.ttsTemplate.findFirst({
     where: { id: templateId, tenantId },
     include: {
@@ -413,9 +421,9 @@ export async function assertTemplateUsable(
     }
   });
   if (!template) return { ok: false as const, code: "template_not_found" };
-  if (!template.enabled) return { ok: false as const, code: "template_disabled" };
+  if (!template.enabled && !adminPreview) return { ok: false as const, code: "template_disabled" };
   if (!template.apiKey.enabled) return { ok: false as const, code: "api_key_disabled" };
-  if (template.ownerAccountId && template.ownerAccountId !== userId) {
+  if (template.ownerAccountId && template.ownerAccountId !== userId && !adminPreview) {
     return { ok: false as const, code: "template_not_owned" };
   }
   if (role !== "Admin" && !template.ownerAccountId && template.accounts.length === 0) {

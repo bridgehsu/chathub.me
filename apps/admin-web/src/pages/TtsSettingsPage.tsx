@@ -909,6 +909,12 @@ export function TtsSettingsPage() {
           {editingTpl && (
             <Card title="试听 / 测试生成">
               <div className="hx-stack">
+                <Alert tone="info">
+                  Admin 可对任意模板（含未启用、待审核声纹、他人专属）生成试听。试听仅在管理端生效，不会让桌面端使用该模板；桌面端仍需启用并完成账号绑定（或个人声纹归属）。
+                </Alert>
+                {!editingTpl.enabled && (
+                  <Alert tone="warning">当前模板未启用：可在此试听，但桌面端无法选用，直至启用（并按规则绑定账号）。</Alert>
+                )}
                 <Textarea label="测试文本" value={testText} disabled={!canWrite} onChange={(e) => setTestText(e.target.value)} rows={3} />
                 {testError && <Alert tone="danger">{testError}</Alert>}
                 {canWrite && (

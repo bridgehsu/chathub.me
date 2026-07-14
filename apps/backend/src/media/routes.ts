@@ -92,7 +92,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         const u = req.user!;
         const query = req.query as { type?: string; keyword?: string; page?: string; page_size?: string };
         const page = Math.max(1, parseInt(query.page ?? "1"));
-        const pageSize = Math.min(100, Math.max(1, parseInt(query.page_size ?? "20")));
+        const pageSize = Math.min(100, Math.max(1, parseInt(query.page_size ?? "10")));
         const where = {
             tenantId: u.tenant_id,
             status: "active",

@@ -95,6 +95,30 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: toSafe(updated) });
   });
 
+  // POST /users/:id/enable — Admin only；恢复已停用子账号
+  app.post<{ Params: { id: string } }>("/users/:id/enable", { preHandler: [requireAuth, requirePermission("USERS_DISABLE")] }, async (req, reply) => {
+    const u = req.user!;
+    const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!target) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (target.status === "active") {
+      return reply.send({ ok: true, data: toSafe(target) });
+    }
+    const updated = await prisma.user.update({ where: { id: target.id }, data: { status: "active" }, select: SAFE_SELECT });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "USER_ENABLE",
+      reasonCode: "USER_ENABLE",
+      resourceType: "user",
+      resourceId: target.id,
+      metadata: { success: true },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({ ok: true, data: toSafe(updated) });
+  });
+
   // GET /permissions — 所有认证角色只读
   app.get("/permissions", { preHandler: [requireAuth, requirePermission("PERMISSIONS_READ")] }, async (_req, reply) => {
     return reply.send({ ok: true, data: { matrix: CAPABILITY_MATRIX } });

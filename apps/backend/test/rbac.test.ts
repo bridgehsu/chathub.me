@@ -76,6 +76,13 @@ describe("RBAC + users", () => {
     expect(r.statusCode).toBe(200);
     expect(r.json().data.status).toBe("disabled");
   });
+  it("5b. Admin enable disabled user", async () => {
+    const u = await prisma.user.findFirst({ where: { username: "newbie" } });
+    expect(u?.status).toBe("disabled");
+    const r = await app.inject({ method: "POST", url: `/users/${u!.id}/enable`, headers: auth(tok.admin) });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data.status).toBe("active");
+  });
   it("6. Manager cannot create Admin (no USERS_CREATE) -> 403", async () => {
     const r = await app.inject({ method: "POST", url: "/users", headers: auth(tok.manager), payload: { username: "x", password: "Secret123!", role: "Admin" } });
     expect(r.statusCode).toBe(403);

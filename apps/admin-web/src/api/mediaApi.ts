@@ -28,7 +28,7 @@ export async function listMediaFiles(
   });
   return {
     data: env.data ?? [],
-    pagination: (env as unknown as { pagination: ListMediaFilesResult["pagination"] }).pagination ?? { page: 1, page_size: 20, returned: 0, total: 0 }
+    pagination: (env as unknown as { pagination: ListMediaFilesResult["pagination"] }).pagination ?? { page: 1, page_size: 10, returned: 0, total: 0 }
   };
 }
 
