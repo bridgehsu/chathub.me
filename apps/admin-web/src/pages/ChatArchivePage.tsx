@@ -1,6 +1,6 @@
 /*
  * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
- * base64 / data URL 消息内容支持缩略预览与详情弹窗。
+ * 支持：HTTP(S) 媒体链接预览/下载；兼容历史 base64。
  */
 import { useMemo, useState } from "react";
 import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
@@ -26,7 +26,7 @@ const PAGE_SIZE = 20;
 
 type BodyMedia =
   | { kind: "text"; text: string }
-  | { kind: "image" | "audio" | "video" | "binary"; src: string; mime: string; label: string };
+  | { kind: "image" | "audio" | "video" | "file"; src: string; mime: string; label: string; caption?: string };
 
 function rowSelfAccount(row: ArchivedMessageRow): string {
   return row.self_account ?? row.self_masked ?? "—";
@@ -48,12 +48,8 @@ function sniffMime(b64: string, typeHint?: MsgType): string {
   if (b64.startsWith("/9j/")) return "image/jpeg";
   if (b64.startsWith("iVBOR")) return "image/png";
   if (b64.startsWith("R0lGOD")) return "image/gif";
-  if (b64.startsWith("UklGR")) {
-    // RIFF：语音多为 wav，图片多为 webp
-    if (typeHint === "voice") return "audio/wav";
-    return "image/webp";
-  }
-  if (b64.startsWith("T2dnUw") || b64.startsWith("GkXf")) return "audio/ogg";
+  if (b64.startsWith("UklGR")) return typeHint === "voice" ? "audio/wav" : "image/webp";
+  if (b64.startsWith("T2dnUw") || b64.startsWith("GkXf")) return typeHint === "video" ? "video/webm" : "audio/ogg";
   if (typeHint === "image" || typeHint === "sticker") return "image/jpeg";
   if (typeHint === "video") return "video/mp4";
   if (typeHint === "voice") return "audio/ogg";
@@ -64,25 +60,56 @@ function mediaKindFromMime(mime: string): MediaKind {
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("audio/")) return "audio";
   if (mime.startsWith("video/")) return "video";
-  return "binary";
+  return "file";
 }
 
-function mediaLabel(kind: MediaKind, mime: string): string {
+function mediaLabel(kind: MediaKind): string {
   if (kind === "image") return "图片";
   if (kind === "audio") return "语音/音频";
   if (kind === "video") return "视频";
-  return mime && mime !== "application/octet-stream" ? mime : "Base64";
+  return "文件";
+}
+
+function mimeFromUrl(url: string, typeHint?: MsgType): string {
+  const path = url.split("?")[0]?.toLowerCase() || "";
+  if (/\.(png)(\b|$)/.test(path)) return "image/png";
+  if (/\.(jpe?g)(\b|$)/.test(path)) return "image/jpeg";
+  if (/\.(gif)(\b|$)/.test(path)) return "image/gif";
+  if (/\.(webp)(\b|$)/.test(path)) return "image/webp";
+  if (/\.(mp4|m4v|mov)(\b|$)/.test(path)) return "video/mp4";
+  if (/\.(webm)(\b|$)/.test(path)) return "video/webm";
+  if (/\.(ogg|opus)(\b|$)/.test(path)) return "audio/ogg";
+  if (/\.(mp3)(\b|$)/.test(path)) return "audio/mpeg";
+  if (/\.(wav)(\b|$)/.test(path)) return "audio/wav";
+  if (typeHint === "video") return "video/mp4";
+  if (typeHint === "voice") return "audio/ogg";
+  if (typeHint === "image" || typeHint === "sticker") return "image/jpeg";
+  if (typeHint === "file") return "application/octet-stream";
+  return "application/octet-stream";
 }
 
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) return { kind: "text", text: "—" };
 
+  // 上传成功后的公开链接（可带 caption 换行）
+  const urlMatch = /^(https?:\/\/\S+)/i.exec(text);
+  if (urlMatch) {
+    const url = urlMatch[1];
+    const caption = text.slice(url.length).trim() || undefined;
+    const mime = mimeFromUrl(url, type);
+    const kind = mediaKindFromMime(mime);
+    // 按消息类型强制：type=video 即使用扩展名不准也按视频预览
+    const forcedKind: MediaKind =
+      type === "video" ? "video" : type === "voice" ? "audio" : type === "image" || type === "sticker" ? "image" : kind;
+    return { kind: forcedKind, src: url, mime, label: mediaLabel(forcedKind), caption };
+  }
+
   const dataUrl = /^data:([\w.+/-]+);base64,([\s\S]+)$/i.exec(text);
   if (dataUrl) {
     const mime = dataUrl[1].toLowerCase();
     const kind = mediaKindFromMime(mime);
-    return { kind, src: `data:${mime};base64,${dataUrl[2].replace(/\s/g, "")}`, mime, label: mediaLabel(kind, mime) };
+    return { kind, src: `data:${mime};base64,${dataUrl[2].replace(/\s/g, "")}`, mime, label: mediaLabel(kind) };
   }
 
   const compact = text.replace(/\s/g, "");
@@ -90,7 +117,7 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
 
   const mime = sniffMime(compact, type);
   const kind = mediaKindFromMime(mime);
-  return { kind, src: `data:${mime};base64,${compact}`, mime, label: mediaLabel(kind, mime) };
+  return { kind, src: `data:${mime};base64,${compact}`, mime, label: mediaLabel(kind) };
 }
 
 function BodyCell({
@@ -104,7 +131,7 @@ function BodyCell({
   const media = parseMessageBody(raw, row.type);
 
   return (
-    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 280 }}>
+    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 320 }}>
       {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
       {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
       {media.kind === "text" ? (
@@ -120,9 +147,18 @@ function BodyCell({
               style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0 }}
               onClick={() => onOpen(row, media)}
             />
-          ) : (
-            <Badge tone="info">{media.label}</Badge>
-          )}
+          ) : null}
+          {media.kind === "video" ? (
+            <video
+              src={media.src}
+              muted
+              playsInline
+              preload="metadata"
+              style={{ width: 72, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0, background: "#111" }}
+              onClick={() => onOpen(row, media)}
+            />
+          ) : null}
+          {media.kind !== "image" && media.kind !== "video" ? <Badge tone="info">{media.label}</Badge> : null}
           <button
             type="button"
             className="hx-page-sub"
@@ -149,30 +185,33 @@ function MediaDetail({ media }: { media: BodyMedia }) {
   if (media.kind === "text") {
     return <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13 }}>{media.text}</pre>;
   }
-  if (media.kind === "image") {
-    return (
-      <img
-        src={media.src}
-        alt={media.label}
-        style={{ display: "block", maxWidth: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6 }}
-      />
-    );
-  }
-  if (media.kind === "audio") {
-    return <audio src={media.src} controls style={{ width: "100%" }} />;
-  }
-  if (media.kind === "video") {
-    return <video src={media.src} controls style={{ width: "100%", maxHeight: "70vh" }} />;
-  }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div className="hx-page-sub">类型：{media.mime || "未知"}（无法直接预览）</div>
-      <a href={media.src} download={`archive-media.${media.mime.split("/")[1] || "bin"}`}>
-        <Button variant="secondary">下载文件</Button>
+      {media.caption ? <div className="hx-page-sub">说明：{media.caption}</div> : null}
+      {media.kind === "image" ? (
+        <img
+          src={media.src}
+          alt={media.label}
+          style={{ display: "block", maxWidth: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6 }}
+        />
+      ) : null}
+      {media.kind === "audio" ? <audio src={media.src} controls style={{ width: "100%" }} /> : null}
+      {media.kind === "video" ? (
+        <video
+          src={media.src}
+          controls
+          playsInline
+          preload="metadata"
+          style={{ display: "block", width: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6, background: "#000" }}
+        />
+      ) : null}
+      {media.kind === "file" ? <div className="hx-page-sub">文件类型：{media.mime || "未知"}</div> : null}
+      <a href={media.src} target="_blank" rel="noreferrer" download>
+        <Button variant="secondary">下载 / 打开原文件</Button>
       </a>
-      <pre style={{ margin: 0, maxHeight: 200, overflow: "auto", fontSize: 11, wordBreak: "break-all" }}>
-        {media.src.slice(0, 500)}…
-      </pre>
+      <div className="hx-page-sub" style={{ wordBreak: "break-all" }}>
+        {media.src}
+      </div>
     </div>
   );
 }
@@ -221,7 +260,7 @@ export function ChatArchivePage() {
   return (
     <div>
       <div className="hx-page-title">聊天归档</div>
-      <Alert tone="info">只读 · 展示原始账户和消息内容（不脱敏）。Base64 媒体可预览并查看详情。</Alert>
+      <Alert tone="info">只读 · 媒体链接可预览/下载；历史 Base64 仍兼容展示。</Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
         <Select

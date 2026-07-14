@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { WebContents } from "electron";
+import { archiveMediaUploadQueue } from "./archive-media-queue.js";
 
 type ArchiveTraceStatus = {
   enabled: boolean;
@@ -41,6 +42,10 @@ type RawTraceMessage = {
   selfName?: string;
   peerName?: string;
   ack?: number;
+  /** 媒体二进制（base64，不含 data: 前缀）；主进程落盘上传 */
+  mediaBase64?: string;
+  mediaMime?: string;
+  mediaFilename?: string;
 };
 
 type RawTraceGroup = {
@@ -59,8 +64,8 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v11") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
-  const state = { version: "mvp7-archive-v11", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v12") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  const state = { version: "mvp7-archive-v12", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -253,6 +258,117 @@ const TRACE_INJECTION = String.raw`
     const attrs = raw.attributes && typeof raw.attributes === "object" ? raw.attributes : {};
     return { ...attrs, ...raw, id: raw.id || attrs.id };
   };
+  const bytesToBase64 = (bytes) => {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  };
+  const defaultMimeForType = (type) => {
+    if (type === "video") return "video/mp4";
+    if (type === "image") return "image/jpeg";
+    if (type === "sticker") return "image/webp";
+    if (type === "ptt" || type === "audio") return "audio/ogg";
+    if (type === "document") return "application/octet-stream";
+    return "application/octet-stream";
+  };
+  const defaultFilenameForType = (type, mime) => {
+    const ext =
+      (mime && mime.indexOf("mp4") >= 0) ? ".mp4"
+      : (mime && mime.indexOf("webp") >= 0) ? ".webp"
+      : (mime && mime.indexOf("png") >= 0) ? ".png"
+      : (mime && mime.indexOf("jpeg") >= 0) ? ".jpg"
+      : (mime && mime.indexOf("ogg") >= 0) ? ".ogg"
+      : (type === "video") ? ".mp4"
+      : (type === "image" || type === "sticker") ? ".jpg"
+      : (type === "ptt" || type === "audio") ? ".ogg"
+      : ".bin";
+    return "wa-" + type + ext;
+  };
+  const tryReadBlobLike = async (blob, mime) => {
+    if (!blob) return null;
+    try {
+      if (typeof blob.arrayBuffer === "function") {
+        const buf = await blob.arrayBuffer();
+        if (buf && buf.byteLength > 0 && buf.byteLength <= 80 * 1024 * 1024) {
+          return { bytes: new Uint8Array(buf), mime: blob.type || mime };
+        }
+      }
+    } catch (e) {}
+    try {
+      if (typeof blob.url === "function") {
+        const u = blob.url();
+        if (u) {
+          const res = await fetch(u);
+          if (res.ok) {
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength > 0 && buf.byteLength <= 80 * 1024 * 1024) {
+              return { bytes: new Uint8Array(buf), mime: blob.type || mime };
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    return null;
+  };
+  /** 提取媒体字节；视频/文件走上传，不塞进 body。 */
+  const tryExtractMedia = async (input) => {
+    const msg = messageData(input);
+    const type = (readString(msg.type) || readString(msg.__x_type) || "").toLowerCase();
+    if (!["image", "video", "ptt", "audio", "sticker", "document"].includes(type)) return null;
+    const md = msg.mediaData || msg.__x_mediaData || {};
+    const mime = readString(md.mimetype) || readString(msg.mimetype) || defaultMimeForType(type);
+    const filename = readString(msg.filename) || readString(md.filename) || defaultFilenameForType(type, mime);
+
+    try {
+      const url = readString(md.renderableUrl) || readString(msg.renderableUrl);
+      if (url) {
+        const res = await fetch(url);
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0 && buf.byteLength <= 80 * 1024 * 1024) {
+            return { base64: bytesToBase64(new Uint8Array(buf)), mime: res.headers.get("content-type") || mime, filename };
+          }
+        }
+      }
+    } catch (e) {}
+
+    try {
+      const fromBlob = await tryReadBlobLike(md.mediaBlob || msg.mediaBlob, mime);
+      if (fromBlob) return { base64: bytesToBase64(fromBlob.bytes), mime: fromBlob.mime || mime, filename };
+    } catch (e) {}
+
+    try {
+      let DM = w.Store && w.Store.DownloadManager;
+      if (!DM && typeof w.require === "function") {
+        try { DM = w.require("WAWebDownloadManager"); } catch (e) {}
+      }
+      const download = DM && (DM.downloadAndMaybeDecrypt || DM.downloadAndDecrypt);
+      if (typeof download === "function" && (msg.mediaKey || msg.directPath || md.mediaKey)) {
+        const decrypted = await download.call(DM, {
+          directPath: msg.directPath || md.directPath,
+          encFilehash: msg.encFilehash || md.encFilehash,
+          filehash: msg.filehash || md.filehash,
+          mediaKey: msg.mediaKey || md.mediaKey,
+          mediaKeyTimestamp: msg.mediaKeyTimestamp || md.mediaKeyTimestamp,
+          mimetype: mime,
+          type: msg.type || type
+        });
+        if (decrypted instanceof ArrayBuffer && decrypted.byteLength > 0 && decrypted.byteLength <= 80 * 1024 * 1024) {
+          return { base64: bytesToBase64(new Uint8Array(decrypted)), mime, filename };
+        }
+        const fromDec = await tryReadBlobLike(decrypted, mime);
+        if (fromDec) return { base64: bytesToBase64(fromDec.bytes), mime: fromDec.mime || mime, filename };
+      }
+    } catch (e) {}
+    return null;
+  };
+  const looksLikeRawBase64 = (value) => {
+    const t = (value || "").replace(/\s/g, "");
+    return t.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(t);
+  };
   const normalizeMessage = (input) => {
     const msg = messageData(input);
     const id =
@@ -267,7 +383,11 @@ const TRACE_INJECTION = String.raw`
     const author = serializedId(msg.author) || readString(msg.author);
     const self = getSelf();
     const chat = chatId.endsWith("@g.us") ? readChat(chatId) : {};
-    const body = readString(msg.body) || readString(msg.__x_body) || readString(msg.caption) || readString(msg.conversation) || readString(msg.text);
+    const caption = readString(msg.caption) || "";
+    const rawBody = readString(msg.body) || readString(msg.__x_body) || readString(msg.conversation) || readString(msg.text);
+    const type = readString(msg.type) || readString(msg.__x_type) || "chat";
+    // 媒体消息 body 常为缩略图 base64，文案优先用 caption
+    const body = caption || (looksLikeRawBase64(rawBody) ? "" : rawBody);
     const timestamp = readNumber(msg.timestamp) ?? readNumber(msg.t) ?? readNumber(msg.__x_t);
     const stableId = id || ("tmp:" + chatId + ":" + from + ":" + to + ":" + (timestamp || "0") + ":" + body.slice(0, 32));
     const headerTitle = (() => {
@@ -285,7 +405,7 @@ const TRACE_INJECTION = String.raw`
       author,
       fromMe: readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self),
       body,
-      type: readString(msg.type) || readString(msg.__x_type) || "chat",
+      type,
       timestamp,
       isGroup: chatId.endsWith("@g.us"),
       groupName: chat.title || headerTitle || "",
@@ -310,6 +430,26 @@ const TRACE_INJECTION = String.raw`
     const message = normalizeMessage(msg);
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
+    const type = (message.type || "").toLowerCase();
+    const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
+    if (mediaTypes.includes(type)) {
+      void (async () => {
+        let media = null;
+        for (let i = 0; i < 10; i++) {
+          media = await tryExtractMedia(msg);
+          if (media && media.base64) break;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (media && media.base64) {
+          message.mediaBase64 = media.base64;
+          message.mediaMime = media.mime;
+          message.mediaFilename = media.filename;
+        }
+        enqueue({ kind: "message", event: "created", message });
+        enqueueGroupFromMessage(message);
+      })();
+      return;
+    }
     enqueue({ kind: "message", event: "created", message });
     enqueueGroupFromMessage(message);
   };
@@ -655,6 +795,7 @@ export class WhatsAppArchiveTrace {
   private wc: WebContentsLike | null = null;
   private config: ArchiveTraceConfig | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private uploadTimer: ReturnType<typeof setInterval> | null = null;
   private syncing = false;
   private installed = false;
   private lastError: string | null = null;
@@ -677,15 +818,50 @@ export class WhatsAppArchiveTrace {
     this.wc = wc;
     this.config = { ...config, baseUrl: normalizeBaseUrl(config.baseUrl) };
     this.status.enabled = true;
+    archiveMediaUploadQueue.configure(
+      { baseUrl: this.config.baseUrl, accessToken: this.config.accessToken },
+      {
+        onIngest: async (meta, body) => {
+          await this.ingestArchivedItem({
+            env_id: meta.env_id,
+            platform: meta.platform,
+            chat_type: meta.chat_type,
+            conversation_id: meta.conversation_id,
+            group_name: meta.ingest.group_name,
+            direction: meta.ingest.direction,
+            type: meta.ingest.type,
+            self_account: meta.ingest.self_account,
+            self_name: meta.ingest.self_name,
+            peer_account: meta.ingest.peer_account,
+            peer_name: meta.ingest.peer_name,
+            body,
+            fingerprint: meta.fingerprint,
+            sent_at: meta.ingest.sent_at
+          });
+          this.messageBodiesByFingerprint.set(meta.fingerprint, body);
+          this.status.synced_message_count++;
+        },
+        onError: (err) => {
+          this.lastError = err;
+          this.status.failed_sync_count++;
+        }
+      }
+    );
+    await archiveMediaUploadQueue.resumePending();
     await this.install();
     this.timer = setInterval(() => void this.drain(), 2000);
     void this.drain();
+    // 周期性泵上传队列（失败重试）
+    this.uploadTimer = setInterval(() => void archiveMediaUploadQueue.pump(), 8000);
     return this.getStatus();
   }
 
   stop(): ArchiveTraceStatus {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.uploadTimer) clearInterval(this.uploadTimer);
+    this.uploadTimer = null;
+    archiveMediaUploadQueue.clearConfig();
     this.wc = null;
     this.config = null;
     this.installed = false;
@@ -758,6 +934,17 @@ export class WhatsAppArchiveTrace {
     return res;
   }
 
+  private async ingestArchivedItem(item: Record<string, unknown>): Promise<void> {
+    const res = await this.post("/archive/messages", { items: [item] });
+    if (!res.ok) throw new Error(`archive_message_failed:${res.status}`);
+  }
+
+  private needsMediaUpload(message: RawTraceMessage): boolean {
+    const t = msgType(message.type);
+    if (!(t === "video" || t === "file" || t === "voice" || t === "image" || t === "sticker")) return false;
+    return typeof message.mediaBase64 === "string" && message.mediaBase64.length > 0;
+  }
+
   private async syncMessage(event: "created" | "updated", message: RawTraceMessage): Promise<void> {
     const config = this.config;
     if (!config || !message.chatId) return;
@@ -766,7 +953,7 @@ export class WhatsAppArchiveTrace {
     const previousBody = this.messageBodiesByFingerprint.get(fp);
     this.status.captured_message_count++;
 
-    if (event === "updated" && previousBody != null && body && body !== previousBody) {
+    if (event === "updated" && previousBody != null && previousBody !== "__pending_upload__" && body && body !== previousBody) {
       const res = await this.post("/archive/operations", { fingerprint: fp, op: "edit", edited_body: body, at: new Date().toISOString() });
       if (!res.ok && res.status !== 404) throw new Error(`archive_operation_failed:${res.status}`);
       if (res.ok) {
@@ -777,8 +964,8 @@ export class WhatsAppArchiveTrace {
     }
 
     if (previousBody != null) return;
+
     const isGroup = message.isGroup === true || message.chatId.endsWith("@g.us");
-    // 群聊：对方账户用群 id；单聊：发出用 to、收到用 from。self 优先取 Conn/me。
     const selfAccount =
       message.selfAccount
       || (message.fromMe ? (message.author || message.from) : message.to)
@@ -786,25 +973,67 @@ export class WhatsAppArchiveTrace {
     const peerAccount = isGroup
       ? (message.fromMe ? message.chatId : (message.author || message.from || message.chatId))
       : ((message.fromMe ? message.to : message.from) || message.chatId || "");
-    const item = {
+    const type = msgType(message.type);
+    const baseItem = {
       env_id: config.accountEnvId,
-      platform: "whatsapp",
-      chat_type: isGroup ? "group" : "direct",
+      platform: "whatsapp" as const,
+      chat_type: (isGroup ? "group" : "direct") as "group" | "direct",
       conversation_id: message.chatId,
       group_name: isGroup ? message.groupName || undefined : undefined,
-      direction: message.fromMe ? "out" : "in",
-      type: msgType(message.type),
+      direction: (message.fromMe ? "out" : "in") as "in" | "out",
+      type,
       self_account: selfAccount || undefined,
       self_name: message.selfName || undefined,
       peer_account: peerAccount || undefined,
       peer_name: isGroup ? (message.groupName || message.peerName || undefined) : message.peerName || undefined,
-      body: body || undefined,
       fingerprint: fp,
       sent_at: isoFromTimestamp(message.timestamp)
     };
-    const res = await this.post("/archive/messages", { items: [item] });
-    if (!res.ok) throw new Error(`archive_message_failed:${res.status}`);
-    this.messageBodiesByFingerprint.set(fp, body);
+
+    // 视频/文件等：落盘排队上传，成功后再入库（不阻塞 drain）
+    if (this.needsMediaUpload(message) && message.mediaBase64) {
+      this.messageBodiesByFingerprint.set(fp, "__pending_upload__");
+      try {
+        const bytes = Buffer.from(message.mediaBase64, "base64");
+        await archiveMediaUploadQueue.enqueue({
+          fingerprint: fp,
+          bytes,
+          filename: message.mediaFilename || `wa-${type}.bin`,
+          mime: message.mediaMime || "application/octet-stream",
+          chat_type: baseItem.chat_type,
+          conversation_id: message.chatId,
+          env_id: config.accountEnvId,
+          platform: "whatsapp",
+          remark: "归档附件",
+          ingest: {
+            group_name: baseItem.group_name,
+            direction: baseItem.direction,
+            type,
+            self_account: baseItem.self_account,
+            self_name: baseItem.self_name,
+            peer_account: baseItem.peer_account,
+            peer_name: baseItem.peer_name,
+            caption: body || undefined,
+            sent_at: baseItem.sent_at
+          }
+        });
+        // 落盘成功后再释放，避免入队失败时丢媒体
+        message.mediaBase64 = undefined;
+      } catch (error) {
+        this.messageBodiesByFingerprint.delete(fp);
+        throw error;
+      }
+      return;
+    }
+
+    // 媒体类型但未提取到文件：仍入库占位，避免漏档
+    const fallbackBody =
+      body
+      || (type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker"
+        ? `[${type}]`
+        : undefined);
+    await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
+    this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.status.synced_message_count++;
   }
 

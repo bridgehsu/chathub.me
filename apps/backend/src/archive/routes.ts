@@ -32,8 +32,9 @@ const messageInSchema = z.object({
   self_name: z.string().max(256).optional(),
   peer_account: z.string().max(256).optional(),
   peer_name: z.string().max(256).optional(),
-  body: z.string().max(16384).optional(),
-  edited_body: z.string().max(16384).optional(),
+  // 媒体入库 body 多为公开 URL（± 说明文字）
+  body: z.string().max(32_768).optional(),
+  edited_body: z.string().max(32_768).optional(),
   deleted: z.boolean().optional(),
   fingerprint: z.string().min(1).max(256),
   sent_at: z.string().datetime().optional(),
@@ -45,7 +46,7 @@ const operationSchema = z
   .object({
     fingerprint: z.string().min(1).max(256),
     op: z.enum(["edit", "delete"]),
-    edited_body: z.string().max(16384).optional(),
+    edited_body: z.string().max(32_768).optional(),
     at: z.string().datetime().optional()
   })
   .strict();
