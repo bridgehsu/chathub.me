@@ -74,7 +74,7 @@ import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFile
 import { buildSendTextInjection } from "./wa-text-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
-import { WhatsAppArchiveTrace, type ArchiveTraceConfig } from "./wa-archive-trace.js";
+import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -816,26 +816,34 @@ function registerIpc(): void {
     try {
       const redacted = typeof req.redacted_text === "string" ? req.redacted_text.trim() : "";
       if (!redacted) return;
-      const rawConversationId = typeof req.conversation_id === "string"
-        ? req.conversation_id
-        : typeof req.conversation_fingerprint_hash === "string"
-          ? req.conversation_fingerprint_hash
-          : "";
-      const conversationId = rawConversationId || `env:${currentWaAccountEnvId || "unknown"}`;
-      const outgoingFingerprint = requestHash || `wa:outbound:${stableEnvironmentHash([
-        conversationId,
-        String(req.trace_id || ""),
-        redacted
-      ])}`;
+      // 不要用 conversation_fingerprint_hash 当 conversation_id（那是哈希，会导致群聊被记成单聊且无账户）。
+      const chatCtx = await execWA(buildActiveChatArchiveContextInjection()) as Record<string, unknown> | null;
+      if (!chatCtx || chatCtx.ok !== true || typeof chatCtx.conversation_id !== "string" || !chatCtx.conversation_id) {
+        diagLog("archive_outbound_fallback_skipped", {
+          reason: String(chatCtx?.reason || "active_chat_context_missing"),
+          no_chat_text_logged: true
+        });
+        return;
+      }
+      const conversationId = chatCtx.conversation_id;
+      const chatType = chatCtx.chat_type === "group" || conversationId.endsWith("@g.us") ? "group" : "direct";
+      const outgoingFingerprint = requestHash
+        ? `wa:outbound:${requestHash}`
+        : `wa:outbound:${stableEnvironmentHash([conversationId, String(req.trace_id || ""), redacted])}`;
       const payload = {
         items: [
           {
             env_id: currentWaAccountEnvId || undefined,
             platform: "whatsapp",
-            chat_type: conversationId.endsWith("@g.us") ? "group" : "direct",
+            chat_type: chatType,
             conversation_id: conversationId,
+            group_name: typeof chatCtx.group_name === "string" ? chatCtx.group_name : undefined,
             direction: "out",
             type: "text",
+            self_account: typeof chatCtx.self_account === "string" ? chatCtx.self_account : undefined,
+            self_name: typeof chatCtx.self_name === "string" ? chatCtx.self_name : undefined,
+            peer_account: typeof chatCtx.peer_account === "string" ? chatCtx.peer_account : undefined,
+            peer_name: typeof chatCtx.peer_name === "string" ? chatCtx.peer_name : undefined,
             body: redacted,
             fingerprint: outgoingFingerprint,
             sent_at: new Date().toISOString()
@@ -850,8 +858,11 @@ function registerIpc(): void {
       if (!archiveRes.ok) {
         diagLog("archive_outbound_fallback_failed", {
           status: archiveRes.status,
+          chat_type: chatType,
           no_chat_text_logged: true
         });
+      } else {
+        diagLog("archive_outbound_fallback_ok", { chat_type: chatType, no_chat_text_logged: true });
       }
     } catch {
       diagLog("archive_outbound_fallback_failed", { reason: "network_or_parse", no_chat_text_logged: true });

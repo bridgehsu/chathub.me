@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const pkg = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 /** 开发时代理到远程/线上后端，避免浏览器跨域。 */
-const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || "http://192.168.1.65:4000";
+const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || "http://192.168.1.200:18044";
 
 export default defineConfig({
   plugins: [react()],
@@ -22,10 +22,10 @@ export default defineConfig({
   server: {
     port: 5174,
     proxy: {
+      // 网关（如 192.168.1.200:18044）需要保留 /api 前缀；剥掉会导致 POST 被 openresty 返回 405
       "/api": {
         target: API_PROXY_TARGET,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ""),
         ws: true
       },
       "/media": {
