@@ -641,7 +641,15 @@ function registerIpc(): void {
       : "";
     if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: "invalid_url" };
     await shell.openExternal(url);
-    return { ok: true };
+    // 强制更新安装前退出本进程，避免 Windows NSIS 检测「应用仍在运行」而无法覆盖安装。
+    closeAllWhatsAppViews("force_update_download");
+    diagLog("update_download_opened_will_quit");
+    setTimeout(() => {
+      app.quit();
+      // 若 quit 被拦截，仍强制退出，确保安装包可覆盖文件。
+      setTimeout(() => app.exit(0), 1500);
+    }, 500);
+    return { ok: true, will_quit: true };
   });
 
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {

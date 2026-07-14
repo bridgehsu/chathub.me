@@ -22,3 +22,4 @@ apps/backend/test.db*
 # TTS generated audio files
 storage/
 apps/backend/storage/
+/apps/desktop/dist-electron/

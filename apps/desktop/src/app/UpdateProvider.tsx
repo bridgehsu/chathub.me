@@ -118,6 +118,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const handleDownload = useCallback(() => {
     const url = updateInfo?.download_url;
     if (!url) return;
+    // 主进程打开下载链接后会退出应用，避免 Windows 安装包被旧进程占用。
     void window.hx?.updates?.openDownload(url);
   }, [updateInfo?.download_url]);
 

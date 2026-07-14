@@ -91,7 +91,7 @@ const tts = {
 const updates = {
   getAppMeta: (): Promise<{ version: string; release_platform: "mac_arm64" | "mac_x64" | "win_x64" | null }> =>
     ipcRenderer.invoke("hx:app:get-meta"),
-  openDownload: (url: string): Promise<{ ok?: boolean; error?: string }> =>
+  openDownload: (url: string): Promise<{ ok?: boolean; error?: string; will_quit?: boolean }> =>
     ipcRenderer.invoke("hx:updates:open-download", { url })
 };
 
