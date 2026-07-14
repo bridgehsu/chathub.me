@@ -379,15 +379,29 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const csLabel = displayPersonLabel(operatorName, "客服");
       const data = await Promise.all(
         capped.map(async (g) => {
-          const sample = await prisma.archivedMessage.findFirst({
+          const samples = await prisma.archivedMessage.findMany({
             where: { tenantId: u.tenant_id, chatType, operatorUserId, conversationRef: g.conversationRef },
-            orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }]
+            orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
+            take: 20
           });
-          const selfName = dec(sample?.selfNameEnc ?? null);
-          const peerName = dec(sample?.peerNameEnc ?? null);
-          const selfAccount = dec(sample?.selfAccountEnc ?? null);
-          const peerAccount = dec(sample?.peerAccountEnc ?? null);
-          const groupName = dec(sample?.groupNameEnc ?? null);
+          const sample = samples[0] ?? null;
+          // 优先找带可读 peer_name 的样本（避免最新一条是出站、peer 为空时标题变成「对方」）
+          let peerName: string | null = null;
+          let selfName: string | null = null;
+          let selfAccount: string | null = null;
+          let peerAccount: string | null = null;
+          let groupName: string | null = null;
+          for (const row of samples) {
+            selfName = selfName ?? dec(row.selfNameEnc);
+            selfAccount = selfAccount ?? dec(row.selfAccountEnc);
+            peerAccount = peerAccount ?? dec(row.peerAccountEnc);
+            groupName = groupName ?? dec(row.groupNameEnc);
+            const pn = dec(row.peerNameEnc);
+            if (!peerName && pn && !looksLikeWaId(pn) && (chatType !== "group" || pn !== (groupName || ""))) {
+              peerName = pn;
+            }
+          }
+          if (!peerName && sample) peerName = dec(sample.peerNameEnc);
           // 单聊标题：客服名称 + 对方名称（不用原始账号 id）
           const peerLabel = displayPersonLabel(peerName, "对方");
           const title =
@@ -442,9 +456,18 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       });
       if (rows.length === 0) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       const sample = rows[rows.length - 1]!;
-      const selfName = dec(sample.selfNameEnc);
-      const peerName = dec(sample.peerNameEnc);
-      const groupName = dec(sample.groupNameEnc);
+      let selfName = dec(sample.selfNameEnc);
+      let peerName: string | null = null;
+      let groupName = dec(sample.groupNameEnc);
+      for (const row of rows) {
+        selfName = selfName ?? dec(row.selfNameEnc);
+        groupName = groupName ?? dec(row.groupNameEnc);
+        const pn = dec(row.peerNameEnc);
+        if (!peerName && pn && !looksLikeWaId(pn) && (chat_type !== "group" || pn !== (groupName || ""))) {
+          peerName = pn;
+        }
+      }
+      if (!peerName) peerName = dec(sample.peerNameEnc);
       const opNames = await operatorNameMap(u.tenant_id, [operator_user_id]);
       const operatorName = opNames.get(operator_user_id) ?? null;
       const csLabel = displayPersonLabel(operatorName, "客服");
