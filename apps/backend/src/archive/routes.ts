@@ -5,6 +5,7 @@ import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
+import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.js";
 
 /*
  * MVP7 客户留痕 · 聊天记录归档。
@@ -64,6 +65,27 @@ const dec = (v: string | null): string | null => {
 };
 export async function archiveRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
+
+  // ── 归档文件上传（直接返回公开 URL，不入库） ──
+  app.post("/archive/upload-file", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
+    const data = await req.file();
+    if (!data) return reply.status(400).send({ ok: false, error: "no_file", reqId: req.id });
+
+    const filename = data.filename || "archive.bin";
+    const mimeType = data.mimetype || "application/octet-stream";
+    const bucketKey = buildArchiveObjectKey(filename);
+    await uploadObject(bucketKey, data.file as NodeJS.ReadableStream, mimeType);
+
+    return reply.status(201).send({
+      ok: true,
+      data: {
+        url: publicUrl(bucketKey),
+        bucket_key: bucketKey,
+        filename,
+        mime_type: mimeType
+      }
+    });
+  });
 
   // ── 上行入库（幂等） ──
   app.post("/archive/messages", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
