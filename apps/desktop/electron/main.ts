@@ -499,7 +499,8 @@ function activateWhatsAppView(entry: CachedWaView): void {
   if (previous && previous.environmentHash !== entry.environmentHash) hideCachedWaView(previous);
   entry.lastActivatedAt = Date.now();
   setCurrentWaView(entry);
-  try { entry.view.setVisible(true); } catch { /* ignore */ }
+  // 可见性由渲染进程 hx:wa:set-visible 控制（抽屉/内聊打开时必须隐藏）。
+  // 这里强制 show 会与 overlay 竞态，把 WebContentsView 盖在 React 之上。
   const wc = entry.view.webContents;
   if (!wc.isDestroyed()) sendStatus(wc.isLoading() ? "loading" : "loaded");
 }

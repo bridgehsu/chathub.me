@@ -409,7 +409,9 @@ export interface ArchivedMessageRow {
   direction: MsgDir;
   type: MsgType;
   self_account: string | null;
+  self_name: string | null;
   peer_account: string | null;
+  peer_name: string | null;
   // backward-compatible fields for older backend responses
   self_masked?: string | null;
   peer_masked?: string | null;

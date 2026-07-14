@@ -186,7 +186,9 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const rows = await prisma.archivedMessage.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
       const data = rows.map((m) => ({
         id: m.id, operator_user_id: m.operatorUserId, env_id: m.envId, chat_type: m.chatType, direction: m.direction, type: m.type,
-        self_account: dec(m.selfAccountEnc), peer_account: dec(m.peerAccountEnc), group_name: dec(m.groupNameEnc),
+        self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc),
+        peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
+        group_name: dec(m.groupNameEnc),
         body: m.deleted ? "" : dec(m.edited ? m.editedBodyEnc : m.bodyEnc),
         edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
         sent_at: m.sentAt ? m.sentAt.toISOString() : null, captured_at: m.capturedAt.toISOString()

@@ -59,8 +59,8 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v7") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
-  const state = { version: "mvp7-archive-v7", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v8") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  const state = { version: "mvp7-archive-v8", queue: [], seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -128,20 +128,50 @@ const TRACE_INJECTION = String.raw`
   const readChat = (chatId) => {
     let chat;
     if (chatId) {
-      if (w.Store?.Chat) {
-        chat = w.Store.Chat.get(chatId);
-      } else {
+      const getChat = (Chat) => {
+        if (!Chat || typeof Chat.get !== "function") return undefined;
+        let found = Chat.get(chatId);
+        if (found) return found;
         try {
-          if (typeof w.require === "function") chat = w.require('WAWebCollections').Chat.get(chatId);
+          if (typeof w.require === "function") {
+            const wid = w.require("WAWebWidFactory").createWid(chatId);
+            found = Chat.get(wid);
+          }
+        } catch (e) {}
+        return found;
+      };
+      chat = getChat(w.Store?.Chat);
+      if (!chat) {
+        try {
+          if (typeof w.require === "function") chat = getChat(w.require("WAWebCollections").Chat);
         } catch (e) {}
       }
     }
-    const participants = chat?.participants;
+    const attrs = chat && chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
+    const meta = chat?.groupMetadata || attrs.groupMetadata || {};
+    const title =
+      readString(chat?.formattedTitle)
+      || readString(chat?.__x_formattedTitle)
+      || readString(attrs.formattedTitle)
+      || readString(chat?.name)
+      || readString(chat?.__x_name)
+      || readString(attrs.name)
+      || readString(meta.subject)
+      || readString(meta.__x_subject)
+      || readString(chat?.contact?.name)
+      || readString(chat?.contact?.pushname)
+      || "";
+    const participants = chat?.participants || meta.participants;
+    const memberCount = Array.isArray(participants)
+      ? participants.length
+      : (typeof participants?.getModelsArray === "function"
+        ? participants.getModelsArray().length
+        : (Array.isArray(participants?.models) ? participants.models.length : undefined));
     return {
-      title: readString(chat?.name) || readString(chat?.formattedTitle) || readString(chat?.contact?.name),
-      memberCount: Array.isArray(participants) ? participants.length : undefined,
-      creator: serializedId(chat?.groupMetadata?.owner) || serializedId(chat?.owner),
-      creatorName: readString(chat?.groupMetadata?.owner?.pushname) || ""
+      title,
+      memberCount,
+      creator: serializedId(meta.owner) || serializedId(chat?.owner) || serializedId(attrs.owner),
+      creatorName: readString(meta.owner?.pushname) || ""
     };
   };
   const enqueue = (event) => {
@@ -179,6 +209,13 @@ const TRACE_INJECTION = String.raw`
     const body = readString(msg.body) || readString(msg.__x_body) || readString(msg.caption) || readString(msg.conversation) || readString(msg.text);
     const timestamp = readNumber(msg.timestamp) ?? readNumber(msg.t) ?? readNumber(msg.__x_t);
     const stableId = id || ("tmp:" + chatId + ":" + from + ":" + to + ":" + (timestamp || "0") + ":" + body.slice(0, 32));
+    const headerTitle = (() => {
+      if (!chatId.endsWith("@g.us")) return "";
+      try {
+        const el = document.querySelector("#main header span[title], #main header [data-testid='conversation-info-header-chat-title']");
+        return readString(el?.getAttribute?.("title")) || readString(el?.textContent);
+      } catch (e) { return ""; }
+    })();
     return {
       id: stableId,
       chatId,
@@ -190,7 +227,7 @@ const TRACE_INJECTION = String.raw`
       type: readString(msg.type) || readString(msg.__x_type) || "chat",
       timestamp,
       isGroup: chatId.endsWith("@g.us"),
-      groupName: chat.title || "",
+      groupName: chat.title || headerTitle || "",
       selfAccount: self.account,
       selfName: self.name,
       peerName: readString(msg.senderObj?.pushname) || readString(msg.senderObj?.name) || readString(msg.contact?.pushname),
@@ -430,23 +467,41 @@ export function buildActiveChatArchiveContextInjection(): string {
   if (!conversationId) return { ok: false, reason: "conversation_id_missing" };
   const isGroup = conversationId.endsWith("@g.us") || chat.isGroup === true || chat.__x_isGroup === true;
   const self = getSelf();
-  const peerAccount = isGroup
-    ? conversationId
-    : (serializedId(chat.contact?.id) || serializedId(chat.id) || conversationId);
-  const peerName = readString(chat.name)
-    || readString(chat.formattedTitle)
+  const attrs = chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
+  const meta = chat.groupMetadata || attrs.groupMetadata || {};
+  const title =
+    readString(chat.formattedTitle)
+    || readString(chat.__x_formattedTitle)
+    || readString(attrs.formattedTitle)
+    || readString(chat.name)
+    || readString(chat.__x_name)
+    || readString(attrs.name)
+    || readString(meta.subject)
+    || readString(meta.__x_subject)
     || readString(chat.contact?.name)
     || readString(chat.contact?.pushname)
     || "";
+  // 页面标题栏兜底（当前打开会话）
+  const headerTitle = (() => {
+    try {
+      const el = document.querySelector("#main header span[title], #main header [data-testid='conversation-info-header-chat-title']");
+      return readString(el?.getAttribute?.("title")) || readString(el?.textContent);
+    } catch (e) { return ""; }
+  })();
+  const groupName = isGroup ? (title || headerTitle || "") : "";
+  const peerAccount = isGroup
+    ? conversationId
+    : (serializedId(chat.contact?.id) || serializedId(chat.id) || conversationId);
+  const peerName = isGroup ? "" : (title || headerTitle || "");
   return {
     ok: true,
     conversation_id: conversationId,
     chat_type: isGroup ? "group" : "direct",
-    group_name: isGroup ? peerName || undefined : undefined,
+    group_name: groupName || undefined,
     self_account: self.account || undefined,
     self_name: self.name || undefined,
     peer_account: peerAccount || undefined,
-    peer_name: isGroup ? undefined : (peerName || undefined)
+    peer_name: peerName || undefined
   };
 })()
 `;
