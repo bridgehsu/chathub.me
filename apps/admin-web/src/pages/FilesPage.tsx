@@ -34,6 +34,27 @@ function truncateText(text: string, max = 80): string {
   return `${t.slice(0, max)}…`;
 }
 
+async function copyToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const el = document.createElement("textarea");
+  el.value = text;
+  el.style.position = "fixed";
+  el.style.opacity = "0";
+  el.style.left = "-9999px";
+  document.body.appendChild(el);
+  el.focus();
+  el.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(el);
+  if (!ok) {
+    throw new Error("当前浏览器不支持复制");
+  }
+}
+
 const TYPE_LABELS: Record<MediaFileType, string> = {
   image: "图片", video: "视频", text: "文字", file: "文件"
 };
@@ -324,7 +345,7 @@ export function FilesPage() {
     setActionError(null);
     try {
       const { url } = await getMediaFileUrl(f.id);
-      await navigator.clipboard.writeText(url);
+      await copyToClipboard(url);
       alert("链接已复制");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "获取链接失败");

@@ -118,6 +118,8 @@ interface CachedWaView {
 const cachedWaViews = new Map<string, CachedWaView>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/** 扫码登录页暂缓启动归档；进入会话壳后再 start。 */
+let archiveTracePending: ArchiveTraceConfig | null = null;
 let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 let outboundTranslationAccessToken: string | null = null;
@@ -352,30 +354,84 @@ function isWhatsAppDocumentUrl(url: string): boolean {
   }
 }
 
-function waProxyRules(): string {
+function waProxyRulesRaw(): string {
   return (process.env.HX_WA_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
 }
 
+/** 是否配置了代理（用于状态展示）。 */
+function waProxyConfigured(): boolean {
+  return Boolean(waProxyRulesRaw());
+}
+
+/**
+ * 规范化 Electron session.setProxy 规则。
+ * Chromium 对 socks5:// 常做「本机 DNS」；国内解析 WhatsApp 域名易超时/污染，表现为壳页面能开、二维码一直 loading。
+ * FlClash 混合端口同时支持 HTTP CONNECT（远程解析），故 socks5/socks → 同主机端口的 http。
+ */
+function normalizeElectronProxyRules(raw: string): string {
+  const t = raw.trim();
+  if (!t) return "";
+  try {
+    const u = new URL(t.includes("://") ? t : `http://${t}`);
+    const host = u.hostname;
+    const port = u.port || (u.protocol === "https:" ? "443" : "80");
+    if (u.protocol === "socks5:" || u.protocol === "socks:") {
+      return `http://${host}:${port}`;
+    }
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      return `http://${host}:${port}`;
+    }
+    return t;
+  } catch {
+    return t.includes("://") ? t : `http://${t}`;
+  }
+}
+
 async function applyWaSessionProxy(ses: Session): Promise<void> {
-  const rules = waProxyRules();
-  if (!rules) {
+  const raw = waProxyRulesRaw();
+  if (!raw) {
     await ses.setProxy({ mode: "system" });
     diagLog("wa_proxy_mode", { mode: "system" });
     return;
   }
-  await ses.setProxy({ proxyRules: rules, proxyBypassRules: "<-loopback>" });
+  const rules = normalizeElectronProxyRules(raw);
+  let host = "127.0.0.1";
+  let port = "7890";
   try {
-    const normalized = rules.includes("://") ? rules : `http://${rules}`;
-    const u = new URL(normalized);
-    diagLog("wa_proxy_mode", {
-      mode: "fixed_servers",
-      scheme: u.protocol.replace(":", ""),
-      host: u.hostname,
-      port: u.port || ""
-    });
+    const u = new URL(rules.includes("://") ? rules : `http://${rules}`);
+    host = u.hostname || host;
+    port = u.port || port;
   } catch {
-    diagLog("wa_proxy_mode", { mode: "fixed_servers", host: "unparsed" });
+    /* keep defaults */
   }
+  // PAC：强制全部（含 WSS）走 HTTP CONNECT，避免 Chromium 对个别 socket 旁路直连。
+  const pac = `data:text/plain,${encodeURIComponent(
+    `function FindProxyForURL(url, host) { return "PROXY ${host}:${port}"; }`
+  )}`;
+  await ses.setProxy({
+    mode: "pac_script",
+    pacScript: pac,
+    proxyRules: rules,
+    proxyBypassRules: "<-loopback>"
+  });
+  try {
+    ses.closeAllConnections();
+  } catch {
+    /* ignore */
+  }
+  diagLog("wa_proxy_mode", {
+    mode: "pac_script",
+    scheme: "http",
+    host,
+    port,
+    raw_scheme: (() => {
+      try {
+        return new URL(raw.includes("://") ? raw : `http://${raw}`).protocol.replace(":", "");
+      } catch {
+        return "unknown";
+      }
+    })()
+  });
 }
 
 function resolveWaViewState(entry: CachedWaView | null | undefined, wc: WebContents | null | undefined): string {
@@ -406,7 +462,7 @@ function sendStatus(state: string): void {
     title,
     errorCode: err?.code,
     errorDesc: err?.desc,
-    proxyConfigured: Boolean(waProxyRules())
+    proxyConfigured: waProxyConfigured()
   });
 }
 
@@ -421,6 +477,31 @@ function reloadWhatsAppView(): void {
   // 失败后 chrome-error 页上 reload 往往无效；始终回到 WhatsApp 入口。
   void waView.webContents.loadURL(WA_URL);
   diagLog("wa_reload");
+}
+
+const WA_UI_PROBE_JS = `(() => {
+  const pane = !!document.querySelector("#pane-side");
+  const main = !!document.querySelector("#main");
+  const canvas = document.querySelectorAll("canvas").length;
+  const pending = document.querySelectorAll('[data-hx-privacy-pending="true"]').length;
+  // 勿用「有 #pane-side」判断已登录：卡死的扫码/半残会话也可能挂空壳 pane，会误开注入导致二维码永不出现。
+  const chatCells = document.querySelectorAll(
+    '#pane-side [data-testid="cell-frame-container"], #pane-side [data-testid="list-item-"], #pane-side [role="listitem"], #pane-side [role="row"]'
+  ).length;
+  const hasQr = canvas > 0 || !!document.querySelector('[data-testid="qrcode"], [data-ref="qrcode"]');
+  const sessionReady = chatCells > 0;
+  const loginLikely = !sessionReady;
+  return { loginLikely, sessionReady, pane, main, canvas, chatCells, hasQr, pending, ready: document.readyState };
+})()`;
+
+async function probeWaLoginLikely(wc: WebContents | null | undefined): Promise<boolean> {
+  if (!wc || wc.isDestroyed()) return true; // 保守：视为扫码页，暂缓注入
+  try {
+    const probe = (await wc.executeJavaScript(WA_UI_PROBE_JS, true)) as { loginLikely?: boolean };
+    return probe?.loginLikely !== false;
+  } catch {
+    return true;
+  }
 }
 
 function stableEnvironmentHash(parts: string[]): string {
@@ -526,28 +607,20 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
     if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
   };
   const auditCtx = { account_env_id: accountEnvId || "unknown" };
-  wc.on("did-start-loading", () => {
-    entry.lastLoadError = null;
-    sendCurrentStatus("loading");
-  });
-  wc.on("did-finish-load", () => {
-    const url = wc.getURL();
-    // 失败后常落到 chrome-error://… 并触发 finish；不能误报「已加载」。
-    if (!isWhatsAppDocumentUrl(url)) {
-      if (!entry.lastLoadError) {
-        entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
-      }
-      sendCurrentStatus("error");
-      return;
+  let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
+  const clearLoginWatch = (): void => {
+    if (loginWatchTimer) {
+      clearInterval(loginWatchTimer);
+      loginWatchTimer = null;
     }
-    entry.lastLoadError = null;
-    sendCurrentStatus("loaded");
-    // 常驻默认脱敏：每次加载完成即启用 Visible Privacy Redaction（默认 ON）+ observer。
-    // body-observer 会在 WhatsApp 应用外壳/会话渲染后自动增量脱敏；enable 幂等，重复加载安全。
+  };
+  const enablePostLoginSafety = (): void => {
+    if (wc.isDestroyed()) return;
+    // 常驻默认脱敏：仅在已进入会话壳（非扫码页）后启用，避免 privacy-gate 扫 body 把二维码区域 visibility:hidden。
     if (RESIDENT_REDACTION) {
       wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
         .then((result: unknown) => {
-          diagLog("resident_redaction_enabled"); // 仅记录动作，无正文
+          diagLog("resident_redaction_enabled");
           void auditVisibleRedaction("VISIBLE_REDACTION_AUTO_APPLIED", result);
         })
         .catch((e: unknown) => diagLog("resident_redaction_error", { error: String(e) }));
@@ -562,7 +635,109 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
         .then(() => diagLog("recentdlp_reenabled_after_load"))
         .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
     }
+    if (archiveTracePending && currentWaEnvironmentHash === environmentHash) {
+      const pending = archiveTracePending;
+      archiveTracePending = null;
+      void archiveTrace
+        .start(wc, pending)
+        .then(() => diagLog("archive_trace_started", { account_env_id: pending.accountEnvId, deferred: true, no_chat_text_logged: true }))
+        .catch((e: unknown) => diagLog("archive_trace_start_error", { error: String(e) }));
+    }
+  };
+  const probeWaUi = (): Promise<{
+    loginLikely?: boolean;
+    sessionReady?: boolean;
+    pane?: boolean;
+    main?: boolean;
+    canvas?: number;
+    chatCells?: number;
+    hasQr?: boolean;
+    pending?: number;
+  }> => wc.executeJavaScript(WA_UI_PROBE_JS, true).catch(() => ({ loginLikely: true }));
+  const scheduleLoginWatch = (): void => {
+    clearLoginWatch();
+    let ticks = 0;
+    loginWatchTimer = setInterval(() => {
+      ticks += 1;
+      if (wc.isDestroyed() || ticks > 150) {
+        clearLoginWatch();
+        return;
+      }
+      void probeWaUi().then((probe) => {
+        // 前约 30 秒每轮记 canvas，便于判断二维码是否渲染出来。
+        if (ticks <= 15) {
+          diagLog("wa_login_watch", {
+            tick: ticks,
+            canvas: Number(probe.canvas || 0),
+            chatCells: Number(probe.chatCells || 0),
+            hasQr: Boolean(probe.hasQr),
+            pending: Number(probe.pending || 0),
+            loginLikely: Boolean(probe.loginLikely)
+          });
+        }
+        if (probe.sessionReady) {
+          clearLoginWatch();
+          diagLog("wa_login_completed_enable_safety", {
+            pane: Boolean(probe.pane),
+            main: Boolean(probe.main),
+            canvas: Number(probe.canvas || 0),
+            chatCells: Number(probe.chatCells || 0)
+          });
+          enablePostLoginSafety();
+        }
+      });
+    }, 2000);
+  };
+  wc.on("did-start-loading", () => {
+    entry.lastLoadError = null;
+    clearLoginWatch();
+    sendCurrentStatus("loading");
   });
+  wc.on("did-finish-load", () => {
+    const url = wc.getURL();
+    // 失败后常落到 chrome-error://… 并触发 finish；不能误报「已加载」。
+    if (!isWhatsAppDocumentUrl(url)) {
+      if (!entry.lastLoadError) {
+        entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
+      }
+      sendCurrentStatus("error");
+      return;
+    }
+    entry.lastLoadError = null;
+    sendCurrentStatus("loaded");
+    void probeWaUi().then((probe) => {
+      diagLog("wa_ui_probe", {
+        loginLikely: Boolean(probe.loginLikely),
+        sessionReady: Boolean(probe.sessionReady),
+        pane: Boolean(probe.pane),
+        main: Boolean(probe.main),
+        canvas: Number(probe.canvas || 0),
+        chatCells: Number(probe.chatCells || 0),
+        hasQr: Boolean(probe.hasQr),
+        pending: Number(probe.pending || 0)
+      });
+      if (!probe.sessionReady) {
+        // 扫码页卸掉可能干扰的注入（脱敏 / sendguard），避免 Admin 等账号环境卡在 loading。
+        void wc
+          .executeJavaScript(buildAutoDisableInjection(), true)
+          .then(() => diagLog("resident_redaction_deferred_login"))
+          .catch(() => diagLog("resident_redaction_deferred_login"));
+        void wc
+          .executeJavaScript(buildSendGuardDisableInjection(), true)
+          .then(() => diagLog("sendguard_stripped_on_login"))
+          .catch(() => undefined);
+        try {
+          archiveTrace.stop();
+        } catch {
+          /* ignore */
+        }
+        scheduleLoginWatch();
+        return;
+      }
+      enablePostLoginSafety();
+    });
+  });
+  wc.on("destroyed", () => clearLoginWatch());
   wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
     // -3 ERR_ABORTED：被新导航打断，忽略。
     if (!isMainFrame || code === -3) return;
@@ -709,11 +884,11 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:wa:get-status", () => {
-    if (!WA_ENABLED) return { state: "disabled", urlHost: "", title: "", proxyConfigured: Boolean(waProxyRules()) };
+    if (!WA_ENABLED) return { state: "disabled", urlHost: "", title: "", proxyConfigured: waProxyConfigured() };
     const wc = waView?.webContents;
     const entry = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
     if (!wc || wc.isDestroyed()) {
-      return { state: "disabled", urlHost: "", title: "", proxyConfigured: Boolean(waProxyRules()) };
+      return { state: "disabled", urlHost: "", title: "", proxyConfigured: waProxyConfigured() };
     }
     let urlHost = "";
     try {
@@ -728,7 +903,7 @@ function registerIpc(): void {
       title: wc.getTitle(),
       errorCode: err?.code,
       errorDesc: err?.desc,
-      proxyConfigured: Boolean(waProxyRules())
+      proxyConfigured: waProxyConfigured()
     };
   });
 
@@ -736,7 +911,13 @@ function registerIpc(): void {
     if (!WA_ENABLED || !waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_view_not_ready" };
     const config = normalizeArchiveTraceConfig(payload);
     if (!config) return { ok: false, error: "invalid_archive_trace_config" };
+    if (await probeWaLoginLikely(waView.webContents)) {
+      archiveTracePending = config;
+      diagLog("archive_trace_deferred_login", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
+      return { ok: true, deferred: true, status: archiveTrace.getStatus() };
+    }
     try {
+      archiveTracePending = null;
       const status = await archiveTrace.start(waView.webContents, config);
       diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
       return { ok: true, status };
@@ -760,7 +941,16 @@ function registerIpc(): void {
     if (!currentWaPartition) return { cleared: false, error: "no_active_environment" };
     const ses = session.fromPartition(currentWaPartition);
     await ses.clearStorageData();
-    diagLog("wa_clear_session", { environment_hash: currentWaEnvironmentHash || "unknown" }); // 不含聊天正文
+    const hash = currentWaEnvironmentHash;
+    const entry = hash ? cachedWaViews.get(hash) : null;
+    diagLog("wa_clear_session", { environment_hash: hash || "unknown" }); // 不含聊天正文
+    // 销毁 WebContents，避免残留注入脚本；渲染进程需再次 openEnvironment。
+    if (entry) {
+      destroyCachedWaView(entry);
+      setCurrentWaView(null);
+      sendStatus("disabled");
+      return { cleared: true, need_reopen: true };
+    }
     reloadWhatsAppView();
     return { cleared: true };
   });
@@ -802,10 +992,17 @@ function registerIpc(): void {
     const targetLang = typeof p.target_lang === "string" ? p.target_lang : "zh-cn";
     const sourceLang = typeof p.source_lang === "string" ? p.source_lang : "auto";
     const limit = typeof p.limit === "number" && Number.isFinite(p.limit) ? Math.max(1, Math.min(50, Math.round(p.limit))) : 20;
+    // Admin 常开「收消息自动翻译」；扫码页轮询 collect 会干扰二维码 WebRTC/渲染。
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { requested: 0, skipped: 0, targets: [], deferred_login: true };
+    }
     diagLog("translation_collect_visible", { target_lang: targetLang, source_lang: sourceLang, limit, no_chat_text_logged: true });
     return execWA(buildCollectTranslationTargetsInjection(targetLang, sourceLang, limit));
   });
   ipcMain.handle("hx:wa:translation-apply-results", async (_e, payload: unknown) => {
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { applied: 0, deferred_login: true };
+    }
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
     const results = Array.isArray(p.results) ? p.results as TranslationApplyResult[] : [];
     diagLog("translation_apply_results", { result_count: results.length, no_chat_text_logged: true });
@@ -830,6 +1027,10 @@ function registerIpc(): void {
       token_present: !!outboundTranslationAccessToken,
       no_chat_text_logged: true
     });
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      diagLog("translation_outbound_config_deferred_login");
+      return { ok: true, deferred_login: true };
+    }
     return execWA(buildOutboundTranslationConfigInjection({ enabled, target_lang: targetLang, source_lang: sourceLang }));
   });
 
@@ -1058,6 +1259,11 @@ function registerIpc(): void {
     diagLog("sendguard_enable");
     sendGuardDesired = true;
     if (backendPolicyCredentials()) await refreshSendGuardPolicies();
+    // Admin 等账号常开发送翻译保护；扫码页注入会干扰二维码生成，登录后再挂。
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      diagLog("sendguard_deferred_login");
+      return { deferred: true, enabled: false, installed: false };
+    }
     const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
     if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
     if (!sendGuardNativeTimer) {

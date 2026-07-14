@@ -7,7 +7,7 @@ interface HxWaBridge {
   setVisible(v: boolean): void;
   reload(): void;
   openDevTools(): void;
-  clearSession(): Promise<{ cleared: boolean }>;
+  clearSession(): Promise<{ cleared: boolean; need_reopen?: boolean; error?: string }>;
   getStatus(): Promise<{
     state: string;
     urlHost: string;

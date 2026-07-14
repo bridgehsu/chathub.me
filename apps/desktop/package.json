@@ -59,8 +59,11 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
       "createDesktopShortcut": true,
-      "shortcutName": "HX Translator"
+      "shortcutName": "HX Translator",
+      "include": "installer.nsh",
+      "deleteAppDataOnUninstall": false
     }
   },
   "dependencies": {
