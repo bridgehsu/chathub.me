@@ -66,9 +66,9 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v14") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v15") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
-  const state = { version: "mvp7-archive-v14", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v15", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -395,7 +395,8 @@ const TRACE_INJECTION = String.raw`
     const to = serializedId(msg.to) || readString(msg.to);
     const author = serializedId(msg.author) || readString(msg.author);
     const self = getSelf();
-    const chat = chatId.endsWith("@g.us") ? readChat(chatId) : {};
+    const isGroup = chatId.endsWith("@g.us");
+    const chat = chatId ? readChat(chatId) : { title: "", memberCount: undefined, creator: "", creatorName: "" };
     const caption = readString(msg.caption) || "";
     const rawBody = readString(msg.body) || readString(msg.__x_body) || readString(msg.conversation) || readString(msg.text);
     const type = readString(msg.type) || readString(msg.__x_type) || "chat";
@@ -404,7 +405,6 @@ const TRACE_INJECTION = String.raw`
     const timestamp = readNumber(msg.timestamp) ?? readNumber(msg.t) ?? readNumber(msg.__x_t);
     const stableId = id || ("tmp:" + chatId + ":" + from + ":" + to + ":" + (timestamp || "0") + ":" + body.slice(0, 32));
     const headerTitle = (() => {
-      if (!chatId.endsWith("@g.us")) return "";
       try {
         const el = document.querySelector("#main header span[title], #main header [data-testid='conversation-info-header-chat-title']");
         return readString(el?.getAttribute?.("title")) || readString(el?.textContent);
@@ -434,16 +434,32 @@ const TRACE_INJECTION = String.raw`
         return "";
       }
     };
-    // 群聊发送者名称：成员用 author 联系人昵称；我方用 pushname
-    const peerName = fromMe
-      ? ""
+    // 单聊 peer=会话对方（与 fromMe 无关）；群聊 peer=该条消息的实际发送成员
+    const peerJid = isGroup
+      ? (fromMe ? "" : (author || from))
+      : (fromMe ? (to || chatId) : (from || chatId));
+    const peerName = isGroup
+      ? (
+        fromMe
+          ? ""
+          : (
+            readString(msg.senderObj?.pushname)
+            || readString(msg.senderObj?.name)
+            || readString(msg.notifyName)
+            || readString(msg.contact?.pushname)
+            || readString(msg.contact?.name)
+            || resolveContactName(peerJid)
+            || ""
+          )
+      )
       : (
-        readString(msg.senderObj?.pushname)
-        || readString(msg.senderObj?.name)
+        chat.title
+        || headerTitle
+        || resolveContactName(peerJid)
+        || readString(msg.chat?.contact?.pushname)
+        || readString(msg.chat?.contact?.name)
+        || readString(msg.senderObj?.pushname)
         || readString(msg.notifyName)
-        || readString(msg.contact?.pushname)
-        || readString(msg.contact?.name)
-        || resolveContactName(author || from)
         || ""
       );
     return {
@@ -456,8 +472,8 @@ const TRACE_INJECTION = String.raw`
       body,
       type,
       timestamp,
-      isGroup: chatId.endsWith("@g.us"),
-      groupName: chat.title || headerTitle || "",
+      isGroup,
+      groupName: isGroup ? (chat.title || headerTitle || "") : "",
       selfAccount: self.account,
       selfName: self.name,
       peerName,
