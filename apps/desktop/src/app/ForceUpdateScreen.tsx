@@ -28,6 +28,7 @@ export function ForceUpdateScreen({ currentVersion, update, checking, onDownload
           ) : (
             <>，请安装最新版本后继续使用。</>
           )}
+          {" "}点击下方按钮将打开下载并自动退出本程序，以便 Windows 覆盖安装。
         </Alert>
 
         {update.release_notes && (
@@ -39,7 +40,7 @@ export function ForceUpdateScreen({ currentVersion, update, checking, onDownload
 
         <div className="hx-stack">
           <Button onClick={onDownload} disabled={!update.download_url || checking}>
-            下载最新版本
+            退出并下载最新版本
           </Button>
           <Button variant="ghost" onClick={onRecheck} disabled={checking}>
             {checking ? "检查中…" : "重新检查"}
