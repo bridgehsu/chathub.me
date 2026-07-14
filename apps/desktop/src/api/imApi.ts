@@ -6,6 +6,7 @@ import { apiClient } from "./apiClient.js";
 
 export type ImConvType = "direct" | "group";
 export type ImMsgType = "text" | "image" | "file" | "system";
+export type ImRole = "owner" | "admin" | "member";
 
 export interface ImConversationRow {
   id: string;
@@ -32,6 +33,23 @@ export interface ImMessageRow {
   edited_at: string | null;
 }
 
+export interface ImMemberRow {
+  user_id: string;
+  username: string | null;
+  role: ImRole | string;
+  last_read_message_id: string | null;
+  joined_at: string;
+}
+
+export interface ImConversationDetail {
+  id: string;
+  type: ImConvType;
+  title: string | null;
+  status: string;
+  created_by: string;
+  members: ImMemberRow[];
+}
+
 export interface ImDirectoryUser {
   user_id: string;
   username: string;
@@ -51,20 +69,29 @@ export function createGroup(title: string, memberIds: string[]): Promise<{ id: s
   return apiClient.post("/im/conversations", { type: "group", title, member_ids: memberIds });
 }
 
-export function getConversation(id: string): Promise<{
-  id: string; type: ImConvType; title: string | null; status: string; created_by: string;
-  members: { user_id: string; username: string | null; role: string; last_read_message_id: string | null; joined_at: string }[];
-}> {
+export function getConversation(id: string): Promise<ImConversationDetail> {
   return apiClient.get(`/im/conversations/${id}`);
 }
 
-export function loadHistory(convId: string, opts: { before?: string; limit?: number; q?: string } = {}): Promise<ImMessageRow[]> {
-  const p = new URLSearchParams();
-  if (opts.before) p.set("before", opts.before);
-  if (opts.limit) p.set("limit", String(opts.limit));
-  if (opts.q) p.set("q", opts.q);
-  const qs = p.toString();
-  return apiClient.get<ImMessageRow[]>(`/im/conversations/${convId}/messages${qs ? `?${qs}` : ""}`);
+export function renameConversation(id: string, title: string): Promise<{ id: string; title: string }> {
+  return apiClient.patch(`/im/conversations/${id}`, { title });
+}
+
+export function dissolveConversation(id: string): Promise<{ id: string; status: string }> {
+  return apiClient.post(`/im/conversations/${id}/dissolve`);
+}
+
+export function loadHistory(
+  convId: string,
+  opts: { before?: string; limit?: number; q?: string } = {}
+): Promise<ImMessageRow[]> {
+  return apiClient.get<ImMessageRow[]>(`/im/conversations/${convId}/messages`, {
+    query: {
+      before: opts.before,
+      limit: opts.limit,
+      q: opts.q
+    }
+  });
 }
 
 export function sendMessage(convId: string, clientMsgId: string, body: string): Promise<ImMessageRow> {
@@ -87,6 +114,15 @@ export function addMembers(convId: string, userIds: string[]): Promise<{ added: 
   return apiClient.post(`/im/conversations/${convId}/members`, { user_ids: userIds });
 }
 
+export function removeMember(convId: string, userId: string): Promise<{ removed: string }> {
+  return apiClient.del(`/im/conversations/${convId}/members/${userId}`);
+}
+
 export function listDirectory(): Promise<ImDirectoryUser[]> {
   return apiClient.get<ImDirectoryUser[]>("/im/users");
+}
+
+export function listPresence(userIds: string[]): Promise<{ user_id: string; status: string; last_seen_at: string | null }[]> {
+  if (userIds.length === 0) return Promise.resolve([]);
+  return apiClient.get("/im/presence", { query: { user_ids: userIds.join(",") } });
 }

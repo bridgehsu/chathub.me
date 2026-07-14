@@ -84,7 +84,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const waBridge = typeof window !== "undefined" ? window.hx?.wa : undefined;
   const waMode = Boolean(waBridge) && !params.has("mock");
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
-  const overlayOpen = ws.activePanel !== null || ws.sessionConfigOpen || ws.translateConfirmOpen || ws.ttsGenerateOpen || ws.ttsVoiceSampleOpen;
+  // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。
+  const overlayOpen =
+    imOpen ||
+    ws.activePanel !== null ||
+    ws.sessionConfigOpen ||
+    ws.translateConfirmOpen ||
+    ws.ttsGenerateOpen ||
+    ws.ttsVoiceSampleOpen;
 
   useEffect(() => {
     if (!waMode) return;

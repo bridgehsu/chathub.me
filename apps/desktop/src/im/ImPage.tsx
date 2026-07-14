@@ -1,38 +1,85 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../api/types";
 import {
-  addMembers, createDirect, createGroup, deleteMessage, editMessage, listConversations, listDirectory,
-  loadHistory, markRead, sendMessage,
-  type ImConversationRow, type ImDirectoryUser, type ImMessageRow
+  addMembers,
+  createDirect,
+  createGroup,
+  deleteMessage,
+  dissolveConversation,
+  editMessage,
+  getConversation,
+  listConversations,
+  listDirectory,
+  loadHistory,
+  markRead,
+  removeMember,
+  renameConversation,
+  sendMessage,
+  type ImConversationDetail,
+  type ImConversationRow,
+  type ImDirectoryUser,
+  type ImMessageRow
 } from "../api/imApi";
 import { openImSocket, type ImSocketEvent, type ImSocketHandle } from "./imSocket";
+
+type SideTab = "chats" | "people";
+type Panel = null | "members" | "addMembers" | "newGroup";
+
+const PAGE_SIZE = 50;
+
+function roleLabel(role: string): string {
+  if (role === "owner") return "群主";
+  if (role === "admin") return "管理员";
+  return "成员";
+}
 
 /** 内部员工 IM 独立页（与 WhatsApp/TG 无关）。接后端 REST + /realtime WS。 */
 export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void }) {
   const [convs, setConvs] = useState<ImConversationRow[]>([]);
   const [directory, setDirectory] = useState<ImDirectoryUser[]>([]);
   const [selId, setSelId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ImConversationDetail | null>(null);
   const [messages, setMessages] = useState<ImMessageRow[]>([]);
   const [composer, setComposer] = useState("");
   const [connected, setConnected] = useState(false);
   const [presence, setPresence] = useState<Record<string, boolean>>({});
   const [typingBy, setTypingBy] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chats" | "people">("chats");
+  const [tab, setTab] = useState<SideTab>("chats");
+  const [panel, setPanel] = useState<Panel>(null);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [showSearch, setShowSearch] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pickIds, setPickIds] = useState<string[]>([]);
+  const [groupTitle, setGroupTitle] = useState("");
 
   const selRef = useRef<string | null>(null);
   selRef.current = selId;
+  const loadSeq = useRef(0);
   const socketRef = useRef<ImSocketHandle | null>(null);
   const typingSentAt = useRef(0);
   const typingClear = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const stickBottom = useRef(true);
+  const composing = useRef(false);
+
+  const flash = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 3200);
+  }, []);
 
   const nameOf = useCallback(
     (uid: string): string => {
       if (uid === user.user_id) return "我";
-      const d = directory.find((x) => x.user_id === uid);
-      return d?.username ?? uid.slice(0, 6);
+      const fromDir = directory.find((x) => x.user_id === uid)?.username;
+      if (fromDir) return fromDir;
+      const fromMem = detail?.members.find((m) => m.user_id === uid)?.username;
+      return fromMem ?? uid.slice(0, 6);
     },
-    [directory, user.user_id]
+    [detail?.members, directory, user.user_id]
   );
 
   const reloadConvs = useCallback(async () => {
@@ -43,9 +90,31 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     }
   }, []);
 
+  const reloadDetail = useCallback(async (id: string) => {
+    try {
+      setDetail(await getConversation(id));
+    } catch {
+      setDetail(null);
+    }
+  }, []);
+
   const addMessage = useCallback((m: ImMessageRow) => {
     setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m]));
   }, []);
+
+  const markLatestRead = useCallback(
+    async (convId: string, list: ImMessageRow[]) => {
+      const last = [...list].reverse().find((m) => !m.deleted) ?? list[list.length - 1];
+      if (!last) return;
+      try {
+        await markRead(convId, last.id);
+        void reloadConvs();
+      } catch {
+        /* ignore */
+      }
+    },
+    [reloadConvs]
+  );
 
   // 初次加载 + 建立 WS
   useEffect(() => {
@@ -56,7 +125,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         setDirectory(dir);
         setPresence(Object.fromEntries(dir.map((d) => [d.user_id, d.online])));
       } catch {
-        /* ignore */
+        flash("加载会话失败，请稍后重试");
       }
     })();
 
@@ -65,19 +134,28 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       switch (e.event) {
         case "im.message": {
           const m = d as unknown as ImMessageRow;
-          if (m.conversation_id === selRef.current) addMessage(m);
+          if (m.conversation_id === selRef.current) {
+            addMessage(m);
+            if (m.sender_id !== user.user_id) {
+              void markRead(m.conversation_id, m.id)
+                .then(() => reloadConvs())
+                .catch(() => undefined);
+            }
+          }
           void reloadConvs();
           break;
         }
         case "im.message_edited": {
           const m = d as unknown as ImMessageRow;
           if (m.conversation_id === selRef.current) addMessage(m);
+          void reloadConvs();
           break;
         }
         case "im.message_deleted": {
           if (d.conversation_id === selRef.current) {
             setMessages((prev) => prev.map((x) => (x.id === d.message_id ? { ...x, deleted: true, body: null } : x)));
           }
+          void reloadConvs();
           break;
         }
         case "im.presence": {
@@ -92,9 +170,21 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           }
           break;
         }
-        case "im.conversation_updated":
+        case "im.conversation_updated": {
           void reloadConvs();
+          if (d.id === selRef.current) {
+            if (d.removed) {
+              setSelId(null);
+              setDetail(null);
+              setMessages([]);
+              setPanel(null);
+              flash("你已离开该会话");
+            } else {
+              void reloadDetail(String(d.id));
+            }
+          }
           break;
+        }
       }
     };
     socketRef.current = openImSocket(onEvent, (s) => setConnected(s === "open"));
@@ -102,51 +192,81 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       socketRef.current?.close();
       if (typingClear.current) clearTimeout(typingClear.current);
     };
-  }, [addMessage, reloadConvs, user.user_id]);
+  }, [addMessage, flash, reloadConvs, reloadDetail, user.user_id]);
 
-  // 选中会话 → 拉历史 + 标记已读
+  const selectConv = useCallback((id: string) => {
+    setSearchInput("");
+    setSearchQ("");
+    setShowSearch(false);
+    setPanel(null);
+    setSelId(id);
+  }, []);
+
+  // 选中会话 → 拉详情 / 历史 + 标记已读
   useEffect(() => {
-    if (!selId) return;
+    if (!selId) {
+      setDetail(null);
+      setMessages([]);
+      setHasMore(true);
+      return;
+    }
     setTypingBy(null);
+    stickBottom.current = true;
+    const seq = ++loadSeq.current;
     void (async () => {
       try {
-        const hist = await loadHistory(selId, { limit: 50 });
+        const [hist, det] = await Promise.all([
+          loadHistory(selId, { limit: PAGE_SIZE, q: searchQ || undefined }),
+          getConversation(selId)
+        ]);
+        if (seq !== loadSeq.current) return;
         const chrono = [...hist].reverse();
         setMessages(chrono);
-        const last = chrono[chrono.length - 1];
-        if (last) {
-          await markRead(selId, last.id).catch(() => undefined);
-          void reloadConvs();
-        }
+        setDetail(det);
+        setHasMore(hist.length >= PAGE_SIZE);
+        if (!searchQ) await markLatestRead(selId, chrono);
       } catch {
+        if (seq !== loadSeq.current) return;
         setMessages([]);
+        setDetail(null);
+        flash("加载消息失败");
       }
     })();
-  }, [selId, reloadConvs]);
+  }, [selId, searchQ, flash, markLatestRead]);
 
-  // 新消息滚到底
+  // 新消息滚到底（仅当用户已贴底）
   useEffect(() => {
     const el = streamRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    if (el && stickBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages, typingBy]);
 
   const selConv = useMemo(() => convs.find((c) => c.id === selId) ?? null, [convs, selId]);
+  const myRole = useMemo(
+    () => detail?.members.find((m) => m.user_id === user.user_id)?.role ?? null,
+    [detail?.members, user.user_id]
+  );
+  const canManage = myRole === "owner" || myRole === "admin";
+  const isOwner = myRole === "owner";
+  const memberIdSet = useMemo(() => new Set(detail?.members.map((m) => m.user_id) ?? []), [detail?.members]);
 
   const doSend = async () => {
     const text = composer.trim();
-    if (!text || !selId) return;
+    if (!text || !selId || selConv?.status === "dissolved" || busy) return;
     setComposer("");
+    stickBottom.current = true;
     try {
       const row = await sendMessage(selId, crypto.randomUUID(), text);
       addMessage(row);
       void reloadConvs();
     } catch {
-      setComposer(text); // 发送失败回填
+      setComposer(text);
+      flash("发送失败");
     }
   };
 
   const onComposerChange = (v: string) => {
     setComposer(v);
+    if (selConv?.status === "dissolved") return;
     const now = Date.now();
     if (selId && now - typingSentAt.current > 1500) {
       typingSentAt.current = now;
@@ -155,76 +275,288 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   };
 
   const startDirect = async (u: ImDirectoryUser) => {
-    if (u.user_id === user.user_id) return;
-    // 若当前选中的是群，则把该同事加入群
-    if (selConv?.type === "group") {
-      await addMembers(selConv.id, [u.user_id]).catch(() => undefined);
-      void reloadConvs();
-      return;
-    }
+    if (u.user_id === user.user_id || busy) return;
+    setBusy(true);
     try {
       const r = await createDirect(u.user_id);
       await reloadConvs();
-      setSelId(r.id);
       setTab("chats");
+      selectConv(r.id);
     } catch {
-      /* ignore */
+      flash("发起私聊失败");
+    } finally {
+      setBusy(false);
     }
   };
 
-  const doCreateGroup = async () => {
-    const title = window.prompt("群聊名称");
-    if (!title) return;
+  const togglePick = (uid: string) => {
+    setPickIds((prev) => (prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]));
+  };
+
+  const openNewGroup = () => {
+    setGroupTitle("");
+    setPickIds([]);
+    setPanel("newGroup");
+    setTab("people");
+  };
+
+  const submitNewGroup = async () => {
+    const title = groupTitle.trim();
+    if (!title) {
+      flash("请填写群名称");
+      return;
+    }
+    setBusy(true);
     try {
-      const r = await createGroup(title.trim(), []);
+      const r = await createGroup(title, pickIds);
       await reloadConvs();
-      setSelId(r.id);
       setTab("chats");
+      setPickIds([]);
+      setGroupTitle("");
+      selectConv(r.id);
     } catch {
-      /* ignore */
+      flash("建群失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitAddMembers = async () => {
+    if (!selId || !canManage || pickIds.length === 0) return;
+    setBusy(true);
+    try {
+      const r = await addMembers(selId, pickIds);
+      flash(r.added > 0 ? `已添加 ${r.added} 人` : "没有新成员被添加");
+      setPickIds([]);
+      setPanel("members");
+      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+    } catch {
+      flash("添加成员失败（需群主/管理员）");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doRename = async () => {
+    if (!selId || !canManage || selConv?.type !== "group") return;
+    const next = window.prompt("修改群名称", selConv.title ?? detail?.title ?? "");
+    if (next == null || !next.trim()) return;
+    setBusy(true);
+    try {
+      await renameConversation(selId, next.trim());
+      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+    } catch {
+      flash("改名失败（需群主/管理员）");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doLeave = async () => {
+    if (!selId || selConv?.type !== "group") return;
+    if (!window.confirm(isOwner ? "群主退群前请先转让或解散；确定仍要退出吗？" : "确定退出该群？")) return;
+    setBusy(true);
+    try {
+      await removeMember(selId, user.user_id);
+      setSelId(null);
+      setDetail(null);
+      setMessages([]);
+      setPanel(null);
+      await reloadConvs();
+    } catch {
+      flash("退群失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doDissolve = async () => {
+    if (!selId || !isOwner) return;
+    if (!window.confirm("解散后无法继续发消息，确定解散该群？")) return;
+    setBusy(true);
+    try {
+      await dissolveConversation(selId);
+      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+      flash("群已解散");
+    } catch {
+      flash("解散失败（仅群主）");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doRemoveMember = async (uid: string) => {
+    if (!selId || !canManage || uid === user.user_id) return;
+    if (!window.confirm(`将「${nameOf(uid)}」移出群聊？`)) return;
+    setBusy(true);
+    try {
+      await removeMember(selId, uid);
+      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+    } catch {
+      flash("移除失败");
+    } finally {
+      setBusy(false);
     }
   };
 
   const doEdit = async (m: ImMessageRow) => {
-    const next = window.prompt("编辑消息", m.edited ? "" : (m.body ?? ""));
+    if (m.sender_id !== user.user_id || m.deleted) return;
+    const next = window.prompt("编辑消息", m.body ?? "");
     if (next == null || !next.trim()) return;
     const row = await editMessage(m.id, next.trim()).catch(() => null);
-    if (row) addMessage(row);
+    if (row) {
+      addMessage(row);
+      void reloadConvs();
+    } else flash("编辑失败");
   };
+
   const doDelete = async (m: ImMessageRow) => {
-    if (!window.confirm("撤回这条消息？")) return;
+    if (m.deleted) return;
+    const mine = m.sender_id === user.user_id;
+    if (!mine && !canManage) return;
+    if (!window.confirm(mine ? "撤回这条消息？" : "删除这条消息？")) return;
     const row = await deleteMessage(m.id).catch(() => null);
-    if (row) addMessage(row);
+    if (row) {
+      addMessage(row);
+      void reloadConvs();
+    } else flash("操作失败");
+  };
+
+  const loadOlder = async () => {
+    if (!selId || loadingOlder || !hasMore || messages.length === 0) return;
+    setLoadingOlder(true);
+    const el = streamRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    try {
+      const older = await loadHistory(selId, {
+        before: messages[0].id,
+        limit: PAGE_SIZE,
+        q: searchQ || undefined
+      });
+      if (older.length < PAGE_SIZE) setHasMore(false);
+      if (older.length === 0) return;
+      const chrono = [...older].reverse();
+      stickBottom.current = false;
+      setMessages((prev) => {
+        const ids = new Set(prev.map((x) => x.id));
+        return [...chrono.filter((m) => !ids.has(m.id)), ...prev];
+      });
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - prevHeight;
+      });
+    } catch {
+      flash("加载更早消息失败");
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const onStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickBottom.current = dist < 48;
+    if (el.scrollTop < 40 && hasMore && !loadingOlder) void loadOlder();
+  };
+
+  const applySearch = () => {
+    stickBottom.current = true;
+    setSearchQ(searchInput.trim());
+  };
+
+  const clearSearch = () => {
+    setSearchInput("");
+    setSearchQ("");
+    setShowSearch(false);
   };
 
   const convTitle = (c: ImConversationRow) => c.title ?? (c.peer ? c.peer.username : "（会话）");
-  const convOnline = (c: ImConversationRow) => (c.peer ? presence[c.peer.user_id] : false);
+  const convOnline = (c: ImConversationRow) => (c.peer ? !!presence[c.peer.user_id] : false);
+
+  const peopleForPanel = directory.filter((d) => d.user_id !== user.user_id);
 
   return (
     <div className="hx-im">
       <header className="hx-im__bar">
-        <button className="hx-im__back" onClick={onClose} title="返回工作台">← 返回</button>
+        <button type="button" className="hx-im__back" onClick={onClose} title="返回工作台">
+          ← 返回
+        </button>
         <span className="hx-im__title">内部聊天</span>
         <span className={`hx-im__conn ${connected ? "is-on" : "is-off"}`}>{connected ? "已连接" : "连接中…"}</span>
+        {notice && <span className="hx-im__notice">{notice}</span>}
         <span className="hx-im__me">我：{user.username}</span>
       </header>
 
       <div className="hx-im__body">
         <aside className="hx-im__side">
           <div className="hx-im__tabs">
-            <button className={tab === "chats" ? "is-active" : ""} onClick={() => setTab("chats")}>会话</button>
-            <button className={tab === "people" ? "is-active" : ""} onClick={() => setTab("people")}>同事</button>
-            <button className="hx-im__newgroup" onClick={() => void doCreateGroup()} title="新建群聊">＋群</button>
+            <button type="button" className={tab === "chats" ? "is-active" : ""} onClick={() => setTab("chats")}>
+              会话
+            </button>
+            <button
+              type="button"
+              className={tab === "people" ? "is-active" : ""}
+              onClick={() => {
+                setTab("people");
+                if (panel !== "addMembers" && panel !== "newGroup") setPanel(null);
+              }}
+            >
+              同事
+            </button>
+            <button type="button" className="hx-im__newgroup" onClick={openNewGroup} title="新建群聊">
+              ＋群
+            </button>
           </div>
 
-          {tab === "chats" ? (
+          {panel === "newGroup" && (
+            <div className="hx-im__picker">
+              <input
+                className="hx-im__picker-input"
+                placeholder="群名称"
+                value={groupTitle}
+                onChange={(e) => setGroupTitle(e.target.value)}
+              />
+              <p className="hx-im__picker-hint">勾选初始成员（可稍后加人）</p>
+              <div className="hx-im__picker-actions">
+                <button type="button" disabled={busy} onClick={() => void submitNewGroup()}>
+                  创建
+                </button>
+                <button type="button" className="is-ghost" onClick={() => setPanel(null)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+
+          {panel === "addMembers" && (
+            <div className="hx-im__picker">
+              <p className="hx-im__picker-hint">勾选要加入「{selConv ? convTitle(selConv) : ""}」的同事</p>
+              <div className="hx-im__picker-actions">
+                <button type="button" disabled={busy || pickIds.length === 0} onClick={() => void submitAddMembers()}>
+                  添加 ({pickIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="is-ghost"
+                  onClick={() => {
+                    setPickIds([]);
+                    setPanel("members");
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === "chats" && panel !== "newGroup" && panel !== "addMembers" ? (
             <ul className="hx-im__list">
-              {convs.length === 0 && <li className="hx-im__empty">还没有会话，去「同事」发起私聊</li>}
+              {convs.length === 0 && <li className="hx-im__empty">还没有会话，去「同事」发起私聊或点「＋群」</li>}
               {convs.map((c) => (
                 <li
                   key={c.id}
                   className={`hx-im__conv ${c.id === selId ? "is-active" : ""}`}
-                  onClick={() => setSelId(c.id)}
+                  onClick={() => selectConv(c.id)}
                 >
                   <span className={`hx-im__avatar ${c.type === "group" ? "is-group" : ""}`}>
                     {c.type === "group" ? "群" : convTitle(c).slice(0, 1)}
@@ -246,21 +578,37 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
             </ul>
           ) : (
             <ul className="hx-im__list">
-              {directory
-                .filter((d) => d.user_id !== user.user_id)
-                .map((d) => (
-                  <li key={d.user_id} className="hx-im__person" onClick={() => void startDirect(d)}>
+              {peopleForPanel.map((d) => {
+                const picking = panel === "newGroup" || panel === "addMembers";
+                const alreadyIn = panel === "addMembers" && memberIdSet.has(d.user_id);
+                const checked = pickIds.includes(d.user_id);
+                return (
+                  <li
+                    key={d.user_id}
+                    className={`hx-im__person ${checked ? "is-checked" : ""} ${alreadyIn ? "is-disabled" : ""}`}
+                    onClick={() => {
+                      if (alreadyIn) return;
+                      if (picking) togglePick(d.user_id);
+                      else void startDirect(d);
+                    }}
+                  >
+                    {picking && (
+                      <input type="checkbox" readOnly checked={checked || alreadyIn} disabled={alreadyIn} />
+                    )}
                     <span className="hx-im__avatar">
                       {d.username.slice(0, 1)}
                       {presence[d.user_id] && <i className="hx-im__dot" />}
                     </span>
                     <span className="hx-im__conv-main">
                       <span className="hx-im__conv-name">{d.username}</span>
-                      <span className="hx-im__conv-sub">{d.role} · {presence[d.user_id] ? "在线" : "离线"}</span>
+                      <span className="hx-im__conv-sub">
+                        {alreadyIn ? "已在群内" : `${d.role} · ${presence[d.user_id] ? "在线" : "离线"}`}
+                      </span>
                     </span>
                   </li>
-                ))}
-              {selConv?.type === "group" && <li className="hx-im__hint">点同事可加入当前群「{convTitle(selConv)}」</li>}
+                );
+              })}
+              {!pickingPeople(panel) && <li className="hx-im__hint">点击同事发起私聊</li>}
             </ul>
           )}
         </aside>
@@ -275,54 +623,194 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   {convTitle(selConv)}
                   {selConv.type === "group" && <em> · {selConv.member_count} 人</em>}
                   {selConv.type === "direct" && (
-                    <em className={convOnline(selConv) ? "on" : "off"}> · {convOnline(selConv) ? "在线" : "离线"}</em>
+                    <em className={convOnline(selConv) ? "on" : "off"}>
+                      {" "}
+                      · {convOnline(selConv) ? "在线" : "离线"}
+                    </em>
                   )}
+                  {myRole && selConv.type === "group" && <em> · {roleLabel(myRole)}</em>}
                 </span>
+                <div className="hx-im__headacts">
+                  <button
+                    type="button"
+                    className={showSearch ? "is-active" : ""}
+                    onClick={() => setShowSearch((v) => !v)}
+                  >
+                    搜索
+                  </button>
+                  {selConv.type === "group" && (
+                    <>
+                      <button
+                        type="button"
+                        className={panel === "members" ? "is-active" : ""}
+                        onClick={() => {
+                          setPanel((p) => (p === "members" ? null : "members"));
+                          void reloadDetail(selConv.id);
+                        }}
+                      >
+                        成员
+                      </button>
+                      {canManage && selConv.status === "active" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickIds([]);
+                            setPanel("addMembers");
+                            setTab("people");
+                          }}
+                        >
+                          加人
+                        </button>
+                      )}
+                      {canManage && selConv.status === "active" && (
+                        <button type="button" onClick={() => void doRename()}>
+                          改名
+                        </button>
+                      )}
+                      {selConv.status === "active" && (
+                        <button type="button" onClick={() => void doLeave()}>
+                          退群
+                        </button>
+                      )}
+                      {isOwner && selConv.status === "active" && (
+                        <button type="button" className="is-danger" onClick={() => void doDissolve()}>
+                          解散
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
 
-              <div className="hx-im__stream" ref={streamRef}>
-                {messages.map((m) => {
-                  const mine = m.sender_id === user.user_id;
-                  return (
-                    <div key={m.id} className={`hx-im__msg ${mine ? "is-mine" : ""}`}>
-                      {!mine && selConv.type === "group" && <span className="hx-im__sender">{nameOf(m.sender_id)}</span>}
-                      <div className="hx-im__bubble">
-                        {m.deleted ? (
-                          <span className="hx-im__deleted">已撤回</span>
-                        ) : (
-                          <>
-                            <span className="hx-im__text">{m.body}</span>
-                            {m.edited && <span className="hx-im__edited">已编辑</span>}
-                          </>
+              {showSearch && (
+                <div className="hx-im__search">
+                  <input
+                    value={searchInput}
+                    placeholder="搜索历史消息"
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") applySearch();
+                    }}
+                  />
+                  <button type="button" onClick={applySearch}>
+                    查找
+                  </button>
+                  {searchQ && (
+                    <button type="button" className="is-ghost" onClick={clearSearch}>
+                      清除
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="hx-im__chatwrap">
+                <div className="hx-im__stream" ref={streamRef} onScroll={onStreamScroll}>
+                  {hasMore && messages.length > 0 && (
+                    <button
+                      type="button"
+                      className="hx-im__loadmore"
+                      disabled={loadingOlder}
+                      onClick={() => void loadOlder()}
+                    >
+                      {loadingOlder ? "加载中…" : "加载更早消息"}
+                    </button>
+                  )}
+                  {messages.length === 0 && (
+                    <div className="hx-im__empty-stream">{searchQ ? "没有匹配的消息" : "暂无消息，打个招呼吧"}</div>
+                  )}
+                  {messages.map((m) => {
+                    const mine = m.sender_id === user.user_id;
+                    const canDelete = mine || canManage;
+                    return (
+                      <div key={m.id} className={`hx-im__msg ${mine ? "is-mine" : ""}`}>
+                        {!mine && selConv.type === "group" && (
+                          <span className="hx-im__sender">{nameOf(m.sender_id)}</span>
+                        )}
+                        <div className="hx-im__bubble">
+                          {m.deleted ? (
+                            <span className="hx-im__deleted">已撤回</span>
+                          ) : (
+                            <>
+                              <span className="hx-im__text">{m.body}</span>
+                              {m.edited && <span className="hx-im__edited">已编辑</span>}
+                            </>
+                          )}
+                        </div>
+                        <span className="hx-im__time">{formatTime(m.created_at)}</span>
+                        {!m.deleted && (mine || canDelete) && (
+                          <span className={`hx-im__acts ${!mine ? "is-mod" : ""}`}>
+                            {mine && (
+                              <button type="button" onClick={() => void doEdit(m)}>
+                                编辑
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button type="button" onClick={() => void doDelete(m)}>
+                                {mine ? "撤回" : "删除"}
+                              </button>
+                            )}
+                          </span>
                         )}
                       </div>
-                      <span className="hx-im__time">{new Date(m.created_at).toLocaleTimeString().slice(0, 5)}</span>
-                      {mine && !m.deleted && (
-                        <span className="hx-im__acts">
-                          <button onClick={() => void doEdit(m)}>编辑</button>
-                          <button onClick={() => void doDelete(m)}>撤回</button>
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-                {typingBy && <div className="hx-im__typing">{nameOf(typingBy)} 正在输入…</div>}
+                    );
+                  })}
+                  {typingBy && <div className="hx-im__typing">{nameOf(typingBy)} 正在输入…</div>}
+                </div>
+
+                {panel === "members" && detail && (
+                  <aside className="hx-im__members">
+                    <header>
+                      <strong>成员 ({detail.members.length})</strong>
+                      <button type="button" className="is-ghost" onClick={() => setPanel(null)}>
+                        关闭
+                      </button>
+                    </header>
+                    <ul>
+                      {detail.members.map((m) => (
+                        <li key={m.user_id}>
+                          <span className="hx-im__avatar">
+                            {(m.username ?? "?").slice(0, 1)}
+                            {presence[m.user_id] && <i className="hx-im__dot" />}
+                          </span>
+                          <span className="hx-im__conv-main">
+                            <span className="hx-im__conv-name">
+                              {m.username ?? m.user_id.slice(0, 6)}
+                              {m.user_id === user.user_id ? "（我）" : ""}
+                            </span>
+                            <span className="hx-im__conv-sub">{roleLabel(m.role)}</span>
+                          </span>
+                          {canManage && m.user_id !== user.user_id && selConv.status === "active" && (
+                            <button type="button" className="is-ghost" onClick={() => void doRemoveMember(m.user_id)}>
+                              移出
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </aside>
+                )}
               </div>
 
               <div className="hx-im__composer">
                 <textarea
                   value={composer}
-                  placeholder={selConv.status === "dissolved" ? "群已解散" : "输入消息，Enter 发送"}
+                  placeholder={selConv.status === "dissolved" ? "群已解散，无法发送" : "输入消息，Enter 发送，Shift+Enter 换行"}
                   disabled={selConv.status === "dissolved"}
                   onChange={(e) => onComposerChange(e.target.value)}
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       void doSend();
                     }
                   }}
                 />
-                <button disabled={!composer.trim() || selConv.status === "dissolved"} onClick={() => void doSend()}>
+                <button type="button" disabled={!composer.trim() || selConv.status === "dissolved"} onClick={() => void doSend()}>
                   发送
                 </button>
               </div>
@@ -332,4 +820,21 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       </div>
     </div>
   );
+}
+
+function pickingPeople(panel: Panel): boolean {
+  return panel === "newGroup" || panel === "addMembers";
+}
+
+function formatTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch {
+    return "";
+  }
 }
