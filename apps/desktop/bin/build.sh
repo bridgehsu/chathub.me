@@ -6,6 +6,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${PROJECT_DIR}"
 
+# 国内默认走 npmmirror，避免 electron-builder 从 GitHub 下载卡死（勿设 ELECTRON_CUSTOM_DIR，bash 会吃掉 {{ }}）
+export ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}"
+export ELECTRON_BUILDER_BINARIES_MIRROR="${ELECTRON_BUILDER_BINARIES_MIRROR:-https://npmmirror.com/mirrors/electron-builder-binaries/}"
+export ELECTRON_CACHE="${ELECTRON_CACHE:-${HOME}/Library/Caches/electron}"
+export ELECTRON_BUILDER_CACHE="${ELECTRON_BUILDER_CACHE:-${HOME}/Library/Caches/electron-builder}"
+unset ELECTRON_CUSTOM_DIR
+
 TARGET="${1:-help}"
 
 clean() {
