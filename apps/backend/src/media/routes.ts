@@ -14,7 +14,7 @@ import {
     detectFileType,
     getObjectStream
 } from "./minio.js";
-import { parseTextSegments, textMaterialName } from "./text-utils.js";
+import { decodeTextBytes, parseTextSegments, TEXT_PLAIN_UTF8, textMaterialName } from "./text-utils.js";
 import { createTextMediaBatch, createTextMediaRecord } from "./text-service.js";
 
 /** 默认文件大小限制（MB）*/
@@ -160,9 +160,13 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
         const data = await req.file();
         if (!data) return reply.status(400).send({ok: false, error: "no_file", reqId: req.id});
 
-        const mimeType = data.mimetype || "application/octet-stream";
-        const fileType = detectFileType(mimeType);
         const filename = data.filename || "upload";
+        let mimeType = data.mimetype || "application/octet-stream";
+        // Windows 上传 .txt 时常无正确 mimetype，按扩展名归为文字
+        if (filename.toLowerCase().endsWith(".txt") && !mimeType.toLowerCase().startsWith("text/")) {
+          mimeType = "text/plain";
+        }
+        const fileType = detectFileType(mimeType);
 
         // 读取 buffer
         const chunks: Buffer[] = [];
@@ -189,7 +193,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
 
         // txt 按行拆分批量上传
         if (fileType === "text" && splitTextLines) {
-            const segments = parseTextSegments(buffer.toString("utf8"));
+            const segments = parseTextSegments(decodeTextBytes(buffer));
             if (segments.length === 0) {
                 return reply.status(400).send({
                     ok: false,
@@ -226,7 +230,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
 
         // 单条文字素材（输入框转 txt 或整份 txt 不拆分）
         if (fileType === "text") {
-            const content = buffer.toString("utf8");
+            const content = decodeTextBytes(buffer);
             const record = await createTextMediaRecord(prisma, {
                 tenantId: u.tenant_id,
                 uploadedBy: u.sub,
@@ -297,6 +301,7 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
             remark?: string | null;
             accessMode?: string;
             size?: number;
+            mimeType?: string;
         } = {
             ...(parsed.data.name !== undefined ? {name: parsed.data.name} : {}),
             ...(parsed.data.remark !== undefined ? {remark: parsed.data.remark} : {}),
@@ -315,8 +320,9 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
                     reqId: req.id
                 });
             }
-            await uploadObject(record.bucketKey, buffer, "text/plain");
+            await uploadObject(record.bucketKey, buffer, TEXT_PLAIN_UTF8);
             patchData.size = buffer.length;
+            patchData.mimeType = TEXT_PLAIN_UTF8;
             if (parsed.data.name === undefined) {
                 patchData.name = textMaterialName(trimmed);
             }
@@ -372,8 +378,12 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
 
         try {
             const stream = await getObjectStream(record.bucketKey);
+            const contentType =
+              record.type === "text" || (record.mimeType || "").startsWith("text/plain")
+                ? TEXT_PLAIN_UTF8
+                : (record.mimeType || "application/octet-stream");
             return reply
-                .header("Content-Type", record.mimeType || "application/octet-stream")
+                .header("Content-Type", contentType)
                 .header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`)
                 .send(stream);
         } catch {

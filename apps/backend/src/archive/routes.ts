@@ -6,6 +6,7 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.js";
+import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
 
 /*
  * MVP7 客户留痕 · 聊天记录归档。
@@ -73,9 +74,23 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     if (!data) return reply.status(400).send({ ok: false, error: "no_file", reqId: req.id });
 
     const filename = data.filename || "archive.bin";
-    const mimeType = data.mimetype || "application/octet-stream";
+    let mimeType = data.mimetype || "application/octet-stream";
+    const chunks: Buffer[] = [];
+    for await (const chunk of data.file) chunks.push(chunk as Buffer);
+    let buffer = Buffer.concat(chunks);
+
+    // txt：兼容 GBK/ANSI，统一转 UTF-8 再存，避免打开乱码
+    const isTxt =
+      filename.toLowerCase().endsWith(".txt")
+      || mimeType.toLowerCase().startsWith("text/plain");
+    if (isTxt) {
+      const text = decodeTextBytes(buffer);
+      buffer = Buffer.from(text, "utf8");
+      mimeType = TEXT_PLAIN_UTF8;
+    }
+
     const bucketKey = buildArchiveObjectKey(filename);
-    await uploadObject(bucketKey, data.file as unknown as globalThis.ReadableStream<Uint8Array>, mimeType);
+    await uploadObject(bucketKey, buffer, mimeType);
 
     return reply.status(201).send({
       ok: true,

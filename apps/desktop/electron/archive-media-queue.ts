@@ -193,11 +193,12 @@ export class ArchiveMediaUploadQueue {
     form.append("platform", meta.platform);
     form.append("env_id", meta.env_id);
     form.append("remark", meta.remark || "归档附件");
-    form.append(
-      "file",
-      new Blob([new Uint8Array(bytes)], { type: meta.mime || "application/octet-stream" }),
-      meta.filename
-    );
+    const fileBytes = new Uint8Array(bytes);
+    const file =
+      typeof File !== "undefined"
+        ? new File([fileBytes], meta.filename, { type: meta.mime || "application/octet-stream" })
+        : new Blob([fileBytes], { type: meta.mime || "application/octet-stream" });
+    form.append("file", file, meta.filename);
 
     const res = await fetch(`${config.baseUrl}/archive/upload-file`, {
       method: "POST",

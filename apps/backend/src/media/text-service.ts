@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { buildObjectKey, uploadObject } from "./minio.js";
-import { buildTextBatchRemark, textMaterialName } from "./text-utils.js";
+import { buildTextBatchRemark, TEXT_PLAIN_UTF8, textMaterialName } from "./text-utils.js";
 
 export interface CreateTextMediaInput {
   tenantId: string;
@@ -33,14 +33,14 @@ export async function createTextMediaRecord(
   const safeStem = (input.sourceFilename?.replace(/\.txt$/i, "") || "text").slice(0, 80);
   const filename = `${safeStem || "text"}-${Date.now()}.txt`;
   const bucketKey = buildObjectKey(input.tenantId, "text", filename);
-  await uploadObject(bucketKey, buffer, "text/plain");
+  await uploadObject(bucketKey, buffer, TEXT_PLAIN_UTF8);
 
   return prisma.mediaFile.create({
     data: {
       tenantId: input.tenantId,
       name: textMaterialName(content),
       type: "text",
-      mimeType: "text/plain",
+      mimeType: TEXT_PLAIN_UTF8,
       size: buffer.length,
       bucketKey,
       accessMode: input.accessMode,

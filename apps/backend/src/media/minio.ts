@@ -116,9 +116,10 @@ export function publicUrl(key: string): string {
 
 /** 根据 MIME 类型推断文件分类 */
 export function detectFileType(mimeType: string): "image" | "video" | "text" | "file" {
-    if (mimeType.startsWith("image/")) return "image";
-    if (mimeType.startsWith("video/")) return "video";
-    if (mimeType === "text/plain") return "text";
+    const mime = (mimeType || "").toLowerCase();
+    if (mime.startsWith("image/")) return "image";
+    if (mime.startsWith("video/")) return "video";
+    if (mime.startsWith("text/plain") || mime === "text/plain") return "text";
     return "file";
 }
 

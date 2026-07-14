@@ -18,6 +18,7 @@ import {
   getSizeConfig
 } from "../api/mediaApi";
 import type { MediaFile, MediaFileType, MediaAccessMode, MediaSizeConfig } from "../api/types";
+import { readFileAsDecodedText } from "../textEncoding";
 
 // ── 工具函数 ──────────────────────────────────────────────────────────────────
 
@@ -177,7 +178,7 @@ export function FilesPage() {
       return;
     }
 
-    void f.text().then((raw) => {
+    void readFileAsDecodedText(f).then((raw) => {
       const segments = parseTextSegments(raw);
       setTxtPreview(segments);
       if (segments.length === 0) {

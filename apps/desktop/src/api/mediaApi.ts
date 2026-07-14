@@ -38,5 +38,15 @@ export function fetchMediaFileContent(id: string): Promise<Blob> {
 
 export async function fetchMediaFileText(id: string): Promise<string> {
   const blob = await fetchMediaFileContent(id);
-  return blob.text();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  // 与后台一致：UTF-8 优先，失败再按 GB18030（兼容旧 ANSI txt）
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder("gb18030").decode(bytes);
+    } catch {
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+  }
 }
