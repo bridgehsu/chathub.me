@@ -60,6 +60,7 @@ const wa = {
     status: () => ipcRenderer.invoke("hx:wa:archive-trace-status")
   },
   readComposeText: () => ipcRenderer.invoke("hx:wa:read-compose-text"),
+  clearComposeText: () => ipcRenderer.invoke("hx:wa:clear-compose-text"),
   onStatus: (cb: (p: WaStatus) => void) => {
     const handler = (_e: unknown, p: WaStatus) => cb(p);
     ipcRenderer.on("hx:wa:status", handler);
@@ -85,7 +86,13 @@ const materials = {
 };
 
 const tts = {
-  sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string }) => ipcRenderer.invoke("hx:tts:send-audio-url", input)
+  sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string; clear_compose?: boolean }) =>
+    ipcRenderer.invoke("hx:tts:send-audio-url", input),
+  onProgress: (cb: (p: { phase: string; percent: number }) => void) => {
+    const handler = (_e: unknown, p: { phase: string; percent: number }) => cb(p);
+    ipcRenderer.on("hx:tts:progress", handler);
+    return () => ipcRenderer.removeListener("hx:tts:progress", handler);
+  }
 };
 
 const updates = {

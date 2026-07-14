@@ -81,6 +81,7 @@ interface HxWaBridge {
   };
   onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
   readComposeText(): Promise<{ ok?: boolean; text?: string; has_compose?: boolean; error?: string; reason?: string }>;
+  clearComposeText(): Promise<{ ok?: boolean; cleared?: boolean; error?: string; reason?: string }>;
 }
 
 interface HxMaterialsBridge {
@@ -106,7 +107,12 @@ interface HxUpdatesBridge {
 }
 
 interface HxTtsBridge {
-  sendAudioToWhatsApp(input: { audio_url: string; account_env_id?: string }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
+  sendAudioToWhatsApp(input: {
+    audio_url: string;
+    account_env_id?: string;
+    clear_compose?: boolean;
+  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; send_mode?: string }>;
+  onProgress(cb: (p: { phase: string; percent: number }) => void): () => void;
 }
 
 declare global {

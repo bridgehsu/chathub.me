@@ -545,6 +545,32 @@ html, body, #root { height: 100%; margin: 0; }
 }
 .hx-tts-audio { width: 100%; margin-top: var(--hx-space-1); }
 
+.hx-tts-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--hx-space-1);
+}
+.hx-tts-progress__label {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--hx-space-2);
+  font-size: var(--hx-fs-12, 12px);
+  color: var(--hx-text-muted, #94a3b8);
+}
+.hx-tts-progress__track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--hx-surface-3, rgba(148, 163, 184, 0.25));
+  overflow: hidden;
+}
+.hx-tts-progress__bar {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #0ea5e9, #22c55e);
+  transition: width 200ms ease;
+}
+
 .hx-tts-recorder {
   display: flex;
   flex-direction: column;

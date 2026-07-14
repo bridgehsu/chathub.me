@@ -74,6 +74,7 @@ import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFile
 import { buildSendTextInjection } from "./wa-text-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
+import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 
 /*
@@ -102,6 +103,8 @@ const RESIDENT_REDACTION =
 
 let win: BrowserWindow | null = null;
 let waView: WebContentsView | null = null;
+/** TTS 发送期间强制显示 WA 视图，避免被 React overlay 隐藏导致只能「附加需手动点发送」。 */
+let ttsSendForceVisible = false;
 let currentWaPartition: string | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
@@ -145,11 +148,16 @@ function translationFallbackProvider(): "mock" | "none" {
   return "none";
 }
 
-/** 修正后端返回的音频 URL（缺端口时补全，避免 Electron fetch 连到 80 端口失败）。 */
+/** 修正后端返回的音频 URL（对齐 HX_BACKEND_URL=/api，并兼容预览票路径）。 */
 function resolveBackendMediaUrl(audioUrl: string): string {
   try {
-    const target = new URL(audioUrl);
-    const backend = new URL(`${backendBaseUrl()}/`);
+    const base = backendBaseUrl(); // 通常 …/api
+    const target = new URL(audioUrl, `${base}/`);
+    const preview = target.pathname.match(/\/(?:api\/)?tts\/preview\/([^/]+)\/?$/);
+    if (preview) {
+      return `${base.replace(/\/+$/, "")}/tts/preview/${preview[1]}`;
+    }
+    const backend = new URL(`${base}/`);
     const sameHost = target.hostname === backend.hostname
       || (target.hostname === "localhost" && backend.hostname === "127.0.0.1")
       || (target.hostname === "127.0.0.1" && backend.hostname === "localhost");
@@ -870,6 +878,10 @@ function registerIpc(): void {
 
   ipcMain.on("hx:wa:set-visible", (_e, visible: unknown) => {
     if (!waView) return;
+    if (ttsSendForceVisible) {
+      waView.setVisible(true);
+      return;
+    }
     waView.setVisible(visible === true);
   });
 
@@ -1589,14 +1601,45 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle("hx:wa:clear-compose-text", async () => {
+    if (!waView) return { ok: false, error: "wa_disabled" };
+    try {
+      return await execWA(buildClearComposeTextInjection());
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+
+  const emitTtsProgress = (phase: string, percent: number) => {
+    try {
+      win?.webContents.send("hx:tts:progress", { phase, percent });
+    } catch {
+      /* ignore */
+    }
+  };
+
   ipcMain.handle("hx:tts:send-audio-url", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
     const audioUrl = typeof p.audio_url === "string" ? p.audio_url : "";
     const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : currentWaAccountEnvId || "unknown";
+    const clearCompose = p.clear_compose !== false;
     if (!audioUrl) return { ok: false, error: "missing_audio_url" };
     if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
 
+    ttsSendForceVisible = true;
     try {
+      try { waView.setVisible(true); } catch { /* ignore */ }
+
+      // 先清空输入框，防止草稿文字在发送语音前后被当成文本消息发出
+      if (clearCompose) {
+        try {
+          await execWA(buildClearComposeTextInjection());
+        } catch {
+          /* ignore clear failures */
+        }
+      }
+
+      emitTtsProgress("downloading", 55);
       const downloadUrl = resolveBackendMediaUrl(audioUrl);
       const res = await fetch(downloadUrl);
       if (!res.ok) return { ok: false, error: "audio_download_failed", status: res.status };
@@ -1607,7 +1650,9 @@ function registerIpc(): void {
       let result: unknown;
       let sendMode: "voice_note" | "document_fallback" = "voice_note";
       try {
+        emitTtsProgress("converting", 70);
         const voiceBuffer = await convertMp3ToWhatsAppVoiceOgg(buffer);
+        emitTtsProgress("sending", 85);
         result = await execWA(buildSendVoiceNoteInjection({
           base64: voiceBuffer.toString("base64"),
           fileName: "voice.ogg"
@@ -1626,6 +1671,8 @@ function registerIpc(): void {
             no_chat_text_logged: true
           });
           sendMode = "document_fallback";
+          emitTtsProgress("sending_fallback", 90);
+          try { waView.setVisible(true); } catch { /* ignore */ }
           result = await execWA(buildSendMediaInjection({
             base64: buffer.toString("base64"),
             mimeType: "audio/mpeg",
@@ -1639,6 +1686,8 @@ function registerIpc(): void {
           no_chat_text_logged: true
         });
         sendMode = "document_fallback";
+        emitTtsProgress("sending_fallback", 90);
+        try { waView.setVisible(true); } catch { /* ignore */ }
         result = await execWA(buildSendMediaInjection({
           base64: buffer.toString("base64"),
           mimeType: "audio/mpeg",
@@ -1647,6 +1696,11 @@ function registerIpc(): void {
       }
 
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      if (sent) {
+        // 发送成功后再清一次，确保不残留草稿
+        try { await execWA(buildClearComposeTextInjection()); } catch { /* ignore */ }
+        emitTtsProgress("done", 100);
+      }
       void auditSafetyRawEvent({
         action_type: sent ? "TTS_AUDIO_SENT" : "TTS_AUDIO_ATTACH",
         account_env_id: accountEnvId,
@@ -1654,11 +1708,13 @@ function registerIpc(): void {
         reason_code: sent ? (sendMode === "voice_note" ? "voice_note" : "auto_send") : "attach_only",
         no_chat_text_logged: true
       }, "tts_send");
-      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>) };
+      if (result && typeof result === "object") return { ok: true, ...(result as Record<string, unknown>), send_mode: sendMode };
       return { ok: false, error: "send_failed", result };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
+    } finally {
+      ttsSendForceVisible = false;
     }
   });
 }
