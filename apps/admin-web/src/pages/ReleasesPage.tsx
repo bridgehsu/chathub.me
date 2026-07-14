@@ -14,6 +14,8 @@ import {
   uploadReleaseArtifact,
   publishRelease,
   rollbackRelease,
+  deleteRelease,
+  deleteReleaseArtifact,
   type PublishReleaseReq
 } from "../api/releasesApi";
 import { ApiError } from "../api/errors";
@@ -102,6 +104,29 @@ export function ReleasesPage() {
     }
   }
 
+  async function handleDeleteRelease(id: string, version: string) {
+    if (!window.confirm(`确认删除已回滚版本 ${version}？删除后不可恢复。`)) return;
+    setActionError(null);
+    try {
+      await deleteRelease(id);
+      reload();
+      reloadArtifacts();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "删除失败");
+    }
+  }
+
+  async function handleDeleteArtifact(id: string, filename: string) {
+    if (!window.confirm(`确认删除安装包「${filename}」？将同时从对象存储移除。`)) return;
+    setActionError(null);
+    try {
+      await deleteReleaseArtifact(id);
+      reloadArtifacts();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "删除失败");
+    }
+  }
+
   // 发布弹窗
   const [showPublish, setShowPublish] = useState(false);
   const [form, setForm] = useState<PublishReleaseReq>({ ...EMPTY_FORM });
@@ -162,10 +187,20 @@ export function ReleasesPage() {
     {
       key: "ops",
       header: "操作",
-      render: (r) =>
-        canPublish && r.status === "published" ? (
-          <Button variant="ghost" onClick={() => void handleRollback(r.id)}>回滚</Button>
-        ) : null
+      render: (r) => {
+        if (!canPublish) return null;
+        if (r.status === "published") {
+          return <Button variant="ghost" onClick={() => void handleRollback(r.id)}>回滚</Button>;
+        }
+        if (r.status === "rolled_back") {
+          return (
+            <Button variant="ghost" onClick={() => void handleDeleteRelease(r.id, r.version)}>
+              删除
+            </Button>
+          );
+        }
+        return null;
+      }
     }
   ];
 
@@ -174,6 +209,12 @@ export function ReleasesPage() {
     { key: "platform", header: "平台", render: (r) => <Badge tone="neutral">{platformLabel(r.platform)}</Badge> },
     { key: "filename", header: "文件名" },
     { key: "file_size", header: "大小", render: (r) => formatBytes(r.file_size) },
+    {
+      key: "in_use",
+      header: "关联状态",
+      render: (r) =>
+        r.in_use ? <Badge tone="neutral">已被版本引用</Badge> : <Badge tone="success">可删除</Badge>
+    },
     {
       key: "sha256",
       header: "SHA256",
@@ -189,6 +230,16 @@ export function ReleasesPage() {
           打开
         </a>
       )
+    },
+    {
+      key: "ops",
+      header: "操作",
+      render: (r) =>
+        canPublish && !r.in_use ? (
+          <Button variant="ghost" onClick={() => void handleDeleteArtifact(r.id, r.filename)}>
+            删除
+          </Button>
+        ) : null
     }
   ];
 

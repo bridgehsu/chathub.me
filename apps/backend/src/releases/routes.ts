@@ -46,6 +46,7 @@ interface ReleaseRow {
   releaseNotes: string | null;
   status: string;
   publishedAt: Date;
+  artifactId?: string | null;
 }
 function toDto(r: ReleaseRow): Record<string, unknown> {
   return {
@@ -60,7 +61,8 @@ function toDto(r: ReleaseRow): Record<string, unknown> {
     min_supported_version: r.minSupportedVer,
     release_notes: r.releaseNotes,
     status: r.status,
-    published_at: r.publishedAt.toISOString()
+    published_at: r.publishedAt.toISOString(),
+    artifact_id: r.artifactId ?? null
   };
 }
 
@@ -162,6 +164,39 @@ export async function releaseRoutes(app: FastifyInstance): Promise<void> {
       });
       notifyReleaseChanged(r.platform, r.channel);
       return reply.send({ ok: true, data: toDto(updated as ReleaseRow) });
+    }
+  );
+
+  // ── 删除（Admin）：仅已回滚版本 ──
+  app.delete<{ Params: { id: string } }>(
+    "/releases/:id",
+    { preHandler: [requireAuth, requirePermission("RELEASE_PUBLISH")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const r = await prisma.appRelease.findUnique({ where: { id: req.params.id } });
+      if (!r) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      if (r.status !== "rolled_back") {
+        return reply.status(400).send({
+          ok: false,
+          error: "not_rolled_back",
+          message: "只能删除已回滚的版本",
+          reqId: req.id
+        });
+      }
+      await prisma.appRelease.delete({ where: { id: r.id } });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "RELEASE_DELETED",
+        resourceType: "app_release",
+        resourceId: r.id,
+        metadata: { success: true, platform: r.platform, version: r.version },
+        ip: req.ip,
+        userAgent: ua(req)
+      });
+      notifyReleaseChanged(r.platform, r.channel);
+      return reply.send({ ok: true, data: { id: r.id } });
     }
   );
 
