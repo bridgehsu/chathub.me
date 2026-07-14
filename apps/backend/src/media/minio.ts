@@ -43,6 +43,14 @@ export function buildObjectKey(tenantId: string, type: string, filename: string)
     return `media/${tenantId}/${type}/${ym}/${randomUUID()}${ext}`;
 }
 
+/** 内部 IM 附件 key：im/{tenantId}/{kind}/{YYYYMM}/{uuid}.{ext} */
+export function buildImObjectKey(tenantId: string, kind: string, filename: string): string {
+    const ext = path.extname(filename) || "";
+    const ym = new Date().toISOString().slice(0, 7).replace("-", "");
+    const safeKind = ["image", "video", "file"].includes(kind) ? kind : "file";
+    return `im/${tenantId}/${safeKind}/${ym}/${randomUUID()}${ext}`;
+}
+
 /** 生成安装包 object key：releases/{platform}/{YYYYMM}/{uuid}-{filename} */
 export function buildReleaseObjectKey(platform: string, filename: string): string {
     const ext = path.extname(filename) || "";

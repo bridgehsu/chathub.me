@@ -416,11 +416,15 @@ model ImMessage {
   conversationId String    @map("conversation_id")
   senderId       String    @map("sender_id")
   clientMsgId    String?   @map("client_msg_id")     // 客户端幂等 id（重发去重）
-  type           String    @default("text")          // text | image | file | system
-  body           String?                             // 正文（明文）
+  type           String    @default("text")          // text | image | video | file | system
+  body           String?                             // 正文/说明（明文）
   editedBody     String?   @map("edited_body")       // 最新编辑内容（明文）
   edited         Boolean   @default(false)
   deleted        Boolean   @default(false)            // 撤回/删除（软删，正文保留留痕）
+  storageKey     String?   @map("storage_key")       // MinIO object key（附件）
+  fileName       String?   @map("file_name")
+  mimeType       String?   @map("mime_type")
+  fileSize       Int?      @map("file_size")         // 字节
   createdAt      DateTime  @default(now()) @map("created_at")
   editedAt       DateTime? @map("edited_at")
   deletedAt      DateTime? @map("deleted_at")
