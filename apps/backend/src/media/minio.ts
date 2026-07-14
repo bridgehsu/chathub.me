@@ -59,21 +59,28 @@ export function buildArchiveObjectKey(filename: string): string {
     return `archive/${ym}/${randomUUID()}-${base}${ext}`;
 }
 
-/** 上传文件到 MinIO。支持 Buffer 或可读流。 */
+function toNodeReadable(input: Buffer | Readable | globalThis.ReadableStream<Uint8Array>): Buffer | Readable {
+    if (Buffer.isBuffer(input)) return input;
+    if (input instanceof Readable) return input;
+    return Readable.fromWeb(input);
+}
+
+/** 上传文件到 MinIO。支持 Buffer、Node 可读流或 Web ReadableStream。 */
 export async function uploadObject(
     key: string,
-    input: Buffer | Readable,
+    input: Buffer | Readable | globalThis.ReadableStream<Uint8Array>,
     mimeType: string,
     size?: number
 ): Promise<void> {
     const client = getMinioClient();
     const bucket = getBucket();
     await ensureBucket(client, bucket);
-    if (Buffer.isBuffer(input)) {
-        await client.putObject(bucket, key, input, input.length, {"Content-Type": mimeType});
+    const readable = toNodeReadable(input);
+    if (Buffer.isBuffer(readable)) {
+        await client.putObject(bucket, key, readable, readable.length, {"Content-Type": mimeType});
         return;
     }
-    await client.putObject(bucket, key, input, size, {"Content-Type": mimeType});
+    await client.putObject(bucket, key, readable, size, {"Content-Type": mimeType});
 }
 
 /** 删除 MinIO object */
