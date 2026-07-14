@@ -75,7 +75,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     const filename = data.filename || "archive.bin";
     const mimeType = data.mimetype || "application/octet-stream";
     const bucketKey = buildArchiveObjectKey(filename);
-    await uploadObject(bucketKey, data.file as NodeJS.ReadableStream, mimeType);
+    await uploadObject(bucketKey, data.file as unknown as globalThis.ReadableStream<Uint8Array>, mimeType);
 
     return reply.status(201).send({
       ok: true,

@@ -17,6 +17,7 @@ import { blockedTermsRoutes } from "./translation/blocked-terms-routes.js";
 import { qualityRoutes } from "./translation/quality-routes.js";
 import { settingsRoutes } from "./settings/routes.js";
 import { imRoutes } from "./im/routes.js";
+import { imAttachmentRoutes } from "./im/attachments.js";
 import { realtimeRoutes } from "./im/realtime.js";
 import { assignmentRoutes } from "./assignment/routes.js";
 import { releaseRoutes } from "./releases/routes.js";
@@ -92,6 +93,14 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(qualityRoutes);
   void app.register(imRoutes);
   void app.register(assignmentRoutes);
+
+  // 内部 IM 附件上传（视频最大 200MB）
+  await app.register(async function imAttachmentScope(scope) {
+    await scope.register(fastifyMultipart, {
+      limits: { fileSize: 200 * 1024 * 1024, files: 1 }
+    });
+    await scope.register(imAttachmentRoutes);
+  });
 
   // 安装包上传需更大 multipart 限制（512MB）
   await app.register(async function releaseArtifactScope(scope) {

@@ -5,8 +5,17 @@
 import { apiClient } from "./apiClient.js";
 
 export type ImConvType = "direct" | "group";
-export type ImMsgType = "text" | "image" | "file" | "system";
+export type ImMsgType = "text" | "image" | "video" | "file" | "system";
 export type ImRole = "owner" | "admin" | "member";
+export type ImAttachKind = "image" | "video" | "file";
+
+export interface ImAttachment {
+  storage_key: string;
+  kind: ImAttachKind;
+  mime_type: string | null;
+  size_bytes: number | null;
+  file_name: string | null;
+}
 
 export interface ImConversationRow {
   id: string;
@@ -31,6 +40,8 @@ export interface ImMessageRow {
   deleted: boolean;
   created_at: string;
   edited_at: string | null;
+  attachment?: ImAttachment | null;
+  recalled_body?: string | null;
 }
 
 export interface ImMemberRow {
@@ -55,6 +66,14 @@ export interface ImDirectoryUser {
   username: string;
   role: string;
   online: boolean;
+}
+
+export interface ImUploadResult {
+  storage_key: string;
+  kind: ImAttachKind;
+  mime_type: string;
+  size_bytes: number;
+  file_name: string;
 }
 
 export function listConversations(): Promise<ImConversationRow[]> {
@@ -94,15 +113,30 @@ export function loadHistory(
   });
 }
 
-export function sendMessage(convId: string, clientMsgId: string, body: string): Promise<ImMessageRow> {
+export function sendMessage(
+  convId: string,
+  clientMsgId: string,
+  body: string,
+  attachment?: ImUploadResult
+): Promise<ImMessageRow> {
+  if (attachment) {
+    return apiClient.post(`/im/conversations/${convId}/messages`, {
+      client_msg_id: clientMsgId,
+      type: attachment.kind,
+      body: body || attachment.file_name || undefined,
+      attachment: {
+        storage_key: attachment.storage_key,
+        kind: attachment.kind,
+        mime_type: attachment.mime_type,
+        size_bytes: attachment.size_bytes,
+        file_name: attachment.file_name
+      }
+    });
+  }
   return apiClient.post(`/im/conversations/${convId}/messages`, { client_msg_id: clientMsgId, body });
 }
 
-export function editMessage(msgId: string, body: string): Promise<ImMessageRow> {
-  return apiClient.patch(`/im/messages/${msgId}`, { body });
-}
-
-export function deleteMessage(msgId: string): Promise<ImMessageRow> {
+export function deleteMessage(msgId: string): Promise<ImMessageRow & { recalled_body?: string | null }> {
   return apiClient.del(`/im/messages/${msgId}`);
 }
 
@@ -118,12 +152,10 @@ export function removeMember(convId: string, userId: string): Promise<{ removed:
   return apiClient.del(`/im/conversations/${convId}/members/${userId}`);
 }
 
-/** 群主设置/取消管理员（role=admin|member）。 */
 export function setMemberRole(convId: string, userId: string, role: "admin" | "member"): Promise<{ user_id: string; role: string }> {
   return apiClient.patch(`/im/conversations/${convId}/members/${userId}`, { role });
 }
 
-/** 群主转让：仅可转给当前管理员；本人变为管理员。 */
 export function transferOwnership(convId: string, userId: string): Promise<{ id: string; owner_user_id: string }> {
   return apiClient.post(`/im/conversations/${convId}/transfer`, { user_id: userId });
 }
@@ -135,4 +167,16 @@ export function listDirectory(): Promise<ImDirectoryUser[]> {
 export function listPresence(userIds: string[]): Promise<{ user_id: string; status: string; last_seen_at: string | null }[]> {
   if (userIds.length === 0) return Promise.resolve([]);
   return apiClient.get("/im/presence", { query: { user_ids: userIds.join(",") } });
+}
+
+/** 上传 IM 附件（multipart）。 */
+export function uploadImAttachment(file: File): Promise<ImUploadResult> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiClient.postForm<ImUploadResult>("/im/attachments", form);
+}
+
+/** 拉取消息附件二进制（需会话成员）。 */
+export function fetchMessageContent(messageId: string): Promise<Blob> {
+  return apiClient.fetchBlob(`/im/messages/${messageId}/content`);
 }

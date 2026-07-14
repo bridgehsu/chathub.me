@@ -6,7 +6,6 @@ import {
   createGroup,
   deleteMessage,
   dissolveConversation,
-  editMessage,
   getConversation,
   listConversations,
   listDirectory,
@@ -17,22 +16,34 @@ import {
   sendMessage,
   setMemberRole,
   transferOwnership,
+  uploadImAttachment,
   type ImConversationDetail,
   type ImConversationRow,
   type ImDirectoryUser,
   type ImMessageRow
 } from "../api/imApi";
+import { ImAttachmentView } from "./ImAttachmentView";
 import { openImSocket, type ImSocketEvent, type ImSocketHandle } from "./imSocket";
 
 type SideTab = "chats" | "people";
 type Panel = null | "members" | "addMembers" | "newGroup";
 
 const PAGE_SIZE = 50;
+/** 本人撤回时限：发送后 5 分钟内。 */
+const RECALL_WINDOW_MS = 5 * 60 * 1000;
+/** 群聊名称最多字数。 */
+const GROUP_TITLE_MAX = 20;
 
 function roleLabel(role: string): string {
   if (role === "owner") return "群主";
   if (role === "admin") return "管理员";
   return "成员";
+}
+
+function canRecallOwn(m: ImMessageRow, now = Date.now()): boolean {
+  if (m.deleted) return false;
+  const t = new Date(m.created_at).getTime();
+  return Number.isFinite(t) && now - t <= RECALL_WINDOW_MS;
 }
 
 /** 内部员工 IM 独立页（与 WhatsApp/TG 无关）。接后端 REST + /realtime WS。 */
@@ -59,6 +70,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const [groupTitle, setGroupTitle] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [preview, setPreview] = useState<{ kind: "image" | "video"; url: string; name: string } | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selRef = useRef<string | null>(null);
   selRef.current = selId;
@@ -276,6 +292,31 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     }
   };
 
+  const sendAttachmentFile = async (file: File) => {
+    if (!selId || selConv?.status === "dissolved" || uploading) return;
+    setUploading(true);
+    stickBottom.current = true;
+    const caption = composer.trim();
+    try {
+      const uploaded = await uploadImAttachment(file);
+      const row = await sendMessage(selId, crypto.randomUUID(), caption, uploaded);
+      setComposer("");
+      addMessage(row);
+      void reloadConvs();
+      flash(`${uploaded.kind === "image" ? "图片" : uploaded.kind === "video" ? "视频" : "文件"}已发送`);
+    } catch {
+      flash("附件发送失败（请检查大小：图片≤10MB / 视频≤200MB / 文件≤50MB）");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onPickFile = (input: HTMLInputElement | null) => {
+    const file = input?.files?.[0];
+    if (input) input.value = "";
+    if (file) void sendAttachmentFile(file);
+  };
+
   const onComposerChange = (v: string) => {
     setComposer(v);
     if (selConv?.status === "dissolved") return;
@@ -316,6 +357,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     const title = groupTitle.trim();
     if (!title) {
       flash("请填写群名称");
+      return;
+    }
+    if (title.length > GROUP_TITLE_MAX) {
+      flash(`群名称最多 ${GROUP_TITLE_MAX} 字`);
       return;
     }
     setBusy(true);
@@ -360,6 +405,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     const next = renameDraft.trim();
     if (!next) {
       flash("群名称不能为空");
+      return;
+    }
+    if (next.length > GROUP_TITLE_MAX) {
+      flash(`群名称最多 ${GROUP_TITLE_MAX} 字`);
       return;
     }
     if (next === (selConv.title ?? detail?.title ?? "")) {
@@ -458,27 +507,33 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     }
   };
 
-  const doEdit = async (m: ImMessageRow) => {
-    if (m.sender_id !== user.user_id || m.deleted) return;
-    const next = window.prompt("编辑消息", m.body ?? "");
-    if (next == null || !next.trim()) return;
-    const row = await editMessage(m.id, next.trim()).catch(() => null);
-    if (row) {
-      addMessage(row);
-      void reloadConvs();
-    } else flash("编辑失败");
+  /** 本人撤回：无二次确认；≤5 分钟；原文填回输入框便于重发。群管删除他人消息同样不弹确认。 */
+  const doRecallOwn = async (m: ImMessageRow) => {
+    if (m.deleted || m.sender_id !== user.user_id) return;
+    if (!canRecallOwn(m)) {
+      flash("已超过 5 分钟，无法撤回");
+      return;
+    }
+    const text = m.body ?? "";
+    const row = await deleteMessage(m.id).catch(() => null);
+    if (!row) {
+      flash("撤回失败（可能已超时）");
+      return;
+    }
+    addMessage(row);
+    setComposer(row.recalled_body ?? text);
+    stickBottom.current = true;
+    void reloadConvs();
+    flash("已撤回，内容已填回输入框，可修改后重发");
   };
 
-  const doDelete = async (m: ImMessageRow) => {
-    if (m.deleted) return;
-    const mine = m.sender_id === user.user_id;
-    if (!mine && !canManage) return;
-    if (!window.confirm(mine ? "撤回这条消息？" : "删除这条消息？")) return;
+  const doDeleteOthers = async (m: ImMessageRow) => {
+    if (m.deleted || m.sender_id === user.user_id || !canManage) return;
     const row = await deleteMessage(m.id).catch(() => null);
     if (row) {
       addMessage(row);
       void reloadConvs();
-    } else flash("操作失败");
+    } else flash("删除失败");
   };
 
   const loadOlder = async () => {
@@ -533,6 +588,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const convOnline = (c: ImConversationRow) => (c.peer ? !!presence[c.peer.user_id] : false);
 
   const peopleForPanel = directory.filter((d) => d.user_id !== user.user_id);
+  const picking = panel === "newGroup" || panel === "addMembers";
 
   return (
     <div className="hx-im">
@@ -547,68 +603,59 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       </header>
 
       <div className="hx-im__body">
-        <aside className="hx-im__side">
-          <div className="hx-im__tabs">
-            <button type="button" className={tab === "chats" ? "is-active" : ""} onClick={() => setTab("chats")}>
-              会话
-            </button>
-            <button
-              type="button"
-              className={tab === "people" ? "is-active" : ""}
-              onClick={() => {
-                setTab("people");
-                if (panel !== "addMembers" && panel !== "newGroup") setPanel(null);
-              }}
-            >
-              同事
-            </button>
-            <button type="button" className="hx-im__newgroup" onClick={openNewGroup} title="新建群聊">
-              ＋群
-            </button>
-          </div>
+        <aside className={`hx-im__side ${picking ? "is-picking" : ""}`}>
+          {picking ? (
+            <div className="hx-im__pickhead">
+              <strong>{panel === "newGroup" ? "新建群聊" : "添加成员"}</strong>
+              <span>
+                {panel === "newGroup"
+                  ? "填写群名并勾选同事"
+                  : `加入「${selConv ? convTitle(selConv) : ""}」`}
+              </span>
+            </div>
+          ) : (
+            <div className="hx-im__tabs">
+              <button type="button" className={tab === "chats" ? "is-active" : ""} onClick={() => setTab("chats")}>
+                会话
+              </button>
+              <button
+                type="button"
+                className={tab === "people" ? "is-active" : ""}
+                onClick={() => {
+                  setTab("people");
+                  setPanel(null);
+                }}
+              >
+                同事
+              </button>
+              <button type="button" className="hx-im__newgroup" onClick={openNewGroup} title="新建群聊">
+                ＋群
+              </button>
+            </div>
+          )}
 
           {panel === "newGroup" && (
             <div className="hx-im__picker">
               <input
                 className="hx-im__picker-input"
-                placeholder="群名称"
+                placeholder={`群名称（最多 ${GROUP_TITLE_MAX} 字）`}
                 value={groupTitle}
-                onChange={(e) => setGroupTitle(e.target.value)}
+                maxLength={GROUP_TITLE_MAX}
+                onChange={(e) => setGroupTitle(e.target.value.slice(0, GROUP_TITLE_MAX))}
               />
-              <p className="hx-im__picker-hint">勾选初始成员（可稍后加人）</p>
-              <div className="hx-im__picker-actions">
-                <button type="button" disabled={busy} onClick={() => void submitNewGroup()}>
-                  创建
-                </button>
-                <button type="button" className="is-ghost" onClick={() => setPanel(null)}>
-                  取消
-                </button>
-              </div>
+              <p className="hx-im__picker-hint">
+                已选 {pickIds.length} 人（可稍后加人） · {groupTitle.trim().length}/{GROUP_TITLE_MAX}
+              </p>
             </div>
           )}
 
           {panel === "addMembers" && (
             <div className="hx-im__picker">
-              <p className="hx-im__picker-hint">勾选要加入「{selConv ? convTitle(selConv) : ""}」的同事</p>
-              <div className="hx-im__picker-actions">
-                <button type="button" disabled={busy || pickIds.length === 0} onClick={() => void submitAddMembers()}>
-                  添加 ({pickIds.length})
-                </button>
-                <button
-                  type="button"
-                  className="is-ghost"
-                  onClick={() => {
-                    setPickIds([]);
-                    setPanel("members");
-                  }}
-                >
-                  取消
-                </button>
-              </div>
+              <p className="hx-im__picker-hint">勾选要加入的同事，已选 {pickIds.length} 人</p>
             </div>
           )}
 
-          {tab === "chats" && panel !== "newGroup" && panel !== "addMembers" ? (
+          {tab === "chats" && !picking ? (
             <ul className="hx-im__list">
               {convs.length === 0 && <li className="hx-im__empty">还没有会话，去「同事」发起私聊或点「＋群」</li>}
               {convs.map((c) => (
@@ -638,7 +685,6 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           ) : (
             <ul className="hx-im__list">
               {peopleForPanel.map((d) => {
-                const picking = panel === "newGroup" || panel === "addMembers";
                 const alreadyIn = panel === "addMembers" && memberIdSet.has(d.user_id);
                 const checked = pickIds.includes(d.user_id);
                 return (
@@ -667,8 +713,44 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   </li>
                 );
               })}
-              {!pickingPeople(panel) && <li className="hx-im__hint">点击同事发起私聊</li>}
+              {!picking && <li className="hx-im__hint">点击同事发起私聊</li>}
             </ul>
+          )}
+
+          {picking && (
+            <div className="hx-im__pickfoot">
+              <button
+                type="button"
+                className="hx-im__btn hx-im__btn--ghost"
+                onClick={() => {
+                  setPickIds([]);
+                  setGroupTitle("");
+                  if (panel === "addMembers") setPanel("members");
+                  else setPanel(null);
+                }}
+              >
+                取消
+              </button>
+              {panel === "newGroup" ? (
+                <button
+                  type="button"
+                  className="hx-im__btn hx-im__btn--primary"
+                  disabled={busy || !groupTitle.trim()}
+                  onClick={() => void submitNewGroup()}
+                >
+                  创建群聊
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="hx-im__btn hx-im__btn--primary"
+                  disabled={busy || pickIds.length === 0}
+                  onClick={() => void submitAddMembers()}
+                >
+                  添加 ({pickIds.length})
+                </button>
+              )}
+            </div>
           )}
         </aside>
 
@@ -712,7 +794,13 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                       {canManage && selConv.status === "active" && (
                         <button
                           type="button"
+                          className={panel === "addMembers" ? "is-active" : ""}
                           onClick={() => {
+                            if (panel === "addMembers") {
+                              setPickIds([]);
+                              setPanel("members");
+                              return;
+                            }
                             setPickIds([]);
                             setPanel("addMembers");
                             setTab("people");
@@ -750,15 +838,18 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 <div className="hx-im__search">
                   <input
                     value={renameDraft}
-                    placeholder="输入新的群名称"
-                    maxLength={128}
+                    placeholder={`输入新的群名称（最多 ${GROUP_TITLE_MAX} 字）`}
+                    maxLength={GROUP_TITLE_MAX}
                     autoFocus
-                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onChange={(e) => setRenameDraft(e.target.value.slice(0, GROUP_TITLE_MAX))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void submitRename();
                       if (e.key === "Escape") setRenaming(false);
                     }}
                   />
+                  <span className="hx-im__cnt" style={{ alignSelf: "center" }}>
+                    {renameDraft.trim().length}/{GROUP_TITLE_MAX}
+                  </span>
                   <button type="button" disabled={busy || !renameDraft.trim()} onClick={() => void submitRename()}>
                     保存
                   </button>
@@ -806,7 +897,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   )}
                   {messages.map((m) => {
                     const mine = m.sender_id === user.user_id;
-                    const canDelete = mine || canManage;
+                    const showRecall = mine && canRecallOwn(m);
+                    const showModDelete = !mine && canManage && !m.deleted;
                     return (
                       <div key={m.id} className={`hx-im__msg ${mine ? "is-mine" : ""}`}>
                         {!mine && selConv.type === "group" && (
@@ -817,24 +909,43 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                             <span className="hx-im__deleted">已撤回</span>
                           ) : (
                             <>
-                              <span className="hx-im__text">{m.body}</span>
+                              {m.attachment && (
+                                <ImAttachmentView message={m} onPreview={(kind, url, name) => setPreview({ kind, url, name })} />
+                              )}
+                              {m.body && (!m.attachment || m.body !== m.attachment.file_name) && (
+                                <span className="hx-im__text">{m.body}</span>
+                              )}
                               {m.edited && <span className="hx-im__edited">已编辑</span>}
                             </>
                           )}
                         </div>
                         <span className="hx-im__time">{formatTime(m.created_at)}</span>
-                        {!m.deleted && (mine || canDelete) && (
-                          <span className={`hx-im__acts ${!mine ? "is-mod" : ""}`}>
-                            {mine && (
-                              <button type="button" onClick={() => void doEdit(m)}>
-                                编辑
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button type="button" onClick={() => void doDelete(m)}>
-                                {mine ? "撤回" : "删除"}
-                              </button>
-                            )}
+                        {!m.deleted && showRecall && (
+                          <span className="hx-im__acts">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void doRecallOwn(m);
+                              }}
+                            >
+                              撤回
+                            </button>
+                          </span>
+                        )}
+                        {!m.deleted && showModDelete && (
+                          <span className="hx-im__acts is-mod">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void doDeleteOthers(m);
+                              }}
+                            >
+                              删除
+                            </button>
                           </span>
                         )}
                       </div>
@@ -871,22 +982,42 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                           {selConv.status === "active" && m.user_id !== user.user_id && (
                             <span className="hx-im__member-acts">
                               {isOwner && m.role === "member" && (
-                                <button type="button" className="is-ghost" disabled={busy} onClick={() => void doSetRole(m.user_id, "admin")}>
+                                <button
+                                  type="button"
+                                  className="hx-im__chip hx-im__chip--accent"
+                                  disabled={busy}
+                                  onClick={() => void doSetRole(m.user_id, "admin")}
+                                >
                                   设管理员
                                 </button>
                               )}
                               {isOwner && m.role === "admin" && (
                                 <>
-                                  <button type="button" className="is-ghost" disabled={busy} onClick={() => void doTransfer(m.user_id)}>
+                                  <button
+                                    type="button"
+                                    className="hx-im__chip hx-im__chip--warn"
+                                    disabled={busy}
+                                    onClick={() => void doTransfer(m.user_id)}
+                                  >
                                     转让群主
                                   </button>
-                                  <button type="button" className="is-ghost" disabled={busy} onClick={() => void doSetRole(m.user_id, "member")}>
+                                  <button
+                                    type="button"
+                                    className="hx-im__chip"
+                                    disabled={busy}
+                                    onClick={() => void doSetRole(m.user_id, "member")}
+                                  >
                                     取消管理
                                   </button>
                                 </>
                               )}
                               {canRemoveMember(m.role) && (
-                                <button type="button" className="is-ghost" disabled={busy} onClick={() => void doRemoveMember(m.user_id)}>
+                                <button
+                                  type="button"
+                                  className="hx-im__chip hx-im__chip--danger"
+                                  disabled={busy}
+                                  onClick={() => void doRemoveMember(m.user_id)}
+                                >
                                   移出
                                 </button>
                               )}
@@ -899,39 +1030,110 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 )}
               </div>
 
-              <div className="hx-im__composer">
-                <textarea
-                  value={composer}
-                  placeholder={selConv.status === "dissolved" ? "群已解散，无法发送" : "输入消息，Enter 发送，Shift+Enter 换行"}
-                  disabled={selConv.status === "dissolved"}
-                  onChange={(e) => onComposerChange(e.target.value)}
-                  onCompositionStart={() => {
-                    composing.current = true;
-                  }}
-                  onCompositionEnd={() => {
-                    composing.current = false;
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void doSend();
+              <div className="hx-im__composer-wrap">
+                <div className="hx-im__attach-tools">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={() => onPickFile(imageInputRef.current)}
+                  />
+                  <input
+                    ref={videoInputRef}
+                    type="file"
+                    accept="video/*"
+                    hidden
+                    onChange={() => onPickFile(videoInputRef.current)}
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    hidden
+                    onChange={() => onPickFile(fileInputRef.current)}
+                  />
+                  <button
+                    type="button"
+                    className="hx-im__attach-btn"
+                    disabled={selConv.status === "dissolved" || uploading}
+                    onClick={() => imageInputRef.current?.click()}
+                  >
+                    图片
+                  </button>
+                  <button
+                    type="button"
+                    className="hx-im__attach-btn"
+                    disabled={selConv.status === "dissolved" || uploading}
+                    onClick={() => videoInputRef.current?.click()}
+                  >
+                    视频
+                  </button>
+                  <button
+                    type="button"
+                    className="hx-im__attach-btn"
+                    disabled={selConv.status === "dissolved" || uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    文件
+                  </button>
+                  {uploading && <span className="hx-im__attach-uploading">上传发送中…</span>}
+                </div>
+                <div className="hx-im__composer">
+                  <textarea
+                    value={composer}
+                    placeholder={
+                      selConv.status === "dissolved"
+                        ? "群已解散，无法发送"
+                        : "输入消息，Enter 发送；也可先写说明再点图片/视频/文件"
                     }
-                  }}
-                />
-                <button type="button" disabled={!composer.trim() || selConv.status === "dissolved"} onClick={() => void doSend()}>
-                  发送
-                </button>
+                    disabled={selConv.status === "dissolved" || uploading}
+                    onChange={(e) => onComposerChange(e.target.value)}
+                    onCompositionStart={() => {
+                      composing.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      composing.current = false;
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void doSend();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={!composer.trim() || selConv.status === "dissolved" || uploading}
+                    onClick={() => void doSend()}
+                  >
+                    发送
+                  </button>
+                </div>
               </div>
             </>
           )}
         </section>
       </div>
+
+      {preview && (
+        <div className="hx-im__lightbox" onClick={() => setPreview(null)} role="presentation">
+          <div className="hx-im__lightbox-inner" onClick={(e) => e.stopPropagation()} role="dialog">
+            <header>
+              <strong>{preview.name}</strong>
+              <button type="button" onClick={() => setPreview(null)}>
+                关闭
+              </button>
+            </header>
+            {preview.kind === "image" ? (
+              <img src={preview.url} alt={preview.name} />
+            ) : (
+              <video src={preview.url} controls autoPlay />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
-}
-
-function pickingPeople(panel: Panel): boolean {
-  return panel === "newGroup" || panel === "addMembers";
 }
 
 function formatTime(iso: string): string {
