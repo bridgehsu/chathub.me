@@ -5,7 +5,14 @@ import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
-type WaStatus = { state: string; urlHost: string; title: string };
+type WaStatus = {
+  state: string;
+  urlHost: string;
+  title: string;
+  errorCode?: number;
+  errorDesc?: string;
+  proxyConfigured?: boolean;
+};
 type ArchiveTraceStatus = {
   enabled?: boolean;
   installed?: boolean;
@@ -316,6 +323,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         )}
         <span className="hx-page-sub">采样后自动创建仅您可用的专属语音模板</span>
       </div>
+      {status.state === "error" && (
+        <Alert tone="danger">
+          无法打开 WhatsApp Web
+          {status.errorDesc ? `（${status.errorDesc}${status.errorCode != null ? ` / ${status.errorCode}` : ""}）` : ""}
+          。当前网络访问 web.whatsapp.com 失败
+          {status.proxyConfigured
+            ? "；已配置 HX_WA_PROXY，请确认代理可用后点「重新加载」。"
+            : "；侧栏「代理 on」仅为 UI 占位。请在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 socks5://127.0.0.1:7890）后重启桌面端。"}
+        </Alert>
+      )}
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (
           <div className="hx-wa__diag">

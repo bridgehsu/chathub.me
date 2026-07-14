@@ -8,7 +8,14 @@ interface HxWaBridge {
   reload(): void;
   openDevTools(): void;
   clearSession(): Promise<{ cleared: boolean }>;
-  getStatus(): Promise<{ state: string; urlHost: string; title: string }>;
+  getStatus(): Promise<{
+    state: string;
+    urlHost: string;
+    title: string;
+    errorCode?: number;
+    errorDesc?: string;
+    proxyConfigured?: boolean;
+  }>;
   runDiagnostic(): Promise<unknown>;
   bubble: {
     enable(): Promise<unknown>;

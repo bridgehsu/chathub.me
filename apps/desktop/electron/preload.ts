@@ -5,7 +5,14 @@ import { contextBridge, ipcRenderer } from "electron";
  * 不暴露 ipcRenderer 原始对象 / require / process。
  */
 type Bounds = { x: number; y: number; width: number; height: number };
-type WaStatus = { state: string; urlHost: string; title: string };
+type WaStatus = {
+  state: string;
+  urlHost: string;
+  title: string;
+  errorCode?: number;
+  errorDesc?: string;
+  proxyConfigured?: boolean;
+};
 type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string };
 
 const wa = {
