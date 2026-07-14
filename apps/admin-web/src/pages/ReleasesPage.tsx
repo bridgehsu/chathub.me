@@ -75,15 +75,21 @@ export function ReleasesPage() {
   const [uploadPlatform, setUploadPlatform] = useState<ReleasePlatform>("mac_arm64");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
 
   async function handleUploadArtifact() {
     if (!uploadFile) return;
     setUploading(true);
+    setUploadProgress(0);
     setActionError(null);
     setUploadSuccess(null);
     try {
-      const created = await uploadReleaseArtifact({ file: uploadFile, platform: uploadPlatform });
+      const created = await uploadReleaseArtifact({
+        file: uploadFile,
+        platform: uploadPlatform,
+        onProgress: setUploadProgress
+      });
       setUploadFile(null);
       setUploadSuccess(`已上传 ${created.filename}，SHA256 已保存`);
       reloadArtifacts();
@@ -91,6 +97,7 @@ export function ReleasesPage() {
       setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "上传失败");
     } finally {
       setUploading(false);
+      setUploadProgress(0);
     }
   }
 
@@ -274,6 +281,32 @@ export function ReleasesPage() {
               {uploading ? "上传中…" : "上传到 MinIO"}
             </Button>
           </div>
+          {uploading && (
+            <div style={{ marginTop: "var(--hx-space-3)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--hx-space-2)", marginBottom: "var(--hx-space-1)" }}>
+                <span className="hx-page-sub">上传进度</span>
+                <span className="hx-page-sub">{uploadProgress}%</span>
+              </div>
+              <div
+                style={{
+                  height: 8,
+                  borderRadius: 999,
+                  background: "var(--hx-surface-2)",
+                  overflow: "hidden"
+                }}
+              >
+                <div
+                  style={{
+                    width: `${uploadProgress}%`,
+                    height: "100%",
+                    borderRadius: 999,
+                    background: "linear-gradient(90deg, var(--hx-accent), var(--hx-accent-2))",
+                    transition: "width 120ms linear"
+                  }}
+                />
+              </div>
+            </div>
+          )}
           {uploadSuccess && (
             <div style={{ marginTop: "var(--hx-space-2)" }}>
               <Alert tone="success">{uploadSuccess}</Alert>

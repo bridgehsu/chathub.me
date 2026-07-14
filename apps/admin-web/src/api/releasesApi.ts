@@ -20,6 +20,7 @@ export function listReleaseArtifacts(
 export interface UploadReleaseArtifactParams {
   file: File;
   platform: ReleasePlatform;
+  onProgress?: (percent: number) => void;
 }
 
 export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams): Promise<ReleaseArtifact> {
@@ -31,22 +32,36 @@ export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams)
   const access = tokens.getAccess();
   const baseUrl = apiClient.baseUrl;
 
-  const res = await fetch(`${baseUrl}/release-artifacts/upload`, {
-    method: "POST",
-    headers: access ? { authorization: `Bearer ${access}` } : {},
-    body: form
-  });
+  return await new Promise<ReleaseArtifact>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${baseUrl}/release-artifacts/upload`);
+    if (access) xhr.setRequestHeader("authorization", `Bearer ${access}`);
+    xhr.responseType = "json";
 
-  const json = await res.json() as {
-    ok: boolean;
-    data?: ReleaseArtifact;
-    error?: string;
-    message?: string;
-  };
-  if (!res.ok || !json.ok || !json.data) {
-    throw new Error(json.message ?? json.error ?? "上传失败");
-  }
-  return json.data;
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !params.onProgress) return;
+      const percent = Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      params.onProgress(percent);
+    };
+
+    xhr.onerror = () => reject(new Error("网络错误"));
+    xhr.onload = () => {
+      const res = xhr;
+      const json = res.response as {
+        ok: boolean;
+        data?: ReleaseArtifact;
+        error?: string;
+        message?: string;
+      } | null;
+      if (res.status < 200 || res.status >= 300 || !json || !json.ok || !json.data) {
+        reject(new Error(json?.message ?? json?.error ?? "上传失败"));
+        return;
+      }
+      resolve(json.data);
+    };
+
+    xhr.send(form);
+  });
 }
 
 export interface PublishReleaseReq {
