@@ -35,6 +35,8 @@ const editMsgSchema = z.object({ body: z.string().min(1).max(8192) }).strict();
 const addMembersSchema = z.object({ user_ids: z.array(z.string().min(1).max(64)).min(1).max(256) }).strict();
 const renameSchema = z.object({ title: z.string().min(1).max(128) }).strict();
 const markReadSchema = z.object({ last_read_message_id: z.string().min(1).max(64) }).strict();
+const setMemberRoleSchema = z.object({ role: z.enum(["admin", "member"]) }).strict();
+const transferOwnerSchema = z.object({ user_id: z.string().min(1).max(64) }).strict();
 
 /** 1:1 去重键：HMAC(sorted(a,b))。 */
 function pairKeyOf(a: string, b: string): string {
@@ -313,6 +315,7 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // 移成员 / 自己退群
+  // 规则：群主不能退群（只能解散或先转让）；管理员可移普通成员，不能移群主/其他管理员；不能移出群主。
   app.delete<{ Params: { id: string; userId: string } }>("/im/conversations/:id/members/:userId", guard, async (req, reply) => {
     const u = req.user!;
     const conv = await conversationOf(req.params.id, u.tenant_id);
@@ -321,10 +324,18 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     if (!mem) return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
     const target = req.params.userId;
     const isSelf = target === u.sub;
+    if (isSelf && mem.role === "owner") {
+      return reply.status(409).send({ ok: false, error: "conflict", reason_code: "OWNER_CANNOT_LEAVE", reqId: req.id });
+    }
     if (!isSelf && !["owner", "admin"].includes(mem.role))
       return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
     const tm = await membership(conv.id, target);
     if (!tm) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (!isSelf) {
+      if (tm.role === "owner") return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+      if (mem.role === "admin" && tm.role !== "member")
+        return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+    }
     await prisma.imMembership.update({ where: { id: tm.id }, data: { leftAt: new Date() } });
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role,
@@ -336,7 +347,71 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { removed: target } });
   });
 
-  // 解散群（owner）
+  // 设置/取消管理员（仅群主；目标不能是群主本人）
+  app.patch<{ Params: { id: string; userId: string } }>(
+    "/im/conversations/:id/members/:userId",
+    guard,
+    async (req, reply) => {
+      const parsed = setMemberRoleSchema.safeParse(req.body);
+      if (!parsed.success) return bad(reply, req);
+      const u = req.user!;
+      const conv = await conversationOf(req.params.id, u.tenant_id);
+      if (!conv || conv.type !== "group" || conv.status !== "active")
+        return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const mem = await membership(conv.id, u.sub);
+      if (!mem || mem.role !== "owner") return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+      const targetId = req.params.userId;
+      if (targetId === u.sub) return bad(reply, req);
+      const tm = await membership(conv.id, targetId);
+      if (!tm) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      if (tm.role === "owner") return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+      if (tm.role === parsed.data.role) {
+        return reply.send({ ok: true, data: { user_id: targetId, role: tm.role } });
+      }
+      await prisma.imMembership.update({ where: { id: tm.id }, data: { role: parsed.data.role } });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id, userId: u.sub, role: u.role,
+        actionType: "IM_MEMBER_ROLE_CHANGED", resourceType: "im_conversation", resourceId: conv.id,
+        metadata: { success: true, target_user_id: targetId, role: parsed.data.role },
+        ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      await emitConvUpdated(conv.id);
+      return reply.send({ ok: true, data: { user_id: targetId, role: parsed.data.role } });
+    }
+  );
+
+  // 转让群主（仅群主；只能转让给当前管理员；原群主降为管理员）
+  app.post<{ Params: { id: string } }>("/im/conversations/:id/transfer", guard, async (req, reply) => {
+    const parsed = transferOwnerSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const conv = await conversationOf(req.params.id, u.tenant_id);
+    if (!conv || conv.type !== "group" || conv.status !== "active")
+      return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    const mem = await membership(conv.id, u.sub);
+    if (!mem || mem.role !== "owner") return reply.status(403).send({ ok: false, error: "forbidden", reqId: req.id });
+    const targetId = parsed.data.user_id;
+    if (targetId === u.sub) return bad(reply, req);
+    const tm = await membership(conv.id, targetId);
+    if (!tm || tm.role !== "admin") {
+      return reply.status(409).send({ ok: false, error: "conflict", reason_code: "TRANSFER_REQUIRES_ADMIN", reqId: req.id });
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.imMembership.update({ where: { id: tm.id }, data: { role: "owner" } });
+      await tx.imMembership.update({ where: { id: mem.id }, data: { role: "admin" } });
+      await tx.imConversation.update({ where: { id: conv.id }, data: { createdBy: targetId } });
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id, userId: u.sub, role: u.role,
+      actionType: "IM_OWNERSHIP_TRANSFERRED", resourceType: "im_conversation", resourceId: conv.id,
+      metadata: { success: true, to_user_id: targetId },
+      ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    await emitConvUpdated(conv.id);
+    return reply.send({ ok: true, data: { id: conv.id, owner_user_id: targetId } });
+  });
+
+  // 解散群（仅群主；管理员不可解散）
   app.post<{ Params: { id: string } }>("/im/conversations/:id/dissolve", guard, async (req, reply) => {
     const u = req.user!;
     const conv = await conversationOf(req.params.id, u.tenant_id);

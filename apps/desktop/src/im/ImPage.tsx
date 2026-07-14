@@ -15,6 +15,8 @@ import {
   removeMember,
   renameConversation,
   sendMessage,
+  setMemberRole,
+  transferOwnership,
   type ImConversationDetail,
   type ImConversationRow,
   type ImDirectoryUser,
@@ -55,6 +57,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const [notice, setNotice] = useState<string | null>(null);
   const [pickIds, setPickIds] = useState<string[]>([]);
   const [groupTitle, setGroupTitle] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
 
   const selRef = useRef<string | null>(null);
   selRef.current = selId;
@@ -198,6 +202,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setSearchInput("");
     setSearchQ("");
     setShowSearch(false);
+    setRenaming(false);
     setPanel(null);
     setSelId(id);
   }, []);
@@ -247,7 +252,14 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   );
   const canManage = myRole === "owner" || myRole === "admin";
   const isOwner = myRole === "owner";
+  const isAdmin = myRole === "admin";
   const memberIdSet = useMemo(() => new Set(detail?.members.map((m) => m.user_id) ?? []), [detail?.members]);
+  const canRemoveMember = (targetRole: string) => {
+    if (targetRole === "owner") return false;
+    if (isOwner) return targetRole === "admin" || targetRole === "member";
+    if (isAdmin) return targetRole === "member";
+    return false;
+  };
 
   const doSend = async () => {
     const text = composer.trim();
@@ -337,14 +349,31 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     }
   };
 
-  const doRename = async () => {
+  const openRename = () => {
+    if (!canManage || selConv?.type !== "group") return;
+    setRenameDraft(selConv.title ?? detail?.title ?? "");
+    setRenaming(true);
+  };
+
+  const submitRename = async () => {
     if (!selId || !canManage || selConv?.type !== "group") return;
-    const next = window.prompt("修改群名称", selConv.title ?? detail?.title ?? "");
-    if (next == null || !next.trim()) return;
+    const next = renameDraft.trim();
+    if (!next) {
+      flash("群名称不能为空");
+      return;
+    }
+    if (next === (selConv.title ?? detail?.title ?? "")) {
+      setRenaming(false);
+      return;
+    }
     setBusy(true);
     try {
-      await renameConversation(selId, next.trim());
-      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+      const res = await renameConversation(selId, next);
+      setConvs((prev) => prev.map((c) => (c.id === selId ? { ...c, title: res.title } : c)));
+      setDetail((d) => (d && d.id === selId ? { ...d, title: res.title } : d));
+      setRenaming(false);
+      flash("群名称已更新");
+      void reloadConvs();
     } catch {
       flash("改名失败（需群主/管理员）");
     } finally {
@@ -353,8 +382,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   };
 
   const doLeave = async () => {
-    if (!selId || selConv?.type !== "group") return;
-    if (!window.confirm(isOwner ? "群主退群前请先转让或解散；确定仍要退出吗？" : "确定退出该群？")) return;
+    if (!selId || selConv?.type !== "group" || isOwner) return;
+    if (!window.confirm("确定退出该群？")) return;
     setBusy(true);
     try {
       await removeMember(selId, user.user_id);
@@ -365,6 +394,35 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       await reloadConvs();
     } catch {
       flash("退群失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doSetRole = async (uid: string, role: "admin" | "member") => {
+    if (!selId || !isOwner) return;
+    setBusy(true);
+    try {
+      await setMemberRole(selId, uid, role);
+      await reloadDetail(selId);
+      flash(role === "admin" ? "已设为管理员" : "已取消管理员");
+    } catch {
+      flash("操作失败（仅群主可设置管理员）");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doTransfer = async (uid: string) => {
+    if (!selId || !isOwner) return;
+    if (!window.confirm(`将群主转让给「${nameOf(uid)}」？转让后你将变为管理员。`)) return;
+    setBusy(true);
+    try {
+      await transferOwnership(selId, uid);
+      await Promise.all([reloadConvs(), reloadDetail(selId)]);
+      flash("群主已转让");
+    } catch {
+      flash("转让失败（只能转让给管理员）");
     } finally {
       setBusy(false);
     }
@@ -386,7 +444,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   };
 
   const doRemoveMember = async (uid: string) => {
-    if (!selId || !canManage || uid === user.user_id) return;
+    const targetRole = detail?.members.find((m) => m.user_id === uid)?.role ?? "member";
+    if (!selId || !canRemoveMember(targetRole) || uid === user.user_id) return;
     if (!window.confirm(`将「${nameOf(uid)}」移出群聊？`)) return;
     setBusy(true);
     try {
@@ -663,11 +722,16 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                         </button>
                       )}
                       {canManage && selConv.status === "active" && (
-                        <button type="button" onClick={() => void doRename()}>
+                        <button
+                          type="button"
+                          className={renaming ? "is-active" : ""}
+                          onClick={() => (renaming ? setRenaming(false) : openRename())}
+                        >
                           改名
                         </button>
                       )}
-                      {selConv.status === "active" && (
+                      {/* 群主不能退群，只能解散；管理员/成员可退群；管理员不能解散 */}
+                      {selConv.status === "active" && !isOwner && (
                         <button type="button" onClick={() => void doLeave()}>
                           退群
                         </button>
@@ -681,6 +745,28 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   )}
                 </div>
               </div>
+
+              {renaming && selConv.type === "group" && (
+                <div className="hx-im__search">
+                  <input
+                    value={renameDraft}
+                    placeholder="输入新的群名称"
+                    maxLength={128}
+                    autoFocus
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void submitRename();
+                      if (e.key === "Escape") setRenaming(false);
+                    }}
+                  />
+                  <button type="button" disabled={busy || !renameDraft.trim()} onClick={() => void submitRename()}>
+                    保存
+                  </button>
+                  <button type="button" className="is-ghost" onClick={() => setRenaming(false)}>
+                    取消
+                  </button>
+                </div>
+              )}
 
               {showSearch && (
                 <div className="hx-im__search">
@@ -765,6 +851,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                         关闭
                       </button>
                     </header>
+                    {isOwner && selConv.status === "active" && (
+                      <p className="hx-im__members-tip">可设管理员；转让群主仅限管理员。</p>
+                    )}
                     <ul>
                       {detail.members.map((m) => (
                         <li key={m.user_id}>
@@ -779,10 +868,29 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                             </span>
                             <span className="hx-im__conv-sub">{roleLabel(m.role)}</span>
                           </span>
-                          {canManage && m.user_id !== user.user_id && selConv.status === "active" && (
-                            <button type="button" className="is-ghost" onClick={() => void doRemoveMember(m.user_id)}>
-                              移出
-                            </button>
+                          {selConv.status === "active" && m.user_id !== user.user_id && (
+                            <span className="hx-im__member-acts">
+                              {isOwner && m.role === "member" && (
+                                <button type="button" className="is-ghost" disabled={busy} onClick={() => void doSetRole(m.user_id, "admin")}>
+                                  设管理员
+                                </button>
+                              )}
+                              {isOwner && m.role === "admin" && (
+                                <>
+                                  <button type="button" className="is-ghost" disabled={busy} onClick={() => void doTransfer(m.user_id)}>
+                                    转让群主
+                                  </button>
+                                  <button type="button" className="is-ghost" disabled={busy} onClick={() => void doSetRole(m.user_id, "member")}>
+                                    取消管理
+                                  </button>
+                                </>
+                              )}
+                              {canRemoveMember(m.role) && (
+                                <button type="button" className="is-ghost" disabled={busy} onClick={() => void doRemoveMember(m.user_id)}>
+                                  移出
+                                </button>
+                              )}
+                            </span>
                           )}
                         </li>
                       ))}
