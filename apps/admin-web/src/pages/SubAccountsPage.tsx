@@ -1,6 +1,6 @@
 /*
- * 子账号管理。接入 GET/POST/PATCH /users + POST /users/:id/disable。
- * RBAC：新建/改角色/停用按钮仅对有能力的角色显示（Admin）；Agent 仅看到自己且无管理按钮。
+ * 子账号管理。接入 GET/POST/PATCH /users + POST /users/:id/disable|enable。
+ * RBAC：新建/改角色/停用/启用按钮仅对有能力的角色显示（Admin）；Agent 仅看到自己且无管理按钮。
  * 红线：列表只渲染 SafeUser（无 password_hash / email_encrypted）。
  */
 import { useState } from "react";
@@ -10,7 +10,7 @@ import { useAuth } from "../auth/AuthContext";
 import { usersUiCaps } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listUsers, createUser, updateUser, disableUser } from "../api/usersApi";
+import { listUsers, createUser, updateUser, disableUser, enableUser } from "../api/usersApi";
 import { ApiError } from "../api/errors";
 import type { Role, SafeUser } from "../api/types";
 
@@ -73,18 +73,26 @@ export function SubAccountsPage() {
     {
       key: "ops",
       header: "操作",
-      render: (r) =>
-        caps.canDisable ? (
+      render: (r) => {
+        if (!caps.canDisable) return <span className="hx-page-sub">—</span>;
+        if (r.status === "disabled") {
+          return (
+            <Button variant="primary" onClick={() => void runMutation(() => enableUser(r.id))}>
+              启用
+            </Button>
+          );
+        }
+        return (
           <Button
             variant="ghost"
-            disabled={r.status === "disabled" || r.id === user?.user_id}
+            disabled={r.id === user?.user_id}
+            title={r.id === user?.user_id ? "不能停用当前登录账号" : undefined}
             onClick={() => void runMutation(() => disableUser(r.id))}
           >
             停用
           </Button>
-        ) : (
-          <span className="hx-page-sub">—</span>
-        )
+        );
+      }
     }
   ];
 
@@ -98,7 +106,7 @@ export function SubAccountsPage() {
           </Button>
         </div>
       ) : (
-        <Alert tone="info">当前角色为只读视图：仅可查看，无新建 / 改角色 / 停用权限。</Alert>
+        <Alert tone="info">当前角色为只读视图：仅可查看，无新建 / 改角色 / 停用 / 启用权限。</Alert>
       )}
 
       {actionError && <Alert tone="danger">{actionError}</Alert>}

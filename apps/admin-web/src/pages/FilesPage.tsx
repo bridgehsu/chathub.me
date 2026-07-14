@@ -84,6 +84,13 @@ const ACCESS_OPTS = [
   { value: "public", label: "公开访问" }
 ];
 
+const PAGE_SIZE_OPTS = [
+  { value: "10", label: "10 条/页" },
+  { value: "20", label: "20 条/页" },
+  { value: "50", label: "50 条/页" },
+  { value: "100", label: "100 条/页" }
+];
+
 const UPLOAD_TAB_ITEMS = [
   { key: "file", label: "文件上传" },
   { key: "text", label: "文字素材" }
@@ -116,16 +123,19 @@ export function FilesPage() {
   const [keyword, setKeyword] = useState<string>("");
   const [searchKw, setSearchKw] = useState<string>("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const { data: result, loading, error, reload } = useAsync(
-    () => listMediaFiles({ type: typeFilter || undefined, keyword: searchKw || undefined, page, page_size: 20 }),
-    [typeFilter, searchKw, page]
+    () => listMediaFiles({ type: typeFilter || undefined, keyword: searchKw || undefined, page, page_size: pageSize }),
+    [typeFilter, searchKw, page, pageSize]
   );
 
   const files = result?.data ?? [];
   const pagination = result?.pagination;
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copySuccess, setCopySuccess] = useState<string | null>(null);
+  const copyTipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── 上传弹窗 ──────────────────────────────────────────────────────────────
   const [showUpload, setShowUpload] = useState(false);
@@ -343,10 +353,13 @@ export function FilesPage() {
   // ── 复制/预览 URL ─────────────────────────────────────────────────────────
   async function handleCopyUrl(f: MediaFile) {
     setActionError(null);
+    setCopySuccess(null);
     try {
       const { url } = await getMediaFileUrl(f.id);
       await copyToClipboard(url);
-      alert("链接已复制");
+      setCopySuccess("链接已复制到剪贴板");
+      if (copyTipTimer.current) clearTimeout(copyTipTimer.current);
+      copyTipTimer.current = setTimeout(() => setCopySuccess(null), 2500);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "获取链接失败");
     }
@@ -449,6 +462,12 @@ export function FilesPage() {
         </div>
       )}
 
+      {copySuccess && (
+        <div style={{ marginTop: "var(--hx-space-2)" }}>
+          <Alert tone="success">{copySuccess}</Alert>
+        </div>
+      )}
+
       {uploadSuccess && (
         <div style={{ marginTop: "var(--hx-space-2)" }}>
           <Alert tone="success">{uploadSuccess}</Alert>
@@ -462,11 +481,28 @@ export function FilesPage() {
       </div>
 
       {/* 分页 */}
-      {pagination && pagination.total > pagination.page_size && (
-        <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", justifyContent: "center" }}>
+      {pagination && pagination.total > 0 && (
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
+          <Select
+            options={PAGE_SIZE_OPTS}
+            value={String(pageSize)}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value) || 10);
+              setPage(1);
+            }}
+          />
           <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>上一页</Button>
-          <span className="hx-page-sub">第 {page} 页 / 共 {Math.ceil(pagination.total / pagination.page_size)} 页</span>
-          <Button variant="ghost" disabled={page >= Math.ceil(pagination.total / pagination.page_size)} onClick={() => setPage((p) => p + 1)}>下一页</Button>
+          <span className="hx-page-sub">
+            第 {page} 页 / 共 {Math.max(1, Math.ceil(pagination.total / pagination.page_size))} 页
+            （共 {pagination.total} 条）
+          </span>
+          <Button
+            variant="ghost"
+            disabled={page >= Math.ceil(pagination.total / pagination.page_size)}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            下一页
+          </Button>
         </div>
       )}
 

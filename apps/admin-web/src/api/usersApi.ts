@@ -29,3 +29,7 @@ export function updateUser(
 export function disableUser(id: string, client: ApiClient = apiClient): Promise<SafeUser> {
   return client.post<SafeUser>(`/users/${id}/disable`);
 }
+
+export function enableUser(id: string, client: ApiClient = apiClient): Promise<SafeUser> {
+  return client.post<SafeUser>(`/users/${id}/enable`);
+}
