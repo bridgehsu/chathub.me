@@ -9,6 +9,8 @@
     "build:test": "tsc --noEmit -p tsconfig.json && vite build --mode test",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "deploy": "bash bin/depoly.sh production",
+    "deploy:test": "bash bin/depoly.sh test",
     "test": "vitest run"
   },
   "dependencies": {
