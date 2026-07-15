@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button, Modal } from "@hx/ui";
 import type { AuthUser } from "../api/types";
 import {
   addMembers,
@@ -27,6 +28,13 @@ import { openImSocket, type ImSocketEvent, type ImSocketHandle } from "./imSocke
 
 type SideTab = "chats" | "people";
 type Panel = null | "members" | "addMembers" | "newGroup";
+
+type ImConfirmState = {
+  title: string;
+  body: string;
+  confirmLabel?: string;
+  onConfirm: () => void | Promise<void>;
+};
 
 const PAGE_SIZE = 50;
 /** 本人撤回时限：发送后 5 分钟内。 */
@@ -66,8 +74,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<ImConfirmState | null>(null);
   const [pickIds, setPickIds] = useState<string[]>([]);
   const [groupTitle, setGroupTitle] = useState("");
+  /** 强制重建输入控件：规避 Windows 上 native confirm / WebContentsView 导致的输入失效。 */
+  const [inputEpoch, setInputEpoch] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -75,6 +86,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const groupTitleRef = useRef<HTMLInputElement | null>(null);
 
   const selRef = useRef<string | null>(null);
   selRef.current = selId;
@@ -90,6 +102,31 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setNotice(msg);
     window.setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
+
+  /** 内聊页打开时强制隐藏 WhatsApp 原生层，避免盖住输入框（Windows 上更易复现）。 */
+  const ensureWaHidden = useCallback(() => {
+    try {
+      window.hx?.wa?.setVisible?.(false);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const recoverInputs = useCallback(() => {
+    ensureWaHidden();
+    setBusy(false);
+    setUploading(false);
+    setInputEpoch((n) => n + 1);
+  }, [ensureWaHidden]);
+
+  const openConfirm = useCallback((dlg: ImConfirmState) => {
+    ensureWaHidden();
+    setConfirmDlg(dlg);
+  }, [ensureWaHidden]);
+
+  useEffect(() => {
+    ensureWaHidden();
+  }, [ensureWaHidden]);
 
   const nameOf = useCallback(
     (uid: string): string => {
@@ -220,8 +257,16 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setShowSearch(false);
     setRenaming(false);
     setPanel(null);
+    setBusy(false);
+    setUploading(false);
+    setComposer("");
+    // 先清掉旧详情，避免短暂仍用上一会话（已解散）的 status 锁死输入框
+    setDetail(null);
+    setMessages([]);
     setSelId(id);
-  }, []);
+    setInputEpoch((n) => n + 1);
+    ensureWaHidden();
+  }, [ensureWaHidden]);
 
   // 选中会话 → 拉详情 / 历史 + 标记已读
   useEffect(() => {
@@ -262,6 +307,12 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   }, [messages, typingBy]);
 
   const selConv = useMemo(() => convs.find((c) => c.id === selId) ?? null, [convs, selId]);
+  /** 列表 + 详情双源：解散后详情里的 status 可能先更新，避免切会话短暂错态。 */
+  const chatStatus = useMemo(() => {
+    if (detail && selId && detail.id === selId) return detail.status;
+    return selConv?.status ?? "active";
+  }, [detail, selId, selConv?.status]);
+  const chatLocked = chatStatus === "dissolved" || uploading;
   const myRole = useMemo(
     () => detail?.members.find((m) => m.user_id === user.user_id)?.role ?? null,
     [detail?.members, user.user_id]
@@ -279,7 +330,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
   const doSend = async () => {
     const text = composer.trim();
-    if (!text || !selId || selConv?.status === "dissolved" || busy) return;
+    if (!text || !selId || chatStatus === "dissolved" || busy) return;
     setComposer("");
     stickBottom.current = true;
     try {
@@ -293,7 +344,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   };
 
   const sendAttachmentFile = async (file: File) => {
-    if (!selId || selConv?.status === "dissolved" || uploading) return;
+    if (!selId || chatStatus === "dissolved" || uploading) return;
     setUploading(true);
     stickBottom.current = true;
     const caption = composer.trim();
@@ -319,7 +370,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
   const onComposerChange = (v: string) => {
     setComposer(v);
-    if (selConv?.status === "dissolved") return;
+    if (chatStatus === "dissolved") return;
     const now = Date.now();
     if (selId && now - typingSentAt.current > 1500) {
       typingSentAt.current = now;
@@ -351,12 +402,15 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setPickIds([]);
     setPanel("newGroup");
     setTab("people");
+    recoverInputs();
+    window.setTimeout(() => groupTitleRef.current?.focus(), 50);
   };
 
   const submitNewGroup = async () => {
     const title = groupTitle.trim();
     if (!title) {
-      flash("请填写群名称");
+      flash("请先填写群名称");
+      groupTitleRef.current?.focus();
       return;
     }
     if (title.length > GROUP_TITLE_MAX) {
@@ -432,20 +486,28 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
   const doLeave = async () => {
     if (!selId || selConv?.type !== "group" || isOwner) return;
-    if (!window.confirm("确定退出该群？")) return;
-    setBusy(true);
-    try {
-      await removeMember(selId, user.user_id);
-      setSelId(null);
-      setDetail(null);
-      setMessages([]);
-      setPanel(null);
-      await reloadConvs();
-    } catch {
-      flash("退群失败");
-    } finally {
-      setBusy(false);
-    }
+    openConfirm({
+      title: "退出群聊",
+      body: "确定退出该群？",
+      confirmLabel: "退出",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await removeMember(selId, user.user_id);
+          setSelId(null);
+          setDetail(null);
+          setMessages([]);
+          setPanel(null);
+          setComposer("");
+          await reloadConvs();
+          recoverInputs();
+        } catch {
+          flash("退群失败");
+        } finally {
+          setBusy(false);
+        }
+      }
+    });
   };
 
   const doSetRole = async (uid: string, role: "admin" | "member") => {
@@ -464,47 +526,79 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
   const doTransfer = async (uid: string) => {
     if (!selId || !isOwner) return;
-    if (!window.confirm(`将群主转让给「${nameOf(uid)}」？转让后你将变为管理员。`)) return;
-    setBusy(true);
-    try {
-      await transferOwnership(selId, uid);
-      await Promise.all([reloadConvs(), reloadDetail(selId)]);
-      flash("群主已转让");
-    } catch {
-      flash("转让失败（只能转让给管理员）");
-    } finally {
-      setBusy(false);
-    }
+    openConfirm({
+      title: "转让群主",
+      body: `将群主转让给「${nameOf(uid)}」？转让后你将变为管理员。`,
+      confirmLabel: "确认转让",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await transferOwnership(selId, uid);
+          await Promise.all([reloadConvs(), reloadDetail(selId)]);
+          flash("群主已转让");
+          recoverInputs();
+        } catch {
+          flash("转让失败（只能转让给管理员）");
+        } finally {
+          setBusy(false);
+        }
+      }
+    });
   };
 
   const doDissolve = async () => {
     if (!selId || !isOwner) return;
-    if (!window.confirm("解散后无法继续发消息，确定解散该群？")) return;
-    setBusy(true);
-    try {
-      await dissolveConversation(selId);
-      await Promise.all([reloadConvs(), reloadDetail(selId)]);
-      flash("群已解散");
-    } catch {
-      flash("解散失败（仅群主）");
-    } finally {
-      setBusy(false);
-    }
+    const dissolvingId = selId;
+    openConfirm({
+      title: "解散群聊",
+      body: "解散后无法继续发消息，确定解散该群？",
+      confirmLabel: "确认解散",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await dissolveConversation(dissolvingId);
+          // 关键清空选择：避免停留在已解散会话导致输入框长期 disabled，
+          // 并规避 Windows 上原生对话框/WebContentsView 抢焦点后切会话仍无法输入。
+          setSelId(null);
+          setDetail(null);
+          setMessages([]);
+          setPanel(null);
+          setComposer("");
+          setConvs((prev) =>
+            prev.map((c) => (c.id === dissolvingId ? { ...c, status: "dissolved" as const } : c))
+          );
+          await reloadConvs();
+          flash("群已解散，请选择其他会话继续聊天");
+          recoverInputs();
+        } catch {
+          flash("解散失败（仅群主）");
+        } finally {
+          setBusy(false);
+        }
+      }
+    });
   };
 
   const doRemoveMember = async (uid: string) => {
     const targetRole = detail?.members.find((m) => m.user_id === uid)?.role ?? "member";
     if (!selId || !canRemoveMember(targetRole) || uid === user.user_id) return;
-    if (!window.confirm(`将「${nameOf(uid)}」移出群聊？`)) return;
-    setBusy(true);
-    try {
-      await removeMember(selId, uid);
-      await Promise.all([reloadConvs(), reloadDetail(selId)]);
-    } catch {
-      flash("移除失败");
-    } finally {
-      setBusy(false);
-    }
+    openConfirm({
+      title: "移出成员",
+      body: `将「${nameOf(uid)}」移出群聊？`,
+      confirmLabel: "移出",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await removeMember(selId, uid);
+          await Promise.all([reloadConvs(), reloadDetail(selId)]);
+          recoverInputs();
+        } catch {
+          flash("移除失败");
+        } finally {
+          setBusy(false);
+        }
+      }
+    });
   };
 
   /** 本人撤回：无二次确认；≤5 分钟；原文填回输入框便于重发。群管删除他人消息同样不弹确认。 */
@@ -637,14 +731,22 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           {panel === "newGroup" && (
             <div className="hx-im__picker">
               <input
+                key={`group-title-${inputEpoch}`}
+                ref={groupTitleRef}
                 className="hx-im__picker-input"
-                placeholder={`群名称（最多 ${GROUP_TITLE_MAX} 字）`}
+                placeholder={`群名称必填（最多 ${GROUP_TITLE_MAX} 字）`}
                 value={groupTitle}
                 maxLength={GROUP_TITLE_MAX}
                 onChange={(e) => setGroupTitle(e.target.value.slice(0, GROUP_TITLE_MAX))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void submitNewGroup();
+                  }
+                }}
               />
               <p className="hx-im__picker-hint">
-                已选 {pickIds.length} 人（可稍后加人） · {groupTitle.trim().length}/{GROUP_TITLE_MAX}
+                请先填写群名；下方勾选同事可选（可稍后加人） · 已选 {pickIds.length} 人 · {groupTitle.trim().length}/{GROUP_TITLE_MAX}
               </p>
             </div>
           )}
@@ -735,7 +837,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 <button
                   type="button"
                   className="hx-im__btn hx-im__btn--primary"
-                  disabled={busy || !groupTitle.trim()}
+                  disabled={busy}
+                  title={groupTitle.trim() ? "创建群聊" : "请先填写上方群名称"}
                   onClick={() => void submitNewGroup()}
                 >
                   创建群聊
@@ -1055,7 +1158,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   <button
                     type="button"
                     className="hx-im__attach-btn"
-                    disabled={selConv.status === "dissolved" || uploading}
+                    disabled={chatLocked}
                     onClick={() => imageInputRef.current?.click()}
                   >
                     图片
@@ -1063,7 +1166,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   <button
                     type="button"
                     className="hx-im__attach-btn"
-                    disabled={selConv.status === "dissolved" || uploading}
+                    disabled={chatLocked}
                     onClick={() => videoInputRef.current?.click()}
                   >
                     视频
@@ -1071,7 +1174,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   <button
                     type="button"
                     className="hx-im__attach-btn"
-                    disabled={selConv.status === "dissolved" || uploading}
+                    disabled={chatLocked}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     文件
@@ -1080,13 +1183,14 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 </div>
                 <div className="hx-im__composer">
                   <textarea
+                    key={`composer-${selId ?? "none"}-${inputEpoch}`}
                     value={composer}
                     placeholder={
-                      selConv.status === "dissolved"
+                      chatStatus === "dissolved"
                         ? "群已解散，无法发送"
                         : "输入消息，Enter 发送；也可先写说明再点图片/视频/文件"
                     }
-                    disabled={selConv.status === "dissolved" || uploading}
+                    disabled={chatLocked}
                     onChange={(e) => onComposerChange(e.target.value)}
                     onCompositionStart={() => {
                       composing.current = true;
@@ -1103,7 +1207,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   />
                   <button
                     type="button"
-                    disabled={!composer.trim() || selConv.status === "dissolved" || uploading}
+                    disabled={!composer.trim() || chatLocked}
                     onClick={() => void doSend()}
                   >
                     发送
@@ -1132,6 +1236,42 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           </div>
         </div>
       )}
+
+      <Modal
+        open={Boolean(confirmDlg)}
+        title={confirmDlg?.title ?? "确认"}
+        onClose={() => {
+          setConfirmDlg(null);
+          recoverInputs();
+        }}
+        footer={
+          <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setConfirmDlg(null);
+                recoverInputs();
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={busy}
+              onClick={() => {
+                const run = confirmDlg?.onConfirm;
+                setConfirmDlg(null);
+                if (run) void Promise.resolve(run()).finally(() => recoverInputs());
+              }}
+            >
+              {confirmDlg?.confirmLabel ?? "确认"}
+            </Button>
+          </span>
+        }
+      >
+        <p style={{ margin: 0 }}>{confirmDlg?.body}</p>
+      </Modal>
     </div>
   );
 }
