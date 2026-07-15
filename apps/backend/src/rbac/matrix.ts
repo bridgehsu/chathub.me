@@ -66,10 +66,10 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   ARCHIVE_READ:              { Admin: true,  Manager: true,  Agent: false },
   ARCHIVE_EXPORT:            { Admin: true,  Manager: true,  Agent: false },
   ARCHIVE_RETENTION_WRITE:   { Admin: true,  Manager: false, Agent: false },
-  // MVP8 管理员接管：设备绑定/接管 Admin+Manager；设备只读 Agent 仅自己（handler 细化）
+  // MVP8 管理员接管：接管仅 Admin；设备绑定 Admin+Manager；设备只读 Agent 仅自己（handler 细化）
   DEVICE_READ:               { Admin: true,  Manager: true,  Agent: true },
   DEVICE_BIND:               { Admin: true,  Manager: true,  Agent: false },
-  TAKEOVER_CONTROL:          { Admin: true,  Manager: true,  Agent: false },
+  TAKEOVER_CONTROL:          { Admin: true,  Manager: false, Agent: false },
   // 素材管理：三角色默认均开放，可在权限页单独关闭
   MEDIA_READ:                { Admin: true,  Manager: true,  Agent: true },
   MEDIA_WRITE:               { Admin: true,  Manager: true,  Agent: true }

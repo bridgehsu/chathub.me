@@ -1,5 +1,10 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type { DeviceRow, TakeoverSessionRow, MyTakeoverState } from "./types.js";
+import type {
+  DeviceRow,
+  TakeoverSessionRow,
+  MyTakeoverState,
+  TakeoverWorkspace
+} from "./types.js";
 
 export function listDevices(
   userId?: string,
@@ -19,20 +24,33 @@ export function getTakeoverState(
   return client.get<MyTakeoverState>("/takeover/state", { query: { target_user_id: targetUserId } });
 }
 
+export function getTakeoverWorkspace(client: ApiClient = apiClient): Promise<TakeoverWorkspace> {
+  return client.get<TakeoverWorkspace>("/takeover/workspace");
+}
+
 export function listActiveTakeovers(client: ApiClient = apiClient): Promise<TakeoverSessionRow[]> {
   return client.get<TakeoverSessionRow[]>("/takeover/sessions");
 }
 
 export function startTakeover(
-  body: { target_user_id: string; env_id?: string; reason_code: string },
+  body: {
+    target_user_id: string;
+    reason_code: string;
+    self_account?: string;
+    wa_account_hash?: string;
+    conversation_id?: string;
+    conversation_ref?: string;
+    chat_type?: "direct" | "group";
+    env_id?: string;
+  },
   client: ApiClient = apiClient
 ): Promise<TakeoverSessionRow> {
   return client.post<TakeoverSessionRow>("/takeover/start", body);
 }
 
 export function stopTakeover(
-  target_user_id: string,
+  session_id: string,
   client: ApiClient = apiClient
-): Promise<TakeoverSessionRow> {
-  return client.post<TakeoverSessionRow>("/takeover/stop", { target_user_id });
+): Promise<{ session_id: string; status: string }> {
+  return client.post<{ session_id: string; status: string }>("/takeover/stop", { session_id });
 }

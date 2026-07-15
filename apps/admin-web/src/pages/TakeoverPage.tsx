@@ -1,190 +1,311 @@
 /*
- * #3 管理员接管。接入 GET /devices、POST /devices/:id/revoke、
- * GET /takeover/sessions、POST /takeover/start、POST /takeover/stop。
- * Admin/Manager 可操作；客服设备由扫码绑定（桌面端），此页仅展示与管理。
+ * #3 管理员接管（会话级）。仅 Admin。
+ * 工作台：Admin 自身置顶 → 在线子账号 → WA 账号 → 进行中会话；
+ * 与 Admin 同 WA + 同会话时显示「接管」。
  */
 import { useState } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, StatusDot } from "@hx/ui";
-import type { TableColumn, DotStatus } from "@hx/ui";
+import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listDevices, revokeDevice, listActiveTakeovers, startTakeover, stopTakeover } from "../api/takeoverApi";
+import {
+  getTakeoverWorkspace,
+  listActiveTakeovers,
+  startTakeover,
+  stopTakeover
+} from "../api/takeoverApi";
 import { ApiError } from "../api/errors";
-import type { DeviceRow, TakeoverSessionRow } from "../api/types";
+import type {
+  TakeoverSessionRow,
+  TakeoverWorkspaceAgent,
+  TakeoverWorkspaceChat,
+  TakeoverWorkspaceAccount
+} from "../api/types";
 
-const deviceStatusDot = (s: DeviceRow["status"]): DotStatus => s === "bound" ? "online" : "error";
+function maskAccount(v: string | null): string {
+  if (!v) return "未知号";
+  if (v.length <= 6) return v;
+  return `${v.slice(0, 3)}…${v.slice(-4)}`;
+}
 
-const deviceCols = (canRevoke: boolean, onRevoke: (id: string) => void): TableColumn<DeviceRow>[] => [
-  { key: "name", header: "设备名", render: (r) => r.name ?? "—" },
-  { key: "platform", header: "平台", render: (r) => r.platform ? <Badge tone="neutral">{r.platform}</Badge> : "—" },
-  { key: "user_id", header: "归属客服" },
-  {
-    key: "status",
-    header: "状态",
-    render: (r) => (
-      <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
-        <StatusDot status={deviceStatusDot(r.status)} />
-        {r.status === "bound" ? "已绑定" : "已吊销"}
-      </span>
-    )
-  },
-  { key: "bound_at", header: "绑定时间", render: (r) => r.bound_at ? new Date(r.bound_at).toLocaleString() : "—" },
-  { key: "last_seen_at", header: "最近在线", render: (r) => r.last_seen_at ? new Date(r.last_seen_at).toLocaleString() : "—" },
-  {
-    key: "ops",
-    header: "操作",
-    render: (r) =>
-      canRevoke && r.status === "bound" ? (
-        <Button variant="ghost" onClick={() => onRevoke(r.id)}>吊销</Button>
-      ) : null
-  }
-];
+function chatLabel(c: TakeoverWorkspaceChat): string {
+  if (c.peer_name) return c.peer_name;
+  if (c.peer_account) return maskAccount(c.peer_account);
+  return c.conversation_ref.slice(0, 12) + "…";
+}
 
-const takeoverCols = (canStop: boolean, onStop: (userId: string) => void): TableColumn<TakeoverSessionRow>[] => [
+const sessionCols = (
+  canStop: boolean,
+  onStop: (sessionId: string) => void
+): TableColumn<TakeoverSessionRow>[] => [
   { key: "target_user_id", header: "被接管客服" },
   { key: "by_user_id", header: "接管管理员" },
-  { key: "env_id", header: "会话环境", render: (r) => r.env_id ?? "全部" },
-  { key: "reason_code", header: "接管理由", render: (r) => r.reason_code ?? "—" },
+  {
+    key: "wa_account_hash",
+    header: "WA 账号",
+    render: (r) => (r.wa_account_hash ? r.wa_account_hash.slice(0, 10) + "…" : "—")
+  },
+  {
+    key: "conversation_ref",
+    header: "会话",
+    render: (r) => (r.conversation_ref ? r.conversation_ref.slice(0, 10) + "…" : "—")
+  },
+  { key: "chat_type", header: "类型", render: (r) => r.chat_type ?? "—" },
+  { key: "reason_code", header: "原因", render: (r) => r.reason_code ?? "—" },
   { key: "started_at", header: "开始时间", render: (r) => new Date(r.started_at).toLocaleString() },
   {
     key: "status",
     header: "状态",
-    render: (r) => <Badge tone={r.status === "active" ? "danger" : "neutral"}>{r.status === "active" ? "接管中" : "已解除"}</Badge>
+    render: (r) => (
+      <Badge tone={r.status === "active" ? "danger" : "neutral"}>
+        {r.status === "active" ? "接管中" : "已解除"}
+      </Badge>
+    )
   },
   {
     key: "ops",
     header: "操作",
     render: (r) =>
       canStop && r.status === "active" ? (
-        <Button variant="ghost" onClick={() => onStop(r.target_user_id)}>解除接管</Button>
+        <Button variant="ghost" onClick={() => onStop(r.id)}>
+          解除
+        </Button>
       ) : null
   }
 ];
 
+function AgentBlock(props: {
+  agent: TakeoverWorkspaceAgent;
+  onTakeover: (agent: TakeoverWorkspaceAgent, acct: TakeoverWorkspaceAccount, chat: TakeoverWorkspaceChat) => void;
+  onStop: (sessionId: string) => void;
+}) {
+  const { agent, onTakeover, onStop } = props;
+  return (
+    <div
+      style={{
+        border: "1px solid var(--hx-border, #e5e7eb)",
+        borderRadius: 8,
+        padding: "var(--hx-space-3)",
+        marginBottom: "var(--hx-space-3)"
+      }}
+    >
+      <div className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center", marginBottom: "var(--hx-space-2)" }}>
+        <StatusDot status={agent.online ? "online" : "offline"} />
+        <strong>{agent.username}</strong>
+        <Badge tone="neutral">{agent.role}</Badge>
+        {agent.is_self && <Badge tone="info">当前账号</Badge>}
+        <span className="hx-page-sub">{agent.online ? "在线" : "离线"}</span>
+        {agent.last_seen_at && (
+          <span className="hx-page-sub">最近 {new Date(agent.last_seen_at).toLocaleString()}</span>
+        )}
+      </div>
+
+      {agent.wa_accounts.length === 0 ? (
+        <div className="hx-page-sub">暂无 WhatsApp 账号 / 进行中会话（需桌面心跳或近期归档）</div>
+      ) : (
+        agent.wa_accounts.map((acct) => (
+          <div key={acct.wa_account_hash} style={{ marginLeft: "var(--hx-space-3)", marginBottom: "var(--hx-space-2)" }}>
+            <div className="hx-page-sub" style={{ fontWeight: 600, marginBottom: 4 }}>
+              WA {maskAccount(acct.wa_account)}
+              {acct.env_id ? ` · env ${acct.env_id}` : ""}
+            </div>
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {acct.chats.map((chat) => (
+                <li
+                  key={chat.conversation_ref}
+                  className="hx-row"
+                  style={{ gap: "var(--hx-space-2)", alignItems: "center", marginBottom: 4 }}
+                >
+                  <span>
+                    {chatLabel(chat)}{" "}
+                    <Badge tone="neutral">{chat.chat_type === "group" ? "群" : "私聊"}</Badge>{" "}
+                    <Badge tone={chat.source === "live" ? "success" : "neutral"}>
+                      {chat.source === "live" ? "实时" : "归档"}
+                    </Badge>
+                  </span>
+                  {chat.takeover_session_id && (
+                    <Button variant="ghost" onClick={() => onStop(chat.takeover_session_id!)}>
+                      解除接管
+                    </Button>
+                  )}
+                  {chat.can_takeover && (
+                    <Button onClick={() => onTakeover(agent, acct, chat)}>接管</Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
 export function TakeoverPage() {
   const { user, matrix } = useAuth();
-  const canBind = can(matrix, user?.role ?? null, "DEVICE_BIND");
   const canTakeover = can(matrix, user?.role ?? null, "TAKEOVER_CONTROL");
 
-  // 设备
-  const { data: devices, loading: devLoading, error: devError, reload: reloadDevices } = useAsync(() => listDevices(), []);
-  const [devActionError, setDevActionError] = useState<string | null>(null);
+  const {
+    data: workspace,
+    loading: wsLoading,
+    error: wsError,
+    reload: reloadWorkspace
+  } = useAsync(() => getTakeoverWorkspace(), []);
+  const {
+    data: sessions,
+    loading: sessLoading,
+    error: sessError,
+    reload: reloadSessions
+  } = useAsync(() => listActiveTakeovers(), []);
 
-  async function handleRevoke(id: string) {
-    setDevActionError(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pending, setPending] = useState<{
+    agent: TakeoverWorkspaceAgent;
+    acct: TakeoverWorkspaceAccount;
+    chat: TakeoverWorkspaceChat;
+  } | null>(null);
+  const [reasonCode, setReasonCode] = useState("COMPLIANCE_REVIEW");
+  const [saving, setSaving] = useState(false);
+
+  async function confirmStart() {
+    if (!pending || !reasonCode.trim()) return;
+    setSaving(true);
+    setActionError(null);
     try {
-      await revokeDevice(id);
-      reloadDevices();
-    } catch (e) {
-      setDevActionError(e instanceof ApiError ? e.message : "操作失败");
-    }
-  }
-
-  // 接管
-  const { data: sessions, loading: sessLoading, error: sessError, reload: reloadSessions } = useAsync(() => listActiveTakeovers(), []);
-  const [sessActionError, setSessActionError] = useState<string | null>(null);
-  const [showStart, setShowStart] = useState(false);
-  const [startForm, setStartForm] = useState({ target_user_id: "", reason_code: "" });
-  const [startSaving, setStartSaving] = useState(false);
-
-  async function handleStartTakeover() {
-    if (!startForm.target_user_id || !startForm.reason_code) return;
-    setStartSaving(true);
-    setSessActionError(null);
-    try {
-      await startTakeover(startForm);
-      setShowStart(false);
-      setStartForm({ target_user_id: "", reason_code: "" });
+      await startTakeover({
+        target_user_id: pending.agent.user_id,
+        reason_code: reasonCode.trim(),
+        wa_account_hash: pending.acct.wa_account_hash,
+        conversation_ref: pending.chat.conversation_ref,
+        chat_type: pending.chat.chat_type === "group" ? "group" : "direct",
+        env_id: pending.acct.env_id ?? undefined,
+        self_account: pending.acct.wa_account ?? undefined
+      });
+      setPending(null);
+      reloadWorkspace();
       reloadSessions();
     } catch (e) {
-      setSessActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : "接管失败");
     } finally {
-      setStartSaving(false);
+      setSaving(false);
     }
   }
 
-  async function handleStopTakeover(userId: string) {
-    setSessActionError(null);
+  async function handleStop(sessionId: string) {
+    setActionError(null);
     try {
-      await stopTakeover(userId);
+      await stopTakeover(sessionId);
+      reloadWorkspace();
       reloadSessions();
     } catch (e) {
-      setSessActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : "解除失败");
     }
   }
+
+  const activeSessions = (sessions ?? []).filter((s) => s.status === "active");
 
   return (
     <div>
       <div className="hx-page-title">管理员接管</div>
+      <p className="hx-page-sub" style={{ marginBottom: "var(--hx-space-3)" }}>
+        仅当后台账号与子账号登录同一 WhatsApp 号且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30 分钟归档兜底。
+      </p>
 
-      {/* 设备管理 */}
-      <div style={{ marginBottom: "var(--hx-space-5)" }}>
-        <div className="hx-page-actions">
-          <span className="hx-page-sub" style={{ fontWeight: 600 }}>设备列表</span>
-          <Button variant="ghost" onClick={reloadDevices}>刷新</Button>
-        </div>
-        {devActionError && <div style={{ marginTop: "var(--hx-space-2)" }}><Alert tone="danger">{devActionError}</Alert></div>}
-        <div style={{ marginTop: "var(--hx-space-2)" }}>
-          <AsyncView loading={devLoading} error={devError} data={devices} onRetry={reloadDevices} isEmpty={(d) => d.length === 0} emptyTitle="暂无绑定设备">
-            {(d) => <Table columns={deviceCols(canBind, (id) => void handleRevoke(id))} rows={d} rowKey={(r) => r.id} />}
-          </AsyncView>
-        </div>
+      <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
+        <span className="hx-page-sub" style={{ fontWeight: 600 }}>
+          在线账号与会话
+        </span>
+        <Button variant="ghost" onClick={reloadWorkspace}>
+          刷新
+        </Button>
       </div>
+      {actionError && (
+        <div style={{ marginBottom: "var(--hx-space-2)" }}>
+          <Alert tone="danger">{actionError}</Alert>
+        </div>
+      )}
 
-      {/* 接管会话 */}
-      <div>
+      <AsyncView
+        loading={wsLoading}
+        error={wsError}
+        data={workspace}
+        onRetry={reloadWorkspace}
+        isEmpty={(d) => d.agents.length === 0}
+        emptyTitle="暂无账号"
+      >
+        {(d) => (
+          <div>
+            {d.agents.map((agent) => (
+              <AgentBlock
+                key={agent.user_id}
+                agent={agent}
+                onTakeover={(a, acct, chat) => setPending({ agent: a, acct, chat })}
+                onStop={(id) => void handleStop(id)}
+              />
+            ))}
+          </div>
+        )}
+      </AsyncView>
+
+      <div style={{ marginTop: "var(--hx-space-5)" }}>
         <div className="hx-page-actions">
-          <span className="hx-page-sub" style={{ fontWeight: 600 }}>接管记录</span>
-          <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-            {canTakeover && (
-              <Button onClick={() => setShowStart(true)}>发起接管</Button>
-            )}
-            <Button variant="ghost" onClick={reloadSessions}>刷新</Button>
+          <span className="hx-page-sub" style={{ fontWeight: 600 }}>
+            进行中的接管
           </span>
+          <Button variant="ghost" onClick={reloadSessions}>
+            刷新
+          </Button>
         </div>
-        {sessActionError && <div style={{ marginTop: "var(--hx-space-2)" }}><Alert tone="danger">{sessActionError}</Alert></div>}
         <div style={{ marginTop: "var(--hx-space-2)" }}>
-          <AsyncView loading={sessLoading} error={sessError} data={sessions} onRetry={reloadSessions} isEmpty={(d) => d.length === 0} emptyTitle="暂无接管记录">
-            {(d) => <Table columns={takeoverCols(canTakeover, (uid) => void handleStopTakeover(uid))} rows={d} rowKey={(r) => r.id} />}
+          <AsyncView
+            loading={sessLoading}
+            error={sessError}
+            data={activeSessions}
+            onRetry={reloadSessions}
+            isEmpty={(d) => d.length === 0}
+            emptyTitle="暂无进行中的接管"
+          >
+            {(d) => (
+              <Table
+                columns={sessionCols(canTakeover, (id) => void handleStop(id))}
+                rows={d}
+                rowKey={(r) => r.id}
+              />
+            )}
           </AsyncView>
         </div>
       </div>
 
-      {/* 发起接管弹窗 */}
       <Modal
-        open={showStart}
-        title="发起接管"
-        onClose={() => setShowStart(false)}
+        open={Boolean(pending)}
+        title="确认会话接管"
+        onClose={() => setPending(null)}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-            <Button onClick={() => void handleStartTakeover()} disabled={startSaving || !startForm.target_user_id || !startForm.reason_code}>
-              {startSaving ? "提交中…" : "确认接管"}
+            <Button onClick={() => void confirmStart()} disabled={saving || !reasonCode.trim()}>
+              {saving ? "提交中…" : "确认接管"}
             </Button>
-            <Button variant="ghost" onClick={() => setShowStart(false)}>取消</Button>
+            <Button variant="ghost" onClick={() => setPending(null)}>
+              取消
+            </Button>
           </span>
         }
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-3)" }}>
-          <Alert tone="danger">接管将向客服端推送遮罩锁定，所有操作记录写入审计日志。</Alert>
-          <label>
-            <div className="hx-page-sub">被接管客服 user_id *</div>
-            <Input
-              value={startForm.target_user_id}
-              onChange={(e) => setStartForm((f) => ({ ...f, target_user_id: e.target.value }))}
-              placeholder="输入客服 user_id"
-            />
-          </label>
-          <label>
-            <div className="hx-page-sub">接管理由（reason_code）*</div>
-            <Input
-              value={startForm.reason_code}
-              onChange={(e) => setStartForm((f) => ({ ...f, reason_code: e.target.value }))}
-              placeholder="如 COMPLIANCE_REVIEW"
-            />
-          </label>
-        </div>
+        {pending && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-3)" }}>
+            <Alert tone="danger">将锁定子账号对应聊天会话；操作写入审计。</Alert>
+            <div className="hx-page-sub">
+              客服：{pending.agent.username} · WA {maskAccount(pending.acct.wa_account)} ·{" "}
+              {chatLabel(pending.chat)}
+            </div>
+            <label>
+              <div className="hx-page-sub">接管理由（reason_code）*</div>
+              <Input value={reasonCode} onChange={(e) => setReasonCode(e.target.value)} />
+            </label>
+          </div>
+        )}
       </Modal>
     </div>
   );

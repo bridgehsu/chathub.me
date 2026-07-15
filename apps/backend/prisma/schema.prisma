@@ -666,17 +666,41 @@ model DeviceBindingToken {
 }
 
 model TakeoverSession {
-  id           String    @id @default(cuid())
-  tenantId     String    @map("tenant_id")
-  targetUserId String    @map("target_user_id")       // 被接管客服
-  byUserId     String    @map("by_user_id")           // 管理员
-  envId        String?   @map("env_id")
-  status       String    @default("active")           // active|released
-  reasonCode   String?   @map("reason_code")
-  startedAt    DateTime  @default(now()) @map("started_at")
-  releasedAt   DateTime? @map("released_at")
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  targetUserId    String    @map("target_user_id")       // 被接管客服
+  byUserId        String    @map("by_user_id")           // 管理员
+  envId           String?   @map("env_id")
+  waAccountHash   String?   @map("wa_account_hash")     // HMAC(self_account)；会话级接管必填
+  conversationRef String?   @map("conversation_ref")    // HMAC(conversation_id)
+  chatType        String?   @map("chat_type")           // direct|group
+  status          String    @default("active")          // active|released
+  reasonCode      String?   @map("reason_code")
+  startedAt       DateTime  @default(now()) @map("started_at")
+  releasedAt      DateTime? @map("released_at")
   @@index([tenantId, targetUserId, status], map: "ix_takeover_target")
+  @@index([tenantId, waAccountHash, conversationRef, status], map: "ix_takeover_chat")
   @@map("takeover_sessions")
+}
+
+// 桌面心跳上报的 WA 账号 + 进行中会话快照（Admin/Agent 同一套）
+model WaLivePresence {
+  id              String   @id @default(cuid())
+  tenantId        String   @map("tenant_id")
+  userId          String   @map("user_id")
+  envId           String?  @map("env_id")
+  waAccountHash   String   @map("wa_account_hash")
+  waAccountEnc    String?  @map("wa_account_enc")
+  conversationRef String   @map("conversation_ref")
+  chatType        String   @default("direct") @map("chat_type") // direct|group
+  peerNameEnc     String?  @map("peer_name_enc")
+  peerAccountEnc  String?  @map("peer_account_enc")
+  lastSeenAt      DateTime @default(now()) @updatedAt @map("last_seen_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  @@unique([tenantId, userId, waAccountHash, conversationRef], map: "uq_wa_live_presence")
+  @@index([tenantId, userId, lastSeenAt], map: "ix_wa_live_user")
+  @@index([tenantId, lastSeenAt], map: "ix_wa_live_seen")
+  @@map("wa_live_presences")
 }
 
 // ── 素材管理（MinIO 文件存储）──

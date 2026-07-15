@@ -2,45 +2,144 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { getPrisma } from "../db.js";
+import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import * as hub from "../im/hub.js";
+import { ARCHIVE_PLATFORM_IM } from "../archive/platform.js";
 
 /*
- * MVP8 管理员接管：设备扫码绑定 + 接管标识。
- * 绑定流程：客服端 /devices/binding-qr 生成短时令牌→渲染二维码；管理员扫码 /devices/bind 直接绑定。
- * 接管：管理员 /takeover/start 置标识，经 /realtime 推 takeover.changed；客户端遮罩。/takeover/state/me 兜底轮询。
+ * MVP8 管理员接管（会话级）：
+ * - 桌面心跳 POST /presence/wa/heartbeat 上报 WA 账号 + 进行中会话
+ * - Admin GET /takeover/workspace 组装树；同 WA + 同会话可发起接管
+ * - 无 live 时用最近 30 分钟归档消息兜底
  */
 
 const TOKEN_TTL_MS = 5 * 60 * 1000;
+const LIVE_TTL_MS = 90_000;
+const ARCHIVE_FALLBACK_MS = 30 * 60 * 1000;
+const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
 const qrSchema = z
   .object({ fingerprint: z.string().min(1).max(256), name: z.string().max(128).optional(), platform: z.enum(["mac", "win"]).optional() })
   .strict();
 const bindSchema = z.object({ token: z.string().min(1).max(128), reason_code: z.string().max(64).optional() }).strict();
-const startSchema = z
-  .object({ target_user_id: z.string().min(1).max(64), env_id: z.string().max(64).optional(), reason_code: z.string().min(1).max(64) })
+
+const heartbeatSchema = z
+  .object({
+    fingerprint: z.string().min(1).max(256).optional(),
+    wa_accounts: z
+      .array(
+        z.object({
+          env_id: z.string().max(64).optional(),
+          self_account: z.string().min(1).max(256),
+          chats: z
+            .array(
+              z.object({
+                conversation_id: z.string().min(1).max(256),
+                chat_type: z.enum(["direct", "group"]).optional(),
+                peer_account: z.string().max(256).optional(),
+                peer_name: z.string().max(256).optional()
+              })
+            )
+            .max(200)
+            .default([])
+        })
+      )
+      .max(20)
+      .default([])
+  })
   .strict();
+
+const startSchema = z
+  .object({
+    target_user_id: z.string().min(1).max(64),
+    self_account: z.string().min(1).max(256).optional(),
+    wa_account_hash: z.string().min(1).max(128).optional(),
+    conversation_id: z.string().min(1).max(256).optional(),
+    conversation_ref: z.string().min(1).max(128).optional(),
+    chat_type: z.enum(["direct", "group"]).optional(),
+    env_id: z.string().max(64).optional(),
+    reason_code: z.string().min(1).max(64)
+  })
+  .strict()
+  .refine((d) => Boolean(d.self_account || d.wa_account_hash), { message: "wa_account_required" })
+  .refine((d) => Boolean(d.conversation_id || d.conversation_ref), { message: "conversation_required" });
+
 const stopSchema = z.object({ session_id: z.string().min(1).max(64) }).strict();
 
 const bad = (reply: FastifyReply, req: FastifyRequest) => reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
+const enc = (v: string | undefined | null) => (v ? encryptJson(v) : null);
+const dec = (v: string | null | undefined) => {
+  if (!v) return null;
+  try {
+    return decryptJson<string>(v);
+  } catch {
+    return null;
+  }
+};
+
+type ChatKey = string;
+function chatKey(waAccountHash: string, conversationRef: string): ChatKey {
+  return `${waAccountHash}::${conversationRef}`;
+}
 
 export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
-  /** 组装被接管态（供 state/me、state 与 WS 推送）。 */
   async function buildState(tenantId: string, userId: string) {
-    const s = await prisma.takeoverSession.findFirst({
-      where: { tenantId, targetUserId: userId, status: "active" },
+    const sessions = await prisma.takeoverSession.findMany({
+      where: { tenantId, targetUserId: userId, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } },
       orderBy: { startedAt: "desc" }
     });
+    const primary = sessions[0] ?? null;
     return {
-      taken_over: !!s,
-      by_user_id: s?.byUserId ?? null,
-      env_id: s?.envId ?? null,
-      since: s ? s.startedAt.toISOString() : null
+      taken_over: sessions.length > 0,
+      by_user_id: primary?.byUserId ?? null,
+      env_id: primary?.envId ?? null,
+      since: primary ? primary.startedAt.toISOString() : null,
+      wa_account_hash: primary?.waAccountHash ?? null,
+      conversation_ref: primary?.conversationRef ?? null,
+      chat_type: primary?.chatType ?? null,
+      sessions: sessions.map((s) => ({
+        session_id: s.id,
+        by_user_id: s.byUserId,
+        env_id: s.envId,
+        wa_account_hash: s.waAccountHash,
+        conversation_ref: s.conversationRef,
+        chat_type: s.chatType,
+        since: s.startedAt.toISOString()
+      }))
+    };
+  }
+
+  function mapSessionRow(s: {
+    id: string;
+    targetUserId: string;
+    byUserId: string;
+    envId: string | null;
+    waAccountHash: string | null;
+    conversationRef: string | null;
+    chatType: string | null;
+    status: string;
+    reasonCode: string | null;
+    startedAt: Date;
+    releasedAt: Date | null;
+  }) {
+    return {
+      id: s.id,
+      target_user_id: s.targetUserId,
+      by_user_id: s.byUserId,
+      env_id: s.envId,
+      wa_account_hash: s.waAccountHash,
+      conversation_ref: s.conversationRef,
+      chat_type: s.chatType,
+      status: s.status,
+      reason_code: s.reasonCode,
+      started_at: s.startedAt.toISOString(),
+      released_at: s.releasedAt ? s.releasedAt.toISOString() : null
     };
   }
 
@@ -121,25 +220,402 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // ── 发起接管 ──
+  // ── 桌面心跳：上报 WA 账号 + 进行中会话 ──
+  app.post("/presence/wa/heartbeat", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = heartbeatSchema.safeParse(req.body);
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const now = new Date();
+    const keepKeys = new Set<string>();
+    const rows: Array<{
+      tenantId: string;
+      userId: string;
+      envId: string | null;
+      waAccountHash: string;
+      waAccountEnc: string | null;
+      conversationRef: string;
+      chatType: string;
+      peerNameEnc: string | null;
+      peerAccountEnc: string | null;
+      lastSeenAt: Date;
+    }> = [];
+
+    for (const acct of parsed.data.wa_accounts) {
+      const waAccountHash = hashForLookup(acct.self_account);
+      const waAccountEnc = enc(acct.self_account);
+      for (const chat of acct.chats) {
+        const conversationRef = hashForLookup(chat.conversation_id);
+        keepKeys.add(chatKey(waAccountHash, conversationRef));
+        rows.push({
+          tenantId: u.tenant_id,
+          userId: u.sub,
+          envId: acct.env_id ?? null,
+          waAccountHash,
+          waAccountEnc,
+          conversationRef,
+          chatType: chat.chat_type ?? "direct",
+          peerNameEnc: enc(chat.peer_name),
+          peerAccountEnc: enc(chat.peer_account),
+          lastSeenAt: now
+        });
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.userPresence.upsert({
+        where: { userId: u.sub },
+        create: { userId: u.sub, tenantId: u.tenant_id, status: "online", lastSeenAt: now },
+        update: { status: "online", lastSeenAt: now, tenantId: u.tenant_id }
+      });
+
+      if (parsed.data.fingerprint) {
+        await tx.device.updateMany({
+          where: { tenantId: u.tenant_id, fingerprint: parsed.data.fingerprint, status: "bound" },
+          data: { lastSeenAt: now, userId: u.sub }
+        });
+      }
+
+      for (const row of rows) {
+        await tx.waLivePresence.upsert({
+          where: {
+            tenantId_userId_waAccountHash_conversationRef: {
+              tenantId: row.tenantId,
+              userId: row.userId,
+              waAccountHash: row.waAccountHash,
+              conversationRef: row.conversationRef
+            }
+          },
+          create: row,
+          update: {
+            envId: row.envId,
+            waAccountEnc: row.waAccountEnc,
+            chatType: row.chatType,
+            peerNameEnc: row.peerNameEnc,
+            peerAccountEnc: row.peerAccountEnc,
+            lastSeenAt: row.lastSeenAt
+          }
+        });
+      }
+
+      const existing = await tx.waLivePresence.findMany({
+        where: { tenantId: u.tenant_id, userId: u.sub },
+        select: { id: true, waAccountHash: true, conversationRef: true }
+      });
+      const staleIds = existing
+        .filter((e) => !keepKeys.has(chatKey(e.waAccountHash, e.conversationRef)))
+        .map((e) => e.id);
+      if (staleIds.length) {
+        await tx.waLivePresence.deleteMany({ where: { id: { in: staleIds } } });
+      }
+    });
+
+    return reply.send({
+      ok: true,
+      data: { accepted: rows.length, accounts: parsed.data.wa_accounts.length, at: now.toISOString() }
+    });
+  });
+
+  // ── Admin 工作台：在线账号树 + 可接管会话 ──
+  app.get("/takeover/workspace", { preHandler: [requireAuth, requirePermission("TAKEOVER_CONTROL")] }, async (req, reply) => {
+    const u = req.user!;
+    const now = Date.now();
+    const liveCutoff = new Date(now - LIVE_TTL_MS);
+    const archiveCutoff = new Date(now - ARCHIVE_FALLBACK_MS);
+
+    const users = await prisma.user.findMany({
+      where: { tenantId: u.tenant_id, status: "active" },
+      select: { id: true, username: true, role: true }
+    });
+    users.sort((a, b) => {
+      if (a.id === u.sub) return -1;
+      if (b.id === u.sub) return 1;
+      return a.username.localeCompare(b.username);
+    });
+
+    const userIds = users.map((x) => x.id);
+    const [presenceRows, liveRows, archiveRows, activeTakeovers] = await Promise.all([
+      prisma.userPresence.findMany({ where: { tenantId: u.tenant_id, userId: { in: userIds } } }),
+      prisma.waLivePresence.findMany({
+        where: { tenantId: u.tenant_id, userId: { in: userIds }, lastSeenAt: { gte: liveCutoff } }
+      }),
+      prisma.archivedMessage.findMany({
+        where: {
+          tenantId: u.tenant_id,
+          operatorUserId: { in: userIds },
+          capturedAt: { gte: archiveCutoff },
+          selfAccountHash: { not: null },
+          ...WA_PLATFORM_WHERE
+        },
+        orderBy: { capturedAt: "desc" },
+        take: 2000
+      }),
+      prisma.takeoverSession.findMany({
+        where: { tenantId: u.tenant_id, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } }
+      })
+    ]);
+
+    const presenceByUser = new Map(presenceRows.map((p) => [p.userId, p]));
+    const liveByUser = new Map<string, typeof liveRows>();
+    for (const row of liveRows) {
+      const list = liveByUser.get(row.userId) ?? [];
+      list.push(row);
+      liveByUser.set(row.userId, list);
+    }
+
+    type FlatChat = {
+      wa_account_hash: string;
+      wa_account: string | null;
+      conversation_ref: string;
+      chat_type: string;
+      peer_name: string | null;
+      peer_account: string | null;
+      env_id: string | null;
+      source: "live" | "archive";
+      last_seen_at: string;
+    };
+
+    function chatsForUser(userId: string): FlatChat[] {
+      const live = liveByUser.get(userId) ?? [];
+      if (live.length > 0) {
+        return live.map((r) => ({
+          wa_account_hash: r.waAccountHash,
+          wa_account: dec(r.waAccountEnc),
+          conversation_ref: r.conversationRef,
+          chat_type: r.chatType,
+          peer_name: dec(r.peerNameEnc),
+          peer_account: dec(r.peerAccountEnc),
+          env_id: r.envId,
+          source: "live" as const,
+          last_seen_at: r.lastSeenAt.toISOString()
+        }));
+      }
+      const seen = new Set<string>();
+      const out: FlatChat[] = [];
+      for (const m of archiveRows) {
+        if (m.operatorUserId !== userId || !m.selfAccountHash) continue;
+        const key = chatKey(m.selfAccountHash, m.conversationRef);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          wa_account_hash: m.selfAccountHash,
+          wa_account: dec(m.selfAccountEnc),
+          conversation_ref: m.conversationRef,
+          chat_type: m.chatType,
+          peer_name: dec(m.peerNameEnc),
+          peer_account: dec(m.peerAccountEnc),
+          env_id: m.envId,
+          source: "archive",
+          last_seen_at: m.capturedAt.toISOString()
+        });
+      }
+      return out;
+    }
+
+    const adminChats = chatsForUser(u.sub);
+    const adminKeys = new Set(adminChats.map((c) => chatKey(c.wa_account_hash, c.conversation_ref)));
+
+    const takeoverByChat = new Map<string, (typeof activeTakeovers)[0]>();
+    for (const s of activeTakeovers) {
+      if (!s.waAccountHash || !s.conversationRef) continue;
+      takeoverByChat.set(`${s.targetUserId}::${chatKey(s.waAccountHash, s.conversationRef)}`, s);
+    }
+
+    const agents = users.map((usr) => {
+      const p = presenceByUser.get(usr.id);
+      const chats = chatsForUser(usr.id);
+      const liveFresh = (liveByUser.get(usr.id) ?? []).length > 0;
+      const online =
+        liveFresh ||
+        (p?.status === "online" && p.lastSeenAt.getTime() >= liveCutoff.getTime());
+
+      const accountsMap = new Map<
+        string,
+        {
+          wa_account_hash: string;
+          wa_account: string | null;
+          env_id: string | null;
+          chats: Array<{
+            conversation_ref: string;
+            chat_type: string;
+            peer_name: string | null;
+            peer_account: string | null;
+            source: "live" | "archive";
+            last_seen_at: string;
+            can_takeover: boolean;
+            takeover_session_id: string | null;
+          }>;
+        }
+      >();
+
+      for (const c of chats) {
+        let acct = accountsMap.get(c.wa_account_hash);
+        if (!acct) {
+          acct = {
+            wa_account_hash: c.wa_account_hash,
+            wa_account: c.wa_account,
+            env_id: c.env_id,
+            chats: []
+          };
+          accountsMap.set(c.wa_account_hash, acct);
+        }
+        const isSelf = usr.id === u.sub;
+        const matchAdmin = adminKeys.has(chatKey(c.wa_account_hash, c.conversation_ref));
+        const existing = takeoverByChat.get(`${usr.id}::${chatKey(c.wa_account_hash, c.conversation_ref)}`);
+        acct.chats.push({
+          conversation_ref: c.conversation_ref,
+          chat_type: c.chat_type,
+          peer_name: c.peer_name,
+          peer_account: c.peer_account,
+          source: c.source,
+          last_seen_at: c.last_seen_at,
+          can_takeover: !isSelf && matchAdmin && !existing,
+          takeover_session_id: existing?.id ?? null
+        });
+      }
+
+      return {
+        user_id: usr.id,
+        username: usr.username,
+        role: usr.role,
+        is_self: usr.id === u.sub,
+        online,
+        last_seen_at: p?.lastSeenAt.toISOString() ?? null,
+        wa_accounts: Array.from(accountsMap.values())
+      };
+    });
+
+    // Admin 自己始终首位；其后：在线优先，再按用户名
+    const self = agents.find((a) => a.is_self);
+    const others = agents
+      .filter((a) => !a.is_self)
+      .sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return a.username.localeCompare(b.username);
+      });
+
+    return reply.send({
+      ok: true,
+      data: {
+        generated_at: new Date().toISOString(),
+        live_ttl_ms: LIVE_TTL_MS,
+        agents: self ? [self, ...others] : others
+      }
+    });
+  });
+
+  // ── 接管记录列表 ──
+  app.get("/takeover/sessions", { preHandler: [requireAuth, requirePermission("TAKEOVER_CONTROL")] }, async (req, reply) => {
+    const u = req.user!;
+    const rows = await prisma.takeoverSession.findMany({
+      where: { tenantId: u.tenant_id },
+      orderBy: { startedAt: "desc" },
+      take: 200
+    });
+    return reply.send({ ok: true, data: rows.map(mapSessionRow) });
+  });
+
+  // ── 发起会话级接管 ──
   app.post("/takeover/start", { preHandler: [requireAuth, requirePermission("TAKEOVER_CONTROL")] }, async (req, reply) => {
     const parsed = startSchema.safeParse(req.body);
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
     const d = parsed.data;
+    if (d.target_user_id === u.sub) return bad(reply, req);
+
     const target = await prisma.user.findFirst({ where: { id: d.target_user_id, tenantId: u.tenant_id } });
     if (!target) return bad(reply, req);
-    const active = await prisma.takeoverSession.findFirst({ where: { tenantId: u.tenant_id, targetUserId: d.target_user_id, status: "active" } });
+
+    const waAccountHash = d.wa_account_hash ?? hashForLookup(d.self_account!);
+    const conversationRef = d.conversation_ref ?? hashForLookup(d.conversation_id!);
+    const chatType = d.chat_type ?? "direct";
+
+    const liveCutoff = new Date(Date.now() - LIVE_TTL_MS);
+    const archiveCutoff = new Date(Date.now() - ARCHIVE_FALLBACK_MS);
+
+    async function userHasChat(userId: string): Promise<boolean> {
+      const live = await prisma.waLivePresence.findFirst({
+        where: {
+          tenantId: u.tenant_id,
+          userId,
+          waAccountHash,
+          conversationRef,
+          lastSeenAt: { gte: liveCutoff }
+        }
+      });
+      if (live) return true;
+      const archived = await prisma.archivedMessage.findFirst({
+        where: {
+          tenantId: u.tenant_id,
+          operatorUserId: userId,
+          selfAccountHash: waAccountHash,
+          conversationRef,
+          capturedAt: { gte: archiveCutoff },
+          ...WA_PLATFORM_WHERE
+        }
+      });
+      return !!archived;
+    }
+
+    const [adminHas, targetHas] = await Promise.all([userHasChat(u.sub), userHasChat(d.target_user_id)]);
+    if (!adminHas || !targetHas) {
+      return reply.status(409).send({ ok: false, error: "chat_not_matched", reqId: req.id });
+    }
+
+    const active = await prisma.takeoverSession.findFirst({
+      where: {
+        tenantId: u.tenant_id,
+        targetUserId: d.target_user_id,
+        waAccountHash,
+        conversationRef,
+        status: "active"
+      }
+    });
+
     const session = active
-      ? await prisma.takeoverSession.update({ where: { id: active.id }, data: { byUserId: u.sub, envId: d.env_id ?? null, reasonCode: d.reason_code } })
-      : await prisma.takeoverSession.create({ data: { tenantId: u.tenant_id, targetUserId: d.target_user_id, byUserId: u.sub, envId: d.env_id ?? null, reasonCode: d.reason_code, status: "active" } });
+      ? await prisma.takeoverSession.update({
+          where: { id: active.id },
+          data: {
+            byUserId: u.sub,
+            envId: d.env_id ?? null,
+            reasonCode: d.reason_code,
+            chatType,
+            waAccountHash,
+            conversationRef
+          }
+        })
+      : await prisma.takeoverSession.create({
+          data: {
+            tenantId: u.tenant_id,
+            targetUserId: d.target_user_id,
+            byUserId: u.sub,
+            envId: d.env_id ?? null,
+            waAccountHash,
+            conversationRef,
+            chatType,
+            reasonCode: d.reason_code,
+            status: "active"
+          }
+        });
+
     await writeAudit(prisma, {
-      tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "TAKEOVER_STARTED",
-      resourceType: "takeover_session", resourceId: session.id, reasonCode: d.reason_code,
-      metadata: { success: true, reason_code: d.reason_code, account_env_id: d.env_id ?? undefined }, ip: req.ip, userAgent: ua(req)
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "TAKEOVER_STARTED",
+      resourceType: "takeover_session",
+      resourceId: session.id,
+      reasonCode: d.reason_code,
+      metadata: {
+        success: true,
+        reason_code: d.reason_code,
+        account_env_id: d.env_id ?? undefined,
+        no_chat_text_logged: true
+      },
+      ip: req.ip,
+      userAgent: ua(req)
     });
     hub.sendToUsers([d.target_user_id], "takeover.changed", await buildState(u.tenant_id, d.target_user_id));
-    return reply.status(201).send({ ok: true, data: { session_id: session.id, status: "active" } });
+    return reply.status(201).send({ ok: true, data: mapSessionRow(session) });
   });
 
   // ── 解除接管 ──
@@ -149,7 +625,9 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const s = await prisma.takeoverSession.findFirst({ where: { id: parsed.data.session_id, tenantId: u.tenant_id } });
     if (!s) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-    if (s.status === "active") await prisma.takeoverSession.update({ where: { id: s.id }, data: { status: "released", releasedAt: new Date() } });
+    if (s.status === "active") {
+      await prisma.takeoverSession.update({ where: { id: s.id }, data: { status: "released", releasedAt: new Date() } });
+    }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "TAKEOVER_STOPPED",
       resourceType: "takeover_session", resourceId: s.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
