@@ -535,6 +535,9 @@ export interface TakeoverSessionRow {
   target_user_id: string;
   by_user_id: string;
   env_id: string | null;
+  wa_account_hash: string | null;
+  conversation_ref: string | null;
+  chat_type: string | null;
   status: "active" | "released";
   reason_code: string | null;
   started_at: string;
@@ -546,6 +549,52 @@ export interface MyTakeoverState {
   by_user_id: string | null;
   env_id: string | null;
   since: string | null;
+  wa_account_hash?: string | null;
+  conversation_ref?: string | null;
+  chat_type?: string | null;
+  sessions?: Array<{
+    session_id: string;
+    by_user_id: string;
+    env_id: string | null;
+    wa_account_hash: string | null;
+    conversation_ref: string | null;
+    chat_type: string | null;
+    since: string;
+  }>;
+}
+
+export interface TakeoverWorkspaceChat {
+  conversation_ref: string;
+  chat_type: string;
+  peer_name: string | null;
+  peer_account: string | null;
+  source: "live" | "archive";
+  last_seen_at: string;
+  can_takeover: boolean;
+  takeover_session_id: string | null;
+}
+
+export interface TakeoverWorkspaceAccount {
+  wa_account_hash: string;
+  wa_account: string | null;
+  env_id: string | null;
+  chats: TakeoverWorkspaceChat[];
+}
+
+export interface TakeoverWorkspaceAgent {
+  user_id: string;
+  username: string;
+  role: string;
+  is_self: boolean;
+  online: boolean;
+  last_seen_at: string | null;
+  wa_accounts: TakeoverWorkspaceAccount[];
+}
+
+export interface TakeoverWorkspace {
+  generated_at: string;
+  live_ttl_ms: number;
+  agents: TakeoverWorkspaceAgent[];
 }
 
 // ─── 素材管理 ─────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { TTSError } from "../provider/index.js";
 import { resolveDecryptedApiKey } from "./api-key.service.js";
+import { outboundFetch } from "../../http/proxy.js";
 
 /** 计入本系统用量的成功状态（已实际调用 Provider 合成）。 */
 export const TTS_BILLABLE_STATUSES = ["success", "pending_desktop_send", "sent", "attach_only"] as const;
@@ -122,7 +123,7 @@ interface ElevenLabsSubscriptionResponse {
 
 /** 从 ElevenLabs 拉取 Key 级字符配额（密钥仅服务端使用）。 */
 export async function fetchElevenLabsPlatformUsage(apiKey: string): Promise<TtsPlatformUsage> {
-  const res = await fetch("https://api.elevenlabs.io/v1/user/subscription", {
+  const res = await outboundFetch("https://api.elevenlabs.io/v1/user/subscription", {
     headers: {
       "xi-api-key": apiKey,
       Accept: "application/json"

@@ -76,6 +76,7 @@ import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
+import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -136,6 +137,112 @@ let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
 const archiveTrace = new WhatsAppArchiveTrace();
+
+/** Presence 心跳：登录后定期上报 WA + 进行中会话，供管理员接管工作台比对。 */
+const PRESENCE_HEARTBEAT_MS = 30_000;
+let presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let presenceHeartbeatConfig: {
+  accessToken: string;
+  accountEnvId: string;
+  baseUrl: string;
+} | null = null;
+let presenceHeartbeatInFlight = false;
+
+function deviceFingerprint(): string {
+  try {
+    const { hostname } = require("node:os") as typeof import("node:os");
+    const seed = `${hostname()}|${app.getPath("userData")}|${process.platform}`;
+    return createHash("sha256").update(seed).digest("hex").slice(0, 32);
+  } catch {
+    return `hx-${process.platform}-unknown`;
+  }
+}
+
+function stopWaPresenceHeartbeat(reason?: string): void {
+  if (presenceHeartbeatTimer) {
+    clearInterval(presenceHeartbeatTimer);
+    presenceHeartbeatTimer = null;
+  }
+  if (presenceHeartbeatConfig) {
+    diagLog("wa_presence_heartbeat_stopped", { reason: reason || "stop", no_chat_text_logged: true });
+  }
+  presenceHeartbeatConfig = null;
+  presenceHeartbeatInFlight = false;
+}
+
+async function tickWaPresenceHeartbeat(): Promise<void> {
+  if (presenceHeartbeatInFlight) return;
+  const cfg = presenceHeartbeatConfig;
+  if (!cfg || !waView || waView.webContents.isDestroyed()) return;
+  if (await probeWaLoginLikely(waView.webContents)) return;
+
+  presenceHeartbeatInFlight = true;
+  try {
+    const raw = (await waView.webContents.executeJavaScript(buildWaPresenceSnapshotInjection(), true)) as WaPresenceSnapshot;
+    if (!raw || raw.ok !== true || !raw.self_account) {
+      diagLog("wa_presence_snapshot_skip", {
+        reason: typeof raw?.reason === "string" ? raw.reason : "invalid_snapshot",
+        no_chat_text_logged: true
+      });
+      return;
+    }
+    const body = {
+      fingerprint: deviceFingerprint(),
+      wa_accounts: [
+        {
+          env_id: cfg.accountEnvId,
+          self_account: raw.self_account,
+          chats: Array.isArray(raw.chats) ? raw.chats : []
+        }
+      ]
+    };
+    const res = await fetch(`${cfg.baseUrl}/presence/wa/heartbeat`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      diagLog("wa_presence_heartbeat_http_error", {
+        status: res.status,
+        chats: body.wa_accounts[0]?.chats.length ?? 0,
+        no_chat_text_logged: true
+      });
+      return;
+    }
+    diagLog("wa_presence_heartbeat_ok", {
+      chats: body.wa_accounts[0]?.chats.length ?? 0,
+      no_chat_text_logged: true
+    });
+  } catch (e) {
+    diagLog("wa_presence_heartbeat_error", { error: String(e), no_chat_text_logged: true });
+  } finally {
+    presenceHeartbeatInFlight = false;
+  }
+}
+
+function startWaPresenceHeartbeat(input: {
+  accessToken: string;
+  accountEnvId: string;
+  baseUrl?: string;
+}): void {
+  const accessToken = input.accessToken.trim();
+  const accountEnvId = input.accountEnvId.trim();
+  if (!accessToken || !accountEnvId) return;
+  presenceHeartbeatConfig = {
+    accessToken,
+    accountEnvId,
+    baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
+  };
+  if (presenceHeartbeatTimer) clearInterval(presenceHeartbeatTimer);
+  presenceHeartbeatTimer = setInterval(() => {
+    void tickWaPresenceHeartbeat();
+  }, PRESENCE_HEARTBEAT_MS);
+  diagLog("wa_presence_heartbeat_started", { account_env_id: accountEnvId, no_chat_text_logged: true });
+  void tickWaPresenceHeartbeat();
+}
 
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
 function diagLog(action: string, meta?: Record<string, string | number | boolean>): void {
@@ -574,6 +681,7 @@ function closeAllWhatsAppViews(reason: string): void {
   archiveTrace.stop();
   archiveTraceDesired = null;
   archiveTracePending = null;
+  stopWaPresenceHeartbeat(reason);
   sendGuardDesired = false;
   recentDlpDesired = false;
   const count = cachedWaViews.size;
@@ -659,13 +767,18 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
       archiveTracePending = null;
       void archiveTrace
         .start(wc, toStart)
-        .then(() =>
+        .then(() => {
           diagLog("archive_trace_started", {
             account_env_id: toStart.accountEnvId,
             deferred: true,
             no_chat_text_logged: true
-          })
-        )
+          });
+          startWaPresenceHeartbeat({
+            accessToken: toStart.accessToken,
+            accountEnvId: toStart.accountEnvId,
+            baseUrl: toStart.baseUrl
+          });
+        })
         .catch((e: unknown) => diagLog("archive_trace_start_error", { error: String(e) }));
     }
   };
@@ -755,6 +868,7 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
         try {
           if (archiveTraceDesired) archiveTracePending = archiveTraceDesired;
           archiveTrace.stop();
+          stopWaPresenceHeartbeat("wa_login_page");
         } catch {
           /* ignore */
         }
@@ -951,6 +1065,11 @@ function registerIpc(): void {
     try {
       archiveTracePending = null;
       const status = await archiveTrace.start(waView.webContents, config);
+      startWaPresenceHeartbeat({
+        accessToken: config.accessToken,
+        accountEnvId: config.accountEnvId,
+        baseUrl: config.baseUrl
+      });
       diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
       return { ok: true, status };
     } catch (error) {
@@ -963,6 +1082,7 @@ function registerIpc(): void {
     archiveTraceDesired = null;
     archiveTracePending = null;
     const status = archiveTrace.stop();
+    stopWaPresenceHeartbeat("archive_trace_stop");
     diagLog("archive_trace_stopped", { no_chat_text_logged: true });
     return { ok: true, status };
   });
@@ -982,6 +1102,7 @@ function registerIpc(): void {
     if (entry) {
       destroyCachedWaView(entry);
       setCurrentWaView(null);
+      stopWaPresenceHeartbeat("clear_session");
       sendStatus("disabled");
       return { cleared: true, need_reopen: true };
     }

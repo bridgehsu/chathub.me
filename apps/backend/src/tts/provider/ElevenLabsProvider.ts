@@ -1,5 +1,6 @@
 import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
 import { TTSProvider, TTSOptions, TTSProviderResult, TTSError } from "./TTSProvider.js";
+import { outboundFetch } from "../../http/proxy.js";
 
 /** 将 ReadableStream 转为 Buffer */
 async function streamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -63,7 +64,7 @@ export class ElevenLabsProvider implements TTSProvider {
   constructor(private readonly apiKey: string) {}
 
   async synthesize(text: string, options: TTSOptions): Promise<TTSProviderResult> {
-    const client = new ElevenLabsClient({ apiKey: this.apiKey });
+    const client = new ElevenLabsClient({ apiKey: this.apiKey, fetch: outboundFetch });
     try {
       const response = await client.textToSpeech.convert(options.voiceId, {
         text,
