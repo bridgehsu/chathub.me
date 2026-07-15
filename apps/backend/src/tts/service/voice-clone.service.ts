@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { resolveDecryptedApiKey } from "./api-key.service.js";
 import { canUseInstantVoiceCloning } from "./subscription.service.js";
 import { TTSError } from "../provider/index.js";
+import { outboundFetch } from "../../http/proxy.js";
 import {
   TTS_CLONE_ALLOWED_MIME,
   TTS_CLONE_MAX_FILE_BYTES,
@@ -118,7 +119,7 @@ async function createElevenLabsInstantClone(
     form.append("files", blob, sample.filename || "sample.webm");
   }
 
-  const res = await fetch("https://api.elevenlabs.io/v1/voices/add", {
+  const res = await outboundFetch("https://api.elevenlabs.io/v1/voices/add", {
     method: "POST",
     headers: { "xi-api-key": apiKey },
     body: form

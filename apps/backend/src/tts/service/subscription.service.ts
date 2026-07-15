@@ -1,6 +1,8 @@
+import { outboundFetch } from "../../http/proxy.js";
+
 /** 读取 ElevenLabs subscription 中的 IVC 权限（服务端专用）。 */
 export async function canUseInstantVoiceCloning(apiKey: string): Promise<boolean | null> {
-  const res = await fetch("https://api.elevenlabs.io/v1/user/subscription", {
+  const res = await outboundFetch("https://api.elevenlabs.io/v1/user/subscription", {
     headers: {
       "xi-api-key": apiKey,
       Accept: "application/json"

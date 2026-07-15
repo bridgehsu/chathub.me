@@ -1,5 +1,6 @@
 import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
 import { TTSError } from "../provider/index.js";
+import { outboundFetch } from "../../http/proxy.js";
 
 export interface TtsVoiceOption {
   voice_id: string;
@@ -9,7 +10,7 @@ export interface TtsVoiceOption {
 
 /** 从 ElevenLabs 拉取可用人声列表（密钥仅服务端使用）。 */
 export async function listElevenLabsVoices(apiKey: string): Promise<TtsVoiceOption[]> {
-  const client = new ElevenLabsClient({ apiKey });
+  const client = new ElevenLabsClient({ apiKey, fetch: outboundFetch });
   try {
     const response = await client.voices.getAll({ showLegacy: true });
     const voices = response.voices ?? [];
