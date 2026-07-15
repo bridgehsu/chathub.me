@@ -27,6 +27,7 @@
     "jsonwebtoken": "^9.0.2",
     "minio": "^8.0.7",
     "music-metadata": "^11.13.0",
+    "undici": "^6.27.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {

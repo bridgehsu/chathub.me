@@ -137,9 +137,11 @@ init_db() {
   . "$ENV_FILE"
   set +a
 
-  $PNPM --filter @hx/backend exec prisma generate
-  log "应用数据库迁移…"
-  $PNPM --filter @hx/backend exec prisma migrate deploy
+  # 生产 schema 是 PostgreSQL（prisma/migrations = PG 方言）；本地 dev/test 走
+  # prepare-sqlite.mjs 派生的 SQLite 影子 schema + SQLite 方言 Prisma Client。
+  $PNPM --filter @hx/backend exec node scripts/prepare-sqlite.mjs
+  log "同步数据库结构(db push, SQLite)…"
+  $PNPM --filter @hx/backend exec prisma db push --schema prisma/schema.sqlite.prisma --skip-generate
   log "写入初始数据(tenant + admin + 权限矩阵 + 默认 DLP 策略)…"
   $PNPM --filter @hx/backend exec tsx prisma/seed.ts
 }

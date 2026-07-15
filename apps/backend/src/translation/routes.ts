@@ -7,6 +7,7 @@ import { writeAudit } from "../audit/write.js";
 import { getEffectiveGoogleTranslateApiKey } from "../settings/integrations.js";
 import { containsForbiddenTranslationField, detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
 import { translateWithGoogle } from "./google.js";
+import { getOutboundProxyDispatcher } from "../http/proxy.js";
 import {
   getEffectiveTranslationSetting,
   getTranslationQuotaState,
@@ -361,7 +362,9 @@ export async function translationRoutes(app: FastifyInstance): Promise<void> {
           apiKey,
           redactedText: body.redacted_text,
           targetLang,
-          sourceLang
+          sourceLang,
+          timeoutMs: setting.timeoutMs,
+          dispatcher: getOutboundProxyDispatcher()
         });
       },
       fallback: fallbackProvider ? mockFallbackTranslate : undefined
