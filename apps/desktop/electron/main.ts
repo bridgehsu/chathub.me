@@ -121,6 +121,11 @@ interface CachedWaView {
 const cachedWaViews = new Map<string, CachedWaView>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/**
+ * 归档期望配置（与 sendGuardDesired 同模式）。
+ * 扫码页 / 页面 reload 会 stop 注入，但保留 desired，登录或 sessionReady 后自动再 start。
+ */
+let archiveTraceDesired: ArchiveTraceConfig | null = null;
 /** 扫码登录页暂缓启动归档；进入会话壳后再 start。 */
 let archiveTracePending: ArchiveTraceConfig | null = null;
 let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
@@ -567,6 +572,8 @@ function destroyCachedWaView(entry: CachedWaView): void {
 function closeAllWhatsAppViews(reason: string): void {
   stopSafetyTimers();
   archiveTrace.stop();
+  archiveTraceDesired = null;
+  archiveTracePending = null;
   sendGuardDesired = false;
   recentDlpDesired = false;
   const count = cachedWaViews.size;
@@ -643,12 +650,22 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
         .then(() => diagLog("recentdlp_reenabled_after_load"))
         .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
     }
-    if (archiveTracePending && currentWaEnvironmentHash === environmentHash) {
-      const pending = archiveTracePending;
+    // pending（本次 deferred）优先；否则用 desired（reload 后恢复）
+    const toStart =
+      currentWaEnvironmentHash === environmentHash
+        ? (archiveTracePending || archiveTraceDesired)
+        : null;
+    if (toStart) {
       archiveTracePending = null;
       void archiveTrace
-        .start(wc, pending)
-        .then(() => diagLog("archive_trace_started", { account_env_id: pending.accountEnvId, deferred: true, no_chat_text_logged: true }))
+        .start(wc, toStart)
+        .then(() =>
+          diagLog("archive_trace_started", {
+            account_env_id: toStart.accountEnvId,
+            deferred: true,
+            no_chat_text_logged: true
+          })
+        )
         .catch((e: unknown) => diagLog("archive_trace_start_error", { error: String(e) }));
     }
   };
@@ -734,7 +751,9 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
           .executeJavaScript(buildSendGuardDisableInjection(), true)
           .then(() => diagLog("sendguard_stripped_on_login"))
           .catch(() => undefined);
+        // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety 会再 start
         try {
+          if (archiveTraceDesired) archiveTracePending = archiveTraceDesired;
           archiveTrace.stop();
         } catch {
           /* ignore */
@@ -923,6 +942,7 @@ function registerIpc(): void {
     if (!WA_ENABLED || !waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_view_not_ready" };
     const config = normalizeArchiveTraceConfig(payload);
     if (!config) return { ok: false, error: "invalid_archive_trace_config" };
+    archiveTraceDesired = config;
     if (await probeWaLoginLikely(waView.webContents)) {
       archiveTracePending = config;
       diagLog("archive_trace_deferred_login", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
@@ -940,6 +960,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:wa:archive-trace-stop", async () => {
+    archiveTraceDesired = null;
+    archiveTracePending = null;
     const status = archiveTrace.stop();
     diagLog("archive_trace_stopped", { no_chat_text_logged: true });
     return { ok: true, status };

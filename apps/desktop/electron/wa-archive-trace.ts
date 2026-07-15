@@ -985,11 +985,30 @@ export class WhatsAppArchiveTrace {
     failed_sync_count: 0
   };
 
+  private markSyncOk(): void {
+    this.lastError = null;
+  }
+
+  private markSyncFail(err: unknown): void {
+    this.lastError = String(err);
+    this.status.failed_sync_count++;
+  }
+
   async start(wc: WebContentsLike, config: ArchiveTraceConfig): Promise<ArchiveTraceStatus> {
     this.stop();
     this.wc = wc;
     this.config = { ...config, baseUrl: normalizeBaseUrl(config.baseUrl) };
-    this.status.enabled = true;
+    this.lastError = null;
+    this.status = {
+      enabled: true,
+      installed: false,
+      last_error: null,
+      captured_message_count: 0,
+      synced_message_count: 0,
+      synced_operation_count: 0,
+      synced_group_count: 0,
+      failed_sync_count: 0
+    };
     archiveMediaUploadQueue.configure(
       { baseUrl: this.config.baseUrl, accessToken: this.config.accessToken },
       {
@@ -1012,10 +1031,11 @@ export class WhatsAppArchiveTrace {
           });
           this.messageBodiesByFingerprint.set(meta.fingerprint, body);
           this.status.synced_message_count++;
+          this.markSyncOk();
         },
         onError: (err) => {
-          this.lastError = err;
-          this.status.failed_sync_count++;
+          // 媒体队列仅在首次失败 / 最终放弃时回调；记入失败计数与 last_error
+          this.markSyncFail(err);
         }
       }
     );
@@ -1067,8 +1087,7 @@ export class WhatsAppArchiveTrace {
         drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[] | { missing?: boolean };
       } catch (error) {
         // 页面侧可能已 splice；勿整批丢弃主进程 pending。仅记错，下轮靠轻量 drain 恢复。
-        this.lastError = `archive_drain_ipc:${String(error)}`;
-        this.status.failed_sync_count++;
+        this.markSyncFail(`archive_drain_ipc:${String(error)}`);
         drained = [];
       }
       if (!Array.isArray(drained)) {
@@ -1080,20 +1099,21 @@ export class WhatsAppArchiveTrace {
       const events = [...this.pendingEvents, ...drained];
       this.pendingEvents = [];
       if (events.length === 0) return;
+      let anyOk = false;
       for (const event of events) {
         try {
           if (event.kind === "message") await this.syncMessage(event.event, event.message);
           if (event.kind === "group") await this.syncGroup(event.event, event.group);
+          anyOk = true;
         } catch (error) {
-          this.lastError = String(error);
-          this.status.failed_sync_count++;
+          this.markSyncFail(error);
           this.pendingEvents.push(event);
         }
       }
+      if (anyOk && this.pendingEvents.length === 0) this.markSyncOk();
       if (this.pendingEvents.length > 500) this.pendingEvents.splice(0, this.pendingEvents.length - 500);
     } catch (error) {
-      this.lastError = String(error);
-      this.status.failed_sync_count++;
+      this.markSyncFail(error);
     } finally {
       this.syncing = false;
     }
@@ -1189,6 +1209,7 @@ export class WhatsAppArchiveTrace {
       if (res.ok) {
         this.messageBodiesByFingerprint.set(fp, body);
         this.status.synced_operation_count++;
+        this.markSyncOk();
       }
       return;
     }
@@ -1271,6 +1292,7 @@ export class WhatsAppArchiveTrace {
     await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.status.synced_message_count++;
+    this.markSyncOk();
     if (message.id && message.hasMedia) await this.dropPageMedia(message.id);
   }
 
@@ -1312,6 +1334,7 @@ export class WhatsAppArchiveTrace {
 
     this.syncedGroupRefs.set(group.groupId, key);
     this.status.synced_group_count++;
+    this.markSyncOk();
   }
 }
 

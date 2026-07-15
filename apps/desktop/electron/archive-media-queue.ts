@@ -169,7 +169,10 @@ export class ArchiveMediaUploadQueue {
           meta.attempts += 1;
           meta.last_error = String(error);
           await writeFile(metaPath, JSON.stringify(meta), "utf8").catch(() => undefined);
-          this.onError?.(meta.last_error);
+          // 仅首次失败与最终放弃时回调，避免每 8s 重试把归档「失败」计数刷爆
+          if (meta.attempts === 1 || meta.attempts >= 8) {
+            this.onError?.(meta.last_error);
+          }
           // 失败任务稍后重试；本轮跳过，避免堵死后续
           if (meta.attempts >= 8) {
             const failedDir = path.join(queueRoot(), `_failed_${id}`);

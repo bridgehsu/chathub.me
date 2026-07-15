@@ -120,7 +120,18 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         if (traceStatus) setArchiveTrace(traceStatus);
       }
     });
-    return () => { cancelled = true; };
+    // 登录 deferred / 页面 reload 后主进程会异步再 start，轮询把「已启动/已注入」刷到 UI
+    const poll = window.setInterval(() => {
+      if (cancelled) return;
+      void wa.archiveTrace.status().then((s) => {
+        const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
+        if (traceStatus) setArchiveTrace(traceStatus);
+      });
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
   }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, syncNativeBounds]);
 
   const refreshGuard = async () => {
@@ -265,7 +276,11 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
           消息 {archiveTrace?.synced_message_count ?? 0} / 操作 {archiveTrace?.synced_operation_count ?? 0} / 群 {archiveTrace?.synced_group_count ?? 0} / 失败 {archiveTrace?.failed_sync_count ?? 0}
         </span>
-        {archiveTrace?.last_error ? <Badge tone="danger">同步异常</Badge> : null}
+        {archiveTrace?.last_error ? (
+          <span title={archiveTrace.last_error}>
+            <Badge tone="danger">同步异常</Badge>
+          </span>
+        ) : null}
         <div className="hx-wa__spacer" />
         <Button variant="ghost" onClick={refreshArchiveTrace}>刷新归档状态</Button>
       </div>
