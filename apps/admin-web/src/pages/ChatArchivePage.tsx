@@ -361,7 +361,6 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
   const cols = useMemo<TableColumn<ArchivedMessageRow>[]>(
     () => {
       const base: TableColumn<ArchivedMessageRow>[] = [
-        { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
         { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
         { key: "operator_name", header: accountLabel, render: (r) => r.operator_name?.trim() || "—" }
       ];

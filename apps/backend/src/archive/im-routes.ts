@@ -82,7 +82,7 @@ export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
       const total = await prisma.archivedMessage.count({ where });
       const rows = await prisma.archivedMessage.findMany({
         where,
-        orderBy: { capturedAt: "desc" },
+        orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
         skip: (page - 1) * pageSize,
         take: pageSize
       });
@@ -177,7 +177,7 @@ export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
       const total = await prisma.archivedGroup.count({ where });
       const rows = await prisma.archivedGroup.findMany({
         where,
-        orderBy: { capturedAt: "desc" },
+        orderBy: [{ updatedAtSrc: "desc" }, { createdAtSrc: "desc" }, { capturedAt: "desc" }],
         skip: (page - 1) * pageSize,
         take: pageSize
       });

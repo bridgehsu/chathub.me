@@ -289,7 +289,12 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         };
       }
       const total = await prisma.archivedMessage.count({ where });
-      const rows = await prisma.archivedMessage.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const rows = await prisma.archivedMessage.findMany({
+        where,
+        orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize
+      });
       const names = await operatorNameMap(u.tenant_id, rows.map((m) => m.operatorUserId));
       const data = rows.map((m) => ({
         id: m.id,

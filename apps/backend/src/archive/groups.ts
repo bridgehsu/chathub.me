@@ -170,7 +170,13 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       if (q.env_id) where.envId = q.env_id;
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
       const total = await prisma.archivedGroup.count({ where });
-      const rows = await prisma.archivedGroup.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      // 按群侧时间倒序：优先修改时间，再创建时间（无「消息时间」字段）
+      const rows = await prisma.archivedGroup.findMany({
+        where,
+        orderBy: [{ updatedAtSrc: "desc" }, { createdAtSrc: "desc" }, { capturedAt: "desc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize
+      });
       const names = await operatorNameMap(u.tenant_id, rows.map((g) => g.operatorUserId));
       const data = rows.map((g) => ({
         id: g.id,

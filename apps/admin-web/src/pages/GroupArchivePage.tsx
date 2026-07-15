@@ -84,7 +84,6 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   const cols = useMemo<TableColumn<ArchivedGroupRow>[]>(
     () => {
       const base: TableColumn<ArchivedGroupRow>[] = [
-        { key: "captured_at", header: "采集时间", render: (r) => fmtTime(r.captured_at) },
         { key: "title", header: "群标题", render: (r) => r.title?.trim() || "—" },
         {
           key: "status",
@@ -250,8 +249,6 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                 <span>{fmtTime(d.group.updated_at_src)}</span>
                 <span>解散时间</span>
                 <span>{fmtTime(d.group.dissolved_at)}</span>
-                <span>采集时间</span>
-                <span>{fmtTime(d.group.captured_at)}</span>
               </div>
               <div className="hx-page-sub" style={{ fontWeight: 600, flexShrink: 0 }}>
                 事件流水
