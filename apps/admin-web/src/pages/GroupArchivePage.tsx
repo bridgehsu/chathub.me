@@ -34,6 +34,10 @@ function fmtTime(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "—";
 }
 
+function operatorLabel(row: { operator_name?: string | null; operator_user_id?: string | null }): string {
+  return row.operator_name?.trim() || row.operator_user_id || "—";
+}
+
 export function GroupArchivePage() {
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
@@ -67,7 +71,7 @@ export function GroupArchivePage() {
       { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
       { key: "creator", header: "创建人", render: (r) => r.creator ?? r.creator_masked ?? "—" },
       { key: "creator_name", header: "创建人名称", render: (r) => r.creator_name?.trim() || "—" },
-      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" },
+      { key: "operator_name", header: "客服", render: (r) => operatorLabel(r) },
       { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
       { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
       { key: "updated_at_src", header: "修改时间", render: (r) => fmtTime(r.updated_at_src) },
@@ -103,7 +107,7 @@ export function GroupArchivePage() {
       { key: "event", header: "事件", render: (r) => EVENT_LABEL[r.event] ?? r.event },
       { key: "title", header: "标题", render: (r) => r.title?.trim() || "—" },
       { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
-      { key: "operator_user_id", header: "客服", render: (r) => r.operator_user_id ?? "—" }
+      { key: "operator_name", header: "客服", render: (r) => operatorLabel(r) }
     ],
     []
   );
@@ -196,7 +200,7 @@ export function GroupArchivePage() {
                   {d.group.creator_name ? `（${d.group.creator_name}）` : ""}
                 </span>
                 <span>客服</span>
-                <span>{d.group.operator_user_id ?? "—"}</span>
+                <span>{operatorLabel(d.group)}</span>
                 <span>环境</span>
                 <span>{d.group.env_id ?? "—"}</span>
                 <span>创建时间</span>

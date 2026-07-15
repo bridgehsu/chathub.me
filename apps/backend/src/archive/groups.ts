@@ -40,6 +40,29 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
+
+/** 批量解析操作客服 user_id → username（客服名称） */
+async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return new Map();
+  const prisma = getPrisma();
+  const users = await prisma.user.findMany({
+    where: { tenantId, id: { in: ids } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
+
+/** 批量解析操作客服 user_id → username（客服名称） */
+async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return new Map();
+  const users = await getPrisma().user.findMany({
+    where: { tenantId, id: { in: ids } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
 export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -138,8 +161,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
       const total = await prisma.archivedGroup.count({ where });
       const rows = await prisma.archivedGroup.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const names = await operatorNameMap(u.tenant_id, rows.map((g) => g.operatorUserId));
       const data = rows.map((g) => ({
-        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        id: g.id,
+        operator_user_id: g.operatorUserId,
+        operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        env_id: g.envId, title: dec(g.titleEnc),
         group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
@@ -162,8 +189,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
         resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
       });
+      const names = await operatorNameMap(u.tenant_id, [g.operatorUserId]);
       const base = {
-        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        id: g.id,
+        operator_user_id: g.operatorUserId,
+        operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        env_id: g.envId, title: dec(g.titleEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
         updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
@@ -183,10 +214,14 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       const events = await prisma.archivedGroupEvent.findMany({ where: { groupId: g.id }, orderBy: { occurredAt: "asc" } });
+      const names = await operatorNameMap(u.tenant_id, events.map((e) => e.operatorUserId));
       return reply.send({
         ok: true,
         data: events.map((e) => ({
-          event: e.event, operator_user_id: e.operatorUserId, member_count: e.memberCount,
+          event: e.event,
+          operator_user_id: e.operatorUserId,
+          operator_name: e.operatorUserId ? names.get(e.operatorUserId) ?? null : null,
+          member_count: e.memberCount,
           title: dec(e.titleEnc), occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
         }))
       });
