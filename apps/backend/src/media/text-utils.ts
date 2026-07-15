@@ -37,15 +37,20 @@ export function decodeTextBytes(input: Buffer | Uint8Array): string {
     return swapped.toString("utf16le");
   }
 
-  if (isValidUtf8(bytes)) {
-    return new TextDecoder("utf-8").decode(bytes);
+  // 非 fatal：非法 UTF-8 会插入 U+FFFD；历史 GBK 文件常被标成 charset=utf-8
+  const asUtf8 = new TextDecoder("utf-8").decode(bytes);
+  if (isValidUtf8(bytes) && !asUtf8.includes("\uFFFD")) {
+    return asUtf8;
   }
 
   try {
-    return new TextDecoder("gb18030").decode(bytes);
+    const asGbk = new TextDecoder("gb18030").decode(bytes);
+    if (!asGbk.includes("\uFFFD")) return asGbk;
+    if (asUtf8.includes("\uFFFD")) return asGbk;
+    return asUtf8;
   } catch {
     // 极端环境无 gb18030 解码器时回退，避免抛错
-    return new TextDecoder("utf-8").decode(bytes);
+    return asUtf8;
   }
 }
 

@@ -2,7 +2,7 @@
  * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
  * 支持：HTTP(S) 媒体链接预览/下载；兼容历史 base64。
  */
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
@@ -13,6 +13,7 @@ import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
 import { useImArchiveFilterOptions } from "../hooks/useImArchiveFilterOptions";
+import { decodeTextBytes } from "../textEncoding";
 import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
 
 export type ChatArchiveMode = "whatsapp" | "im";
@@ -272,6 +273,56 @@ function BodyCell({
   );
 }
 
+/** txt 预览：拉字节后按 UTF-8/GB18030 解码，避免 iframe 强行 UTF-8 导致 GBK 聊天记录乱码。 */
+function TxtFilePreview({ src }: { src: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setText(null);
+    setError(null);
+    void fetch(src)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`http_${res.status}`);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (cancelled) return;
+        setText(decodeTextBytes(bytes));
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : "load_failed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [src]);
+
+  if (error) {
+    return <div className="hx-page-sub">文本预览失败（{error}），请下载原文件查看。</div>;
+  }
+  if (text == null) {
+    return <div className="hx-page-sub">加载文本中…</div>;
+  }
+  return (
+    <pre
+      style={{
+        margin: 0,
+        whiteSpace: "pre-wrap",
+        wordBreak: "break-word",
+        fontSize: 13,
+        maxHeight: "40vh",
+        overflow: "auto",
+        padding: 12,
+        border: "1px solid var(--hx-border-subtle, #333)",
+        borderRadius: 6,
+        background: "var(--hx-surface-2, #111)"
+      }}
+    >
+      {text}
+    </pre>
+  );
+}
+
 function MediaDetail({ media }: { media: BodyMedia }) {
   if (media.kind === "text") {
     return <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13 }}>{media.text}</pre>;
@@ -308,9 +359,7 @@ function MediaDetail({ media }: { media: BodyMedia }) {
           {isPdf ? (
             <iframe title={fileName} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle, #333)", borderRadius: 6 }} />
           ) : null}
-          {isText ? (
-            <iframe title={fileName} src={media.src} style={{ width: "100%", height: "40vh", border: "1px solid var(--hx-border-subtle, #333)", borderRadius: 6, background: "#fff" }} />
-          ) : null}
+          {isText ? <TxtFilePreview src={media.src} /> : null}
         </div>
       ) : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

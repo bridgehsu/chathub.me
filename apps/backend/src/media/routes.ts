@@ -378,12 +378,22 @@ export async function mediaRoutes(app: FastifyInstance): Promise<void> {
 
         try {
             const stream = await getObjectStream(record.bucketKey);
-            const contentType =
-              record.type === "text" || (record.mimeType || "").startsWith("text/plain")
-                ? TEXT_PLAIN_UTF8
-                : (record.mimeType || "application/octet-stream");
+            const isText =
+              record.type === "text"
+              || (record.mimeType || "").startsWith("text/plain")
+              || record.name.toLowerCase().endsWith(".txt");
+            if (isText) {
+              // 历史 ANSI/GBK 素材可能仍以错误 charset 落库：读出后统一解码再以 UTF-8 下发
+              const chunks: Buffer[] = [];
+              for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+              const text = decodeTextBytes(Buffer.concat(chunks));
+              return reply
+                .header("Content-Type", TEXT_PLAIN_UTF8)
+                .header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`)
+                .send(Buffer.from(text, "utf8"));
+            }
             return reply
-                .header("Content-Type", contentType)
+                .header("Content-Type", record.mimeType || "application/octet-stream")
                 .header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(record.name)}`)
                 .send(stream);
         } catch {
