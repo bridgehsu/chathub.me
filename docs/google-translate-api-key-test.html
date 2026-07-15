@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cloud Translation API v2 · Key 测试台</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2332;
+      --border: #2d3a4f;
+      --text: #e7ecf3;
+      --muted: #8b9bb4;
+      --ok: #3dd68c;
+      --err: #ff6b6b;
+      --accent: #4da3ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: radial-gradient(1200px 600px at 10% -10%, #1b2a44, var(--bg));
+      color: var(--text);
+      padding: 32px 20px 48px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.35rem; margin: 0 0 8px; }
+    .sub { color: var(--muted); font-size: 0.92rem; line-height: 1.5; margin-bottom: 24px; }
+    .sub a { color: var(--accent); }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: grid;
+      gap: 14px;
+    }
+    label { display: grid; gap: 6px; font-size: 0.85rem; color: var(--muted); }
+    input, select, textarea, button {
+      font: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0d121a;
+      color: var(--text);
+      padding: 10px 12px;
+    }
+    textarea { min-height: 110px; resize: vertical; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+    button {
+      cursor: pointer;
+      background: linear-gradient(180deg, #3d8dff, #2b6fd6);
+      border-color: #2b6fd6;
+      color: #fff;
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border-color: var(--border);
+      font-weight: 500;
+    }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .result {
+      margin-top: 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #0d121a;
+      padding: 16px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      line-height: 1.45;
+      min-height: 88px;
+    }
+    .result.ok { border-color: color-mix(in srgb, var(--ok) 55%, var(--border)); color: var(--ok); }
+    .result.err { border-color: color-mix(in srgb, var(--err) 55%, var(--border)); color: var(--err); }
+    .hint {
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 0.82rem;
+      line-height: 1.55;
+    }
+    code { background: #0d121a; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Cloud Translation API（Basic / v2）Key 测试台</h1>
+    <p class="sub">
+      官方文档：
+      <a href="https://cloud.google.com/translate/docs/basic/translating-text" target="_blank" rel="noreferrer">Translating text (Basic)</a>
+      ·
+      <a href="https://cloud.google.com/translate/docs/reference/rest/v2/translate" target="_blank" rel="noreferrer">REST translate</a>
+      ·
+      <a href="https://cloud.google.com/translate/docs/authentication" target="_blank" rel="noreferrer">Authentication / API keys</a>
+      <br />
+      接口：<code>POST https://translation.googleapis.com/language/translate/v2?key=API_KEY</code>
+      （仅 Basic v2 支持 API Key；Advanced v3 不支持）
+      <br />
+      默认：英语 → 中文（<code>en</code> → <code>zh-CN</code>）。也可在控制台调用 <code>window.hxTranslateTest(...)</code>。
+    </p>
+
+    <form class="card" id="form">
+      <label>
+        Google API Key
+        <input id="apiKey" type="password" autocomplete="off" placeholder="AIza..." required />
+      </label>
+      <label>
+        待翻译文本
+        <textarea id="text" placeholder="Hello, how are you?">Hello, how are you?</textarea>
+      </label>
+      <div class="row">
+        <label>
+          源语言 source
+          <select id="source">
+            <option value="en" selected>en（英语）</option>
+            <option value="">auto（自动检测，不传 source）</option>
+            <option value="zh-CN">zh-CN（中文）</option>
+            <option value="ms">ms（马来语）</option>
+            <option value="id">id（印尼语）</option>
+            <option value="ja">ja（日语）</option>
+          </select>
+        </label>
+        <label>
+          目标语言 target
+          <select id="target">
+            <option value="zh-CN" selected>zh-CN（中文）</option>
+            <option value="en">en（英语）</option>
+            <option value="ms">ms（马来语）</option>
+            <option value="id">id（印尼语）</option>
+            <option value="ja">ja（日语）</option>
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="submit" id="btn">执行翻译测试</button>
+        <button type="button" class="secondary" id="btnClear">清空结果</button>
+      </div>
+    </form>
+
+    <div class="result" id="result">等待测试…</div>
+
+    <p class="hint">
+      <strong>使用方式</strong><br />
+      1. 用浏览器打开本文件（建议本地静态服务，避免部分浏览器限制）：
+      <code>npx --yes serve docs -p 8765</code> 后访问
+      <code>http://127.0.0.1:8765/google-translate-api-key-test.html</code><br />
+      2. 填入 Key 与文本，点「执行翻译测试」。<br />
+      3. 控制台示例：
+      <code>await hxTranslateTest({ apiKey: 'AIza...', q: 'Hello', source: 'en', target: 'zh-CN' })</code><br />
+      <strong>注意</strong>：若浏览器报 CORS / Failed to fetch，请改用下方 curl，或检查本机代理能否访问
+      <code>translation.googleapis.com</code>。Key 请勿提交到仓库；HTTP 403 常见原因：未启用 Cloud Translation API、未开通计费、Key 限制了 HTTP referrer/IP。
+    </p>
+  </div>
+
+  <script>
+    /**
+     * Cloud Translation API v2 — 与项目 backend `translateWithGoogle` 一致：
+     * POST /language/translate/v2?key=...
+     * body: { q, target, format: "text", source? }
+     * @see https://cloud.google.com/translate/docs/reference/rest/v2/translate
+     */
+    async function hxTranslateTest(opts) {
+      const apiKey = String(opts.apiKey || "").trim();
+      const q = String(opts.q || "").trim();
+      const target = String(opts.target || "zh-CN").trim() || "zh-CN";
+      const source = opts.source == null ? "en" : String(opts.source).trim();
+      if (!apiKey) throw new Error("缺少 apiKey");
+      if (!q) throw new Error("缺少待翻译文本 q");
+
+      const url = new URL("https://translation.googleapis.com/language/translate/v2");
+      url.searchParams.set("key", apiKey);
+      const body = { q, target, format: "text" };
+      if (source) body.source = source;
+
+      const started = performance.now();
+      let res;
+      try {
+        res = await fetch(url.toString(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify(body)
+        });
+      } catch (e) {
+        const err = new Error(
+          `网络失败（常为 CORS / 代理 / 无法访问 Google）：${e instanceof Error ? e.message : String(e)}`
+        );
+        err.cause = e;
+        throw err;
+      }
+
+      const elapsedMs = Math.round(performance.now() - started);
+      let json;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+
+      if (!res.ok) {
+        const gErr = json && json.error ? json.error : null;
+        const msg = gErr
+          ? `[${res.status}] ${gErr.status || gErr.code || "ERROR"}: ${gErr.message || JSON.stringify(gErr)}`
+          : `[${res.status}] 翻译失败，无错误正文`;
+        const err = new Error(msg);
+        err.status = res.status;
+        err.payload = json;
+        err.elapsedMs = elapsedMs;
+        throw err;
+      }
+
+      const first = json?.data?.translations?.[0];
+      if (!first?.translatedText) {
+        const err = new Error("成功 HTTP 但未返回 translatedText");
+        err.payload = json;
+        err.elapsedMs = elapsedMs;
+        throw err;
+      }
+
+      return {
+        ok: true,
+        translatedText: first.translatedText,
+        detectedSourceLanguage: first.detectedSourceLanguage || null,
+        source: source || "(auto)",
+        target,
+        elapsedMs,
+        raw: json
+      };
+    }
+
+    window.hxTranslateTest = hxTranslateTest;
+
+    const resultEl = document.getElementById("result");
+    const form = document.getElementById("form");
+    const btn = document.getElementById("btn");
+
+    function show(ok, text) {
+      resultEl.className = "result " + (ok ? "ok" : "err");
+      resultEl.textContent = text;
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      show(true, "请求中…");
+      try {
+        const data = await hxTranslateTest({
+          apiKey: document.getElementById("apiKey").value,
+          q: document.getElementById("text").value,
+          source: document.getElementById("source").value,
+          target: document.getElementById("target").value
+        });
+        show(
+          true,
+          [
+            "✅ 成功",
+            `译文: ${data.translatedText}`,
+            `源语言: ${data.source}${data.detectedSourceLanguage ? `（检测 ${data.detectedSourceLanguage}）` : ""}`,
+            `目标语言: ${data.target}`,
+            `耗时: ${data.elapsedMs} ms`,
+            "",
+            "原始响应:",
+            JSON.stringify(data.raw, null, 2)
+          ].join("\n")
+        );
+        console.log("[hxTranslateTest] ok", data);
+      } catch (err) {
+        const payload = err && err.payload ? "\n\n原始响应:\n" + JSON.stringify(err.payload, null, 2) : "";
+        const ms = err && err.elapsedMs != null ? `\n耗时: ${err.elapsedMs} ms` : "";
+        show(false, `❌ 失败\n${err instanceof Error ? err.message : String(err)}${ms}${payload}`);
+        console.error("[hxTranslateTest] fail", err);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btnClear").addEventListener("click", () => {
+      resultEl.className = "result";
+      resultEl.textContent = "等待测试…";
+    });
+
+    console.info(
+      "%c[Cloud Translation 测试台]%c 可用 window.hxTranslateTest({ apiKey, q, source:'en', target:'zh-CN' })",
+      "color:#4da3ff;font-weight:bold",
+      "color:inherit"
+    );
+  </script>
+</body>
+</html>

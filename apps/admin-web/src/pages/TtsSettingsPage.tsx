@@ -185,6 +185,7 @@ export function TtsSettingsPage() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageRefreshing, setUsageRefreshing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   // API Key 弹窗
   const [keyModalOpen, setKeyModalOpen] = useState(false);
@@ -239,12 +240,29 @@ export function TtsSettingsPage() {
 
   async function runMutation(fn: () => Promise<unknown>) {
     setActionError(null);
+    setActionSuccess(null);
     try {
       await fn();
       reload();
       if (tab === "api-keys") void loadUsage(false);
     } catch (e) {
       setActionError(e instanceof ApiError ? e.message : "操作失败。");
+    }
+  }
+
+  async function handleCleanupTestAudio() {
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const result = await cleanupTtsTestAudio();
+      const removed = typeof result?.removed === "number" ? result.removed : 0;
+      if (removed > 0) {
+        setActionSuccess(`清理成功：已删除 ${removed} 个超过 24 小时的测试音频文件。`);
+      } else {
+        setActionSuccess("暂无需要清理的内容（没有超过 24 小时的测试音频）。");
+      }
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "清理测试音频失败。");
     }
   }
 
@@ -716,6 +734,7 @@ export function TtsSettingsPage() {
               {canWrite ? "" : " 当前角色只读。"}
             </Alert>
             {actionError && <Alert tone="danger">{actionError}</Alert>}
+            {actionSuccess && <Alert tone="success">{actionSuccess}</Alert>}
 
             <Tabs
               items={[
@@ -764,7 +783,7 @@ export function TtsSettingsPage() {
                     </>
                   )}
                   {canWrite && (
-                    <Button variant="ghost" onClick={() => void runMutation(() => cleanupTtsTestAudio())}>
+                    <Button variant="ghost" onClick={() => void handleCleanupTestAudio()}>
                       清理测试音频 (24h)
                     </Button>
                   )}
