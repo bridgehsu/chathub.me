@@ -24,6 +24,9 @@ build_app() {
 }
 
 build_windows_exe() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "Note: building Windows NSIS on macOS. installer.nsh sets CRCCheck off so the uninstaller can run (electron-builder#4875). Prefer building on Windows for production when possible."
+  fi
   NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --win --x64
 }
 

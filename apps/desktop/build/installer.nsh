@@ -1,24 +1,83 @@
-; 覆盖安装：替换 electron-builder 默认的「检测/关闭应用」逻辑。
-; 默认在 PowerShell 可用时会按 $INSTDIR 前缀扫进程；杀不掉就弹
-; 「HX Translator 无法关闭…」——即便任务管理器已无进程也可能误报（权限/僵尸/检测失败）。
-; 这里强制结束本应用进程后直接继续，允许覆盖安装，无需先手动卸载。
+; Mac 交叉编译 Windows NSIS 时，WriteUninstaller 生成的卸载器 CRC 常损坏，
+; 运行「Uninstall HX Translator.exe」会报：
+;   NSIS Error — Installer integrity check has failed
+; （见 electron-builder#4875）。关闭校验以兼容 Mac 出包；正式包仍建议在 Windows 上打。
+CRCCheck off
 
-!macro customCheckAppRunning
+; Windows 覆盖安装说明：
+; - 默认会检测并关闭应用；杀不掉则弹「无法关闭」。
+; - 随后静默跑旧版卸载器；旧包若无本脚本，会再次弹同一对话框。
+; - assisted + UAC 提权后，内层安装进程会跳过 CHECK_APP_RUNNING，
+;   因此必须在 customInit（内外层都会执行）里杀进程；
+;   并在「即将真正安装」时跳过旧卸载器。
+
+!macro hxKillAppProcesses
   DetailPrint "Closing HX Translator processes for overwrite install..."
 
-  ; 主程序（含同名 Helper）
+  nsExec::ExecToLog 'cmd /c taskkill /F /IM "${APP_EXECUTABLE_FILENAME}" /T >nul 2>&1'
+  Pop $0
   nsExec::ExecToLog 'cmd /c taskkill /F /IM "HX Translator.exe" /T >nul 2>&1'
   Pop $0
-
-  ; 部分旧构建/辅助进程命名
   nsExec::ExecToLog 'cmd /c taskkill /F /IM "HX-Translator.exe" /T >nul 2>&1'
   Pop $0
 
-  ; 再按安装目录结束仍占用文件的进程（失败忽略）
-  ; NSIS 中 $$ 才是字面 $，否则 $_.ProcessId 会被当成未知变量并因 warning treated as error 失败
+  ; 按安装目录扫残留；NSIS 中 $$ 才是字面 $
   nsExec::ExecToLog 'cmd /c powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Get-CimInstance Win32_Process | Where-Object { $$_.Path -and $$_.Path.StartsWith(''$INSTDIR'', ''CurrentCultureIgnoreCase'') } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}"'
   Pop $0
 
-  Sleep 1500
-  ; 故意不弹 MessageBox / Abort：允许覆盖安装继续
+  Sleep 1200
+
+  nsExec::ExecToLog 'cmd /c taskkill /F /IM "${APP_EXECUTABLE_FILENAME}" /T >nul 2>&1'
+  Pop $0
+  nsExec::ExecToLog 'cmd /c taskkill /F /IM "HX Translator.exe" /T >nul 2>&1'
+  Pop $0
+  Sleep 800
+!macroend
+
+; 去掉 UninstallString，使 uninstallOldVersion 直接跳过旧卸载器
+; （旧卸载器自带「无法关闭」对话框，会挡住覆盖安装）。
+!macro hxSkipOldUninstaller
+  DetailPrint "Skip old uninstaller; overwrite install in place..."
+  ClearErrors
+  DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
+  DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
+  DeleteRegValue HKLM "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  DeleteRegValue HKLM "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+    DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
+    DeleteRegValue HKLM "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+    DeleteRegValue HKLM "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
+  !endif
+  ClearErrors
+!macroend
+
+!macro customInit
+  !insertmacro hxKillAppProcesses
+  ; 提权后的内层进程会跳过 CHECK_APP_RUNNING，在这里跳过旧卸载器
+  ${If} ${UAC_IsInnerInstance}
+  ${AndIf} ${UAC_IsAdmin}
+    !insertmacro hxSkipOldUninstaller
+  ${EndIf}
+!macroend
+
+!macro customCheckAppRunning
+  !insertmacro hxKillAppProcesses
+  !insertmacro hxSkipOldUninstaller
+!macroend
+
+!macro customUnInstallCheck
+  DetailPrint "Overwrite install: ignore previous uninstall errors"
+  ClearErrors
+  StrCpy $R0 0
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  DetailPrint "Overwrite install: ignore previous uninstall errors (current user)"
+  ClearErrors
+  StrCpy $R0 0
 !macroend
