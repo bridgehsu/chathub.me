@@ -533,11 +533,17 @@ export interface DeviceRow {
 export interface TakeoverSessionRow {
   id: string;
   target_user_id: string;
+  target_username?: string | null;
   by_user_id: string;
+  by_username?: string | null;
   env_id: string | null;
   wa_account_hash: string | null;
+  wa_account?: string | null;
   conversation_ref: string | null;
+  conversation_id?: string | null;
   chat_type: string | null;
+  peer_name?: string | null;
+  peer_account?: string | null;
   status: "active" | "released";
   reason_code: string | null;
   started_at: string;
@@ -547,6 +553,7 @@ export interface TakeoverSessionRow {
 export interface MyTakeoverState {
   taken_over: boolean;
   by_user_id: string | null;
+  by_username?: string | null;
   env_id: string | null;
   since: string | null;
   wa_account_hash?: string | null;
@@ -555,10 +562,15 @@ export interface MyTakeoverState {
   sessions?: Array<{
     session_id: string;
     by_user_id: string;
+    by_username?: string | null;
     env_id: string | null;
     wa_account_hash: string | null;
+    wa_account?: string | null;
     conversation_ref: string | null;
+    conversation_id?: string | null;
     chat_type: string | null;
+    peer_name?: string | null;
+    peer_account?: string | null;
     since: string;
   }>;
 }

@@ -108,6 +108,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
       setStatus(await wa.getStatus());
       const accessToken = apiClient.tokens.getAccess();
       if (accessToken) {
+        void window.hx?.auth?.syncAccessToken?.(accessToken, "archive_trace_start");
         const traceResult = await wa.archiveTrace.start({
           tenant_id: user.tenant_id,
           user_id: user.user_id,
@@ -128,9 +129,21 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         if (traceStatus) setArchiveTrace(traceStatus);
       });
     }, 3000);
+    // 主进程心跳用静态 token，定时同步渲染进程当前 access，避免 401 失效
+    const syncToken = () => {
+      const token = apiClient.tokens.getAccess();
+      if (token) void window.hx?.auth?.syncAccessToken?.(token, "periodic");
+    };
+    syncToken();
+    const tokenPoll = window.setInterval(syncToken, 20_000);
+    const offStale = window.hx?.auth?.onTokenStale?.(() => {
+      syncToken();
+    });
     return () => {
       cancelled = true;
       window.clearInterval(poll);
+      window.clearInterval(tokenPoll);
+      offStale?.();
     };
   }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, syncNativeBounds]);
 

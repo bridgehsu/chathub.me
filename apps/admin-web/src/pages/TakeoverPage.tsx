@@ -4,7 +4,7 @@
  * 与 Admin 同 WA + 同会话时显示「接管」。
  */
 import { useEffect, useState } from "react";
-import { Table, Button, Badge, Alert, Input, Modal, StatusDot } from "@hx/ui";
+import { Table, Button, Badge, Alert, Input, Modal, StatusDot, Tabs } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
@@ -12,7 +12,7 @@ import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
 import {
   getTakeoverWorkspace,
-  listActiveTakeovers,
+  listTakeoverSessions,
   startTakeover,
   stopTakeover
 } from "../api/takeoverApi";
@@ -24,7 +24,7 @@ import type {
   TakeoverWorkspaceAccount
 } from "../api/types";
 
-function maskAccount(v: string | null): string {
+function maskAccount(v: string | null | undefined): string {
   if (!v) return "未知号";
   if (v.length <= 6) return v;
   return `${v.slice(0, 3)}…${v.slice(-4)}`;
@@ -36,25 +36,88 @@ function chatLabel(c: TakeoverWorkspaceChat): string {
   return c.conversation_ref.slice(0, 12) + "…";
 }
 
-const sessionCols = (
+function sessionPeerLabel(r: TakeoverSessionRow): string {
+  if (r.peer_name) return r.peer_name;
+  if (r.peer_account) return maskAccount(r.peer_account);
+  if (r.conversation_id) return maskAccount(r.conversation_id);
+  if (r.conversation_ref) return r.conversation_ref.slice(0, 12) + "…";
+  return "—";
+}
+
+const activeSessionCols = (
   canStop: boolean,
   onStop: (sessionId: string) => void
 ): TableColumn<TakeoverSessionRow>[] => [
-  { key: "target_user_id", header: "被接管客服" },
-  { key: "by_user_id", header: "接管管理员" },
   {
-    key: "wa_account_hash",
-    header: "WA 账号",
-    render: (r) => (r.wa_account_hash ? r.wa_account_hash.slice(0, 10) + "…" : "—")
+    key: "by_username",
+    header: "接管人",
+    render: (r) => r.by_username || r.by_user_id
   },
   {
-    key: "conversation_ref",
-    header: "会话",
-    render: (r) => (r.conversation_ref ? r.conversation_ref.slice(0, 10) + "…" : "—")
+    key: "target_username",
+    header: "被接管人",
+    render: (r) => r.target_username || r.target_user_id
   },
-  { key: "chat_type", header: "类型", render: (r) => r.chat_type ?? "—" },
-  { key: "reason_code", header: "原因", render: (r) => r.reason_code ?? "—" },
-  { key: "started_at", header: "开始时间", render: (r) => new Date(r.started_at).toLocaleString() },
+  {
+    key: "wa_account",
+    header: "接管账号",
+    render: (r) => maskAccount(r.wa_account)
+  },
+  {
+    key: "peer_name",
+    header: "会话对象/群聊",
+    render: (r) => (
+      <span>
+        {sessionPeerLabel(r)}{" "}
+        <Badge tone="neutral">{r.chat_type === "group" ? "群" : "私聊"}</Badge>
+      </span>
+    )
+  },
+  { key: "started_at", header: "接管时间", render: (r) => new Date(r.started_at).toLocaleString() },
+  {
+    key: "ops",
+    header: "操作",
+    render: (r) =>
+      canStop ? (
+        <Button variant="ghost" onClick={() => onStop(r.id)}>
+          解除
+        </Button>
+      ) : null
+  }
+];
+
+const historySessionCols: TableColumn<TakeoverSessionRow>[] = [
+  {
+    key: "by_username",
+    header: "接管人",
+    render: (r) => r.by_username || r.by_user_id
+  },
+  {
+    key: "target_username",
+    header: "被接管人",
+    render: (r) => r.target_username || r.target_user_id
+  },
+  {
+    key: "wa_account",
+    header: "接管账号",
+    render: (r) => maskAccount(r.wa_account)
+  },
+  {
+    key: "peer_name",
+    header: "会话对象/群聊",
+    render: (r) => (
+      <span>
+        {sessionPeerLabel(r)}{" "}
+        <Badge tone="neutral">{r.chat_type === "group" ? "群" : "私聊"}</Badge>
+      </span>
+    )
+  },
+  { key: "started_at", header: "接管时间", render: (r) => new Date(r.started_at).toLocaleString() },
+  {
+    key: "released_at",
+    header: "解除接管时间",
+    render: (r) => (r.released_at ? new Date(r.released_at).toLocaleString() : "—")
+  },
   {
     key: "status",
     header: "状态",
@@ -63,25 +126,41 @@ const sessionCols = (
         {r.status === "active" ? "接管中" : "已解除"}
       </Badge>
     )
-  },
-  {
-    key: "ops",
-    header: "操作",
-    render: (r) =>
-      canStop && r.status === "active" ? (
-        <Button variant="ghost" onClick={() => onStop(r.id)}>
-          解除
-        </Button>
-      ) : null
   }
 ];
 
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <span
+      aria-hidden
+      style={{
+        display: "inline-block",
+        width: 14,
+        fontSize: 12,
+        color: "var(--hx-text-muted, #6b7280)",
+        transform: open ? "rotate(90deg)" : "rotate(0deg)",
+        transition: "transform 0.12s ease",
+        flexShrink: 0
+      }}
+    >
+      ▶
+    </span>
+  );
+}
+
 function AgentBlock(props: {
   agent: TakeoverWorkspaceAgent;
+  open: boolean;
+  openWa: Set<string>;
+  onToggleAgent: () => void;
+  onToggleWa: (waHash: string) => void;
   onTakeover: (agent: TakeoverWorkspaceAgent, acct: TakeoverWorkspaceAccount, chat: TakeoverWorkspaceChat) => void;
   onStop: (sessionId: string) => void;
 }) {
-  const { agent, onTakeover, onStop } = props;
+  const { agent, open, openWa, onToggleAgent, onToggleWa, onTakeover, onStop } = props;
+  const chatCount = agent.wa_accounts.reduce((n, a) => n + a.chats.length, 0);
+  const summary = `${agent.wa_accounts.length} 个 WA · ${chatCount} 个会话`;
+
   return (
     <div
       style={{
@@ -91,53 +170,101 @@ function AgentBlock(props: {
         marginBottom: "var(--hx-space-3)"
       }}
     >
-      <div className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center", marginBottom: "var(--hx-space-2)" }}>
+      <button
+        type="button"
+        onClick={onToggleAgent}
+        aria-expanded={open}
+        style={{
+          all: "unset",
+          cursor: "pointer",
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "var(--hx-space-2)",
+          alignItems: "center",
+          width: "100%",
+          boxSizing: "border-box"
+        }}
+      >
+        <Chevron open={open} />
         <StatusDot status={agent.online ? "online" : "offline"} />
         <strong>{agent.username}</strong>
         <Badge tone="neutral">{agent.role}</Badge>
         {agent.is_self && <Badge tone="info">当前账号</Badge>}
         <span className="hx-page-sub">{agent.online ? "在线" : "离线"}</span>
+        <span className="hx-page-sub">{summary}</span>
         {agent.last_seen_at && (
           <span className="hx-page-sub">最近 {new Date(agent.last_seen_at).toLocaleString()}</span>
         )}
-      </div>
+      </button>
 
-      {agent.wa_accounts.length === 0 ? (
-        <div className="hx-page-sub">暂无 WhatsApp 账号 / 进行中会话（需桌面心跳或近期归档）</div>
-      ) : (
-        agent.wa_accounts.map((acct) => (
-          <div key={acct.wa_account_hash} style={{ marginLeft: "var(--hx-space-3)", marginBottom: "var(--hx-space-2)" }}>
-            <div className="hx-page-sub" style={{ fontWeight: 600, marginBottom: 4 }}>
-              WA {maskAccount(acct.wa_account)}
-              {acct.env_id ? ` · env ${acct.env_id}` : ""}
-            </div>
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {acct.chats.map((chat) => (
-                <li
-                  key={chat.conversation_ref}
-                  className="hx-row"
-                  style={{ gap: "var(--hx-space-2)", alignItems: "center", marginBottom: 4 }}
+      {open && (
+        <div style={{ marginTop: "var(--hx-space-2)" }}>
+          {agent.wa_accounts.length === 0 ? (
+            <div className="hx-page-sub">暂无 WhatsApp 账号 / 进行中会话（需桌面心跳或近期归档）</div>
+          ) : (
+            agent.wa_accounts.map((acct) => {
+              const waOpen = openWa.has(acct.wa_account_hash);
+              return (
+                <div
+                  key={acct.wa_account_hash}
+                  style={{ marginLeft: "var(--hx-space-3)", marginBottom: "var(--hx-space-2)" }}
                 >
-                  <span>
-                    {chatLabel(chat)}{" "}
-                    <Badge tone="neutral">{chat.chat_type === "group" ? "群" : "私聊"}</Badge>{" "}
-                    <Badge tone={chat.source === "live" ? "success" : "neutral"}>
-                      {chat.source === "live" ? "实时" : "归档"}
-                    </Badge>
-                  </span>
-                  {chat.takeover_session_id && (
-                    <Button variant="ghost" onClick={() => onStop(chat.takeover_session_id!)}>
-                      解除接管
-                    </Button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleWa(acct.wa_account_hash)}
+                    aria-expanded={waOpen}
+                    style={{
+                      all: "unset",
+                      cursor: "pointer",
+                      display: "flex",
+                      gap: "var(--hx-space-2)",
+                      alignItems: "center",
+                      marginBottom: waOpen ? 4 : 0
+                    }}
+                  >
+                    <Chevron open={waOpen} />
+                    <span className="hx-page-sub" style={{ fontWeight: 600 }}>
+                      WA {maskAccount(acct.wa_account)}
+                      {acct.env_id ? ` · env ${acct.env_id}` : ""}
+                      {` · ${acct.chats.length} 会话`}
+                    </span>
+                  </button>
+                  {waOpen && (
+                    <ul style={{ margin: 0, paddingLeft: 28 }}>
+                      {acct.chats.length === 0 ? (
+                        <li className="hx-page-sub">暂无进行中会话</li>
+                      ) : (
+                        acct.chats.map((chat) => (
+                          <li
+                            key={chat.conversation_ref}
+                            className="hx-row"
+                            style={{ gap: "var(--hx-space-2)", alignItems: "center", marginBottom: 4 }}
+                          >
+                            <span>
+                              {chatLabel(chat)}{" "}
+                              <Badge tone="neutral">{chat.chat_type === "group" ? "群" : "私聊"}</Badge>{" "}
+                              <Badge tone={chat.source === "live" ? "success" : "neutral"}>
+                                {chat.source === "live" ? "实时" : "归档"}
+                              </Badge>
+                            </span>
+                            {chat.takeover_session_id && (
+                              <Button variant="ghost" onClick={() => onStop(chat.takeover_session_id!)}>
+                                解除接管
+                              </Button>
+                            )}
+                            {chat.can_takeover && (
+                              <Button onClick={() => onTakeover(agent, acct, chat)}>接管</Button>
+                            )}
+                          </li>
+                        ))
+                      )}
+                    </ul>
                   )}
-                  {chat.can_takeover && (
-                    <Button onClick={() => onTakeover(agent, acct, chat)}>接管</Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))
+                </div>
+              );
+            })
+          )}
+        </div>
       )}
     </div>
   );
@@ -167,8 +294,9 @@ export function TakeoverPage() {
     loading: sessLoading,
     error: sessError,
     reload: reloadSessions
-  } = useAsync(() => listActiveTakeovers(), []);
+  } = useAsync(() => listTakeoverSessions(), []);
 
+  const [tab, setTab] = useState("workspace");
   const [actionError, setActionError] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     agent: TakeoverWorkspaceAgent;
@@ -177,6 +305,66 @@ export function TakeoverPage() {
   } | null>(null);
   const [reasonCode, setReasonCode] = useState("COMPLIANCE_REVIEW");
   const [saving, setSaving] = useState(false);
+  /** 展开的客服 user_id；默认在线 / 本人展开 */
+  const [openAgents, setOpenAgents] = useState<Set<string>>(() => new Set());
+  /** 展开的 WA：`${userId}::${waHash}` */
+  const [openWa, setOpenWa] = useState<Set<string>>(() => new Set());
+  const [collapseSeeded, setCollapseSeeded] = useState(false);
+
+  useEffect(() => {
+    if (!workspace || collapseSeeded) return;
+    const agents = new Set<string>();
+    const was = new Set<string>();
+    for (const a of workspace.agents) {
+      if (a.online || a.is_self) {
+        agents.add(a.user_id);
+        for (const acct of a.wa_accounts) {
+          was.add(`${a.user_id}::${acct.wa_account_hash}`);
+        }
+      }
+    }
+    setOpenAgents(agents);
+    setOpenWa(was);
+    setCollapseSeeded(true);
+  }, [workspace, collapseSeeded]);
+
+  function toggleAgent(userId: string) {
+    setOpenAgents((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
+  }
+
+  function toggleWa(userId: string, waHash: string) {
+    const key = `${userId}::${waHash}`;
+    setOpenWa((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function expandAll() {
+    if (!workspace) return;
+    const agents = new Set<string>();
+    const was = new Set<string>();
+    for (const a of workspace.agents) {
+      agents.add(a.user_id);
+      for (const acct of a.wa_accounts) {
+        was.add(`${a.user_id}::${acct.wa_account_hash}`);
+      }
+    }
+    setOpenAgents(agents);
+    setOpenWa(was);
+  }
+
+  function collapseAll() {
+    setOpenAgents(new Set());
+    setOpenWa(new Set());
+  }
 
   async function confirmStart() {
     if (!pending || !reasonCode.trim()) return;
@@ -188,6 +376,9 @@ export function TakeoverPage() {
         reason_code: reasonCode.trim(),
         wa_account_hash: pending.acct.wa_account_hash,
         conversation_ref: pending.chat.conversation_ref,
+        conversation_id: pending.chat.peer_account ?? undefined,
+        peer_account: pending.chat.peer_account ?? undefined,
+        peer_name: pending.chat.peer_name ?? undefined,
         chat_type: pending.chat.chat_type === "group" ? "group" : "direct",
         env_id: pending.acct.env_id ?? undefined,
         self_account: pending.acct.wa_account ?? undefined
@@ -195,6 +386,7 @@ export function TakeoverPage() {
       setPending(null);
       reloadWorkspace();
       reloadSessions();
+      setTab("active");
     } catch (e) {
       setActionError(e instanceof ApiError ? e.message : "接管失败");
     } finally {
@@ -214,6 +406,7 @@ export function TakeoverPage() {
   }
 
   const activeSessions = (sessions ?? []).filter((s) => s.status === "active");
+  const historySessions = sessions ?? [];
 
   return (
     <div>
@@ -222,52 +415,77 @@ export function TakeoverPage() {
         仅当后台账号与子账号登录同一 WhatsApp 号且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30 分钟归档兜底。
       </p>
 
-      <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
-        <span className="hx-page-sub" style={{ fontWeight: 600 }}>
-          在线账号与会话
-        </span>
-        <Button variant="ghost" onClick={reloadWorkspace}>
-          刷新
-        </Button>
-      </div>
+      <Tabs
+        items={[
+          { key: "workspace", label: "在线账号与会话" },
+          { key: "active", label: "进行中的接管" },
+          { key: "history", label: "接管记录" }
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
       {actionError && (
-        <div style={{ marginBottom: "var(--hx-space-2)" }}>
+        <div style={{ margin: "var(--hx-space-2) 0" }}>
           <Alert tone="danger">{actionError}</Alert>
         </div>
       )}
 
-      <AsyncView
-        loading={wsLoading}
-        error={wsError}
-        data={workspace}
-        onRetry={reloadWorkspace}
-        isEmpty={(d) => d.agents.length === 0}
-        emptyTitle="暂无账号"
-      >
-        {(d) => (
-          <div>
-            {d.agents.map((agent) => (
-              <AgentBlock
-                key={agent.user_id}
-                agent={agent}
-                onTakeover={(a, acct, chat) => setPending({ agent: a, acct, chat })}
-                onStop={(id) => void handleStop(id)}
-              />
-            ))}
+      {tab === "workspace" && (
+        <div style={{ marginTop: "var(--hx-space-3)" }}>
+          <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
+            <Button variant="ghost" onClick={expandAll}>
+              全部展开
+            </Button>
+            <Button variant="ghost" onClick={collapseAll}>
+              全部折叠
+            </Button>
+            <Button variant="ghost" onClick={reloadWorkspace}>
+              刷新
+            </Button>
           </div>
-        )}
-      </AsyncView>
-
-      <div style={{ marginTop: "var(--hx-space-5)" }}>
-        <div className="hx-page-actions">
-          <span className="hx-page-sub" style={{ fontWeight: 600 }}>
-            进行中的接管
-          </span>
-          <Button variant="ghost" onClick={reloadSessions}>
-            刷新
-          </Button>
+          <AsyncView
+            loading={wsLoading}
+            error={wsError}
+            data={workspace}
+            onRetry={reloadWorkspace}
+            isEmpty={(d) => d.agents.length === 0}
+            emptyTitle="暂无账号"
+          >
+            {(d) => (
+              <div>
+                {d.agents.map((agent) => {
+                  const waKeys = new Set(
+                    [...openWa]
+                      .filter((k) => k.startsWith(`${agent.user_id}::`))
+                      .map((k) => k.slice(agent.user_id.length + 2))
+                  );
+                  return (
+                    <AgentBlock
+                      key={agent.user_id}
+                      agent={agent}
+                      open={openAgents.has(agent.user_id)}
+                      openWa={waKeys}
+                      onToggleAgent={() => toggleAgent(agent.user_id)}
+                      onToggleWa={(waHash) => toggleWa(agent.user_id, waHash)}
+                      onTakeover={(a, acct, chat) => setPending({ agent: a, acct, chat })}
+                      onStop={(id) => void handleStop(id)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </AsyncView>
         </div>
-        <div style={{ marginTop: "var(--hx-space-2)" }}>
+      )}
+
+      {tab === "active" && (
+        <div style={{ marginTop: "var(--hx-space-3)" }}>
+          <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
+            <Button variant="ghost" onClick={reloadSessions}>
+              刷新
+            </Button>
+          </div>
           <AsyncView
             loading={sessLoading}
             error={sessError}
@@ -278,14 +496,35 @@ export function TakeoverPage() {
           >
             {(d) => (
               <Table
-                columns={sessionCols(canTakeover, (id) => void handleStop(id))}
+                columns={activeSessionCols(canTakeover, (id) => void handleStop(id))}
                 rows={d}
                 rowKey={(r) => r.id}
               />
             )}
           </AsyncView>
         </div>
-      </div>
+      )}
+
+      {tab === "history" && (
+        <div style={{ marginTop: "var(--hx-space-3)" }}>
+          <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
+            <span className="hx-page-sub">保留全部接管记录（含已解除）</span>
+            <Button variant="ghost" onClick={reloadSessions}>
+              刷新
+            </Button>
+          </div>
+          <AsyncView
+            loading={sessLoading}
+            error={sessError}
+            data={historySessions}
+            onRetry={reloadSessions}
+            isEmpty={(d) => d.length === 0}
+            emptyTitle="暂无接管记录"
+          >
+            {(d) => <Table columns={historySessionCols} rows={d} rowKey={(r) => r.id} />}
+          </AsyncView>
+        </div>
+      )}
 
       <Modal
         open={Boolean(pending)}

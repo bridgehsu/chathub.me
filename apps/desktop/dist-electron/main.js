@@ -60,6 +60,8 @@ const wa_voice_send_js_1 = require("./wa-voice-send.js");
 const wa_compose_read_js_1 = require("./wa-compose-read.js");
 const wa_compose_clear_js_1 = require("./wa-compose-clear.js");
 const wa_archive_trace_js_1 = require("./wa-archive-trace.js");
+const wa_presence_heartbeat_js_1 = require("./wa-presence-heartbeat.js");
+const wa_takeover_mask_js_1 = require("./wa-takeover-mask.js");
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
  * 安全基线：contextIsolation 开、nodeIntegration 关、sandbox 开、webSecurity 开、webviewTag 关。
@@ -89,6 +91,11 @@ let currentWaAccountEnvId = null;
 const cachedWaViews = new Map();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/**
+ * 归档期望配置（与 sendGuardDesired 同模式）。
+ * 扫码页 / 页面 reload 会 stop 注入，但保留 desired，登录或 sessionReady 后自动再 start。
+ */
+let archiveTraceDesired = null;
 /** 扫码登录页暂缓启动归档；进入会话壳后再 start。 */
 let archiveTracePending = null;
 let sendGuardPolicyCache = [];
@@ -99,6 +106,261 @@ let sendGuardTimer = null;
 let sendGuardNativeTimer = null;
 let recentDlpTimer = null;
 const archiveTrace = new wa_archive_trace_js_1.WhatsAppArchiveTrace();
+/** Presence 心跳：登录后定期上报 WA + 进行中会话，供管理员接管工作台比对。 */
+const PRESENCE_HEARTBEAT_MS = 30_000;
+let presenceHeartbeatTimer = null;
+let presenceHeartbeatConfig = null;
+let presenceHeartbeatInFlight = false;
+/** 会话级接管：轮询 state/me + 本地遮罩（仅匹配当前激活聊） */
+const TAKEOVER_FETCH_MS = 5_000;
+const TAKEOVER_MASK_MS = 1_200;
+let takeoverFetchTimer = null;
+let takeoverMaskTimer = null;
+let takeoverAuth = null;
+let takeoverMaskTargets = [];
+let takeoverStateCache = null;
+let takeoverFetchInFlight = false;
+function publishTakeoverState() {
+    try {
+        win?.webContents.send("hx:takeover:state", takeoverStateCache ?? { taken_over: false, sessions: [] });
+    }
+    catch {
+        /* ignore */
+    }
+}
+function stopTakeoverWatch(reason) {
+    if (takeoverFetchTimer) {
+        clearInterval(takeoverFetchTimer);
+        takeoverFetchTimer = null;
+    }
+    if (takeoverMaskTimer) {
+        clearInterval(takeoverMaskTimer);
+        takeoverMaskTimer = null;
+    }
+    takeoverAuth = null;
+    takeoverMaskTargets = [];
+    takeoverStateCache = { taken_over: false, sessions: [] };
+    takeoverFetchInFlight = false;
+    if (waView && !waView.webContents.isDestroyed()) {
+        void waView.webContents.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskClearInjection)(), true).catch(() => undefined);
+    }
+    publishTakeoverState();
+    if (reason)
+        diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
+}
+async function applyTakeoverMaskNow() {
+    if (!waView || waView.webContents.isDestroyed())
+        return;
+    try {
+        await waView.webContents.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskApplyInjection)(takeoverMaskTargets), true);
+    }
+    catch {
+        /* ignore */
+    }
+}
+async function fetchTakeoverStateMe() {
+    if (takeoverFetchInFlight)
+        return;
+    const auth = takeoverAuth;
+    if (!auth)
+        return;
+    takeoverFetchInFlight = true;
+    try {
+        const res = await fetch(`${auth.baseUrl}/takeover/state/me`, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${auth.accessToken}` }
+        });
+        if (!res.ok) {
+            diagLog("takeover_state_http_error", { status: res.status, no_chat_text_logged: true });
+            if (res.status === 401) {
+                try {
+                    win?.webContents.send("hx:auth:token-stale");
+                }
+                catch {
+                    /* ignore */
+                }
+            }
+            return;
+        }
+        const json = (await res.json());
+        const data = json?.data && typeof json.data === "object" ? json.data : null;
+        takeoverStateCache = data ?? { taken_over: false, sessions: [] };
+        const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+        const next = [];
+        for (const raw of sessions) {
+            if (!raw || typeof raw !== "object")
+                continue;
+            const s = raw;
+            const conversationId = typeof s.conversation_id === "string" ? s.conversation_id.trim() : "";
+            if (!conversationId)
+                continue;
+            next.push({
+                conversation_id: conversationId,
+                by_username: typeof s.by_username === "string" ? s.by_username : undefined,
+                peer_name: typeof s.peer_name === "string" ? s.peer_name : undefined,
+                chat_type: typeof s.chat_type === "string" ? s.chat_type : undefined,
+                since: typeof s.since === "string" ? s.since : undefined
+            });
+        }
+        takeoverMaskTargets = next;
+        publishTakeoverState();
+        await applyTakeoverMaskNow();
+    }
+    catch (e) {
+        diagLog("takeover_state_error", { error: String(e), no_chat_text_logged: true });
+    }
+    finally {
+        takeoverFetchInFlight = false;
+    }
+}
+function startTakeoverWatch(input) {
+    const accessToken = input.accessToken.trim();
+    if (!accessToken)
+        return;
+    takeoverAuth = {
+        accessToken,
+        baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
+    };
+    if (takeoverFetchTimer)
+        clearInterval(takeoverFetchTimer);
+    if (takeoverMaskTimer)
+        clearInterval(takeoverMaskTimer);
+    takeoverFetchTimer = setInterval(() => {
+        void fetchTakeoverStateMe();
+    }, TAKEOVER_FETCH_MS);
+    takeoverMaskTimer = setInterval(() => {
+        void applyTakeoverMaskNow();
+    }, TAKEOVER_MASK_MS);
+    diagLog("takeover_watch_started", { no_chat_text_logged: true });
+    void fetchTakeoverStateMe();
+}
+function deviceFingerprint() {
+    try {
+        const { hostname } = require("node:os");
+        const seed = `${hostname()}|${electron_1.app.getPath("userData")}|${process.platform}`;
+        return (0, node_crypto_1.createHash)("sha256").update(seed).digest("hex").slice(0, 32);
+    }
+    catch {
+        return `hx-${process.platform}-unknown`;
+    }
+}
+function syncMainProcessAccessToken(accessToken, reason = "sync") {
+    const token = accessToken.trim();
+    if (!token)
+        return;
+    if (presenceHeartbeatConfig) {
+        presenceHeartbeatConfig = { ...presenceHeartbeatConfig, accessToken: token };
+    }
+    if (takeoverAuth) {
+        takeoverAuth = { ...takeoverAuth, accessToken: token };
+    }
+    if (archiveTraceDesired) {
+        archiveTraceDesired = { ...archiveTraceDesired, accessToken: token };
+    }
+    if (archiveTracePending) {
+        archiveTracePending = { ...archiveTracePending, accessToken: token };
+    }
+    archiveTrace.updateAccessToken(token);
+    outboundTranslationAccessToken = token;
+    diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
+}
+function stopWaPresenceHeartbeat(reason) {
+    if (presenceHeartbeatTimer) {
+        clearInterval(presenceHeartbeatTimer);
+        presenceHeartbeatTimer = null;
+    }
+    if (presenceHeartbeatConfig) {
+        diagLog("wa_presence_heartbeat_stopped", { reason: reason || "stop", no_chat_text_logged: true });
+    }
+    presenceHeartbeatConfig = null;
+    presenceHeartbeatInFlight = false;
+    stopTakeoverWatch(reason);
+}
+async function tickWaPresenceHeartbeat() {
+    if (presenceHeartbeatInFlight)
+        return;
+    const cfg = presenceHeartbeatConfig;
+    if (!cfg || !waView || waView.webContents.isDestroyed())
+        return;
+    presenceHeartbeatInFlight = true;
+    try {
+        const raw = (await waView.webContents.executeJavaScript((0, wa_presence_heartbeat_js_1.buildWaPresenceSnapshotInjection)(), true));
+        if (!raw || raw.ok !== true || !raw.self_account) {
+            diagLog("wa_presence_snapshot_skip", {
+                reason: typeof raw?.reason === "string" ? raw.reason : "invalid_snapshot",
+                has_require: raw?.has_require === true,
+                has_store: raw?.has_store === true,
+                has_conn: raw?.has_conn === true,
+                no_chat_text_logged: true
+            });
+            return;
+        }
+        const body = {
+            fingerprint: deviceFingerprint(),
+            wa_accounts: [
+                {
+                    env_id: cfg.accountEnvId,
+                    self_account: raw.self_account,
+                    chats: Array.isArray(raw.chats) ? raw.chats : []
+                }
+            ]
+        };
+        const res = await fetch(`${cfg.baseUrl}/presence/wa/heartbeat`, {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${cfg.accessToken}`,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(body)
+        });
+        if (!res.ok) {
+            diagLog("wa_presence_heartbeat_http_error", {
+                status: res.status,
+                chats: body.wa_accounts[0]?.chats.length ?? 0,
+                no_chat_text_logged: true
+            });
+            // access token 过期：通知渲染进程推送最新 token，下轮心跳恢复
+            if (res.status === 401) {
+                try {
+                    win?.webContents.send("hx:auth:token-stale");
+                }
+                catch {
+                    /* ignore */
+                }
+            }
+            return;
+        }
+        diagLog("wa_presence_heartbeat_ok", {
+            chats: body.wa_accounts[0]?.chats.length ?? 0,
+            no_chat_text_logged: true
+        });
+    }
+    catch (e) {
+        diagLog("wa_presence_heartbeat_error", { error: String(e), no_chat_text_logged: true });
+    }
+    finally {
+        presenceHeartbeatInFlight = false;
+    }
+}
+function startWaPresenceHeartbeat(input) {
+    const accessToken = input.accessToken.trim();
+    const accountEnvId = input.accountEnvId.trim();
+    if (!accessToken || !accountEnvId)
+        return;
+    presenceHeartbeatConfig = {
+        accessToken,
+        accountEnvId,
+        baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
+    };
+    if (presenceHeartbeatTimer)
+        clearInterval(presenceHeartbeatTimer);
+    presenceHeartbeatTimer = setInterval(() => {
+        void tickWaPresenceHeartbeat();
+    }, PRESENCE_HEARTBEAT_MS);
+    diagLog("wa_presence_heartbeat_started", { account_env_id: accountEnvId, no_chat_text_logged: true });
+    void tickWaPresenceHeartbeat();
+    startTakeoverWatch({ accessToken, baseUrl: presenceHeartbeatConfig.baseUrl });
+}
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
 function diagLog(action, meta) {
     const line = JSON.stringify({ ts: new Date().toISOString(), action, ...meta });
@@ -553,6 +815,9 @@ function destroyCachedWaView(entry) {
 function closeAllWhatsAppViews(reason) {
     stopSafetyTimers();
     archiveTrace.stop();
+    archiveTraceDesired = null;
+    archiveTracePending = null;
+    stopWaPresenceHeartbeat(reason);
     sendGuardDesired = false;
     recentDlpDesired = false;
     const count = cachedWaViews.size;
@@ -630,12 +895,26 @@ async function createWhatsAppView(partition, environmentHash, accountEnvId) {
                 .then(() => diagLog("recentdlp_reenabled_after_load"))
                 .catch((e) => diagLog("recentdlp_reenable_error", { error: String(e) }));
         }
-        if (archiveTracePending && currentWaEnvironmentHash === environmentHash) {
-            const pending = archiveTracePending;
+        // pending（本次 deferred）优先；否则用 desired（reload 后恢复）
+        const toStart = currentWaEnvironmentHash === environmentHash
+            ? (archiveTracePending || archiveTraceDesired)
+            : null;
+        if (toStart) {
             archiveTracePending = null;
             void archiveTrace
-                .start(wc, pending)
-                .then(() => diagLog("archive_trace_started", { account_env_id: pending.accountEnvId, deferred: true, no_chat_text_logged: true }))
+                .start(wc, toStart)
+                .then(() => {
+                diagLog("archive_trace_started", {
+                    account_env_id: toStart.accountEnvId,
+                    deferred: true,
+                    no_chat_text_logged: true
+                });
+                startWaPresenceHeartbeat({
+                    accessToken: toStart.accessToken,
+                    accountEnvId: toStart.accountEnvId,
+                    baseUrl: toStart.baseUrl
+                });
+            })
                 .catch((e) => diagLog("archive_trace_start_error", { error: String(e) }));
         }
     };
@@ -712,8 +991,12 @@ async function createWhatsAppView(partition, environmentHash, accountEnvId) {
                     .executeJavaScript((0, wa_send_guard_js_1.buildSendGuardDisableInjection)(), true)
                     .then(() => diagLog("sendguard_stripped_on_login"))
                     .catch(() => undefined);
+                // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety 会再 start
                 try {
+                    if (archiveTraceDesired)
+                        archiveTracePending = archiveTraceDesired;
                     archiveTrace.stop();
+                    stopWaPresenceHeartbeat("wa_login_page");
                 }
                 catch {
                     /* ignore */
@@ -903,6 +1186,7 @@ function registerIpc() {
         const config = normalizeArchiveTraceConfig(payload);
         if (!config)
             return { ok: false, error: "invalid_archive_trace_config" };
+        archiveTraceDesired = config;
         if (await probeWaLoginLikely(waView.webContents)) {
             archiveTracePending = config;
             diagLog("archive_trace_deferred_login", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
@@ -911,6 +1195,11 @@ function registerIpc() {
         try {
             archiveTracePending = null;
             const status = await archiveTrace.start(waView.webContents, config);
+            startWaPresenceHeartbeat({
+                accessToken: config.accessToken,
+                accountEnvId: config.accountEnvId,
+                baseUrl: config.baseUrl
+            });
             diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
             return { ok: true, status };
         }
@@ -920,11 +1209,30 @@ function registerIpc() {
         }
     });
     electron_1.ipcMain.handle("hx:wa:archive-trace-stop", async () => {
+        archiveTraceDesired = null;
+        archiveTracePending = null;
         const status = archiveTrace.stop();
+        // Presence 心跳与归档解耦：停止归档不影响接管工作台在线态。
         diagLog("archive_trace_stopped", { no_chat_text_logged: true });
         return { ok: true, status };
     });
     electron_1.ipcMain.handle("hx:wa:archive-trace-status", async () => ({ ok: true, status: archiveTrace.getStatus() }));
+    electron_1.ipcMain.handle("hx:takeover:state", async () => ({
+        ok: true,
+        data: takeoverStateCache ?? { taken_over: false, sessions: [] }
+    }));
+    electron_1.ipcMain.handle("hx:takeover:refresh", async () => {
+        await fetchTakeoverStateMe();
+        return { ok: true, data: takeoverStateCache ?? { taken_over: false, sessions: [] } };
+    });
+    electron_1.ipcMain.handle("hx:auth:sync-access-token", async (_e, payload) => {
+        const p = (payload && typeof payload === "object" ? payload : {});
+        const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
+        if (!token)
+            return { ok: false, error: "missing_token" };
+        syncMainProcessAccessToken(token, typeof p.reason === "string" ? p.reason : "ipc");
+        return { ok: true };
+    });
     electron_1.ipcMain.handle("hx:wa:clear-session", async (_e, payload) => {
         const p = payload;
         if (!p || p.confirm !== true)
@@ -940,6 +1248,7 @@ function registerIpc() {
         if (entry) {
             destroyCachedWaView(entry);
             setCurrentWaView(null);
+            stopWaPresenceHeartbeat("clear_session");
             sendStatus("disabled");
             return { cleared: true, need_reopen: true };
         }

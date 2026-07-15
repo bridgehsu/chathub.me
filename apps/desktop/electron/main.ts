@@ -77,6 +77,11 @@ import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
+import {
+  buildTakeoverMaskApplyInjection,
+  buildTakeoverMaskClearInjection,
+  type TakeoverMaskTarget
+} from "./wa-takeover-mask.js";
 
 /*
  * HX Translator 客户端 — Electron 主进程（MVP 2）。
@@ -148,6 +153,121 @@ let presenceHeartbeatConfig: {
 } | null = null;
 let presenceHeartbeatInFlight = false;
 
+/** 会话级接管：轮询 state/me + 本地遮罩（仅匹配当前激活聊） */
+const TAKEOVER_FETCH_MS = 5_000;
+const TAKEOVER_MASK_MS = 1_200;
+let takeoverFetchTimer: ReturnType<typeof setInterval> | null = null;
+let takeoverMaskTimer: ReturnType<typeof setInterval> | null = null;
+let takeoverAuth: { accessToken: string; baseUrl: string } | null = null;
+let takeoverMaskTargets: TakeoverMaskTarget[] = [];
+let takeoverStateCache: Record<string, unknown> | null = null;
+let takeoverFetchInFlight = false;
+
+function publishTakeoverState(): void {
+  try {
+    win?.webContents.send("hx:takeover:state", takeoverStateCache ?? { taken_over: false, sessions: [] });
+  } catch {
+    /* ignore */
+  }
+}
+
+function stopTakeoverWatch(reason?: string): void {
+  if (takeoverFetchTimer) {
+    clearInterval(takeoverFetchTimer);
+    takeoverFetchTimer = null;
+  }
+  if (takeoverMaskTimer) {
+    clearInterval(takeoverMaskTimer);
+    takeoverMaskTimer = null;
+  }
+  takeoverAuth = null;
+  takeoverMaskTargets = [];
+  takeoverStateCache = { taken_over: false, sessions: [] };
+  takeoverFetchInFlight = false;
+  if (waView && !waView.webContents.isDestroyed()) {
+    void waView.webContents.executeJavaScript(buildTakeoverMaskClearInjection(), true).catch(() => undefined);
+  }
+  publishTakeoverState();
+  if (reason) diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
+}
+
+async function applyTakeoverMaskNow(): Promise<void> {
+  if (!waView || waView.webContents.isDestroyed()) return;
+  try {
+    await waView.webContents.executeJavaScript(buildTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function fetchTakeoverStateMe(): Promise<void> {
+  if (takeoverFetchInFlight) return;
+  const auth = takeoverAuth;
+  if (!auth) return;
+  takeoverFetchInFlight = true;
+  try {
+    const res = await fetch(`${auth.baseUrl}/takeover/state/me`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${auth.accessToken}` }
+    });
+    if (!res.ok) {
+      diagLog("takeover_state_http_error", { status: res.status, no_chat_text_logged: true });
+      if (res.status === 401) {
+        try {
+          win?.webContents.send("hx:auth:token-stale");
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    const json = (await res.json()) as { ok?: boolean; data?: Record<string, unknown> };
+    const data = json?.data && typeof json.data === "object" ? json.data : null;
+    takeoverStateCache = data ?? { taken_over: false, sessions: [] };
+    const sessions = Array.isArray(data?.sessions) ? data!.sessions : [];
+    const next: TakeoverMaskTarget[] = [];
+    for (const raw of sessions) {
+      if (!raw || typeof raw !== "object") continue;
+      const s = raw as Record<string, unknown>;
+      const conversationId = typeof s.conversation_id === "string" ? s.conversation_id.trim() : "";
+      if (!conversationId) continue;
+      next.push({
+        conversation_id: conversationId,
+        by_username: typeof s.by_username === "string" ? s.by_username : undefined,
+        peer_name: typeof s.peer_name === "string" ? s.peer_name : undefined,
+        chat_type: typeof s.chat_type === "string" ? s.chat_type : undefined,
+        since: typeof s.since === "string" ? s.since : undefined
+      });
+    }
+    takeoverMaskTargets = next;
+    publishTakeoverState();
+    await applyTakeoverMaskNow();
+  } catch (e) {
+    diagLog("takeover_state_error", { error: String(e), no_chat_text_logged: true });
+  } finally {
+    takeoverFetchInFlight = false;
+  }
+}
+
+function startTakeoverWatch(input: { accessToken: string; baseUrl?: string }): void {
+  const accessToken = input.accessToken.trim();
+  if (!accessToken) return;
+  takeoverAuth = {
+    accessToken,
+    baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
+  };
+  if (takeoverFetchTimer) clearInterval(takeoverFetchTimer);
+  if (takeoverMaskTimer) clearInterval(takeoverMaskTimer);
+  takeoverFetchTimer = setInterval(() => {
+    void fetchTakeoverStateMe();
+  }, TAKEOVER_FETCH_MS);
+  takeoverMaskTimer = setInterval(() => {
+    void applyTakeoverMaskNow();
+  }, TAKEOVER_MASK_MS);
+  diagLog("takeover_watch_started", { no_chat_text_logged: true });
+  void fetchTakeoverStateMe();
+}
+
 function deviceFingerprint(): string {
   try {
     const { hostname } = require("node:os") as typeof import("node:os");
@@ -156,6 +276,26 @@ function deviceFingerprint(): string {
   } catch {
     return `hx-${process.platform}-unknown`;
   }
+}
+
+function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void {
+  const token = accessToken.trim();
+  if (!token) return;
+  if (presenceHeartbeatConfig) {
+    presenceHeartbeatConfig = { ...presenceHeartbeatConfig, accessToken: token };
+  }
+  if (takeoverAuth) {
+    takeoverAuth = { ...takeoverAuth, accessToken: token };
+  }
+  if (archiveTraceDesired) {
+    archiveTraceDesired = { ...archiveTraceDesired, accessToken: token };
+  }
+  if (archiveTracePending) {
+    archiveTracePending = { ...archiveTracePending, accessToken: token };
+  }
+  archiveTrace.updateAccessToken(token);
+  outboundTranslationAccessToken = token;
+  diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
 }
 
 function stopWaPresenceHeartbeat(reason?: string): void {
@@ -168,6 +308,7 @@ function stopWaPresenceHeartbeat(reason?: string): void {
   }
   presenceHeartbeatConfig = null;
   presenceHeartbeatInFlight = false;
+  stopTakeoverWatch(reason);
 }
 
 async function tickWaPresenceHeartbeat(): Promise<void> {
@@ -212,6 +353,14 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
         chats: body.wa_accounts[0]?.chats.length ?? 0,
         no_chat_text_logged: true
       });
+      // access token 过期：通知渲染进程推送最新 token，下轮心跳恢复
+      if (res.status === 401) {
+        try {
+          win?.webContents.send("hx:auth:token-stale");
+        } catch {
+          /* ignore */
+        }
+      }
       return;
     }
     diagLog("wa_presence_heartbeat_ok", {
@@ -244,6 +393,7 @@ function startWaPresenceHeartbeat(input: {
   }, PRESENCE_HEARTBEAT_MS);
   diagLog("wa_presence_heartbeat_started", { account_env_id: accountEnvId, no_chat_text_logged: true });
   void tickWaPresenceHeartbeat();
+  startTakeoverWatch({ accessToken, baseUrl: presenceHeartbeatConfig.baseUrl });
 }
 
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
@@ -1090,6 +1240,22 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:wa:archive-trace-status", async () => ({ ok: true, status: archiveTrace.getStatus() }));
+
+  ipcMain.handle("hx:takeover:state", async () => ({
+    ok: true,
+    data: takeoverStateCache ?? { taken_over: false, sessions: [] }
+  }));
+  ipcMain.handle("hx:takeover:refresh", async () => {
+    await fetchTakeoverStateMe();
+    return { ok: true, data: takeoverStateCache ?? { taken_over: false, sessions: [] } };
+  });
+  ipcMain.handle("hx:auth:sync-access-token", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
+    if (!token) return { ok: false, error: "missing_token" };
+    syncMainProcessAccessToken(token, typeof p.reason === "string" ? p.reason : "ipc");
+    return { ok: true };
+  });
 
   ipcMain.handle("hx:wa:clear-session", async (_e, payload: unknown) => {
     const p = payload as Record<string, unknown>;

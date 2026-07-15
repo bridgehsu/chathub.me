@@ -186,6 +186,15 @@ declare global {
       materials?: HxMaterialsBridge;
       tts?: HxTtsBridge;
       updates?: HxUpdatesBridge;
+      auth?: {
+        syncAccessToken(access_token: string, reason?: string): Promise<{ ok?: boolean; error?: string }>;
+        onTokenStale(cb: () => void): () => void;
+      };
+      takeover?: {
+        getState(): Promise<{ ok?: boolean; data?: unknown }>;
+        refresh(): Promise<{ ok?: boolean; data?: unknown }>;
+        onState(cb: (p: unknown) => void): () => void;
+      };
     };
   }
 }

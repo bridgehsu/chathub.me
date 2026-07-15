@@ -84,6 +84,12 @@ export class ArchiveMediaUploadQueue {
     this.config = null;
   }
 
+  updateAccessToken(accessToken: string): void {
+    const token = accessToken.trim();
+    if (!token || !this.config) return;
+    this.config = { ...this.config, accessToken: token };
+  }
+
   /** 字节落盘并入队，立即返回（不上传）。 */
   async enqueue(input: {
     fingerprint: string;

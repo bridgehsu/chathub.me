@@ -28,8 +28,13 @@ export function getTakeoverWorkspace(client: ApiClient = apiClient): Promise<Tak
   return client.get<TakeoverWorkspace>("/takeover/workspace");
 }
 
-export function listActiveTakeovers(client: ApiClient = apiClient): Promise<TakeoverSessionRow[]> {
+export function listTakeoverSessions(client: ApiClient = apiClient): Promise<TakeoverSessionRow[]> {
   return client.get<TakeoverSessionRow[]>("/takeover/sessions");
+}
+
+/** @deprecated 使用 listTakeoverSessions；仍返回含历史记录，调用方自行过滤 active */
+export function listActiveTakeovers(client: ApiClient = apiClient): Promise<TakeoverSessionRow[]> {
+  return listTakeoverSessions(client);
 }
 
 export function startTakeover(
@@ -41,6 +46,8 @@ export function startTakeover(
     conversation_id?: string;
     conversation_ref?: string;
     chat_type?: "direct" | "group";
+    peer_name?: string;
+    peer_account?: string;
     env_id?: string;
   },
   client: ApiClient = apiClient

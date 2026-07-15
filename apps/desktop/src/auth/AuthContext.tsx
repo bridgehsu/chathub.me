@@ -141,6 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const result = await loginRequest({ username, password });
       apiClient.tokens.set(result.access, result.refresh);
+      void window.hx?.auth?.syncAccessToken?.(result.access, "login");
       const nextUser = normalizeLoginUser(result.user);
       setUser(nextUser);
       setStatus("authenticated");

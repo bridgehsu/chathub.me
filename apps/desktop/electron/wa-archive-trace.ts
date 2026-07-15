@@ -1069,6 +1069,16 @@ export class WhatsAppArchiveTrace {
     return { ...this.status, installed: this.installed, last_error: this.lastError };
   }
 
+  /** 刷新鉴权：心跳 / 归档 POST 与主进程共享 renderer 刷新后的 access token。 */
+  updateAccessToken(accessToken: string): void {
+    const token = accessToken.trim();
+    if (!token) return;
+    if (this.config) {
+      this.config = { ...this.config, accessToken: token };
+      archiveMediaUploadQueue.updateAccessToken(token);
+    }
+  }
+
   private async install(): Promise<void> {
     if (!this.wc || this.wc.isDestroyed()) throw new Error("wa_view_not_ready");
     const result = await this.wc.executeJavaScript(TRACE_INJECTION, true) as { installed?: boolean; attached?: boolean };

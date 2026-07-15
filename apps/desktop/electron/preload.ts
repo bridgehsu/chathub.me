@@ -102,6 +102,26 @@ const updates = {
     ipcRenderer.invoke("hx:updates:open-download", { url })
 };
 
+const auth = {
+  syncAccessToken: (access_token: string, reason?: string) =>
+    ipcRenderer.invoke("hx:auth:sync-access-token", { access_token, reason }),
+  onTokenStale: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:auth:token-stale", handler);
+    return () => ipcRenderer.removeListener("hx:auth:token-stale", handler);
+  }
+};
+
+const takeover = {
+  getState: () => ipcRenderer.invoke("hx:takeover:state"),
+  refresh: () => ipcRenderer.invoke("hx:takeover:refresh"),
+  onState: (cb: (p: unknown) => void) => {
+    const handler = (_e: unknown, p: unknown) => cb(p);
+    ipcRenderer.on("hx:takeover:state", handler);
+    return () => ipcRenderer.removeListener("hx:takeover:state", handler);
+  }
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
@@ -109,5 +129,7 @@ contextBridge.exposeInMainWorld("hx", {
   wa,
   materials,
   tts,
-  updates
+  updates,
+  auth,
+  takeover
 });

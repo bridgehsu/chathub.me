@@ -62,6 +62,8 @@ const startSchema = z
     conversation_id: z.string().min(1).max(256).optional(),
     conversation_ref: z.string().min(1).max(128).optional(),
     chat_type: z.enum(["direct", "group"]).optional(),
+    peer_name: z.string().max(256).optional(),
+    peer_account: z.string().max(256).optional(),
     env_id: z.string().max(64).optional(),
     reason_code: z.string().min(1).max(64)
   })
@@ -96,10 +98,16 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       where: { tenantId, targetUserId: userId, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } },
       orderBy: { startedAt: "desc" }
     });
+    const byIds = [...new Set(sessions.map((s) => s.byUserId))];
+    const byUsers = byIds.length
+      ? await prisma.user.findMany({ where: { id: { in: byIds } }, select: { id: true, username: true } })
+      : [];
+    const byName = new Map(byUsers.map((u) => [u.id, u.username]));
     const primary = sessions[0] ?? null;
     return {
       taken_over: sessions.length > 0,
       by_user_id: primary?.byUserId ?? null,
+      by_username: primary ? (byName.get(primary.byUserId) ?? null) : null,
       env_id: primary?.envId ?? null,
       since: primary ? primary.startedAt.toISOString() : null,
       wa_account_hash: primary?.waAccountHash ?? null,
@@ -108,41 +116,63 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       sessions: sessions.map((s) => ({
         session_id: s.id,
         by_user_id: s.byUserId,
+        by_username: byName.get(s.byUserId) ?? null,
         env_id: s.envId,
         wa_account_hash: s.waAccountHash,
+        wa_account: dec(s.waAccountEnc),
         conversation_ref: s.conversationRef,
+        conversation_id: dec(s.conversationIdEnc),
         chat_type: s.chatType,
+        peer_name: dec(s.peerNameEnc),
+        peer_account: dec(s.peerAccountEnc),
         since: s.startedAt.toISOString()
       }))
     };
   }
 
-  function mapSessionRow(s: {
-    id: string;
-    targetUserId: string;
-    byUserId: string;
-    envId: string | null;
-    waAccountHash: string | null;
-    conversationRef: string | null;
-    chatType: string | null;
-    status: string;
-    reasonCode: string | null;
-    startedAt: Date;
-    releasedAt: Date | null;
-  }) {
-    return {
+  async function mapSessionRows(
+    rows: Array<{
+      id: string;
+      targetUserId: string;
+      byUserId: string;
+      envId: string | null;
+      waAccountHash: string | null;
+      conversationRef: string | null;
+      chatType: string | null;
+      waAccountEnc: string | null;
+      conversationIdEnc: string | null;
+      peerNameEnc: string | null;
+      peerAccountEnc: string | null;
+      status: string;
+      reasonCode: string | null;
+      startedAt: Date;
+      releasedAt: Date | null;
+    }>
+  ) {
+    const userIds = [...new Set(rows.flatMap((r) => [r.targetUserId, r.byUserId]))];
+    const users = userIds.length
+      ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } })
+      : [];
+    const nameById = new Map(users.map((u) => [u.id, u.username]));
+    return rows.map((s) => ({
       id: s.id,
       target_user_id: s.targetUserId,
+      target_username: nameById.get(s.targetUserId) ?? null,
       by_user_id: s.byUserId,
+      by_username: nameById.get(s.byUserId) ?? null,
       env_id: s.envId,
       wa_account_hash: s.waAccountHash,
+      wa_account: dec(s.waAccountEnc),
       conversation_ref: s.conversationRef,
+      conversation_id: dec(s.conversationIdEnc),
       chat_type: s.chatType,
+      peer_name: dec(s.peerNameEnc),
+      peer_account: dec(s.peerAccountEnc),
       status: s.status,
       reason_code: s.reasonCode,
       started_at: s.startedAt.toISOString(),
       released_at: s.releasedAt ? s.releasedAt.toISOString() : null
-    };
+    }));
   }
 
   // ── 客服端出示二维码（生成短时绑定令牌） ──
@@ -236,6 +266,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       waAccountHash: string;
       waAccountEnc: string | null;
       conversationRef: string;
+      conversationIdEnc: string | null;
       chatType: string;
       peerNameEnc: string | null;
       peerAccountEnc: string | null;
@@ -256,6 +287,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
         waAccountHash,
         waAccountEnc,
         conversationRef: accountRef,
+        conversationIdEnc: null,
         chatType: "account",
         peerNameEnc: null,
         peerAccountEnc: null,
@@ -273,6 +305,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           waAccountHash,
           waAccountEnc,
           conversationRef,
+          conversationIdEnc: enc(chat.conversation_id),
           chatType: chat.chat_type ?? "direct",
           peerNameEnc: enc(chat.peer_name),
           peerAccountEnc: enc(chat.peer_account),
@@ -309,6 +342,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           update: {
             envId: row.envId,
             waAccountEnc: row.waAccountEnc,
+            conversationIdEnc: row.conversationIdEnc,
             chatType: row.chatType,
             peerNameEnc: row.peerNameEnc,
             peerAccountEnc: row.peerAccountEnc,
@@ -528,15 +562,15 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
-  // ── 接管记录列表 ──
+  // ── 接管记录列表（含历史） ──
   app.get("/takeover/sessions", { preHandler: [requireAuth, requirePermission("TAKEOVER_CONTROL")] }, async (req, reply) => {
     const u = req.user!;
     const rows = await prisma.takeoverSession.findMany({
       where: { tenantId: u.tenant_id },
       orderBy: { startedAt: "desc" },
-      take: 200
+      take: 5000
     });
-    return reply.send({ ok: true, data: rows.map(mapSessionRow) });
+    return reply.send({ ok: true, data: await mapSessionRows(rows) });
   });
 
   // ── 发起会话级接管 ──
@@ -586,6 +620,47 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(409).send({ ok: false, error: "chat_not_matched", reqId: req.id });
     }
 
+    const [liveSnap, archiveSnap] = await Promise.all([
+      prisma.waLivePresence.findFirst({
+        where: { tenantId: u.tenant_id, waAccountHash, conversationRef, lastSeenAt: { gte: archiveCutoff } },
+        orderBy: { lastSeenAt: "desc" }
+      }),
+      prisma.archivedMessage.findFirst({
+        where: {
+          tenantId: u.tenant_id,
+          selfAccountHash: waAccountHash,
+          conversationRef,
+          capturedAt: { gte: archiveCutoff },
+          ...WA_PLATFORM_WHERE
+        },
+        orderBy: { capturedAt: "desc" }
+      })
+    ]);
+
+    const snapConversationId =
+      d.conversation_id ??
+      dec(liveSnap?.conversationIdEnc) ??
+      d.peer_account ??
+      dec(liveSnap?.peerAccountEnc) ??
+      dec(archiveSnap?.peerAccountEnc);
+    const snapPeerName = d.peer_name ?? dec(liveSnap?.peerNameEnc) ?? dec(archiveSnap?.peerNameEnc);
+    const snapPeerAccount =
+      d.peer_account ?? dec(liveSnap?.peerAccountEnc) ?? dec(archiveSnap?.peerAccountEnc) ?? snapConversationId;
+    const snapWaAccount = d.self_account ?? dec(liveSnap?.waAccountEnc) ?? dec(archiveSnap?.selfAccountEnc);
+
+    const snapData = {
+      byUserId: u.sub,
+      envId: d.env_id ?? null,
+      reasonCode: d.reason_code,
+      chatType,
+      waAccountHash,
+      conversationRef,
+      waAccountEnc: enc(snapWaAccount),
+      conversationIdEnc: enc(snapConversationId),
+      peerNameEnc: enc(snapPeerName),
+      peerAccountEnc: enc(snapPeerAccount)
+    };
+
     const active = await prisma.takeoverSession.findFirst({
       where: {
         tenantId: u.tenant_id,
@@ -597,28 +672,13 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     });
 
     const session = active
-      ? await prisma.takeoverSession.update({
-          where: { id: active.id },
-          data: {
-            byUserId: u.sub,
-            envId: d.env_id ?? null,
-            reasonCode: d.reason_code,
-            chatType,
-            waAccountHash,
-            conversationRef
-          }
-        })
+      ? await prisma.takeoverSession.update({ where: { id: active.id }, data: snapData })
       : await prisma.takeoverSession.create({
           data: {
             tenantId: u.tenant_id,
             targetUserId: d.target_user_id,
-            byUserId: u.sub,
-            envId: d.env_id ?? null,
-            waAccountHash,
-            conversationRef,
-            chatType,
-            reasonCode: d.reason_code,
-            status: "active"
+            status: "active",
+            ...snapData
           }
         });
 
@@ -640,7 +700,8 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       userAgent: ua(req)
     });
     hub.sendToUsers([d.target_user_id], "takeover.changed", await buildState(u.tenant_id, d.target_user_id));
-    return reply.status(201).send({ ok: true, data: mapSessionRow(session) });
+    const [mapped] = await mapSessionRows([session]);
+    return reply.status(201).send({ ok: true, data: mapped });
   });
 
   // ── 解除接管 ──

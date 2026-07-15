@@ -235,6 +235,11 @@ export class ApiClient {
         const json = (await res.json()) as ApiEnvelope<{ access: string; refresh: string }>;
         if (!json.ok || !json.data) return false;
         this.tokens.set(json.data.access, json.data.refresh);
+        try {
+          void window.hx?.auth?.syncAccessToken?.(json.data.access, "refresh");
+        } catch {
+          /* main sync best-effort */
+        }
         return true;
       } catch {
         this.onNetworkStatus(false);

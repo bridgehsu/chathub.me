@@ -72,6 +72,23 @@ const updates = {
     getAppMeta: () => electron_1.ipcRenderer.invoke("hx:app:get-meta"),
     openDownload: (url) => electron_1.ipcRenderer.invoke("hx:updates:open-download", { url })
 };
+const auth = {
+    syncAccessToken: (access_token, reason) => electron_1.ipcRenderer.invoke("hx:auth:sync-access-token", { access_token, reason }),
+    onTokenStale: (cb) => {
+        const handler = () => cb();
+        electron_1.ipcRenderer.on("hx:auth:token-stale", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:auth:token-stale", handler);
+    }
+};
+const takeover = {
+    getState: () => electron_1.ipcRenderer.invoke("hx:takeover:state"),
+    refresh: () => electron_1.ipcRenderer.invoke("hx:takeover:refresh"),
+    onState: (cb) => {
+        const handler = (_e, p) => cb(p);
+        electron_1.ipcRenderer.on("hx:takeover:state", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:takeover:state", handler);
+    }
+};
 electron_1.contextBridge.exposeInMainWorld("hx", {
     appName: "HX Translator",
     stage: "MVP2",
@@ -79,5 +96,7 @@ electron_1.contextBridge.exposeInMainWorld("hx", {
     wa,
     materials,
     tts,
-    updates
+    updates,
+    auth,
+    takeover
 });
