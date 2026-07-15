@@ -9,6 +9,9 @@ const schema = z.object({
   PORT: z.coerce.number().default(4000),
   // MVP5: backend-only Google Cloud Translation API key. Never expose to Desktop/Admin Web.
   GOOGLE_TRANSLATE_API_KEY: z.string().optional(),
+  // 访问 Google 翻译等外网服务的出站代理（大陆部署通常必需）。仅作用于显式使用它的出站 fetch，
+  // 不影响 MinIO 等内网请求。未配置则直连。也兼容读取 HTTPS_PROXY/https_proxy。
+  TRANSLATION_HTTPS_PROXY: z.string().optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   // MinIO 配置
   MINIO_ENDPOINT: z.string().default("http://minio:9000"),

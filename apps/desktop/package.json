@@ -10,7 +10,7 @@
     "build:main": "tsc -p electron/tsconfig.json",
     "pack:dir": "pnpm run build && electron-builder --dir",
     "dist": "pnpm run build && electron-builder",
-    "dist:win": "pnpm run build && electron-builder --win",
+    "dist:win": "node bin/ensure-win-ffmpeg.cjs && pnpm run build && electron-builder --win",
     "dist:mac-arm-dmg": "bash bin/build-mac-arm-dmg.sh",
     "dist:mac-arm-app": "bash bin/build.sh mac-arm-app",
     "run:mac-arm-app": "bash bin/run-mac-arm-app.sh",

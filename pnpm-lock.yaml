@@ -111,6 +111,9 @@ importers:
       music-metadata:
         specifier: ^11.13.0
         version: 11.13.0
+      undici:
+        specifier: ^6.27.0
+        version: 6.27.0
       zod:
         specifier: ^3.23.8
         version: 3.25.76

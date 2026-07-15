@@ -1,10 +1,19 @@
+import type { Dispatcher } from "undici";
+
 export interface GoogleTranslateInput {
   apiKey: string;
   redactedText: string;
   targetLang: string;
   sourceLang?: string;
+  /** 单次请求超时（毫秒）。超时会 abort，分类为 PROVIDER_TIMEOUT 并触发重试。 */
+  timeoutMs?: number;
+  /** 出站代理调度器（大陆环境访问 Google 需要）；不传则直连。 */
+  dispatcher?: Dispatcher;
   fetchFn?: typeof fetch;
 }
+
+/** Node fetch 支持但 DOM 类型未声明的扩展字段。 */
+type FetchInitWithDispatcher = RequestInit & { dispatcher?: Dispatcher };
 
 export interface GoogleTranslateOutput {
   translatedText: string;
@@ -41,11 +50,14 @@ export async function translateWithGoogle(input: GoogleTranslateInput): Promise<
     format: "text"
   };
   if (input.sourceLang) body.source = input.sourceLang;
-  const res = await fetchImpl(url.toString(), {
+  const init: FetchInitWithDispatcher = {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body)
-  });
+  };
+  if (input.timeoutMs && input.timeoutMs > 0) init.signal = AbortSignal.timeout(input.timeoutMs);
+  if (input.dispatcher) init.dispatcher = input.dispatcher;
+  const res = await fetchImpl(url.toString(), init as RequestInit);
   let json: GoogleTranslateResponse | undefined;
   try {
     json = (await res.json()) as GoogleTranslateResponse;
