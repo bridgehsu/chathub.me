@@ -9,11 +9,41 @@ const LANGUAGE_OPTS = [
   { value: "en", label: "英文" }
 ];
 
+type ProgressPhase =
+  | "idle"
+  | "clearing"
+  | "synthesizing"
+  | "downloading"
+  | "converting"
+  | "sending"
+  | "sending_fallback"
+  | "done";
+
+const PHASE_LABELS: Record<ProgressPhase, string> = {
+  idle: "",
+  clearing: "正在清空输入框…",
+  synthesizing: "正在合成语音…",
+  downloading: "正在下载音频…",
+  converting: "正在转换语音格式…",
+  sending: "正在发送到 WhatsApp…",
+  sending_fallback: "正在自动发送音频…",
+  done: "完成"
+};
+
 function resolveTtsPreviewUrl(audioUrl: string): string {
   try {
-    const target = new URL(audioUrl);
-    const apiBase = typeof import.meta !== "undefined" ? import.meta.env?.VITE_API_BASE_URL : undefined;
-    const backend = new URL((apiBase ?? "http://127.0.0.1:4000").replace(/\/+$/, "") + "/");
+    const apiBase = (typeof import.meta !== "undefined" ? import.meta.env?.VITE_API_BASE_URL : undefined) as
+      | string
+      | undefined;
+    const base = (apiBase && apiBase.length > 0 ? apiBase : "http://127.0.0.1:4000/api").replace(/\/+$/, "");
+    const target = new URL(audioUrl, base.startsWith("/") ? "http://localhost" : `${base}/`);
+    const preview = target.pathname.match(/\/(?:api\/)?tts\/preview\/([^/]+)\/?$/);
+    if (preview) {
+      return base.startsWith("/")
+        ? `/api/tts/preview/${preview[1]}`
+        : `${base}/tts/preview/${preview[1]}`;
+    }
+    const backend = new URL(base.startsWith("/") ? "http://localhost/" : `${base}/`);
     const sameHost = target.hostname === backend.hostname
       || (target.hostname === "localhost" && backend.hostname === "127.0.0.1")
       || (target.hostname === "127.0.0.1" && backend.hostname === "localhost");
@@ -52,6 +82,8 @@ export function TtsGenerateModal({
   const [language, setLanguage] = useState<TtsLanguage>("zh");
   const [text, setText] = useState(initialText);
   const [generating, setGenerating] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [phase, setPhase] = useState<ProgressPhase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -62,6 +94,8 @@ export function TtsGenerateModal({
     setError(null);
     setNotice(null);
     setPreviewUrl(null);
+    setProgress(0);
+    setPhase("idle");
     setLoadingTemplates(true);
     void listTtsTemplates()
       .then((items) => {
@@ -83,6 +117,15 @@ export function TtsGenerateModal({
       })
       .finally(() => setLoadingTemplates(false));
   }, [open, initialText, presetTemplateId]);
+
+  useEffect(() => {
+    if (!open || !generating) return;
+    const unsub = window.hx?.tts?.onProgress?.((p) => {
+      if (typeof p.percent === "number") setProgress(Math.max(0, Math.min(100, p.percent)));
+      if (p.phase && p.phase in PHASE_LABELS) setPhase(p.phase as ProgressPhase);
+    });
+    return () => { unsub?.(); };
+  }, [open, generating]);
 
   const selectedTemplate = templates.find((t) => t.id === templateId) ?? null;
 
@@ -128,7 +171,17 @@ export function TtsGenerateModal({
     setError(null);
     setNotice(null);
     setPreviewUrl(null);
+    setProgress(5);
+    setPhase(waMode ? "clearing" : "synthesizing");
     try {
+      // 生成前先清空 WA 输入框，避免「读了文字 → 发语音 → 输入框草稿又被当文本发出」
+      if (waMode && window.hx?.wa?.clearComposeText) {
+        await window.hx.wa.clearComposeText();
+        setProgress(12);
+      }
+
+      setPhase("synthesizing");
+      setProgress(20);
       const result = await generateTts({
         templateId,
         language,
@@ -144,6 +197,7 @@ export function TtsGenerateModal({
 
       const preview = resolveTtsPreviewUrl(result.audioUrl);
       setPreviewUrl(preview);
+      setProgress(50);
       await recordDesktopAudit({
         action_type: "TTS_GENERATE_SUCCESS",
         metadata: {
@@ -157,6 +211,8 @@ export function TtsGenerateModal({
       });
 
       if (!waMode) {
+        setProgress(100);
+        setPhase("done");
         setNotice("语音已生成（mock 模式不发送到 WhatsApp）。");
         return;
       }
@@ -167,24 +223,45 @@ export function TtsGenerateModal({
         return;
       }
 
+      setPhase("sending");
+      setProgress(55);
       const sendRes = await ttsBridge.sendAudioToWhatsApp({
         audio_url: preview,
-        account_env_id: accountEnvId
+        account_env_id: accountEnvId,
+        clear_compose: true
       });
 
       if (sendRes.sent) {
-        setNotice("语音已生成并发送到 WhatsApp。");
+        setProgress(100);
+        setPhase("done");
+        setNotice("语音已生成并自动发送到 WhatsApp（音频消息，非文字）。");
+        setText("");
         await recordDesktopAudit({
           action_type: "TTS_AUDIO_SENT",
           metadata: {
             account_env_id: accountEnvId,
             template_id: templateId,
             sent_to_platform: true,
+            send_mode: sendRes.send_mode ?? "voice_note",
             no_chat_text_logged: true
           }
         });
+        // 成功后自动关闭，让用户看到聊天里的语音
+        window.setTimeout(() => onClose(), 900);
       } else if (sendRes.attached) {
-        setNotice(`语音已附加到 WhatsApp，请手动确认发送（${sendRes.reason ?? "等待发送按钮"}）`);
+        setProgress(95);
+        setError(
+          `语音已附加到 WhatsApp，但未能自动点击发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送音频，勿发送输入框文字。`
+        );
+        await recordDesktopAudit({
+          action_type: "TTS_SEND_FAILED",
+          metadata: {
+            account_env_id: accountEnvId,
+            template_id: templateId,
+            error_code: "attach_only",
+            no_chat_text_logged: true
+          }
+        });
       } else {
         setError(
           sendRes.error === "audio_download_failed"
@@ -243,6 +320,11 @@ export function TtsGenerateModal({
       <div className="hx-stack">
         {!backendOnline && <Alert tone="warning">后端离线，无法生成语音。</Alert>}
         {!waMode && open && <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 WhatsApp。</Alert>}
+        {waMode && (
+          <Alert tone="info">
+            将生成语音并自动发送为 WhatsApp 语音消息。若从输入框读取文字，发送前会清空草稿，避免误发文字。
+          </Alert>
+        )}
         {!loadingTemplates && !hasTemplates && (
           <Alert tone="warning">暂无可用 TTS 模板。请联系管理员在后台配置并绑定您的账号。</Alert>
         )}
@@ -281,9 +363,21 @@ export function TtsGenerateModal({
           </Button>
         )}
 
+        {(generating || phase === "done") && progress > 0 && (
+          <div className="hx-tts-progress" aria-live="polite">
+            <div className="hx-tts-progress__label">
+              <span>{PHASE_LABELS[phase] || "处理中…"}</span>
+              <span>{Math.round(progress)}%</span>
+            </div>
+            <div className="hx-tts-progress__track">
+              <div className="hx-tts-progress__bar" style={{ width: `${Math.max(4, progress)}%` }} />
+            </div>
+          </div>
+        )}
+
         {error && <Alert tone="danger">{error}</Alert>}
         {notice && <Alert tone="info">{notice}</Alert>}
-        {previewUrl && (
+        {previewUrl && !waMode && (
           <div className="hx-stack">
             <span className="hx-page-sub">生成预览</span>
             <audio controls src={previewUrl} className="hx-tts-audio" />

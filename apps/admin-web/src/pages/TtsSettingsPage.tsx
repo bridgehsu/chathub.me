@@ -46,6 +46,29 @@ const MODEL_OPTS = [
   { value: "eleven_flash_v2_5", label: "eleven_flash_v2_5" }
 ];
 
+/**
+ * 试听地址改写为走网关 /api（Vite 已代理 /api）。
+ * 后端签发 /api/tts/preview/:ticket；旧 /media 链接在网关会被 SPA 劫持，不可用。
+ */
+function resolveAdminMediaUrl(audioUrl: string): string {
+  try {
+    const u = new URL(audioUrl, typeof window !== "undefined" ? window.location.origin : "http://localhost");
+    const m = u.pathname.match(/\/(?:api\/)?tts\/preview\/([^/]+)\/?$/);
+    if (m) return `/api/tts/preview/${m[1]}`;
+  } catch {
+    /* ignore */
+  }
+  return audioUrl;
+}
+
+function formatAudioDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "—";
+  const s = Math.round(seconds);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? `${m}:${String(r).padStart(2, "0")}` : `0:${String(r).padStart(2, "0")}`;
+}
+
 const OUTPUT_OPTS = [
   { value: "mp3_44100_128", label: "mp3_44100_128 (默认)" },
   { value: "mp3_44100_192", label: "mp3_44100_192" },
@@ -179,6 +202,7 @@ export function TtsSettingsPage() {
   const [tplSaving, setTplSaving] = useState(false);
   const [testText, setTestText] = useState("您好，欢迎使用 HX 文字转语音服务。");
   const [testAudioUrl, setTestAudioUrl] = useState<string | null>(null);
+  const [testDuration, setTestDuration] = useState<number | null>(null);
   const [testLoading, setTestLoading] = useState(false);
   const [testError, setTestError] = useState<string | null>(null);
   const [voiceOptions, setVoiceOptions] = useState<TtsVoiceOption[]>([]);
@@ -445,6 +469,7 @@ export function TtsSettingsPage() {
     setTestLoading(true);
     setTestError(null);
     setTestAudioUrl(null);
+    setTestDuration(null);
     try {
       const result = await testTtsTemplate(editingTpl.id, {
         text: testText,
@@ -454,7 +479,9 @@ export function TtsSettingsPage() {
         setTestError("生成成功但未返回音频地址。");
         return;
       }
-      setTestAudioUrl(result.audioUrl);
+      const playable = resolveAdminMediaUrl(result.audioUrl);
+      setTestAudioUrl(playable);
+      setTestDuration(typeof result.duration === "number" ? result.duration : null);
     } catch (e) {
       setTestError(e instanceof ApiError ? `${e.message} (${e.reasonCode ?? e.code})` : "试听失败。");
     } finally {
@@ -923,7 +950,20 @@ export function TtsSettingsPage() {
                   </Button>
                 )}
                 {testAudioUrl && (
-                  <audio controls src={testAudioUrl} className="hx-tts-audio" />
+                  <div className="hx-stack">
+                    <span className="hx-page-sub">
+                      试听音频（时长 {formatAudioDuration(testDuration)}）
+                    </span>
+                    <audio
+                      key={testAudioUrl}
+                      controls
+                      autoPlay
+                      preload="metadata"
+                      src={testAudioUrl}
+                      className="hx-tts-audio"
+                      onError={() => setTestError("音频无法播放：请确认后端已部署 /api/tts/preview 接口，或重新点击「生成并试听」。")}
+                    />
+                  </div>
                 )}
               </div>
             </Card>

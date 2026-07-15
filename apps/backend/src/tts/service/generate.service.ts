@@ -5,7 +5,8 @@ import { createTtsProvider, TTSError } from "../provider/index.js";
 import { resolveDecryptedApiKey } from "./api-key.service.js";
 import { assertTemplateUsable } from "./template.service.js";
 import { TTS_MAX_TEXT_LENGTH, ttsSpeakerBoostForTemplate } from "../utils/constants.js";
-import { publicAudioUrl, saveAudioBuffer } from "../utils/storage.js";
+import { saveAudioBuffer } from "../utils/storage.js";
+import { issuePreviewTicket, publicPreviewAudioUrl } from "../utils/preview-ticket.js";
 
 const rateBucket = new Map<string, number[]>();
 
@@ -82,7 +83,9 @@ export async function generateTtsAudio(
     });
     const saved = saveAudioBuffer(result.buffer, result.fileExtension, opts.testMode ? "test" : "generated");
     fileSize = saved.size;
-    audioUrl = publicAudioUrl(saved.relativePath, opts.baseUrl);
+    // 经网关 /api 提供短时票；避免 /media 被 openresty SPA 占用导致试听/下载失败。
+    const ticket = issuePreviewTicket(saved.absPath, result.mimeType || "audio/mpeg");
+    audioUrl = publicPreviewAudioUrl(ticket, opts.baseUrl);
     try {
       const meta = await parseBuffer(result.buffer, { mimeType: result.mimeType });
       duration = meta.format.duration ?? null;

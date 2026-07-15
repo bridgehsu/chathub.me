@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import * as fs from "node:fs";
 import { z } from "zod";
 import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
@@ -9,6 +10,7 @@ import { createVoiceCloneFromSamples, listVoiceClonesForUser } from "./service/v
 import { TTSError } from "./provider/index.js";
 import { TTS_LANGUAGES } from "./utils/constants.js";
 import { requestPublicBaseUrl } from "./utils/public-url.js";
+import { redeemPreviewTicket } from "./utils/preview-ticket.js";
 
 const generateSchema = z.object({
   templateId: z.string().min(1),
@@ -20,6 +22,26 @@ const generateSchema = z.object({
 
 /** 聊天端 TTS 路由（/tts/*） */
 export async function ttsClientRoutes(app: FastifyInstance): Promise<void> {
+  // 短时预览票：无需登录（凭 ticket）；兼注册 /api 前缀以便直连后端调试。
+  const previewHandler = async (
+    req: { params: { ticket?: string } },
+    reply: import("fastify").FastifyReply
+  ) => {
+    const ticket = String(req.params.ticket || "");
+    if (!ticket) return reply.status(400).send({ ok: false, error: "missing_ticket" });
+    const entry = redeemPreviewTicket(ticket);
+    if (!entry) return reply.status(404).send({ ok: false, error: "preview_expired" });
+    const stat = fs.statSync(entry.absPath);
+    void reply
+      .header("Content-Type", entry.mimeType)
+      .header("Content-Length", String(stat.size))
+      .header("Cache-Control", "private, max-age=60")
+      .header("Accept-Ranges", "bytes");
+    return reply.send(fs.createReadStream(entry.absPath));
+  };
+  app.get<{ Params: { ticket: string } }>("/tts/preview/:ticket", previewHandler);
+  app.get<{ Params: { ticket: string } }>("/api/tts/preview/:ticket", previewHandler);
+
   app.get("/tts/templates", { preHandler: [requireAuth, requirePermission("TTS_USE")] }, async (req, reply) => {
     const prisma = getPrisma();
     const items = await listAvailableTemplatesForUser(
