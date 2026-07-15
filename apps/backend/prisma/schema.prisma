@@ -33,6 +33,7 @@ model User {
   id                String    @id @default(cuid())
   tenantId          String    @map("tenant_id")
   username          String
+  nickname          String    @default("") @map("nickname") // 展示昵称，最多 8 字符（应用层校验）
   emailHash         String?   @map("email_hash")      // HMAC for lookup
   emailEncrypted    String?   @map("email_encrypted") // AES-256-GCM blob
   passwordHash      String    @map("password_hash")   // Argon2id

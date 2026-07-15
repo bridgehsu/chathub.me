@@ -122,6 +122,14 @@ const takeover = {
   }
 };
 
+const presence = {
+  onSynced: (cb: (p: { envs?: Array<{ env_id: string; synced_at: string }> }) => void) => {
+    const handler = (_e: unknown, p: { envs?: Array<{ env_id: string; synced_at: string }> }) => cb(p || {});
+    ipcRenderer.on("hx:presence:synced", handler);
+    return () => ipcRenderer.removeListener("hx:presence:synced", handler);
+  }
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
@@ -131,5 +139,6 @@ contextBridge.exposeInMainWorld("hx", {
   tts,
   updates,
   auth,
-  takeover
+  takeover,
+  presence
 });

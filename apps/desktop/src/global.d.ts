@@ -195,6 +195,9 @@ declare global {
         refresh(): Promise<{ ok?: boolean; data?: unknown }>;
         onState(cb: (p: unknown) => void): () => void;
       };
+      presence?: {
+        onSynced(cb: (p: { envs?: Array<{ env_id: string; synced_at: string }> }) => void): () => void;
+      };
     };
   }
 }

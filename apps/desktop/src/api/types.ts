@@ -52,6 +52,8 @@ export interface MediaFileUrl {
 export interface AuthUser {
   user_id: string;
   username: string;
+  /** 展示昵称，最多 8 字符 */
+  nickname: string;
   role: Role;
   tenant_id: string;
   status: UserStatus;
@@ -62,6 +64,7 @@ export interface AuthUser {
 export interface LoginUser {
   id: string;
   username: string;
+  nickname: string;
   role: Role;
   tenant_id: string;
   status: UserStatus;

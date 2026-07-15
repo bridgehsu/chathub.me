@@ -113,7 +113,8 @@ let presenceHeartbeatConfig = null;
 let presenceHeartbeatInFlight = false;
 /** 会话级接管：轮询 state/me + 本地遮罩（仅匹配当前激活聊） */
 const TAKEOVER_FETCH_MS = 5_000;
-const TAKEOVER_MASK_MS = 1_200;
+/** 页内已有 200ms 监听；此处仅刷新 targets 注入，间隔可放宽 */
+const TAKEOVER_MASK_MS = 2_000;
 let takeoverFetchTimer = null;
 let takeoverMaskTimer = null;
 let takeoverAuth = null;
@@ -122,7 +123,7 @@ let takeoverStateCache = null;
 let takeoverFetchInFlight = false;
 function publishTakeoverState() {
     try {
-        win?.webContents.send("hx:takeover:state", takeoverStateCache ?? { taken_over: false, sessions: [] });
+        win?.webContents.send("hx:takeover:state", takeoverStateCache ?? { taken_over: false, sessions: [], controlling_sessions: [] });
     }
     catch {
         /* ignore */
@@ -139,24 +140,68 @@ function stopTakeoverWatch(reason) {
     }
     takeoverAuth = null;
     takeoverMaskTargets = [];
-    takeoverStateCache = { taken_over: false, sessions: [] };
+    takeoverStateCache = { taken_over: false, sessions: [], controlling_sessions: [] };
     takeoverFetchInFlight = false;
-    if (waView && !waView.webContents.isDestroyed()) {
-        void waView.webContents.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskClearInjection)(), true).catch(() => undefined);
+    for (const entry of cachedWaViews.values()) {
+        try {
+            if (!entry.view.webContents.isDestroyed()) {
+                void entry.view.webContents.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskClearInjection)(), true).catch(() => undefined);
+            }
+        }
+        catch {
+            /* ignore */
+        }
     }
     publishTakeoverState();
     if (reason)
         diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
 }
-async function applyTakeoverMaskNow() {
-    if (!waView || waView.webContents.isDestroyed())
+async function applyTakeoverMaskToWc(wc) {
+    if (!wc || wc.isDestroyed())
         return;
     try {
-        await waView.webContents.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskApplyInjection)(takeoverMaskTargets), true);
+        await wc.executeJavaScript((0, wa_takeover_mask_js_1.buildTakeoverMaskApplyInjection)(takeoverMaskTargets), true);
     }
     catch {
         /* ignore */
     }
+}
+async function applyTakeoverMaskNow() {
+    // 所有已打开环境都注入/刷新，避免切环境或后台视图漏遮罩
+    const views = [...cachedWaViews.values()];
+    if (views.length === 0 && waView) {
+        await applyTakeoverMaskToWc(waView.webContents);
+        return;
+    }
+    await Promise.all(views.map((entry) => applyTakeoverMaskToWc(entry.view.webContents)));
+}
+function parseMaskTargetsFromState(data) {
+    const next = [];
+    const pushList = (rawList, role) => {
+        if (!Array.isArray(rawList))
+            return;
+        for (const raw of rawList) {
+            if (!raw || typeof raw !== "object")
+                continue;
+            const s = raw;
+            const conversationId = typeof s.conversation_id === "string" ? s.conversation_id.trim() : "";
+            if (!conversationId)
+                continue;
+            next.push({
+                conversation_id: conversationId,
+                role: typeof s.role === "string" && (s.role === "admin" || s.role === "target") ? s.role : role,
+                by_username: typeof s.by_username === "string" ? s.by_username : undefined,
+                target_username: typeof s.target_username === "string" ? s.target_username : undefined,
+                peer_name: typeof s.peer_name === "string" ? s.peer_name : undefined,
+                chat_type: typeof s.chat_type === "string" ? s.chat_type : undefined,
+                since: typeof s.since === "string" ? s.since : undefined,
+                session_id: typeof s.session_id === "string" ? s.session_id : undefined
+            });
+        }
+    };
+    pushList(data?.sessions, "target");
+    pushList(data?.controlling_sessions, "admin");
+    return next;
 }
 async function fetchTakeoverStateMe() {
     if (takeoverFetchInFlight)
@@ -184,25 +229,8 @@ async function fetchTakeoverStateMe() {
         }
         const json = (await res.json());
         const data = json?.data && typeof json.data === "object" ? json.data : null;
-        takeoverStateCache = data ?? { taken_over: false, sessions: [] };
-        const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-        const next = [];
-        for (const raw of sessions) {
-            if (!raw || typeof raw !== "object")
-                continue;
-            const s = raw;
-            const conversationId = typeof s.conversation_id === "string" ? s.conversation_id.trim() : "";
-            if (!conversationId)
-                continue;
-            next.push({
-                conversation_id: conversationId,
-                by_username: typeof s.by_username === "string" ? s.by_username : undefined,
-                peer_name: typeof s.peer_name === "string" ? s.peer_name : undefined,
-                chat_type: typeof s.chat_type === "string" ? s.chat_type : undefined,
-                since: typeof s.since === "string" ? s.since : undefined
-            });
-        }
-        takeoverMaskTargets = next;
+        takeoverStateCache = data ?? { taken_over: false, sessions: [], controlling_sessions: [] };
+        takeoverMaskTargets = parseMaskTargetsFromState(data);
         publishTakeoverState();
         await applyTakeoverMaskNow();
     }
@@ -280,30 +308,59 @@ async function tickWaPresenceHeartbeat() {
     if (presenceHeartbeatInFlight)
         return;
     const cfg = presenceHeartbeatConfig;
-    if (!cfg || !waView || waView.webContents.isDestroyed())
+    if (!cfg)
         return;
     presenceHeartbeatInFlight = true;
     try {
-        const raw = (await waView.webContents.executeJavaScript((0, wa_presence_heartbeat_js_1.buildWaPresenceSnapshotInjection)(), true));
-        if (!raw || raw.ok !== true || !raw.self_account) {
-            diagLog("wa_presence_snapshot_skip", {
-                reason: typeof raw?.reason === "string" ? raw.reason : "invalid_snapshot",
-                has_require: raw?.has_require === true,
-                has_store: raw?.has_store === true,
-                has_conn: raw?.has_conn === true,
-                no_chat_text_logged: true
+        // 扫描全部桌面环境（缓存的 WA 视图）：一环境 ≈ 一 WA 账号
+        const entries = [...cachedWaViews.values()].filter((e) => e.view && !e.view.webContents.isDestroyed());
+        if (entries.length === 0 && waView && !waView.webContents.isDestroyed()) {
+            entries.push({
+                view: waView,
+                partition: currentWaPartition || "",
+                environmentHash: currentWaEnvironmentHash || "current",
+                accountEnvId: cfg.accountEnvId,
+                createdAt: 0,
+                lastActivatedAt: 0,
+                lastLoadError: null
             });
+        }
+        const wa_accounts = [];
+        for (const entry of entries) {
+            try {
+                const raw = (await entry.view.webContents.executeJavaScript((0, wa_presence_heartbeat_js_1.buildWaPresenceSnapshotInjection)(), true));
+                if (!raw || raw.ok !== true || !raw.self_account) {
+                    diagLog("wa_presence_snapshot_skip", {
+                        reason: typeof raw?.reason === "string" ? raw.reason : "invalid_snapshot",
+                        env_id: entry.accountEnvId,
+                        has_require: raw?.has_require === true,
+                        has_store: raw?.has_store === true,
+                        has_conn: raw?.has_conn === true,
+                        no_chat_text_logged: true
+                    });
+                    continue;
+                }
+                wa_accounts.push({
+                    env_id: entry.accountEnvId || cfg.accountEnvId,
+                    self_account: raw.self_account,
+                    chats: Array.isArray(raw.chats) ? raw.chats : []
+                });
+            }
+            catch (e) {
+                diagLog("wa_presence_snapshot_error", {
+                    env_id: entry.accountEnvId,
+                    error: String(e),
+                    no_chat_text_logged: true
+                });
+            }
+        }
+        if (wa_accounts.length === 0) {
+            diagLog("wa_presence_heartbeat_skip", { reason: "no_env_accounts", no_chat_text_logged: true });
             return;
         }
         const body = {
             fingerprint: deviceFingerprint(),
-            wa_accounts: [
-                {
-                    env_id: cfg.accountEnvId,
-                    self_account: raw.self_account,
-                    chats: Array.isArray(raw.chats) ? raw.chats : []
-                }
-            ]
+            wa_accounts
         };
         const res = await fetch(`${cfg.baseUrl}/presence/wa/heartbeat`, {
             method: "POST",
@@ -316,10 +373,10 @@ async function tickWaPresenceHeartbeat() {
         if (!res.ok) {
             diagLog("wa_presence_heartbeat_http_error", {
                 status: res.status,
-                chats: body.wa_accounts[0]?.chats.length ?? 0,
+                accounts: wa_accounts.length,
+                chats: wa_accounts.reduce((n, a) => n + a.chats.length, 0),
                 no_chat_text_logged: true
             });
-            // access token 过期：通知渲染进程推送最新 token，下轮心跳恢复
             if (res.status === 401) {
                 try {
                     win?.webContents.send("hx:auth:token-stale");
@@ -331,9 +388,21 @@ async function tickWaPresenceHeartbeat() {
             return;
         }
         diagLog("wa_presence_heartbeat_ok", {
-            chats: body.wa_accounts[0]?.chats.length ?? 0,
+            accounts: wa_accounts.length,
+            chats: wa_accounts.reduce((n, a) => n + a.chats.length, 0),
             no_chat_text_logged: true
         });
+        const syncedAt = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const synced_at = `${syncedAt.getFullYear()}-${pad(syncedAt.getMonth() + 1)}-${pad(syncedAt.getDate())} ${pad(syncedAt.getHours())}:${pad(syncedAt.getMinutes())}`;
+        try {
+            win?.webContents.send("hx:presence:synced", {
+                envs: wa_accounts.map((a) => ({ env_id: a.env_id, synced_at }))
+            });
+        }
+        catch {
+            /* ignore */
+        }
     }
     catch (e) {
         diagLog("wa_presence_heartbeat_error", { error: String(e), no_chat_text_logged: true });
@@ -1044,8 +1113,11 @@ function activateWhatsAppView(entry) {
     // 可见性由渲染进程 hx:wa:set-visible 控制（抽屉/内聊打开时必须隐藏）。
     // 这里强制 show 会与 overlay 竞态，把 WebContentsView 盖在 React 之上。
     const wc = entry.view.webContents;
-    if (!wc.isDestroyed())
+    if (!wc.isDestroyed()) {
         sendStatus(resolveWaViewState(entry, wc));
+        // 切环境后立即刷新接管遮罩（被接管立刻遮挡，接管人立刻提示）
+        void applyTakeoverMaskToWc(wc);
+    }
 }
 function isNum(v) {
     return typeof v === "number" && Number.isFinite(v);

@@ -378,7 +378,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
           。当前网络访问 web.whatsapp.com 失败
           {status.proxyConfigured
             ? "；已配置 HX_WA_PROXY，请确认代理可用后点「重新加载」。"
-            : "；侧栏「代理 on」仅为 UI 占位。请在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 socks5://127.0.0.1:7890）后重启桌面端。"}
+            : "；代理功能开发中，侧栏固定显示「代理 off」。请在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 socks5://127.0.0.1:7890）后重启桌面端。"}
         </Alert>
       )}
       <div className="hx-wa__region" ref={regionRef}>

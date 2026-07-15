@@ -10,6 +10,7 @@ export function listUsers(client: ApiClient = apiClient): Promise<SafeUser[]> {
 
 export interface CreateUserInput {
   username: string;
+  nickname: string;
   password: string;
   role: Role;
   email?: string;
@@ -20,7 +21,7 @@ export function createUser(input: CreateUserInput, client: ApiClient = apiClient
 
 export function updateUser(
   id: string,
-  patch: { role?: Role; status?: UserStatus },
+  patch: { role?: Role; status?: UserStatus; nickname?: string },
   client: ApiClient = apiClient
 ): Promise<SafeUser> {
   return client.patch<SafeUser>(`/users/${id}`, patch);

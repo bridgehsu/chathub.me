@@ -79,6 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await applyAuthed({
         user_id: res.user.id,
         username: res.user.username,
+        nickname: (res.user.nickname || "").trim().slice(0, 8),
         role: res.user.role,
         tenant_id: res.user.tenant_id,
         status: res.user.status,

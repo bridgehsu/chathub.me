@@ -21,6 +21,84 @@ const ROLE_OPTS = [
   { value: "Agent", label: "Agent" }
 ];
 
+const NICKNAME_MAX = 8;
+
+function NicknameCell({
+  user,
+  canUpdate,
+  onSave
+}: {
+  user: SafeUser;
+  canUpdate: boolean;
+  onSave: (nickname: string) => Promise<void> | void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(user.nickname || "");
+  const [busy, setBusy] = useState(false);
+
+  if (!canUpdate) {
+    return <span>{user.nickname || "—"}</span>;
+  }
+
+  async function commit() {
+    const next = value.trim().slice(0, NICKNAME_MAX);
+    if (!next) return;
+    if (next === (user.nickname || "").trim()) {
+      setEditing(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave(next);
+      setEditing(false);
+    } catch {
+      /* 错误由页面层展示 */
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+        <span>{user.nickname || "（未设置）"}</span>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setValue(user.nickname || "");
+            setEditing(true);
+          }}
+        >
+          修改
+        </Button>
+      </span>
+    );
+  }
+
+  return (
+    <span className="hx-row" style={{ gap: 4, alignItems: "center" }}>
+      <Input
+        value={value}
+        maxLength={NICKNAME_MAX}
+        style={{ width: 108 }}
+        autoFocus
+        placeholder={`最多 ${NICKNAME_MAX} 字`}
+        onChange={(e) => setValue(e.target.value.slice(0, NICKNAME_MAX))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void commit();
+          if (e.key === "Escape") setEditing(false);
+        }}
+      />
+      <Button variant="primary" loading={busy} disabled={!value.trim() || busy} onClick={() => void commit()}>
+        保存
+      </Button>
+      <Button variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+        取消
+      </Button>
+    </span>
+  );
+}
+
 export function SubAccountsPage() {
   const { user, matrix } = useAuth();
   const caps = usersUiCaps(matrix, user?.role ?? null);
@@ -29,18 +107,34 @@ export function SubAccountsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  async function runMutation(fn: () => Promise<unknown>) {
+  async function runMutation(fn: () => Promise<unknown>): Promise<boolean> {
     setActionError(null);
     try {
       await fn();
       reload();
+      return true;
     } catch (e) {
       setActionError(e instanceof ApiError ? e.message : "操作失败。");
+      return false;
     }
   }
 
   const cols: TableColumn<SafeUser>[] = [
     { key: "username", header: "用户名" },
+    {
+      key: "nickname",
+      header: "昵称",
+      render: (r) => (
+        <NicknameCell
+          user={r}
+          canUpdate={caps.canUpdate}
+          onSave={async (nickname) => {
+            const ok = await runMutation(() => updateUser(r.id, { nickname }));
+            if (!ok) throw new Error("nickname_update_failed");
+          }}
+        />
+      )
+    },
     {
       key: "role",
       header: "角色",
@@ -132,6 +226,7 @@ export function SubAccountsPage() {
 
 function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [username, setUsername] = useState("");
+  const [nickname, setNickname] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<Role>("Agent");
   const [err, setErr] = useState<string | null>(null);
@@ -141,7 +236,7 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
     setErr(null);
     setBusy(true);
     try {
-      await createUser({ username, password, role });
+      await createUser({ username, nickname: nickname.trim(), password, role });
       onCreated();
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : "创建失败。");
@@ -149,6 +244,8 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
       setBusy(false);
     }
   }
+
+  const nicknameOk = nickname.trim().length >= 1 && nickname.trim().length <= NICKNAME_MAX;
 
   return (
     <Modal
@@ -160,7 +257,12 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={busy} disabled={!username || password.length < 8} onClick={() => void submit()}>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={!username || !nicknameOk || password.length < 8}
+            onClick={() => void submit()}
+          >
             创建
           </Button>
         </div>
@@ -168,6 +270,13 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
     >
       <div className="hx-stack">
         <Input label="用户名" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
+        <Input
+          label={`昵称（1–${NICKNAME_MAX} 字，桌面侧栏 @ 后展示）`}
+          value={nickname}
+          maxLength={NICKNAME_MAX}
+          onChange={(e) => setNickname(e.target.value.slice(0, NICKNAME_MAX))}
+          autoComplete="off"
+        />
         <PasswordInput
           label="初始密码（至少 8 位）"
           value={password}

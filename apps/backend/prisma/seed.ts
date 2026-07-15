@@ -27,6 +27,7 @@ async function main() {
     create: {
       tenantId: tenant.id,
       username: "admin",
+      nickname: "admin",
       role: "Admin",
       status: "active",
       passwordHash: await hashPassword(adminPassword),

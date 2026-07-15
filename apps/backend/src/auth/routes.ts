@@ -43,7 +43,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     await writeAudit(prisma, { tenantId: user.tenantId, userId: user.id, role: user.role, actionType: "AUTH_LOGIN", metadata: { success: true, username_hash: hashForLookup(username) }, ip, userAgent: ua });
 
-    return reply.send({ ok: true, data: { access, refresh, user: { id: user.id, username: user.username, role: user.role, tenant_id: user.tenantId, status: user.status, permission_version: user.permissionVersion } } });
+    return reply.send({ ok: true, data: { access, refresh, user: { id: user.id, username: user.username, nickname: user.nickname || "", role: user.role, tenant_id: user.tenantId, status: user.status, permission_version: user.permissionVersion } } });
   });
 
   app.post("/auth/refresh", async (req, reply) => {
@@ -77,8 +77,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/auth/me", { preHandler: requireAuth }, async (req, reply) => {
     const u = req.user!;
-    const user = await prisma.user.findUnique({ where: { id: u.sub }, select: { id: true, username: true, role: true, tenantId: true, status: true, permissionVersion: true } });
+    const user = await prisma.user.findUnique({
+      where: { id: u.sub },
+      select: { id: true, username: true, nickname: true, role: true, tenantId: true, status: true, permissionVersion: true }
+    });
     if (!user || user.status !== "active") return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
-    return reply.send({ ok: true, data: { user_id: user.id, username: user.username, role: user.role, tenant_id: user.tenantId, status: user.status, permission_version: user.permissionVersion } });
+    return reply.send({
+      ok: true,
+      data: {
+        user_id: user.id,
+        username: user.username,
+        nickname: user.nickname || "",
+        role: user.role,
+        tenant_id: user.tenantId,
+        status: user.status,
+        permission_version: user.permissionVersion
+      }
+    });
   });
 }

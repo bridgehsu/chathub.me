@@ -47,10 +47,13 @@ export function EnvSidebar({ sessionEnvs, selectedEnvId, onSelectEnv, onNewSessi
                   </span>
                   <span className="hx-env__item-meta">
                     <Badge tone="info">WhatsApp</Badge>
-                    <Badge tone={e.proxyOn ? "success" : "neutral"}>{e.proxyOn ? "代理 on" : "代理 off"}</Badge>
-                    <Badge tone="neutral">@{e.owner}</Badge>
+                    {/* 代理功能开发中：UI 固定展示 off */}
+                    <Badge tone="neutral">代理 off</Badge>
+                    <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
                   </span>
-                  <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>最近同步 {e.lastSyncAt}</span>
+                  <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
+                    最近同步 {e.lastSyncAt || "—"}
+                  </span>
                 </button>
               ))}
           </div>

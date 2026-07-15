@@ -28,6 +28,8 @@ export interface Pagination {
 export interface AuthUser {
   user_id: string;
   username: string;
+  /** 展示昵称，最多 8 字符 */
+  nickname: string;
   role: Role;
   tenant_id: string;
   status: UserStatus;
@@ -38,6 +40,7 @@ export interface AuthUser {
 export interface LoginUser {
   id: string;
   username: string;
+  nickname: string;
   role: Role;
   tenant_id: string;
   status: UserStatus;
@@ -53,6 +56,7 @@ export interface LoginResult {
 export interface SafeUser {
   id: string;
   username: string;
+  nickname: string;
   role: Role;
   status: UserStatus;
   tenant_id: string;
@@ -552,6 +556,7 @@ export interface TakeoverSessionRow {
 
 export interface MyTakeoverState {
   taken_over: boolean;
+  controlling?: boolean;
   by_user_id: string | null;
   by_username?: string | null;
   env_id: string | null;
@@ -561,8 +566,28 @@ export interface MyTakeoverState {
   chat_type?: string | null;
   sessions?: Array<{
     session_id: string;
+    role?: "target" | "admin";
     by_user_id: string;
     by_username?: string | null;
+    target_user_id?: string;
+    target_username?: string | null;
+    env_id: string | null;
+    wa_account_hash: string | null;
+    wa_account?: string | null;
+    conversation_ref: string | null;
+    conversation_id?: string | null;
+    chat_type: string | null;
+    peer_name?: string | null;
+    peer_account?: string | null;
+    since: string;
+  }>;
+  controlling_sessions?: Array<{
+    session_id: string;
+    role?: "target" | "admin";
+    by_user_id: string;
+    by_username?: string | null;
+    target_user_id?: string;
+    target_username?: string | null;
     env_id: string | null;
     wa_account_hash: string | null;
     wa_account?: string | null;

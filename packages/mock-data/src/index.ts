@@ -107,9 +107,9 @@ export const groups: Group[] = [
 ];
 
 export const sessionEnvs: SessionEnv[] = [
-  { id: "env1", groupId: "g-default", name: "环境1 · WA-001", platform: "whatsapp", owner: "Alice", loginStatus: "online", proxyOn: true, fingerprintOn: true, lastSyncAt: "2026-06-29 12:01" },
-  { id: "env2", groupId: "g-default", name: "环境2 · WA-002", platform: "whatsapp", owner: "Bob", loginStatus: "offline", proxyOn: false, fingerprintOn: true, lastSyncAt: "2026-06-29 10:30" },
-  { id: "env3", groupId: "g-vip", name: "环境3 · WA-VIP", platform: "whatsapp", owner: "Alice", loginStatus: "logged_out", proxyOn: true, fingerprintOn: false, lastSyncAt: "2026-06-28 21:15" }
+  { id: "env1", groupId: "g-default", name: "环境1 · WA-001", platform: "whatsapp", owner: "Alice", nickname: "Alice", loginStatus: "online", proxyOn: false, fingerprintOn: true, lastSyncAt: "2026-06-29 12:01" },
+  { id: "env2", groupId: "g-default", name: "环境2 · WA-002", platform: "whatsapp", owner: "Bob", nickname: "Bob", loginStatus: "offline", proxyOn: false, fingerprintOn: true, lastSyncAt: "2026-06-29 10:30" },
+  { id: "env3", groupId: "g-vip", name: "环境3 · WA-VIP", platform: "whatsapp", owner: "Alice", nickname: "Alice", loginStatus: "logged_out", proxyOn: false, fingerprintOn: false, lastSyncAt: "2026-06-28 21:15" }
 ];
 
 export const conversationItems: ConversationListItem[] = [

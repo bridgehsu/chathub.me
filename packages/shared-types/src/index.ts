@@ -94,10 +94,14 @@ export interface SessionEnv {
   groupId: string;
   name: string;
   platform: Platform;
+  /** 所属 HX 账号用户名（内部标识） */
   owner: string;
+  /** 侧边栏 @ 后展示的昵称（最多 8 字符） */
+  nickname: string;
   loginStatus: "online" | "offline" | "logged_out";
   proxyOn: boolean;
   fingerprintOn: boolean;
+  /** 本环境最近一次把会话信息同步到后台的时间 */
   lastSyncAt: string;
 }
 

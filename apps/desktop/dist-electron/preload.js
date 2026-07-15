@@ -89,6 +89,13 @@ const takeover = {
         return () => electron_1.ipcRenderer.removeListener("hx:takeover:state", handler);
     }
 };
+const presence = {
+    onSynced: (cb) => {
+        const handler = (_e, p) => cb(p || {});
+        electron_1.ipcRenderer.on("hx:presence:synced", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:presence:synced", handler);
+    }
+};
 electron_1.contextBridge.exposeInMainWorld("hx", {
     appName: "HX Translator",
     stage: "MVP2",
@@ -98,5 +105,6 @@ electron_1.contextBridge.exposeInMainWorld("hx", {
     tts,
     updates,
     auth,
-    takeover
+    takeover,
+    presence
 });

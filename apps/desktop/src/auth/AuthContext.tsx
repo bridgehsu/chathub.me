@@ -29,10 +29,18 @@ function normalizeLoginUser(user: LoginUser): AuthUser {
   return {
     user_id: user.id,
     username: user.username,
+    nickname: (user.nickname || "").trim().slice(0, 8),
     role: user.role,
     tenant_id: user.tenant_id,
     status: user.status,
     permission_version: user.permission_version
+  };
+}
+
+function normalizeAuthUser(user: AuthUser): AuthUser {
+  return {
+    ...user,
+    nickname: (user.nickname || "").trim().slice(0, 8)
   };
 }
 
@@ -107,11 +115,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const me = await getMe();
         if (!alive) return;
-        setUser(me);
+        setUser(normalizeAuthUser(me));
         setStatus("authenticated");
         const sync = await recordDesktopAudit({
           action_type: "DESKTOP_ROLE_LOADED",
-          metadata: { ...desktopAuditMetadataForUser(me), status: "restored" }
+          metadata: { ...desktopAuditMetadataForUser(normalizeAuthUser(me)), status: "restored" }
         });
         if (alive) setAuditStatus(sync);
       } catch (err) {

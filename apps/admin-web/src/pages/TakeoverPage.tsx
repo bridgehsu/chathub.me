@@ -203,15 +203,16 @@ function AgentBlock(props: {
             <div className="hx-page-sub">暂无 WhatsApp 账号 / 进行中会话（需桌面心跳或近期归档）</div>
           ) : (
             agent.wa_accounts.map((acct) => {
-              const waOpen = openWa.has(acct.wa_account_hash);
+              const waKey = `${acct.env_id || "default"}::${acct.wa_account_hash}`;
+              const waOpen = openWa.has(waKey);
               return (
                 <div
-                  key={acct.wa_account_hash}
+                  key={waKey}
                   style={{ marginLeft: "var(--hx-space-3)", marginBottom: "var(--hx-space-2)" }}
                 >
                   <button
                     type="button"
-                    onClick={() => onToggleWa(acct.wa_account_hash)}
+                    onClick={() => onToggleWa(waKey)}
                     aria-expanded={waOpen}
                     style={{
                       all: "unset",
@@ -224,8 +225,9 @@ function AgentBlock(props: {
                   >
                     <Chevron open={waOpen} />
                     <span className="hx-page-sub" style={{ fontWeight: 600 }}>
+                      环境 {acct.env_id || "default"}
+                      {" · "}
                       WA {maskAccount(acct.wa_account)}
-                      {acct.env_id ? ` · env ${acct.env_id}` : ""}
                       {` · ${acct.chats.length} 会话`}
                     </span>
                   </button>
@@ -319,7 +321,7 @@ export function TakeoverPage() {
       if (a.online || a.is_self) {
         agents.add(a.user_id);
         for (const acct of a.wa_accounts) {
-          was.add(`${a.user_id}::${acct.wa_account_hash}`);
+          was.add(`${a.user_id}::${acct.env_id || "default"}::${acct.wa_account_hash}`);
         }
       }
     }
@@ -354,7 +356,7 @@ export function TakeoverPage() {
     for (const a of workspace.agents) {
       agents.add(a.user_id);
       for (const acct of a.wa_accounts) {
-        was.add(`${a.user_id}::${acct.wa_account_hash}`);
+        was.add(`${a.user_id}::${acct.env_id || "default"}::${acct.wa_account_hash}`);
       }
     }
     setOpenAgents(agents);

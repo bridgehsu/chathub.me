@@ -94,39 +94,53 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
   async function buildState(tenantId: string, userId: string) {
-    const sessions = await prisma.takeoverSession.findMany({
-      where: { tenantId, targetUserId: userId, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } },
-      orderBy: { startedAt: "desc" }
-    });
-    const byIds = [...new Set(sessions.map((s) => s.byUserId))];
-    const byUsers = byIds.length
-      ? await prisma.user.findMany({ where: { id: { in: byIds } }, select: { id: true, username: true } })
+    const [asTarget, asAdmin] = await Promise.all([
+      prisma.takeoverSession.findMany({
+        where: { tenantId, targetUserId: userId, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } },
+        orderBy: { startedAt: "desc" }
+      }),
+      prisma.takeoverSession.findMany({
+        where: { tenantId, byUserId: userId, status: "active", waAccountHash: { not: null }, conversationRef: { not: null } },
+        orderBy: { startedAt: "desc" }
+      })
+    ]);
+    const userIds = [...new Set([...asTarget.map((s) => s.byUserId), ...asAdmin.map((s) => s.targetUserId)])];
+    const users = userIds.length
+      ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } })
       : [];
-    const byName = new Map(byUsers.map((u) => [u.id, u.username]));
-    const primary = sessions[0] ?? null;
+    const nameById = new Map(users.map((u) => [u.id, u.username]));
+    const mapOne = (s: (typeof asTarget)[0], role: "target" | "admin") => ({
+      session_id: s.id,
+      role,
+      by_user_id: s.byUserId,
+      by_username: nameById.get(s.byUserId) ?? null,
+      target_user_id: s.targetUserId,
+      target_username: nameById.get(s.targetUserId) ?? null,
+      env_id: s.envId,
+      wa_account_hash: s.waAccountHash,
+      wa_account: dec(s.waAccountEnc),
+      conversation_ref: s.conversationRef,
+      conversation_id: dec(s.conversationIdEnc),
+      chat_type: s.chatType,
+      peer_name: dec(s.peerNameEnc),
+      peer_account: dec(s.peerAccountEnc),
+      since: s.startedAt.toISOString()
+    });
+    const sessions = asTarget.map((s) => mapOne(s, "target"));
+    const controlling = asAdmin.map((s) => mapOne(s, "admin"));
+    const primary = asTarget[0] ?? null;
     return {
       taken_over: sessions.length > 0,
+      controlling: controlling.length > 0,
       by_user_id: primary?.byUserId ?? null,
-      by_username: primary ? (byName.get(primary.byUserId) ?? null) : null,
+      by_username: primary ? (nameById.get(primary.byUserId) ?? null) : null,
       env_id: primary?.envId ?? null,
       since: primary ? primary.startedAt.toISOString() : null,
       wa_account_hash: primary?.waAccountHash ?? null,
       conversation_ref: primary?.conversationRef ?? null,
       chat_type: primary?.chatType ?? null,
-      sessions: sessions.map((s) => ({
-        session_id: s.id,
-        by_user_id: s.byUserId,
-        by_username: byName.get(s.byUserId) ?? null,
-        env_id: s.envId,
-        wa_account_hash: s.waAccountHash,
-        wa_account: dec(s.waAccountEnc),
-        conversation_ref: s.conversationRef,
-        conversation_id: dec(s.conversationIdEnc),
-        chat_type: s.chatType,
-        peer_name: dec(s.peerNameEnc),
-        peer_account: dec(s.peerAccountEnc),
-        since: s.startedAt.toISOString()
-      }))
+      sessions,
+      controlling_sessions: controlling
     };
   }
 
@@ -505,7 +519,9 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       >();
 
       for (const c of chats) {
-        let acct = accountsMap.get(c.wa_account_hash);
+        // 按桌面环境维度拆分：env + WA 号（一个环境 ≈ 一个 WA 账号会话）
+        const acctKey = `${c.env_id || "default"}::${c.wa_account_hash}`;
+        let acct = accountsMap.get(acctKey);
         if (!acct) {
           acct = {
             wa_account_hash: c.wa_account_hash,
@@ -513,7 +529,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
             env_id: c.env_id,
             chats: []
           };
-          accountsMap.set(c.wa_account_hash, acct);
+          accountsMap.set(acctKey, acct);
         }
         // 账号壳只用于挂 WA 号，不进入可接管会话列表
         if (c.chat_type === "account") continue;
@@ -539,7 +555,9 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
         is_self: usr.id === u.sub,
         online,
         last_seen_at: p?.lastSeenAt.toISOString() ?? null,
-        wa_accounts: Array.from(accountsMap.values())
+        wa_accounts: Array.from(accountsMap.values()).sort((a, b) =>
+          String(a.env_id || "").localeCompare(String(b.env_id || ""))
+        )
       };
     });
 

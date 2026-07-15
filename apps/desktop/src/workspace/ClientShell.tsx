@@ -18,6 +18,7 @@ import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import { ImPage } from "../im/ImPage";
+import { openImSocket } from "../im/imSocket";
 import type { ToolPanel } from "../state/useWorkspace";
 import type { AuthUser } from "../api/types";
 import type { AuditSyncStatus } from "../api/auditApi";
@@ -31,7 +32,7 @@ import {
   resolveDesktopTranslationPolicy
 } from "../api/translationPolicy";
 import { useUpdateGate } from "../app/UpdateProvider";
-import { createLocalSessionEnvironment, loadSessionEnvironments, saveLocalSessionEnvironments } from "./sessionEnvironments";
+import { createLocalSessionEnvironment, loadSessionEnvironments, saveLocalSessionEnvironments, applyEnvSyncTimes } from "./sessionEnvironments";
 import { defaultTranslationSettings } from "@hx/mock-data";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
@@ -67,7 +68,33 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     const next = loadSessionEnvironments(user);
     setSessionEnvs(next);
     if (!next.some((e) => e.id === ws.selectedEnvId)) ws.setSelectedEnvId(next[0]?.id ?? "env1");
-  }, [user.tenant_id, user.user_id]);
+  }, [user.tenant_id, user.user_id, user.nickname]);
+
+  // 常连 realtime：接管状态变更立刻刷新遮罩（不依赖 5s 轮询）
+  useEffect(() => {
+    const handle = openImSocket((ev) => {
+      if (ev.event === "takeover.changed") {
+        void window.hx?.takeover?.refresh?.();
+      }
+    });
+    return () => handle.close();
+  }, [user.user_id]);
+
+  // 心跳成功：按环境更新「最近同步」（与接管桌面会话上报一致）
+  useEffect(() => {
+    const bridge = window.hx?.presence;
+    if (!bridge?.onSynced) return;
+    return bridge.onSynced((payload) => {
+      const envs = Array.isArray(payload?.envs) ? payload.envs : [];
+      if (envs.length === 0) return;
+      setSessionEnvs((prev) => {
+        const next = applyEnvSyncTimes(prev, envs);
+        if (next !== prev) saveLocalSessionEnvironments(user, next);
+        return next;
+      });
+    });
+  }, [user]);
+
   const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
   const envLoggedOut = env?.loginStatus === "logged_out";
   const launchNewSession = () => {
