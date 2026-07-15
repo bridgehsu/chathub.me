@@ -1,34 +1,81 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { access, constants, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let ffmpegBin: string | null = null;
 
+function unpackAsarPath(binPath: string): string {
+  // asar 内无法 spawn；electron-builder asarUnpack 后需改用 app.asar.unpacked
+  return binPath.replace(/app\.asar(?=[/\\])/g, "app.asar.unpacked");
+}
+
+async function isRunnable(binPath: string): Promise<boolean> {
+  try {
+    await access(binPath, constants.F_OK | constants.X_OK);
+    return true;
+  } catch {
+    try {
+      await access(binPath, constants.F_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 async function resolveFfmpegBin(): Promise<string> {
-  if (ffmpegBin) return ffmpegBin;
+  if (ffmpegBin && (ffmpegBin === "ffmpeg" || existsSync(ffmpegBin))) {
+    return ffmpegBin;
+  }
+
+  const candidates: string[] = [];
   try {
     const mod = await import("ffmpeg-static");
-    const bin = typeof mod.default === "string" ? mod.default : (mod as { default?: string }).default;
+    const bin = typeof mod.default === "string" ? mod.default : null;
     if (bin) {
-      ffmpegBin = bin;
-      return bin;
+      candidates.push(unpackAsarPath(bin), bin);
+      // Mac 交叉打 Win 包时目录里可能同时有 ffmpeg 与 ffmpeg.exe
+      if (process.platform === "win32") {
+        if (!bin.toLowerCase().endsWith(".exe")) {
+          candidates.unshift(unpackAsarPath(`${bin}.exe`), `${bin}.exe`);
+        }
+      }
     }
   } catch {
-    /* optional dependency fallback */
+    /* optional dependency */
   }
-  ffmpegBin = "ffmpeg";
-  return ffmpegBin;
+
+  candidates.push("ffmpeg");
+
+  for (const candidate of candidates) {
+    if (candidate === "ffmpeg") {
+      ffmpegBin = candidate;
+      return candidate;
+    }
+    if (await isRunnable(candidate)) {
+      ffmpegBin = candidate;
+      return candidate;
+    }
+  }
+
+  throw new Error("ffmpeg_binary_not_found");
 }
 
 function runFfmpeg(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const proc = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true
+    });
     let stderr = "";
     proc.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    proc.on("error", reject);
+    proc.on("error", (err) => {
+      reject(new Error(`ffmpeg spawn failed (${command}): ${err.message}`));
+    });
     proc.on("close", (code) => {
       if (code === 0) resolve();
       else reject(new Error(`ffmpeg failed (${code}): ${stderr.slice(-800)}`));

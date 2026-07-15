@@ -27,6 +27,8 @@ build_windows_exe() {
   if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "Note: building Windows NSIS on macOS. installer.nsh sets CRCCheck off so the uninstaller can run (electron-builder#4875). Prefer building on Windows for production when possible."
   fi
+  # 交叉编译需额外拉取 ffmpeg.exe，否则 Windows 上 TTS 语音会回退成 MP3 附件
+  node "${SCRIPT_DIR}/ensure-win-ffmpeg.cjs"
   NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --win --x64
 }
 
