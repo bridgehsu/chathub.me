@@ -1,3 +1,9 @@
+; Mac 交叉编译 Windows NSIS 时，WriteUninstaller 生成的卸载器 CRC 常损坏，
+; 运行「Uninstall HX Translator.exe」会报：
+;   NSIS Error — Installer integrity check has failed
+; （见 electron-builder#4875）。关闭校验以兼容 Mac 出包；正式包仍建议在 Windows 上打。
+CRCCheck off
+
 ; Windows 覆盖安装说明：
 ; - 默认会检测并关闭应用；杀不掉则弹「无法关闭」。
 ; - 随后静默跑旧版卸载器；旧包若无本脚本，会再次弹同一对话框。
