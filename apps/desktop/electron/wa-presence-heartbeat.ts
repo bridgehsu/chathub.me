@@ -22,6 +22,9 @@ export interface WaPresenceSnapshot {
   self_account?: string;
   self_name?: string;
   chats?: WaPresenceChat[];
+  has_require?: boolean;
+  has_store?: boolean;
+  has_conn?: boolean;
 }
 
 /** 在 WA WebContents 中执行，返回 Presence 快照（不含聊天正文）。 */
@@ -36,7 +39,13 @@ export function buildWaPresenceSnapshotInjection(): string {
     if (typeof value === "object") {
       const user = typeof value.user === "string" ? value.user : "";
       const server = typeof value.server === "string" ? value.server : "";
-      const direct = value._serialized || value._id || (user && server ? (user + "@" + server) : "") || user || server;
+      const direct =
+        value._serialized
+        || value._id
+        || (user && server ? (user + "@" + server) : "")
+        || (user && /^\d+$/.test(user) ? (user + "@c.us") : "")
+        || user
+        || server;
       if (typeof direct === "string" && direct) return direct;
       if (value.id && value.id !== value) {
         const nested = serializedId(value.id);
@@ -57,20 +66,55 @@ export function buildWaPresenceSnapshotInjection(): string {
     return null;
   };
   const getSelf = () => {
+    // 与 archive-trace 一致：优先 Store.Conn；新版 WA 再用 Pn/Lid User。
+    try {
+      const conn = w.Store?.Conn;
+      if (conn) {
+        const account =
+          serializedId(conn.wid)
+          || serializedId(conn.me)
+          || serializedId(conn.meUser)
+          || readString(conn.user);
+        if (account) {
+          return {
+            account,
+            name: readString(conn.pushname) || readString(conn.name)
+          };
+        }
+      }
+    } catch (e) {}
     try {
       if (typeof w.require === "function") {
         const me = w.require("WAWebUserPrefsMeUser");
+        const candidates = [
+          me.getMaybeMePnUser?.(),
+          me.getMePnUser?.(),
+          me.getMaybeMeUser?.(),
+          me.getMeUser?.(),
+          me.getMaybeMeLidUser?.(),
+          me.getMeLidUser?.()
+        ];
+        for (let i = 0; i < candidates.length; i++) {
+          const account = serializedId(candidates[i]);
+          if (account) {
+            return { account, name: readString(me.getPushname?.()) };
+          }
+        }
+      }
+    } catch (e) {}
+    try {
+      const collections = getCollections();
+      const Contact = collections?.Contact || w.Store?.Contact;
+      const meContact = typeof Contact?.getMeContact === "function" ? Contact.getMeContact() : null;
+      const account = serializedId(meContact?.id) || serializedId(meContact);
+      if (account) {
         return {
-          account: serializedId(me.getMeUser?.() || me.getMaybeMeUser?.()),
-          name: readString(me.getPushname?.())
+          account,
+          name: readString(meContact?.name) || readString(meContact?.pushname)
         };
       }
     } catch (e) {}
-    const conn = w.Store?.Conn || {};
-    return {
-      account: serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user),
-      name: readString(conn.pushname) || readString(conn.name)
-    };
+    return { account: "", name: "" };
   };
   const chatModels = () => {
     const collections = getCollections();
@@ -135,7 +179,13 @@ export function buildWaPresenceSnapshotInjection(): string {
 
   const self = getSelf();
   if (!self.account) {
-    return { ok: false, reason: "self_account_missing" };
+    return {
+      ok: false,
+      reason: "self_account_missing",
+      has_require: typeof w.require === "function",
+      has_store: !!w.Store,
+      has_conn: !!(w.Store && w.Store.Conn)
+    };
   }
 
   const seen = new Set();

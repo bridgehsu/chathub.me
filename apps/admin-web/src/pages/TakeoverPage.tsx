@@ -3,7 +3,7 @@
  * 工作台：Admin 自身置顶 → 在线子账号 → WA 账号 → 进行中会话；
  * 与 Admin 同 WA + 同会话时显示「接管」。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, StatusDot } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
@@ -153,6 +153,15 @@ export function TakeoverPage() {
     error: wsError,
     reload: reloadWorkspace
   } = useAsync(() => getTakeoverWorkspace(), []);
+
+  // 桌面心跳约 30s 一轮，后台自动刷新以便看到 live 状态
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      reloadWorkspace();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [reloadWorkspace]);
+
   const {
     data: sessions,
     loading: sessLoading,

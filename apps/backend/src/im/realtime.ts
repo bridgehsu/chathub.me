@@ -77,8 +77,22 @@ export async function realtimeRoutes(app: FastifyInstance): Promise<void> {
     socket.on("close", () => {
       hub.unregister(conn);
       if (!hub.isOnline(userId)) {
-        void prisma.userPresence.update({ where: { userId }, data: { status: "offline" } }).catch(() => {});
-        hub.sendToTenant(tenantId, "im.presence", { user_id: userId, status: "offline" });
+        void (async () => {
+          // 桌面 WA 心跳仍在窗口内时保持 online，避免退出内聊后被误标离线。
+          const cutoff = new Date(Date.now() - 90_000);
+          const waAlive = await prisma.waLivePresence.findFirst({
+            where: { userId, lastSeenAt: { gte: cutoff } },
+            select: { id: true }
+          });
+          if (waAlive) {
+            await prisma.userPresence
+              .update({ where: { userId }, data: { status: "online" } })
+              .catch(() => {});
+            return;
+          }
+          await prisma.userPresence.update({ where: { userId }, data: { status: "offline" } }).catch(() => {});
+          hub.sendToTenant(tenantId, "im.presence", { user_id: userId, status: "offline" });
+        })().catch(() => {});
       }
     });
   });
