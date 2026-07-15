@@ -77,7 +77,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     const now = new Date();
     const when = d.updated_at ? new Date(d.updated_at) : d.created_at ? new Date(d.created_at) : now;
 
-    let event: string;
+    // 人数 0 多为 Store 未加载，不可信：不入库、不记「人数变更」
+    const incomingCount = d.member_count != null && d.member_count > 0 ? d.member_count : null;
+
+    let event: string | null;
     let groupId: string;
     if (!existing) {
       event = "created";
@@ -86,22 +89,30 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
           tenantId: u.tenant_id, operatorUserId: u.sub, envId: d.env_id ?? null, platform: d.platform ?? "whatsapp",
           groupRef, groupIdEnc: enc(d.group_id), titleEnc: enc(d.title),
           creatorHash: d.creator ? hashForLookup(d.creator) : null, creatorEnc: enc(d.creator), creatorNameEnc: enc(d.creator_name),
-          memberCount: d.member_count ?? null, status: "active",
+          memberCount: incomingCount, status: "active",
           createdAtSrc: d.created_at ? new Date(d.created_at) : now, updatedAtSrc: d.updated_at ? new Date(d.updated_at) : null
         }
       });
       groupId = g.id;
     } else {
-      // 判定变化类型（标题需解密比对，因 AES-GCM 每次密文不同）
-      if (d.member_count != null && d.member_count !== existing.memberCount) event = "member_count_changed";
-      else if (d.title != null && d.title !== dec(existing.titleEnc)) event = "title_changed";
-      else event = "updated";
+      const prevCount = existing.memberCount;
+      // 仅正数→正数且变化：视为踢人/加人；null→首次获知人数只更新档案不记流水
+      const memberChanged =
+        incomingCount != null
+        && prevCount != null
+        && prevCount > 0
+        && incomingCount !== prevCount;
+      const titleChanged = d.title != null && d.title !== "" && d.title !== dec(existing.titleEnc);
+      if (memberChanged) event = "member_count_changed";
+      else if (titleChanged) event = "title_changed";
+      else event = null; // 无意义「更新」不写事件流水
+
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
           operatorUserId: u.sub,
-          titleEnc: d.title != null ? enc(d.title) : existing.titleEnc,
-          memberCount: d.member_count != null ? d.member_count : existing.memberCount,
+          titleEnc: d.title != null && d.title !== "" ? enc(d.title) : existing.titleEnc,
+          memberCount: incomingCount != null ? incomingCount : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
           creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
           creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
@@ -110,20 +121,27 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       });
       groupId = g.id;
     }
-    await prisma.archivedGroupEvent.create({
-      data: {
-        tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
-        titleEnc: enc(d.title) ?? existing?.titleEnc ?? null,
-        memberCount: d.member_count ?? existing?.memberCount ?? null, occurredAt: when
-      }
-    });
+    if (event) {
+      await prisma.archivedGroupEvent.create({
+        data: {
+          tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
+          titleEnc: (d.title != null && d.title !== "" ? enc(d.title) : null) ?? existing?.titleEnc ?? null,
+          memberCount: incomingCount ?? existing?.memberCount ?? null, occurredAt: when
+        }
+      });
+    }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_UPSERTED",
       resourceType: "archived_group", resourceId: groupId,
-      metadata: { success: true, action: existing ? "updated" : "created", platform: d.platform ?? "whatsapp", counts: d.member_count != null ? { members: d.member_count } : undefined },
+      metadata: {
+        success: true,
+        action: existing ? (event ?? "silent_upsert") : "created",
+        platform: d.platform ?? "whatsapp",
+        counts: incomingCount != null ? { members: incomingCount } : undefined
+      },
       ip: req.ip, userAgent: ua(req)
     });
-    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event, existed: !!existing } });
+    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event: event ?? "noop", existed: !!existing } });
   });
 
   // ── 标记群解散 ──

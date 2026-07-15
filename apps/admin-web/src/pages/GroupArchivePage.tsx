@@ -2,10 +2,11 @@
  * #4 群聊创建/解散留痕。接入 GET /archive/groups（及详情/事件流水）。
  */
 import { useMemo, useState } from "react";
-import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
+import { Table, Select, Badge, Alert, Button, Modal } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
+import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
 import {
   getArchivedGroup,
   getArchivedGroupEvents,
@@ -35,10 +36,11 @@ function fmtTime(value: string | null | undefined): string {
 }
 
 function operatorLabel(row: { operator_name?: string | null; operator_user_id?: string | null }): string {
-  return row.operator_name?.trim() || row.operator_user_id || "—";
+  return row.operator_name?.trim() || "—";
 }
 
 export function GroupArchivePage() {
+  const { operatorOptions, envOptions } = useArchiveFilterOptions();
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -61,7 +63,6 @@ export function GroupArchivePage() {
     () => [
       { key: "captured_at", header: "采集时间", render: (r) => fmtTime(r.captured_at) },
       { key: "title", header: "群标题", render: (r) => r.title?.trim() || "—" },
-      { key: "group_id", header: "群 ID", render: (r) => r.group_id ?? r.group_masked ?? "—" },
       {
         key: "status",
         header: "状态",
@@ -69,8 +70,7 @@ export function GroupArchivePage() {
           r.status === "dissolved" ? <Badge tone="danger">已解散</Badge> : <Badge tone="success">活跃</Badge>
       },
       { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
-      { key: "creator", header: "创建人", render: (r) => r.creator ?? r.creator_masked ?? "—" },
-      { key: "creator_name", header: "创建人名称", render: (r) => r.creator_name?.trim() || "—" },
+      { key: "creator_name", header: "创建人", render: (r) => r.creator_name?.trim() || "—" },
       { key: "operator_name", header: "客服", render: (r) => operatorLabel(r) },
       { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
       { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
@@ -118,20 +118,24 @@ export function GroupArchivePage() {
   return (
     <div>
       <div className="hx-page-title">群聊留痕</div>
-      <Alert tone="info">只读 · 群创建 / 更新 / 解散档案（#4 MVP9）。明文展示群 ID 与创建人。</Alert>
+      <Alert tone="info">只读 · 群创建 / 标题变更 / 人数变更 / 解散档案（#4 MVP9）。</Alert>
 
-      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
+      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
         <Select
           options={STATUS_OPTS}
           value={filters.status ?? ""}
           onChange={(e) => setFilter({ status: (e.target.value as GroupArchiveFilters["status"]) || undefined })}
         />
-        <Input
-          placeholder="客服 user_id"
+        <Select
+          options={operatorOptions}
           value={filters.operator_user_id ?? ""}
           onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
         />
-        <Input placeholder="env_id" value={filters.env_id ?? ""} onChange={(e) => setFilter({ env_id: e.target.value || undefined })} />
+        <Select
+          options={envOptions}
+          value={filters.env_id ?? ""}
+          onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
+        />
         <Button variant="ghost" onClick={reload}>
           刷新
         </Button>
@@ -184,21 +188,19 @@ export function GroupArchivePage() {
           emptyTitle="暂无详情"
         >
           {(d) => (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, minHeight: 0, flex: 1, overflow: "hidden" }}>
+              <div
+                className="hx-page-sub"
+                style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px", flexShrink: 0 }}
+              >
                 <span>群标题</span>
                 <span>{d.group.title?.trim() || "—"}</span>
-                <span>群 ID</span>
-                <span>{d.group.group_id ?? "—"}</span>
                 <span>状态</span>
                 <span>{d.group.status === "dissolved" ? "已解散" : "活跃"}</span>
                 <span>人数</span>
                 <span>{d.group.member_count ?? "—"}</span>
                 <span>创建人</span>
-                <span>
-                  {d.group.creator ?? "—"}
-                  {d.group.creator_name ? `（${d.group.creator_name}）` : ""}
-                </span>
+                <span>{d.group.creator_name?.trim() || "—"}</span>
                 <span>客服</span>
                 <span>{operatorLabel(d.group)}</span>
                 <span>环境</span>
@@ -212,18 +214,24 @@ export function GroupArchivePage() {
                 <span>采集时间</span>
                 <span>{fmtTime(d.group.captured_at)}</span>
               </div>
-              <div className="hx-page-sub" style={{ fontWeight: 600 }}>
+              <div className="hx-page-sub" style={{ fontWeight: 600, flexShrink: 0 }}>
                 事件流水
               </div>
-              {(d.events ?? []).length === 0 ? (
-                <div className="hx-page-sub">暂无事件</div>
-              ) : (
-                <Table
-                  columns={eventCols}
-                  rows={d.events ?? []}
-                  rowKey={(r) => `${r.event}|${r.occurred_at}|${r.title ?? ""}|${r.member_count ?? ""}|${r.operator_user_id ?? ""}`}
-                />
-              )}
+              {(() => {
+                const rows = (d.events ?? []).filter(
+                  (e) => e.event !== "updated" && !(e.event === "member_count_changed" && (e.member_count == null || e.member_count <= 0))
+                );
+                if (rows.length === 0) return <div className="hx-page-sub">暂无事件</div>;
+                return (
+                  <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+                    <Table
+                      columns={eventCols}
+                      rows={rows}
+                      rowKey={(r) => `${r.event}|${r.occurred_at}|${r.title ?? ""}|${r.member_count ?? ""}|${r.operator_user_id ?? ""}`}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           )}
         </AsyncView>

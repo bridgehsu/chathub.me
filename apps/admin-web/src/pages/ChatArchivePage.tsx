@@ -11,6 +11,7 @@ import { listArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
 import type { ArchivedMessageRow, MsgType } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
+import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
 import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
 
 const CHAT_TYPE_OPTS = [
@@ -30,14 +31,6 @@ const PAGE_SIZE = 20;
 type BodyMedia =
   | { kind: "text"; text: string }
   | { kind: "image" | "audio" | "video" | "file"; src: string; mime: string; label: string; caption?: string };
-
-function rowSelfAccount(row: ArchivedMessageRow): string {
-  return row.self_account ?? row.self_masked ?? "—";
-}
-
-function rowPeerAccount(row: ArchivedMessageRow): string {
-  return row.peer_account ?? row.peer_masked ?? "—";
-}
 
 function looksLikeWaId(value: string | null | undefined): boolean {
   if (!value) return false;
@@ -335,6 +328,7 @@ function MediaDetail({ media }: { media: BodyMedia }) {
 export function ChatArchivePage() {
   const { user, matrix } = useAuth();
   const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
+  const { operatorOptions, envOptions } = useArchiveFilterOptions();
   const [filters, setFilters] = useState<ArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
@@ -352,8 +346,8 @@ export function ChatArchivePage() {
     () => [
       { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
       { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
-      { key: "operator_name", header: "客服名称", render: (r) => r.operator_name?.trim() || "—" },
-      { key: "operator_user_id", header: "客服 ID", render: (r) => r.operator_user_id ?? "—" },
+      { key: "operator_name", header: "客服", render: (r) => r.operator_name?.trim() || "—" },
+      { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
       {
         key: "chat_type",
         header: "类型",
@@ -362,8 +356,6 @@ export function ChatArchivePage() {
       { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
       { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
       { key: "sender_name", header: "发送者名称", render: (r) => rowSenderName(r) },
-      { key: "self_account", header: "我方账户", render: (r) => rowSelfAccount(r) },
-      { key: "peer_account", header: "对方账户", render: (r) => rowPeerAccount(r) },
       {
         key: "body",
         header: "消息内容",
@@ -381,7 +373,7 @@ export function ChatArchivePage() {
       <div className="hx-page-title">聊天归档</div>
       <Alert tone="info">只读 · 媒体链接可预览/下载；历史 Base64 仍兼容展示。</Alert>
 
-      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
+      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
         <Select
           options={CHAT_TYPE_OPTS}
           value={filters.chat_type ?? ""}
@@ -392,12 +384,16 @@ export function ChatArchivePage() {
           value={filters.direction ?? ""}
           onChange={(e) => setFilter({ direction: (e.target.value as ArchiveFilters["direction"]) || undefined })}
         />
-        <Input
-          placeholder="客服 user_id"
+        <Select
+          options={operatorOptions}
           value={filters.operator_user_id ?? ""}
           onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
         />
-        <Input placeholder="env_id" value={filters.env_id ?? ""} onChange={(e) => setFilter({ env_id: e.target.value || undefined })} />
+        <Select
+          options={envOptions}
+          value={filters.env_id ?? ""}
+          onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
+        />
         <Input type="date" value={filters.date_from ?? ""} onChange={(e) => setFilter({ date_from: e.target.value || undefined })} />
         <Input type="date" value={filters.date_to ?? ""} onChange={(e) => setFilter({ date_to: e.target.value || undefined })} />
         <Button variant="ghost" onClick={reload}>
@@ -453,20 +449,16 @@ export function ChatArchivePage() {
         {detail ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
-              <span>客服名称</span>
+              <span>客服</span>
               <span>{detail.row.operator_name?.trim() || "—"}</span>
-              <span>客服 ID</span>
-              <span>{detail.row.operator_user_id ?? "—"}</span>
+              <span>环境</span>
+              <span>{detail.row.env_id ?? "—"}</span>
               <span>消息类型</span>
               <span>{detail.row.type}</span>
               <span>方向</span>
               <span>{detail.row.direction === "in" ? "收到" : "发送"}</span>
               <span>发送者名称</span>
               <span>{rowSenderName(detail.row)}</span>
-              <span>我方账户</span>
-              <span>{rowSelfAccount(detail.row)}</span>
-              <span>对方账户</span>
-              <span>{rowPeerAccount(detail.row)}</span>
               {detail.row.chat_type === "group" ? (
                 <>
                   <span>群名称</span>
