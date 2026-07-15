@@ -40,6 +40,29 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
+
+/** 批量解析操作客服 user_id → username（客服名称） */
+async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return new Map();
+  const prisma = getPrisma();
+  const users = await prisma.user.findMany({
+    where: { tenantId, id: { in: ids } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
+
+/** 批量解析操作客服 user_id → username（客服名称） */
+async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return new Map();
+  const users = await getPrisma().user.findMany({
+    where: { tenantId, id: { in: ids } },
+    select: { id: true, username: true }
+  });
+  return new Map(users.map((u) => [u.id, u.username]));
+}
 export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -54,7 +77,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     const now = new Date();
     const when = d.updated_at ? new Date(d.updated_at) : d.created_at ? new Date(d.created_at) : now;
 
-    let event: string;
+    // 人数 0 多为 Store 未加载，不可信：不入库、不记「人数变更」
+    const incomingCount = d.member_count != null && d.member_count > 0 ? d.member_count : null;
+
+    let event: string | null;
     let groupId: string;
     if (!existing) {
       event = "created";
@@ -63,22 +89,30 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
           tenantId: u.tenant_id, operatorUserId: u.sub, envId: d.env_id ?? null, platform: d.platform ?? "whatsapp",
           groupRef, groupIdEnc: enc(d.group_id), titleEnc: enc(d.title),
           creatorHash: d.creator ? hashForLookup(d.creator) : null, creatorEnc: enc(d.creator), creatorNameEnc: enc(d.creator_name),
-          memberCount: d.member_count ?? null, status: "active",
+          memberCount: incomingCount, status: "active",
           createdAtSrc: d.created_at ? new Date(d.created_at) : now, updatedAtSrc: d.updated_at ? new Date(d.updated_at) : null
         }
       });
       groupId = g.id;
     } else {
-      // 判定变化类型（标题需解密比对，因 AES-GCM 每次密文不同）
-      if (d.member_count != null && d.member_count !== existing.memberCount) event = "member_count_changed";
-      else if (d.title != null && d.title !== dec(existing.titleEnc)) event = "title_changed";
-      else event = "updated";
+      const prevCount = existing.memberCount;
+      // 仅正数→正数且变化：视为踢人/加人；null→首次获知人数只更新档案不记流水
+      const memberChanged =
+        incomingCount != null
+        && prevCount != null
+        && prevCount > 0
+        && incomingCount !== prevCount;
+      const titleChanged = d.title != null && d.title !== "" && d.title !== dec(existing.titleEnc);
+      if (memberChanged) event = "member_count_changed";
+      else if (titleChanged) event = "title_changed";
+      else event = null; // 无意义「更新」不写事件流水
+
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
           operatorUserId: u.sub,
-          titleEnc: d.title != null ? enc(d.title) : existing.titleEnc,
-          memberCount: d.member_count != null ? d.member_count : existing.memberCount,
+          titleEnc: d.title != null && d.title !== "" ? enc(d.title) : existing.titleEnc,
+          memberCount: incomingCount != null ? incomingCount : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
           creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
           creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
@@ -87,20 +121,27 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       });
       groupId = g.id;
     }
-    await prisma.archivedGroupEvent.create({
-      data: {
-        tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
-        titleEnc: enc(d.title) ?? existing?.titleEnc ?? null,
-        memberCount: d.member_count ?? existing?.memberCount ?? null, occurredAt: when
-      }
-    });
+    if (event) {
+      await prisma.archivedGroupEvent.create({
+        data: {
+          tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
+          titleEnc: (d.title != null && d.title !== "" ? enc(d.title) : null) ?? existing?.titleEnc ?? null,
+          memberCount: incomingCount ?? existing?.memberCount ?? null, occurredAt: when
+        }
+      });
+    }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_UPSERTED",
       resourceType: "archived_group", resourceId: groupId,
-      metadata: { success: true, action: existing ? "updated" : "created", platform: d.platform ?? "whatsapp", counts: d.member_count != null ? { members: d.member_count } : undefined },
+      metadata: {
+        success: true,
+        action: existing ? (event ?? "silent_upsert") : "created",
+        platform: d.platform ?? "whatsapp",
+        counts: incomingCount != null ? { members: incomingCount } : undefined
+      },
       ip: req.ip, userAgent: ua(req)
     });
-    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event, existed: !!existing } });
+    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event: event ?? "noop", existed: !!existing } });
   });
 
   // ── 标记群解散 ──
@@ -138,8 +179,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
       const total = await prisma.archivedGroup.count({ where });
       const rows = await prisma.archivedGroup.findMany({ where, orderBy: { capturedAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize });
+      const names = await operatorNameMap(u.tenant_id, rows.map((g) => g.operatorUserId));
       const data = rows.map((g) => ({
-        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        id: g.id,
+        operator_user_id: g.operatorUserId,
+        operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        env_id: g.envId, title: dec(g.titleEnc),
         group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
@@ -162,8 +207,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
         resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
       });
+      const names = await operatorNameMap(u.tenant_id, [g.operatorUserId]);
       const base = {
-        id: g.id, operator_user_id: g.operatorUserId, env_id: g.envId, title: dec(g.titleEnc),
+        id: g.id,
+        operator_user_id: g.operatorUserId,
+        operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        env_id: g.envId, title: dec(g.titleEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
         updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
@@ -183,10 +232,14 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       const events = await prisma.archivedGroupEvent.findMany({ where: { groupId: g.id }, orderBy: { occurredAt: "asc" } });
+      const names = await operatorNameMap(u.tenant_id, events.map((e) => e.operatorUserId));
       return reply.send({
         ok: true,
         data: events.map((e) => ({
-          event: e.event, operator_user_id: e.operatorUserId, member_count: e.memberCount,
+          event: e.event,
+          operator_user_id: e.operatorUserId,
+          operator_name: e.operatorUserId ? names.get(e.operatorUserId) ?? null : null,
+          member_count: e.memberCount,
           title: dec(e.titleEnc), occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
         }))
       });

@@ -489,6 +489,8 @@ export type GroupArchiveStatus = "active" | "dissolved";
 export interface ArchivedGroupRow {
   id: string;
   operator_user_id: string | null;
+  /** 操作客服用户名（HX username） */
+  operator_name?: string | null;
   env_id: string | null;
   title: string | null;
   group_id: string | null;
@@ -507,6 +509,8 @@ export interface ArchivedGroupRow {
 export interface ArchivedGroupEventRow {
   event: string;
   operator_user_id: string | null;
+  /** 操作客服用户名（HX username） */
+  operator_name?: string | null;
   member_count: number | null;
   title: string | null;
   occurred_at: string;

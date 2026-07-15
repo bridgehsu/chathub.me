@@ -66,9 +66,10 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v15") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v17") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
-  const state = { version: "mvp7-archive-v15", queue: [], mediaById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
+  const state = { version: "mvp7-archive-v17", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -200,6 +201,75 @@ const TRACE_INJECTION = String.raw`
     }
     return undefined;
   };
+  /** 未命名群：用成员昵称拼展示名（与 WhatsApp 侧栏类似） */
+  const titleFromParticipants = (meta) => {
+    try {
+      let arr = [];
+      if (typeof meta.participants?.getModelsArray === "function") arr = meta.participants.getModelsArray() || [];
+      else if (typeof meta.participants?.getModels === "function") arr = meta.participants.getModels() || [];
+      else if (Array.isArray(meta.participants)) arr = meta.participants;
+      else if (Array.isArray(meta.participants?.models)) arr = meta.participants.models;
+      const names = [];
+      for (let i = 0; i < arr.length && names.length < 4; i++) {
+        const p = arr[i];
+        const n =
+          readString(p?.contact?.pushname)
+          || readString(p?.contact?.name)
+          || readString(p?.contact?.formattedName)
+          || readString(p?.pushname)
+          || readString(p?.name)
+          || readString(p?.formattedName);
+        if (n && names.indexOf(n) < 0) names.push(n);
+      }
+      return names.length ? names.join("、") : "";
+    } catch (e) {
+      return "";
+    }
+  };
+  const readGroupTitle = (chatId, chat, meta) => {
+    const attrs = chat && chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
+    const candidates = [
+      // 正式群名优先
+      readString(meta.subject),
+      readString(meta.__x_subject),
+      readString(chat?.formattedTitle),
+      readString(chat?.__x_formattedTitle),
+      readString(attrs.formattedTitle),
+      readString(chat?.name),
+      readString(chat?.__x_name),
+      readString(attrs.name),
+      readString(chat?.contact?.name),
+      readString(chat?.contact?.formattedName),
+      readString(chat?.contact?.pushname)
+    ];
+    // Chat 未挂上时，仍可从 Contact / GroupMetadata 取名
+    try {
+      let Contact = w.Store?.Contact;
+      if (!Contact && typeof w.require === "function") {
+        try { Contact = w.require("WAWebCollections").Contact; } catch (e) {}
+      }
+      if (Contact && typeof Contact.get === "function" && chatId) {
+        let c = Contact.get(chatId);
+        if (!c) {
+          try { c = Contact.get(w.require("WAWebWidFactory").createWid(chatId)); } catch (e) {}
+        }
+        if (c) {
+          candidates.push(
+            readString(c.name),
+            readString(c.formattedName),
+            readString(c.displayName),
+            readString(c.pushname),
+            readString(c.verifiedName)
+          );
+        }
+      }
+    } catch (e) {}
+    for (let i = 0; i < candidates.length; i++) {
+      const t = (candidates[i] || "").trim();
+      if (t) return t;
+    }
+    return titleFromParticipants(meta) || "";
+  };
   const readChat = (chatId) => {
     let chat;
     if (chatId) {
@@ -224,23 +294,26 @@ const TRACE_INJECTION = String.raw`
     }
     const attrs = chat && chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
     const meta = resolveGroupMetadata(chatId, chat);
-    const title =
-      readString(chat?.formattedTitle)
-      || readString(chat?.__x_formattedTitle)
-      || readString(attrs.formattedTitle)
-      || readString(chat?.name)
-      || readString(chat?.__x_name)
-      || readString(attrs.name)
-      || readString(meta.subject)
-      || readString(meta.__x_subject)
-      || readString(chat?.contact?.name)
-      || readString(chat?.contact?.pushname)
-      || "";
+    const creatorId = serializedId(meta.owner) || serializedId(chat?.owner) || serializedId(attrs.owner);
+    let creatorName = readString(meta.owner?.pushname) || readString(meta.owner?.name) || "";
+    if (!creatorName && creatorId) {
+      try {
+        let Contact = w.Store?.Contact;
+        if (!Contact && typeof w.require === "function") {
+          try { Contact = w.require("WAWebCollections").Contact; } catch (e) {}
+        }
+        let c = Contact?.get?.(creatorId);
+        if (!c && typeof w.require === "function") {
+          try { c = Contact?.get?.(w.require("WAWebWidFactory").createWid(creatorId)); } catch (e) {}
+        }
+        creatorName = readString(c?.pushname) || readString(c?.name) || readString(c?.formattedName) || "";
+      } catch (e) {}
+    }
     return {
-      title,
+      title: readGroupTitle(chatId, chat, meta),
       memberCount: readMemberCount(chatId, chat, meta),
-      creator: serializedId(meta.owner) || serializedId(chat?.owner) || serializedId(attrs.owner),
-      creatorName: readString(meta.owner?.pushname) || readString(meta.owner?.name) || ""
+      creator: creatorId,
+      creatorName
     };
   };
   const enqueue = (event) => {
@@ -522,21 +595,46 @@ const TRACE_INJECTION = String.raw`
     enqueue({ kind: "message", event: "created", message });
     enqueueGroupFromMessage(message);
   };
+  /** 仅在创建/解散，或标题/正数人数相对上次快照有变化时上报 */
+  const emitGroupIfChanged = (groupId, info, event) => {
+    if (!groupId || !groupId.endsWith("@g.us")) return;
+    const title = (info.title || "").trim();
+    const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
+    const prev = state.groupSnapshots[groupId] || {};
+    const force = event === "created" || event === "dissolved";
+    const titleChanged = !!title && title !== (prev.title || "");
+    const countChanged = count != null && prev.memberCount != null && count !== prev.memberCount;
+    const firstCount = count != null && prev.memberCount == null;
+    if (!force && !titleChanged && !countChanged && !firstCount) return;
+    state.groupSnapshots[groupId] = {
+      title: title || prev.title || "",
+      memberCount: count != null ? count : prev.memberCount
+    };
+    const now = new Date().toISOString();
+    enqueue({
+      kind: "group",
+      event: event || "updated",
+      group: {
+        groupId,
+        title: title || prev.title || "",
+        creator: info.creator || "",
+        creatorName: info.creatorName || "",
+        memberCount: count,
+        createdAt: event === "created" ? now : undefined,
+        updatedAt: event === "dissolved" ? undefined : now,
+        dissolvedAt: event === "dissolved" ? (info.dissolvedAt || now) : undefined
+      }
+    });
+  };
   const enqueueGroupFromMessage = (message) => {
     if (!message.isGroup || !message.chatId) return;
     const chat = readChat(message.chatId);
-    enqueue({
-      kind: "group",
-      event: "updated",
-      group: {
-        groupId: message.chatId,
-        title: chat.title || message.groupName || "",
-        creator: chat.creator || "",
-        creatorName: chat.creatorName || "",
-        memberCount: chat.memberCount,
-        updatedAt: new Date().toISOString()
-      }
-    });
+    emitGroupIfChanged(message.chatId, {
+      title: chat.title || message.groupName || "",
+      creator: chat.creator || "",
+      creatorName: chat.creatorName || "",
+      memberCount: chat.memberCount
+    }, "updated");
   };
   const attach = () => {
     if (state.attached) return true;
@@ -584,30 +682,23 @@ const TRACE_INJECTION = String.raw`
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
         const c = readChat(groupId);
-        const now = new Date().toISOString();
-        enqueue({
-          kind: "group",
-          event: event || "updated",
-          group: {
-            groupId,
-            title: c.title,
-            creator: c.creator,
-            creatorName: c.creatorName,
-            memberCount: c.memberCount,
-            createdAt: event === "created" ? now : undefined,
-            updatedAt: now
-          }
-        });
+        emitGroupIfChanged(groupId, {
+          title: c.title,
+          creator: c.creator,
+          creatorName: c.creatorName,
+          memberCount: c.memberCount
+        }, event || "updated");
       };
       storeChat.on("add", (chat) => {
         emitGroup(chat, "created");
-        // 建群瞬间 participants/size 常未就绪，延迟补报人数
+        // 建群瞬间 subject/participants 常未就绪，延迟补报（无变化则不上报）
         w.setTimeout(() => emitGroup(chat, "updated"), 1200);
         w.setTimeout(() => emitGroup(chat, "updated"), 3500);
+        w.setTimeout(() => emitGroup(chat, "updated"), 8000);
       });
+      // 标题 / 成员变化；不监听宽泛的 groupMetadata（噪声大、易刷「更新」）
       storeChat.on("change:name", (chat) => emitGroup(chat, "updated"));
       storeChat.on("change:participants", (chat) => emitGroup(chat, "updated"));
-      storeChat.on("change:groupMetadata", (chat) => emitGroup(chat, "updated"));
       try {
         let GM = w.Store?.GroupMetadata;
         if (!GM && typeof w.require === "function") {
@@ -618,19 +709,14 @@ const TRACE_INJECTION = String.raw`
             const groupId = serializedId(gm?.id) || readString(gm?.id);
             if (!groupId.endsWith("@g.us")) return;
             const c = readChat(groupId);
-            enqueue({
-              kind: "group",
-              event: "updated",
-              group: {
-                groupId,
-                title: c.title || readString(gm.subject),
-                creator: c.creator,
-                creatorName: c.creatorName,
-                memberCount: c.memberCount,
-                updatedAt: new Date().toISOString()
-              }
-            });
+            emitGroupIfChanged(groupId, {
+              title: c.title || readString(gm.subject),
+              creator: c.creator,
+              creatorName: c.creatorName,
+              memberCount: c.memberCount
+            }, "updated");
           };
+          // 仅成员集合 / 人数 / 群名变化（加人踢人、改群名）
           GM.on("change:participants", emitFromMeta);
           GM.on("change:size", emitFromMeta);
           GM.on("change:subject", emitFromMeta);
@@ -640,18 +726,13 @@ const TRACE_INJECTION = String.raw`
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
         const c = readChat(groupId);
-        enqueue({
-          kind: "group",
-          event: "dissolved",
-          group: {
-            groupId,
-            title: c.title,
-            creator: c.creator,
-            creatorName: c.creatorName,
-            memberCount: c.memberCount,
-            dissolvedAt: new Date().toISOString()
-          }
-        });
+        emitGroupIfChanged(groupId, {
+          title: c.title,
+          creator: c.creator,
+          creatorName: c.creatorName,
+          memberCount: c.memberCount,
+          dissolvedAt: new Date().toISOString()
+        }, "dissolved");
       });
     }
     state.attached = true;

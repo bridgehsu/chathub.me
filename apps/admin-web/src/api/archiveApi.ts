@@ -30,6 +30,15 @@ export interface GroupArchiveFilters {
   page_size?: number;
 }
 
+export interface ArchiveFilterOptions {
+  operators: Array<{ user_id: string; name: string; status?: string }>;
+  env_ids: string[];
+}
+
+export function getArchiveFilterOptions(client: ApiClient = apiClient): Promise<ArchiveFilterOptions> {
+  return client.get<ArchiveFilterOptions>("/archive/filter-options");
+}
+
 export function listArchivedMessages(
   filters: ArchiveFilters = {},
   client: ApiClient = apiClient

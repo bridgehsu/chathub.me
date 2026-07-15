@@ -46,6 +46,7 @@ const wa = {
         status: () => electron_1.ipcRenderer.invoke("hx:wa:archive-trace-status")
     },
     readComposeText: () => electron_1.ipcRenderer.invoke("hx:wa:read-compose-text"),
+    clearComposeText: () => electron_1.ipcRenderer.invoke("hx:wa:clear-compose-text"),
     onStatus: (cb) => {
         const handler = (_e, p) => cb(p);
         electron_1.ipcRenderer.on("hx:wa:status", handler);
@@ -60,7 +61,12 @@ const materials = {
     sendRemoteToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:materials:send-remote-to-wa", input)
 };
 const tts = {
-    sendAudioToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:tts:send-audio-url", input)
+    sendAudioToWhatsApp: (input) => electron_1.ipcRenderer.invoke("hx:tts:send-audio-url", input),
+    onProgress: (cb) => {
+        const handler = (_e, p) => cb(p);
+        electron_1.ipcRenderer.on("hx:tts:progress", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:tts:progress", handler);
+    }
 };
 const updates = {
     getAppMeta: () => electron_1.ipcRenderer.invoke("hx:app:get-meta"),

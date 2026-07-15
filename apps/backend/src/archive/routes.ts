@@ -223,6 +223,44 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { id: m.id, op: d.op } });
   });
 
+  // ── 列表筛选项：客服下拉 + 环境下拉 ──
+  app.get(
+    "/archive/filter-options",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const [msgEnvs, groupEnvs, users] = await Promise.all([
+        prisma.archivedMessage.groupBy({
+          by: ["envId"],
+          where: { tenantId: u.tenant_id, envId: { not: null } }
+        }),
+        prisma.archivedGroup.groupBy({
+          by: ["envId"],
+          where: { tenantId: u.tenant_id, envId: { not: null } }
+        }),
+        prisma.user.findMany({
+          where: { tenantId: u.tenant_id },
+          select: { id: true, username: true, status: true },
+          orderBy: { username: "asc" }
+        })
+      ]);
+      const envSet = new Set<string>();
+      for (const r of msgEnvs) if (r.envId) envSet.add(r.envId);
+      for (const r of groupEnvs) if (r.envId) envSet.add(r.envId);
+      return reply.send({
+        ok: true,
+        data: {
+          operators: users.map((x: { id: string; username: string; status: string }) => ({
+            user_id: x.id,
+            name: x.username,
+            status: x.status
+          })),
+          env_ids: [...envSet].sort((a, b) => a.localeCompare(b))
+        }
+      });
+    }
+  );
+
   // ── 后台查看列表（明文，多筛选） ──
   app.get<{ Querystring: Record<string, string | undefined> }>(
     "/archive/messages",
