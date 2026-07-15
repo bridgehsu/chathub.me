@@ -174,7 +174,6 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
   if (presenceHeartbeatInFlight) return;
   const cfg = presenceHeartbeatConfig;
   if (!cfg || !waView || waView.webContents.isDestroyed()) return;
-  if (await probeWaLoginLikely(waView.webContents)) return;
 
   presenceHeartbeatInFlight = true;
   try {
@@ -182,6 +181,9 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
     if (!raw || raw.ok !== true || !raw.self_account) {
       diagLog("wa_presence_snapshot_skip", {
         reason: typeof raw?.reason === "string" ? raw.reason : "invalid_snapshot",
+        has_require: raw?.has_require === true,
+        has_store: raw?.has_store === true,
+        has_conn: raw?.has_conn === true,
         no_chat_text_logged: true
       });
       return;
@@ -1082,7 +1084,7 @@ function registerIpc(): void {
     archiveTraceDesired = null;
     archiveTracePending = null;
     const status = archiveTrace.stop();
-    stopWaPresenceHeartbeat("archive_trace_stop");
+    // Presence 心跳与归档解耦：停止归档不影响接管工作台在线态。
     diagLog("archive_trace_stopped", { no_chat_text_logged: true });
     return { ok: true, status };
   });

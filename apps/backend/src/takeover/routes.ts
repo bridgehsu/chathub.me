@@ -20,6 +20,8 @@ const TOKEN_TTL_MS = 5 * 60 * 1000;
 const LIVE_TTL_MS = 90_000;
 const ARCHIVE_FALLBACK_MS = 30 * 60 * 1000;
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
+/** 桌面上报账号壳（无进行中会话时仍能在工作台展示 WA 号） */
+const WA_ACCOUNT_PLACEHOLDER = "__wa_account__";
 
 const qrSchema = z
   .object({ fingerprint: z.string().min(1).max(256), name: z.string().max(128).optional(), platform: z.enum(["mac", "win"]).optional() })
@@ -243,7 +245,25 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     for (const acct of parsed.data.wa_accounts) {
       const waAccountHash = hashForLookup(acct.self_account);
       const waAccountEnc = enc(acct.self_account);
+
+      // 账号壳：即使 chats 为空也保留 WA 号，避免工作台只见归档兜底。
+      const accountRef = hashForLookup(WA_ACCOUNT_PLACEHOLDER);
+      keepKeys.add(chatKey(waAccountHash, accountRef));
+      rows.push({
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        envId: acct.env_id ?? null,
+        waAccountHash,
+        waAccountEnc,
+        conversationRef: accountRef,
+        chatType: "account",
+        peerNameEnc: null,
+        peerAccountEnc: null,
+        lastSeenAt: now
+      });
+
       for (const chat of acct.chats) {
+        if (chat.conversation_id === WA_ACCOUNT_PLACEHOLDER) continue;
         const conversationRef = hashForLookup(chat.conversation_id);
         keepKeys.add(chatKey(waAccountHash, conversationRef));
         rows.push({
@@ -412,7 +432,9 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const adminChats = chatsForUser(u.sub);
-    const adminKeys = new Set(adminChats.map((c) => chatKey(c.wa_account_hash, c.conversation_ref)));
+    const adminKeys = new Set(
+      adminChats.filter((c) => c.chat_type !== "account").map((c) => chatKey(c.wa_account_hash, c.conversation_ref))
+    );
 
     const takeoverByChat = new Map<string, (typeof activeTakeovers)[0]>();
     for (const s of activeTakeovers) {
@@ -424,6 +446,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       const p = presenceByUser.get(usr.id);
       const chats = chatsForUser(usr.id);
       const liveFresh = (liveByUser.get(usr.id) ?? []).length > 0;
+      // 有近期 WA 心跳 → 在线；否则沿用 UserPresence（内聊 WS）。IM 断开时若仍有 WA live 不会被标离线。
       const online =
         liveFresh ||
         (p?.status === "online" && p.lastSeenAt.getTime() >= liveCutoff.getTime());
@@ -458,6 +481,8 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           };
           accountsMap.set(c.wa_account_hash, acct);
         }
+        // 账号壳只用于挂 WA 号，不进入可接管会话列表
+        if (c.chat_type === "account") continue;
         const isSelf = usr.id === u.sub;
         const matchAdmin = adminKeys.has(chatKey(c.wa_account_hash, c.conversation_ref));
         const existing = takeoverByChat.get(`${usr.id}::${chatKey(c.wa_account_hash, c.conversation_ref)}`);
