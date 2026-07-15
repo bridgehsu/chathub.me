@@ -7,12 +7,15 @@ import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
+import { listArchivedMessages, listImArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
 import type { ArchivedMessageRow, MsgType } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
+import { useImArchiveFilterOptions } from "../hooks/useImArchiveFilterOptions";
 import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
+
+export type ChatArchiveMode = "whatsapp" | "im";
 
 const CHAT_TYPE_OPTS = [
   { value: "", label: "全部类型" },
@@ -325,44 +328,64 @@ function MediaDetail({ media }: { media: BodyMedia }) {
   );
 }
 
-export function ChatArchivePage() {
+export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
+  const isIm = mode === "im";
   const { user, matrix } = useAuth();
-  const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
-  const { operatorOptions, envOptions } = useArchiveFilterOptions();
+  const canExport = !isIm && can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
+  const waFilters = useArchiveFilterOptions();
+  const imFilters = useImArchiveFilterOptions();
+  const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
+  const envOptions = waFilters.envOptions;
   const [filters, setFilters] = useState<ArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const query = useMemo<ArchiveFilters>(() => ({ ...filters, page, page_size: PAGE_SIZE }), [filters, page]);
-  const { data, loading, error, reload } = useAsync(() => listArchivedMessages(query), [query]);
+  const query = useMemo<ArchiveFilters>(() => {
+    const base = { ...filters, page, page_size: PAGE_SIZE };
+    if (isIm) delete base.env_id;
+    return base;
+  }, [filters, page, isIm]);
+  const { data, loading, error, reload } = useAsync(
+    () => (isIm ? listImArchivedMessages(query) : listArchivedMessages(query)),
+    [query, isIm]
+  );
 
   function setFilter(patch: Partial<ArchiveFilters>) {
     setPage(1);
     setFilters((f) => ({ ...f, ...patch }));
   }
 
+  const accountLabel = isIm ? "账号" : "客服";
+
   const cols = useMemo<TableColumn<ArchivedMessageRow>[]>(
-    () => [
-      { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
-      { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
-      { key: "operator_name", header: "客服", render: (r) => r.operator_name?.trim() || "—" },
-      { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
-      {
-        key: "chat_type",
-        header: "类型",
-        render: (r) => (r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge>)
-      },
-      { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
-      { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
-      { key: "sender_name", header: "发送者名称", render: (r) => rowSenderName(r) },
-      {
-        key: "body",
-        header: "消息内容",
-        render: (r) => <BodyCell row={r} onOpen={(row, media) => setDetail({ row, media })} />
+    () => {
+      const base: TableColumn<ArchivedMessageRow>[] = [
+        { key: "captured_at", header: "采集时间", render: (r) => new Date(r.captured_at).toLocaleString() },
+        { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
+        { key: "operator_name", header: accountLabel, render: (r) => r.operator_name?.trim() || "—" }
+      ];
+      if (!isIm) {
+        base.push({ key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" });
       }
-    ],
-    []
+      base.push(
+        {
+          key: "chat_type",
+          header: "类型",
+          render: (r) => (r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge>)
+        },
+        { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
+        { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
+        { key: "sender_name", header: "发送者名称", render: (r) => rowSenderName(r) },
+        {
+          key: "body",
+          header: "消息内容",
+          render: (r) => <BodyCell row={r} onOpen={(row, media) => setDetail({ row, media })} />
+        }
+      );
+      return base;
+    },
+    [isIm, accountLabel]
   );
 
   const total = data?.pagination?.filtered_total ?? 0;
@@ -370,8 +393,12 @@ export function ChatArchivePage() {
 
   return (
     <div>
-      <div className="hx-page-title">聊天归档</div>
-      <Alert tone="info">只读 · 媒体链接可预览/下载；历史 Base64 仍兼容展示。</Alert>
+      <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
+      <Alert tone="info">
+        {isIm
+          ? "只读 · 内部 IM 消息归档；媒体链接可预览/下载。"
+          : "只读 · 媒体链接可预览/下载；历史 Base64 仍兼容展示。"}
+      </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
         <Select
@@ -385,15 +412,17 @@ export function ChatArchivePage() {
           onChange={(e) => setFilter({ direction: (e.target.value as ArchiveFilters["direction"]) || undefined })}
         />
         <Select
-          options={operatorOptions}
+          options={accountOptions}
           value={filters.operator_user_id ?? ""}
           onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
         />
-        <Select
-          options={envOptions}
-          value={filters.env_id ?? ""}
-          onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
-        />
+        {!isIm ? (
+          <Select
+            options={envOptions}
+            value={filters.env_id ?? ""}
+            onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
+          />
+        ) : null}
         <Input type="date" value={filters.date_from ?? ""} onChange={(e) => setFilter({ date_from: e.target.value || undefined })} />
         <Input type="date" value={filters.date_to ?? ""} onChange={(e) => setFilter({ date_to: e.target.value || undefined })} />
         <Button variant="ghost" onClick={reload}>
@@ -434,7 +463,7 @@ export function ChatArchivePage() {
         </AsyncView>
       </div>
 
-      <ChatArchiveExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />
+      {!isIm ? <ChatArchiveExportDialog open={exportOpen} onClose={() => setExportOpen(false)} /> : null}
 
       <Modal
         open={!!detail}
@@ -449,10 +478,14 @@ export function ChatArchivePage() {
         {detail ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
-              <span>客服</span>
+              <span>{accountLabel}</span>
               <span>{detail.row.operator_name?.trim() || "—"}</span>
-              <span>环境</span>
-              <span>{detail.row.env_id ?? "—"}</span>
+              {!isIm ? (
+                <>
+                  <span>环境</span>
+                  <span>{detail.row.env_id ?? "—"}</span>
+                </>
+              ) : null}
               <span>消息类型</span>
               <span>{detail.row.type}</span>
               <span>方向</span>

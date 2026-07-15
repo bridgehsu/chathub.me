@@ -7,13 +7,19 @@ import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
 import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
+import { useImArchiveFilterOptions } from "../hooks/useImArchiveFilterOptions";
 import {
   getArchivedGroup,
   getArchivedGroupEvents,
+  getImArchivedGroup,
+  getImArchivedGroupEvents,
   listArchivedGroups,
+  listImArchivedGroups,
   type GroupArchiveFilters
 } from "../api/archiveApi";
 import type { ArchivedGroupEventRow, ArchivedGroupRow } from "../api/types";
+
+export type GroupArchiveMode = "whatsapp" | "im";
 
 const STATUS_OPTS = [
   { value: "", label: "全部状态" },
@@ -39,20 +45,36 @@ function operatorLabel(row: { operator_name?: string | null; operator_user_id?: 
   return row.operator_name?.trim() || "—";
 }
 
-export function GroupArchivePage() {
-  const { operatorOptions, envOptions } = useArchiveFilterOptions();
+export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMode }) {
+  const isIm = mode === "im";
+  const waFilters = useArchiveFilterOptions();
+  const imFilters = useImArchiveFilterOptions();
+  const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
+  const envOptions = waFilters.envOptions;
+  const accountLabel = isIm ? "账号" : "客服";
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detailId, setDetailId] = useState<string | null>(null);
 
-  const query = useMemo<GroupArchiveFilters>(() => ({ ...filters, page, page_size: PAGE_SIZE }), [filters, page]);
-  const { data, loading, error, reload } = useAsync(() => listArchivedGroups(query), [query]);
+  const query = useMemo<GroupArchiveFilters>(() => {
+    const base = { ...filters, page, page_size: PAGE_SIZE };
+    if (isIm) delete base.env_id;
+    return base;
+  }, [filters, page, isIm]);
+  const { data, loading, error, reload } = useAsync(
+    () => (isIm ? listImArchivedGroups(query) : listArchivedGroups(query)),
+    [query, isIm]
+  );
 
   const detailQuery = useAsync(async () => {
     if (!detailId) return null;
-    const [group, events] = await Promise.all([getArchivedGroup(detailId), getArchivedGroupEvents(detailId)]);
+    const [group, events] = await Promise.all(
+      isIm
+        ? [getImArchivedGroup(detailId), getImArchivedGroupEvents(detailId)]
+        : [getArchivedGroup(detailId), getArchivedGroupEvents(detailId)]
+    );
     return { group, events };
-  }, [detailId]);
+  }, [detailId, isIm]);
 
   function setFilter(patch: Partial<GroupArchiveFilters>) {
     setPage(1);
@@ -60,45 +82,52 @@ export function GroupArchivePage() {
   }
 
   const cols = useMemo<TableColumn<ArchivedGroupRow>[]>(
-    () => [
-      { key: "captured_at", header: "采集时间", render: (r) => fmtTime(r.captured_at) },
-      { key: "title", header: "群标题", render: (r) => r.title?.trim() || "—" },
-      {
-        key: "status",
-        header: "状态",
-        render: (r) =>
-          r.status === "dissolved" ? <Badge tone="danger">已解散</Badge> : <Badge tone="success">活跃</Badge>
-      },
-      { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
-      { key: "creator_name", header: "创建人", render: (r) => r.creator_name?.trim() || "—" },
-      { key: "operator_name", header: "客服", render: (r) => operatorLabel(r) },
-      { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" },
-      { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
-      { key: "updated_at_src", header: "修改时间", render: (r) => fmtTime(r.updated_at_src) },
-      { key: "dissolved_at", header: "解散时间", render: (r) => fmtTime(r.dissolved_at) },
-      {
-        key: "id",
-        header: "操作",
-        render: (r) => (
-          <button
-            type="button"
-            className="hx-page-sub"
-            style={{
-              background: "none",
-              border: "none",
-              padding: 0,
-              color: "var(--hx-accent, #3b82f6)",
-              cursor: "pointer",
-              textDecoration: "underline"
-            }}
-            onClick={() => setDetailId(r.id)}
-          >
-            查看详情
-          </button>
-        )
+    () => {
+      const base: TableColumn<ArchivedGroupRow>[] = [
+        { key: "captured_at", header: "采集时间", render: (r) => fmtTime(r.captured_at) },
+        { key: "title", header: "群标题", render: (r) => r.title?.trim() || "—" },
+        {
+          key: "status",
+          header: "状态",
+          render: (r) =>
+            r.status === "dissolved" ? <Badge tone="danger">已解散</Badge> : <Badge tone="success">活跃</Badge>
+        },
+        { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
+        { key: "creator_name", header: "创建人", render: (r) => r.creator_name?.trim() || "—" },
+        { key: "operator_name", header: accountLabel, render: (r) => operatorLabel(r) }
+      ];
+      if (!isIm) {
+        base.push({ key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" });
       }
-    ],
-    []
+      base.push(
+        { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
+        { key: "updated_at_src", header: "修改时间", render: (r) => fmtTime(r.updated_at_src) },
+        { key: "dissolved_at", header: "解散时间", render: (r) => fmtTime(r.dissolved_at) },
+        {
+          key: "id",
+          header: "操作",
+          render: (r) => (
+            <button
+              type="button"
+              className="hx-page-sub"
+              style={{
+                background: "none",
+                border: "none",
+                padding: 0,
+                color: "var(--hx-accent, #3b82f6)",
+                cursor: "pointer",
+                textDecoration: "underline"
+              }}
+              onClick={() => setDetailId(r.id)}
+            >
+              查看详情
+            </button>
+          )
+        }
+      );
+      return base;
+    },
+    [isIm, accountLabel]
   );
 
   const eventCols = useMemo<TableColumn<ArchivedGroupEventRow>[]>(
@@ -107,9 +136,9 @@ export function GroupArchivePage() {
       { key: "event", header: "事件", render: (r) => EVENT_LABEL[r.event] ?? r.event },
       { key: "title", header: "标题", render: (r) => r.title?.trim() || "—" },
       { key: "member_count", header: "人数", render: (r) => (r.member_count == null ? "—" : String(r.member_count)) },
-      { key: "operator_name", header: "客服", render: (r) => operatorLabel(r) }
+      { key: "operator_name", header: accountLabel, render: (r) => operatorLabel(r) }
     ],
-    []
+    [accountLabel]
   );
 
   const total = data?.pagination?.filtered_total ?? 0;
@@ -117,8 +146,12 @@ export function GroupArchivePage() {
 
   return (
     <div>
-      <div className="hx-page-title">群聊留痕</div>
-      <Alert tone="info">只读 · 群创建 / 标题变更 / 人数变更 / 解散档案（#4 MVP9）。</Alert>
+      <div className="hx-page-title">{isIm ? "IM 群聊留痕" : "群聊留痕"}</div>
+      <Alert tone="info">
+        {isIm
+          ? "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。"
+          : "只读 · 群创建 / 标题变更 / 人数变更 / 解散档案（#4 MVP9）。"}
+      </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
         <Select
@@ -127,15 +160,17 @@ export function GroupArchivePage() {
           onChange={(e) => setFilter({ status: (e.target.value as GroupArchiveFilters["status"]) || undefined })}
         />
         <Select
-          options={operatorOptions}
+          options={accountOptions}
           value={filters.operator_user_id ?? ""}
           onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
         />
-        <Select
-          options={envOptions}
-          value={filters.env_id ?? ""}
-          onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
-        />
+        {!isIm ? (
+          <Select
+            options={envOptions}
+            value={filters.env_id ?? ""}
+            onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
+          />
+        ) : null}
         <Button variant="ghost" onClick={reload}>
           刷新
         </Button>
@@ -201,10 +236,14 @@ export function GroupArchivePage() {
                 <span>{d.group.member_count ?? "—"}</span>
                 <span>创建人</span>
                 <span>{d.group.creator_name?.trim() || "—"}</span>
-                <span>客服</span>
+                <span>{accountLabel}</span>
                 <span>{operatorLabel(d.group)}</span>
-                <span>环境</span>
-                <span>{d.group.env_id ?? "—"}</span>
+                {!isIm ? (
+                  <>
+                    <span>环境</span>
+                    <span>{d.group.env_id ?? "—"}</span>
+                  </>
+                ) : null}
                 <span>创建时间</span>
                 <span>{fmtTime(d.group.created_at_src)}</span>
                 <span>修改时间</span>

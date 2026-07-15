@@ -25,6 +25,7 @@ import { releaseArtifactRoutes } from "./releases/artifacts.js";
 import { updateStreamRoutes } from "./releases/stream.js";
 import { archiveRoutes } from "./archive/routes.js";
 import { archiveGroupRoutes } from "./archive/groups.js";
+import { archiveImRoutes } from "./archive/im-routes.js";
 import { takeoverRoutes } from "./takeover/routes.js";
 import fastifyWebsocket from "@fastify/websocket";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
@@ -118,6 +119,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
     await scope.register(archiveRoutes);
   });
   void app.register(archiveGroupRoutes);
+  void app.register(archiveImRoutes);
   void app.register(takeoverRoutes);
 
   // 内部 IM 实时通道（WebSocket）

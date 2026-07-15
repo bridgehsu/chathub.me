@@ -7,6 +7,10 @@ import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.js";
 import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
+import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+
+/** WhatsApp 归档：排除 IM（含历史 platform 为空 / whatsapp） */
+const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
 /*
  * MVP7 客户留痕 · 聊天记录归档。
@@ -232,11 +236,11 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const [msgEnvs, groupEnvs, users] = await Promise.all([
         prisma.archivedMessage.groupBy({
           by: ["envId"],
-          where: { tenantId: u.tenant_id, envId: { not: null } }
+          where: { tenantId: u.tenant_id, envId: { not: null }, ...WA_PLATFORM_WHERE }
         }),
         prisma.archivedGroup.groupBy({
           by: ["envId"],
-          where: { tenantId: u.tenant_id, envId: { not: null } }
+          where: { tenantId: u.tenant_id, envId: { not: null }, ...WA_PLATFORM_WHERE }
         }),
         prisma.user.findMany({
           where: { tenantId: u.tenant_id },
@@ -270,7 +274,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const q = req.query;
       const page = Math.max(Number(q.page) || 1, 1);
       const pageSize = Math.min(Math.max(Number(q.page_size) || 20, 1), 100);
-      const where: Record<string, unknown> = { tenantId: u.tenant_id };
+      const where: Record<string, unknown> = { tenantId: u.tenant_id, ...WA_PLATFORM_WHERE };
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
       if (q.chat_type) where.chatType = q.chat_type;
       if (q.direction) where.direction = q.direction;
@@ -309,7 +313,9 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
-      const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+      const m = await prisma.archivedMessage.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE }
+      });
       if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       await writeAudit(prisma, {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_VIEWED",
@@ -340,7 +346,10 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
-      const m = await prisma.archivedMessage.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
+      const m = await prisma.archivedMessage.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        select: { id: true }
+      });
       if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       const revs = await prisma.archivedMessageRevision.findMany({ where: { messageId: m.id }, orderBy: { revision: "asc" } });
       return reply.send({
@@ -364,7 +373,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       if (chatType !== "direct" && chatType !== "group") return bad(reply, req);
       const grouped = await prisma.archivedMessage.groupBy({
         by: ["operatorUserId", "conversationRef"],
-        where: { tenantId: u.tenant_id, chatType, operatorUserId: { not: null } },
+        where: { tenantId: u.tenant_id, chatType, operatorUserId: { not: null }, ...WA_PLATFORM_WHERE },
         _count: { _all: true },
         _max: { capturedAt: true }
       });
@@ -402,7 +411,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       if ((chatType !== "direct" && chatType !== "group") || !operatorUserId) return bad(reply, req);
       const grouped = await prisma.archivedMessage.groupBy({
         by: ["conversationRef"],
-        where: { tenantId: u.tenant_id, chatType, operatorUserId },
+        where: { tenantId: u.tenant_id, chatType, operatorUserId, ...WA_PLATFORM_WHERE },
         _count: { _all: true },
         _max: { sentAt: true, capturedAt: true }
       });
@@ -418,7 +427,13 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const data = await Promise.all(
         capped.map(async (g) => {
           const samples = await prisma.archivedMessage.findMany({
-            where: { tenantId: u.tenant_id, chatType, operatorUserId, conversationRef: g.conversationRef },
+            where: {
+              tenantId: u.tenant_id,
+              chatType,
+              operatorUserId,
+              conversationRef: g.conversationRef,
+              ...WA_PLATFORM_WHERE
+            },
             orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
             take: 20
           });
@@ -487,7 +502,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           tenantId: u.tenant_id,
           chatType: chat_type,
           operatorUserId: operator_user_id,
-          conversationRef: conversation_ref
+          conversationRef: conversation_ref,
+          ...WA_PLATFORM_WHERE
         },
         orderBy: [{ sentAt: "asc" }, { capturedAt: "asc" }],
         take: 5000

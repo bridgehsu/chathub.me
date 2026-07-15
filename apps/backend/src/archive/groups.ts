@@ -5,12 +5,16 @@ import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
+import { ARCHIVE_PLATFORM_IM } from "./platform.js";
 
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
  * 群档案按 group_ref 幂等 upsert；每次变更追加 ArchivedGroupEvent（人数/标题趋势）。
  * 群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
  */
+
+/** WhatsApp 群归档：排除 IM */
+const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
 const upsertSchema = z
   .object({
@@ -40,18 +44,6 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
-
-/** 批量解析操作客服 user_id → username（客服名称） */
-async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
-  const ids = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
-  if (ids.length === 0) return new Map();
-  const prisma = getPrisma();
-  const users = await prisma.user.findMany({
-    where: { tenantId, id: { in: ids } },
-    select: { id: true, username: true }
-  });
-  return new Map(users.map((u) => [u.id, u.username]));
-}
 
 /** 批量解析操作客服 user_id → username（客服名称） */
 async function operatorNameMap(tenantId: string, userIds: Array<string | null | undefined>): Promise<Map<string, string>> {
@@ -173,7 +165,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const q = req.query;
       const page = Math.max(Number(q.page) || 1, 1);
       const pageSize = Math.min(Math.max(Number(q.page_size) || 20, 1), 100);
-      const where: Record<string, unknown> = { tenantId: u.tenant_id };
+      const where: Record<string, unknown> = { tenantId: u.tenant_id, ...WA_PLATFORM_WHERE };
       if (q.status) where.status = q.status;
       if (q.env_id) where.envId = q.env_id;
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
@@ -201,7 +193,9 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
-      const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+      const g = await prisma.archivedGroup.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE }
+      });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       await writeAudit(prisma, {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
@@ -229,7 +223,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
-      const g = await prisma.archivedGroup.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id }, select: { id: true } });
+      const g = await prisma.archivedGroup.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        select: { id: true }
+      });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       const events = await prisma.archivedGroupEvent.findMany({ where: { groupId: g.id }, orderBy: { occurredAt: "asc" } });
       const names = await operatorNameMap(u.tenant_id, events.map((e) => e.operatorUserId));

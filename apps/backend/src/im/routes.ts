@@ -5,6 +5,14 @@ import { hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
+import {
+  mirrorImGroupDissolve,
+  mirrorImGroupUpsert,
+  mirrorImMessageCreate,
+  mirrorImMessageDelete,
+  mirrorImMessageEdit,
+  safeMirror
+} from "../archive/im-mirror.js";
 import * as hub from "./hub.js";
 
 /*
@@ -271,6 +279,17 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       metadata: { success: true, action: "create_group", counts: { members: memberIds.length } },
       ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
+    safeMirror(() =>
+      mirrorImGroupUpsert({
+        tenantId: u.tenant_id,
+        operatorUserId: u.sub,
+        groupId: conv.id,
+        title: d.title ?? null,
+        creatorId: u.sub,
+        memberCount: memberIds.length,
+        event: "created"
+      })
+    );
     await emitConvUpdated(conv.id);
     return reply.status(201).send({ ok: true, data: { id: conv.id, type: "group", existed: false } });
   });
@@ -316,6 +335,18 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       actionType: "IM_CONVERSATION_RENAMED", resourceType: "im_conversation", resourceId: conv.id,
       metadata: { success: true }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
+    const memberCount = (await activeMemberIds(conv.id)).length;
+    safeMirror(() =>
+      mirrorImGroupUpsert({
+        tenantId: u.tenant_id,
+        operatorUserId: u.sub,
+        groupId: conv.id,
+        title: parsed.data.title,
+        creatorId: conv.createdBy,
+        memberCount,
+        event: "updated"
+      })
+    );
     await emitConvUpdated(conv.id);
     return reply.send({ ok: true, data: { id: conv.id, title: parsed.data.title } });
   });
@@ -353,6 +384,20 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       actionType: "IM_MEMBER_ADDED", resourceType: "im_conversation", resourceId: conv.id,
       metadata: { success: true, counts: { added } }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
+    if (added > 0) {
+      const memberCount = (await activeMemberIds(conv.id)).length;
+      safeMirror(() =>
+        mirrorImGroupUpsert({
+          tenantId: u.tenant_id,
+          operatorUserId: u.sub,
+          groupId: conv.id,
+          title: conv.title,
+          creatorId: conv.createdBy,
+          memberCount,
+          event: "updated"
+        })
+      );
+    }
     await emitConvUpdated(conv.id);
     return reply.send({ ok: true, data: { added } });
   });
@@ -385,6 +430,20 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       actionType: "IM_MEMBER_REMOVED", resourceType: "im_conversation", resourceId: conv.id,
       metadata: { success: true, action: isSelf ? "leave" : "remove" }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
+    if (conv.type === "group") {
+      const memberCount = (await activeMemberIds(conv.id)).length;
+      safeMirror(() =>
+        mirrorImGroupUpsert({
+          tenantId: u.tenant_id,
+          operatorUserId: u.sub,
+          groupId: conv.id,
+          title: conv.title,
+          creatorId: conv.createdBy,
+          memberCount,
+          event: "updated"
+        })
+      );
+    }
     await emitConvUpdated(conv.id);
     hub.sendToUsers([target], "im.conversation_updated", { id: conv.id, type: conv.type, title: conv.title, status: conv.status, removed: true });
     return reply.send({ ok: true, data: { removed: target } });
@@ -467,6 +526,13 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       actionType: "IM_CONVERSATION_DISSOLVED", resourceType: "im_conversation", resourceId: conv.id,
       metadata: { success: true }, ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
+    safeMirror(() =>
+      mirrorImGroupDissolve({
+        tenantId: u.tenant_id,
+        operatorUserId: u.sub,
+        groupId: conv.id
+      })
+    );
     await emitConvUpdated(conv.id);
     return reply.send({ ok: true, data: { id: conv.id, status: "dissolved" } });
   });
@@ -573,6 +639,27 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       return m;
     });
     hub.sendToUsers(await activeMemberIds(conv.id), "im.message", messageRow(created));
+    let peerUserId: string | null = null;
+    if (conv.type === "direct") {
+      const peer = (await activeMemberIds(conv.id)).find((id) => id !== u.sub);
+      peerUserId = peer ?? null;
+    }
+    safeMirror(() =>
+      mirrorImMessageCreate({
+        tenantId: u.tenant_id,
+        senderId: u.sub,
+        conversationId: conv.id,
+        chatType: conv.type as "direct" | "group",
+        groupTitle: conv.title,
+        peerUserId,
+        messageId: created.id,
+        type: created.type,
+        body: created.body,
+        storageKey: created.storageKey,
+        fileName: created.fileName,
+        sentAt: created.createdAt
+      })
+    );
     return reply.status(201).send({ ok: true, data: messageRow(created) });
   });
 
@@ -597,6 +684,15 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
       return m;
     });
     hub.sendToUsers(await activeMemberIds(updated.conversationId), "im.message_edited", messageRow(updated));
+    safeMirror(() =>
+      mirrorImMessageEdit({
+        tenantId: u.tenant_id,
+        messageId: updated.id,
+        editorId: u.sub,
+        editedBody: parsed.data.body,
+        at: now
+      })
+    );
     return reply.send({ ok: true, data: messageRow(updated) });
   });
 
@@ -636,6 +732,14 @@ export async function imRoutes(app: FastifyInstance): Promise<void> {
     hub.sendToUsers(await activeMemberIds(updated.conversationId), "im.message_deleted", {
       conversation_id: updated.conversationId, message_id: updated.id
     });
+    safeMirror(() =>
+      mirrorImMessageDelete({
+        tenantId: u.tenant_id,
+        messageId: updated.id,
+        operatorId: u.sub,
+        at: now
+      })
+    );
     // 本人撤回时把正文回传，便于客户端填回输入框重新发送（软删后 messageRow.body 为 null）
     return reply.send({
       ok: true,

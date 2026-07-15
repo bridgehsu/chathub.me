@@ -39,6 +39,49 @@ export function getArchiveFilterOptions(client: ApiClient = apiClient): Promise<
   return client.get<ArchiveFilterOptions>("/archive/filter-options");
 }
 
+export interface ImArchiveFilterOptions {
+  accounts: Array<{ user_id: string; name: string; status?: string }>;
+}
+
+export function getImArchiveFilterOptions(client: ApiClient = apiClient): Promise<ImArchiveFilterOptions> {
+  return client.get<ImArchiveFilterOptions>("/archive/im/filter-options");
+}
+
+export function listImArchivedMessages(
+  filters: ArchiveFilters = {},
+  client: ApiClient = apiClient
+) {
+  const query: Record<string, string | number | undefined> = {
+    ...filters,
+    env_id: undefined,
+    deleted: filters.deleted !== undefined ? (String(filters.deleted) as unknown as string) : undefined
+  };
+  return client.getEnvelope<ArchivedMessageRow[]>("/archive/im/messages", { query });
+}
+
+export function listImArchivedGroups(
+  filters: GroupArchiveFilters = {},
+  client: ApiClient = apiClient
+) {
+  return client.getEnvelope<ArchivedGroupRow[]>("/archive/im/groups", {
+    query: { ...filters, env_id: undefined }
+  });
+}
+
+export function getImArchivedGroup(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupRow> {
+  return client.get<ArchivedGroupRow>(`/archive/im/groups/${id}`);
+}
+
+export function getImArchivedGroupEvents(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupEventRow[]> {
+  return client.get<ArchivedGroupEventRow[]>(`/archive/im/groups/${id}/events`);
+}
+
 export function listArchivedMessages(
   filters: ArchiveFilters = {},
   client: ApiClient = apiClient

@@ -41,6 +41,8 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "tts-settings": "ttsSettings",
   "chat-archive": "chatArchive",
   "group-archive": "groupArchive",
+  "im-chat-archive": "imChatArchive",
+  "im-group-archive": "imGroupArchive",
   "assignment": "assignment",
   "takeover": "takeover",
   "releases": "releases",
@@ -109,6 +111,8 @@ export function AdminShell() {
           {nav.active === "tts-settings" && caps.ttsSettings && <TtsSettingsPage />}
           {nav.active === "chat-archive" && caps.chatArchive && <ChatArchivePage />}
           {nav.active === "group-archive" && caps.groupArchive && <GroupArchivePage />}
+          {nav.active === "im-chat-archive" && caps.imChatArchive && <ChatArchivePage mode="im" />}
+          {nav.active === "im-group-archive" && caps.imGroupArchive && <GroupArchivePage mode="im" />}
           {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}

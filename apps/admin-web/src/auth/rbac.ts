@@ -59,6 +59,8 @@ export interface NavCaps {
   // Batch1
   chatArchive: boolean;
   groupArchive: boolean;
+  imChatArchive: boolean;
+  imGroupArchive: boolean;
   assignment: boolean;
   takeover: boolean;
   releases: boolean;
@@ -81,6 +83,8 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     ttsSettings: can(matrix, role, "TTS_SETTINGS_READ"),
     chatArchive: can(matrix, role, "ARCHIVE_READ"),
     groupArchive: can(matrix, role, "ARCHIVE_READ"),
+    imChatArchive: can(matrix, role, "ARCHIVE_READ"),
+    imGroupArchive: can(matrix, role, "ARCHIVE_READ"),
     assignment: can(matrix, role, "ASSIGNMENT_READ"),
     takeover: can(matrix, role, "TAKEOVER_CONTROL"),
     releases: can(matrix, role, "RELEASE_READ"),
