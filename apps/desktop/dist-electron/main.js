@@ -109,11 +109,21 @@ let sendGuardTimer = null;
 let sendGuardNativeTimer = null;
 let recentDlpTimer = null;
 const archiveTrace = new wa_archive_trace_js_1.WhatsAppArchiveTrace();
-/** Presence 心跳：登录后定期上报 WA + 进行中会话，供管理员接管工作台比对。 */
-const PRESENCE_HEARTBEAT_MS = 30_000;
+/**
+ * Presence 心跳：登录后定期上报 WA + 进行中会话，供管理员接管工作台比对。
+ * WA splash / 重载后常见：Store 已有本机号（sessionReady）但 Chat 列表尚未灌入 →
+ * 首 tick 常为空 chats；若固定 30s 一拍，管理端会话会晚最多约一个周期。
+ * 空会话时用短间隔快采，采到会话后再回到稳态间隔。
+ */
+const PRESENCE_HEARTBEAT_STEADY_MS = 30_000;
+const PRESENCE_HEARTBEAT_BURST_MS = 2_000;
+/** 空会话快采上限，避免永久空账号（新号无会话）打满后端。 */
+const PRESENCE_HEARTBEAT_BURST_MAX_MS = 5 * 60_000;
 let presenceHeartbeatTimer = null;
 let presenceHeartbeatConfig = null;
 let presenceHeartbeatInFlight = false;
+let presenceHeartbeatMode = "burst";
+let presenceHeartbeatBurstStartedAt = 0;
 /** 会话级接管：轮询 state/me + 本地遮罩（仅匹配当前激活聊） */
 const TAKEOVER_FETCH_MS = 5_000;
 /** 页内已有 200ms 监听；此处仅刷新 targets 注入，间隔可放宽 */
@@ -305,7 +315,37 @@ function stopWaPresenceHeartbeat(reason) {
     }
     presenceHeartbeatConfig = null;
     presenceHeartbeatInFlight = false;
+    presenceHeartbeatMode = "burst";
+    presenceHeartbeatBurstStartedAt = 0;
     stopTakeoverWatch(reason);
+}
+function armWaPresenceHeartbeatTimer(mode) {
+    if (presenceHeartbeatTimer) {
+        clearInterval(presenceHeartbeatTimer);
+        presenceHeartbeatTimer = null;
+    }
+    presenceHeartbeatMode = mode;
+    const ms = mode === "burst" ? PRESENCE_HEARTBEAT_BURST_MS : PRESENCE_HEARTBEAT_STEADY_MS;
+    presenceHeartbeatTimer = setInterval(() => {
+        void tickWaPresenceHeartbeat();
+    }, ms);
+}
+/** 空 chats 且未超过快采上限 → burst；否则 steady。 */
+function refreshWaPresenceHeartbeatMode(chatCount) {
+    if (!presenceHeartbeatConfig)
+        return;
+    const elapsed = Date.now() - presenceHeartbeatBurstStartedAt;
+    const wantBurst = chatCount === 0 && elapsed < PRESENCE_HEARTBEAT_BURST_MAX_MS;
+    const next = wantBurst ? "burst" : "steady";
+    if (next === presenceHeartbeatMode && presenceHeartbeatTimer)
+        return;
+    armWaPresenceHeartbeatTimer(next);
+    diagLog("wa_presence_heartbeat_mode", {
+        mode: next,
+        chat_count: chatCount,
+        burst_elapsed_ms: elapsed,
+        no_chat_text_logged: true
+    });
 }
 /** 关闭客户端 / WA 退出：立刻通知后端清 live 并标离线（不等 90s TTL）。 */
 async function flushWaPresenceOffline(reason, opts) {
@@ -425,6 +465,10 @@ async function tickWaPresenceHeartbeat() {
                         baseUrl: cfg.baseUrl
                     });
                 }
+                else {
+                    // Store 尚未就绪（splash）：保持快采，尽快在会话灌入后上报
+                    refreshWaPresenceHeartbeatMode(0);
+                }
             }
             return;
         }
@@ -457,11 +501,13 @@ async function tickWaPresenceHeartbeat() {
             }
             return;
         }
+        const chatCount = wa_accounts.reduce((n, a) => n + a.chats.length, 0);
         diagLog("wa_presence_heartbeat_ok", {
             accounts: wa_accounts.length,
-            chats: wa_accounts.reduce((n, a) => n + a.chats.length, 0),
+            chats: chatCount,
             no_chat_text_logged: true
         });
+        refreshWaPresenceHeartbeatMode(chatCount);
         const syncedAt = new Date();
         const pad = (n) => String(n).padStart(2, "0");
         const synced_at = `${syncedAt.getFullYear()}-${pad(syncedAt.getMonth() + 1)}-${pad(syncedAt.getDate())} ${pad(syncedAt.getHours())}:${pad(syncedAt.getMinutes())}`;
@@ -491,12 +537,14 @@ function startWaPresenceHeartbeat(input) {
         accountEnvId,
         baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
     };
-    if (presenceHeartbeatTimer)
-        clearInterval(presenceHeartbeatTimer);
-    presenceHeartbeatTimer = setInterval(() => {
-        void tickWaPresenceHeartbeat();
-    }, PRESENCE_HEARTBEAT_MS);
-    diagLog("wa_presence_heartbeat_started", { account_env_id: accountEnvId, no_chat_text_logged: true });
+    // 登录 / 重载后重置快采窗口，覆盖 splash → 会话列表灌入
+    presenceHeartbeatBurstStartedAt = Date.now();
+    armWaPresenceHeartbeatTimer("burst");
+    diagLog("wa_presence_heartbeat_started", {
+        account_env_id: accountEnvId,
+        mode: "burst",
+        no_chat_text_logged: true
+    });
     void tickWaPresenceHeartbeat();
     startTakeoverWatch({ accessToken, baseUrl: presenceHeartbeatConfig.baseUrl });
 }
