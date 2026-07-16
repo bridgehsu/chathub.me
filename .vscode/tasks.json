@@ -1,0 +1,195 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "启动: Backend",
+      "type": "shell",
+      "command": "pnpm --filter @hx/backend dev",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {}
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "hx-backend",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".",
+          "endsPattern": "Server listening"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-start",
+        "clear": true
+      }
+    },
+    {
+      "label": "启动: Admin Web",
+      "type": "shell",
+      "command": "pnpm --filter @hx/admin-web dev",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "hx-admin",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".",
+          "endsPattern": "(Local:|ready in)"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-start",
+        "clear": true
+      }
+    },
+    {
+      "label": "启动: Desktop",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop dev",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "hx-desktop",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".",
+          "endsPattern": "(Local:|ready in|Electron)"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-start",
+        "clear": true
+      }
+    },
+    {
+      "label": "启动: Backend + Admin",
+      "dependsOn": ["启动: Backend", "启动: Admin Web"],
+      "dependsOrder": "parallel",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "group": "hx-start"
+      }
+    },
+    {
+      "label": "停止: Backend",
+      "type": "shell",
+      "command": "lsof -ti tcp:4000 | xargs kill -9 2>/dev/null || true; echo 'Backend stopped (port 4000)'",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "group": "hx-stop",
+        "clear": true,
+        "showReuseMessage": false,
+        "close": false
+      }
+    },
+    {
+      "label": "停止: Admin Web",
+      "type": "shell",
+      "command": "lsof -ti tcp:5174 | xargs kill -9 2>/dev/null || true; echo 'Admin Web stopped (port 5174)'",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "group": "hx-stop",
+        "showReuseMessage": false
+      }
+    },
+    {
+      "label": "停止: Desktop",
+      "type": "shell",
+      "command": "lsof -ti tcp:5175 | xargs kill -9 2>/dev/null || true; pkill -f 'electron.*hx-translator|@hx/desktop' 2>/dev/null || true; echo 'Desktop stopped (port 5175)'",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "group": "hx-stop",
+        "showReuseMessage": false
+      }
+    },
+    {
+      "label": "停止: 全部",
+      "dependsOn": ["停止: Backend", "停止: Admin Web", "停止: Desktop"],
+      "dependsOrder": "parallel",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "group": "hx-stop"
+      }
+    },
+    {
+      "label": "部署: Backend",
+      "type": "shell",
+      "command": "pnpm --filter @hx/backend run deploy",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "部署: Admin Web (production)",
+      "type": "shell",
+      "command": "pnpm --filter @hx/admin-web run deploy",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "部署: Admin Web (test)",
+      "type": "shell",
+      "command": "pnpm --filter @hx/admin-web run deploy:test",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    }
+  ]
+}
