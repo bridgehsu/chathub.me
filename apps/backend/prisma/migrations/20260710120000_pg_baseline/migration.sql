@@ -1245,6 +1245,77 @@ COMMENT ON COLUMN "tts_generate_logs"."status" IS '状态：success|failed|sent|
 COMMENT ON COLUMN "tts_generate_logs"."error_message" IS '失败原因';
 COMMENT ON COLUMN "tts_generate_logs"."created_at" IS '生成时间';
 
+
+-- CreateTable
+-- WA 在线态：桌面心跳上报的 WhatsApp 账号 + 进行中会话快照（Admin/Agent 同一套；账号/会话敏感 → HMAC + 加密）
+CREATE TABLE "wa_live_presences" (
+                                     "id" TEXT NOT NULL,                                          -- 主键 cuid
+                                     "tenant_id" TEXT NOT NULL,                                   -- 所属租户
+                                     "user_id" TEXT NOT NULL,                                     -- 上报心跳的客服 userId
+                                     "env_id" TEXT,                                               -- 账号环境 id
+                                     "wa_account_hash" TEXT NOT NULL,                             -- WA 账号 HMAC（查找/去重）
+                                     "wa_account_enc" TEXT,                                       -- WA 账号密文（AES-256-GCM）
+                                     "conversation_ref" TEXT NOT NULL,                            -- 会话引用 HMAC
+                                     "conversation_id_enc" TEXT,                                  -- 会话 id 密文（AES-256-GCM）
+                                     "chat_type" TEXT NOT NULL DEFAULT 'direct',                 -- 会话类型：direct|group
+                                     "peer_name_enc" TEXT,                                        -- 对端昵称密文（AES-256-GCM）
+                                     "peer_account_enc" TEXT,                                     -- 对端账号密文（AES-256-GCM）
+                                     "last_seen_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, -- 最近心跳时间
+                                     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- 创建时间
+
+                                     CONSTRAINT "wa_live_presences_pkey" PRIMARY KEY ("id")
+);
+
+COMMENT ON TABLE "wa_live_presences" IS 'WA 在线态：桌面心跳上报的 WhatsApp 账号 + 进行中会话快照（Admin/Agent 同一套；账号/会话敏感 → HMAC + 加密）';
+COMMENT ON COLUMN "wa_live_presences"."id" IS '主键 cuid';
+COMMENT ON COLUMN "wa_live_presences"."tenant_id" IS '所属租户';
+COMMENT ON COLUMN "wa_live_presences"."user_id" IS '上报心跳的客服 userId';
+COMMENT ON COLUMN "wa_live_presences"."env_id" IS '账号环境 id';
+COMMENT ON COLUMN "wa_live_presences"."wa_account_hash" IS 'WA 账号 HMAC（查找/去重）';
+COMMENT ON COLUMN "wa_live_presences"."wa_account_enc" IS 'WA 账号密文（AES-256-GCM）';
+COMMENT ON COLUMN "wa_live_presences"."conversation_ref" IS '会话引用 HMAC';
+COMMENT ON COLUMN "wa_live_presences"."conversation_id_enc" IS '会话 id 密文（AES-256-GCM）';
+COMMENT ON COLUMN "wa_live_presences"."chat_type" IS '会话类型：direct|group';
+COMMENT ON COLUMN "wa_live_presences"."peer_name_enc" IS '对端昵称密文（AES-256-GCM）';
+COMMENT ON COLUMN "wa_live_presences"."peer_account_enc" IS '对端账号密文（AES-256-GCM）';
+COMMENT ON COLUMN "wa_live_presences"."last_seen_at" IS '最近心跳时间';
+COMMENT ON COLUMN "wa_live_presences"."created_at" IS '创建时间';
+
+-- CreateTable
+-- 素材管理：MinIO 文件存储（图片/视频/文本/文件）
+CREATE TABLE "media_files" (
+                               "id" TEXT NOT NULL,                                          -- 主键 cuid
+                               "tenant_id" TEXT NOT NULL,                                   -- 所属租户
+                               "name" TEXT NOT NULL,                                        -- 素材名称
+                               "type" TEXT NOT NULL,                                        -- 类型：image|video|text|file
+                               "mime_type" TEXT NOT NULL,                                   -- MIME 类型
+                               "size" INTEGER NOT NULL,                                     -- 文件大小（字节）
+                               "bucket_key" TEXT NOT NULL,                                  -- MinIO object key
+                               "access_mode" TEXT NOT NULL DEFAULT 'presigned',            -- 访问方式：public|presigned
+                               "status" TEXT NOT NULL DEFAULT 'active',                    -- 状态：active|deleted
+                               "uploaded_by" TEXT NOT NULL,                                 -- 上传人 userId
+                               "remark" TEXT,                                               -- 备注
+                               "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, -- 创建时间
+                               "updated_at" TIMESTAMP(3) NOT NULL,                          -- 更新时间
+
+                               CONSTRAINT "media_files_pkey" PRIMARY KEY ("id")
+);
+
+COMMENT ON TABLE "media_files" IS '素材管理：MinIO 文件存储（图片/视频/文本/文件）';
+COMMENT ON COLUMN "media_files"."id" IS '主键 cuid';
+COMMENT ON COLUMN "media_files"."tenant_id" IS '所属租户';
+COMMENT ON COLUMN "media_files"."name" IS '素材名称';
+COMMENT ON COLUMN "media_files"."type" IS '类型：image|video|text|file';
+COMMENT ON COLUMN "media_files"."mime_type" IS 'MIME 类型';
+COMMENT ON COLUMN "media_files"."size" IS '文件大小（字节）';
+COMMENT ON COLUMN "media_files"."bucket_key" IS 'MinIO object key';
+COMMENT ON COLUMN "media_files"."access_mode" IS '访问方式：public|presigned';
+COMMENT ON COLUMN "media_files"."status" IS '状态：active|deleted';
+COMMENT ON COLUMN "media_files"."uploaded_by" IS '上传人 userId';
+COMMENT ON COLUMN "media_files"."remark" IS '备注';
+COMMENT ON COLUMN "media_files"."created_at" IS '创建时间';
+COMMENT ON COLUMN "media_files"."updated_at" IS '更新时间';
+
 -- ============================================================================
 -- 索引
 -- ============================================================================
@@ -1528,3 +1599,18 @@ ALTER TABLE "tts_generate_logs" ADD CONSTRAINT "tts_generate_logs_template_id_fk
 
 -- AddForeignKey
 ALTER TABLE "tts_generate_logs" ADD CONSTRAINT "tts_generate_logs_api_key_id_fkey" FOREIGN KEY ("api_key_id") REFERENCES "tts_api_keys"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- CreateIndex
+CREATE INDEX "ix_wa_live_user" ON "wa_live_presences"("tenant_id", "user_id", "last_seen_at");
+
+-- CreateIndex
+CREATE INDEX "ix_wa_live_seen" ON "wa_live_presences"("tenant_id", "last_seen_at");
+
+-- CreateIndex — 同一租户+客服+账号+会话唯一（心跳 upsert 幂等）
+CREATE UNIQUE INDEX "uq_wa_live_presence" ON "wa_live_presences"("tenant_id", "user_id", "wa_account_hash", "conversation_ref");
+
+-- CreateIndex
+CREATE INDEX "ix_media_tenant_type_status" ON "media_files"("tenant_id", "type", "status");
+
+-- CreateIndex
+CREATE INDEX "ix_media_tenant_created" ON "media_files"("tenant_id", "created_at");

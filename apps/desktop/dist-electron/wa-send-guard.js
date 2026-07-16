@@ -1233,10 +1233,11 @@ function updateGuardPill(store) {
             pill = document.createElement("div");
             pill.id = "hx-send-guard-pill";
             pill.setAttribute("data-hx-ui", "1");
-            pill.style.cssText =
-                "position:fixed;top:8px;right:8px;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:340px";
             document.body.appendChild(pill);
         }
+        // 放在会话顶栏下方，避免挡住右上角视频/通话/搜索/菜单按钮（每次刷新样式，兼容热更新）
+        pill.style.cssText =
+            "position:fixed;top:58px;right:16px;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:340px";
         const last = store.trace && store.trace.length ? store.trace[store.trace.length - 1] : null;
         pill.textContent =
             "🛡 发送保护 开 · 输入消毒" + (store.inputSanitizedCount || 0) +

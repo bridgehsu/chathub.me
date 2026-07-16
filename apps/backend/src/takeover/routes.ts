@@ -54,6 +54,15 @@ const heartbeatSchema = z
   })
   .strict();
 
+const offlineSchema = z
+  .object({
+    fingerprint: z.string().min(1).max(256).optional(),
+    /** 仅清理该桌面环境的 live；省略则清理该用户全部 WA live */
+    env_id: z.string().max(64).optional(),
+    reason: z.string().max(64).optional()
+  })
+  .strict();
+
 const startSchema = z
   .object({
     target_user_id: z.string().min(1).max(64),
@@ -383,6 +392,57 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
+  // ── 桌面离线：关闭客户端 / WA 退出账号时立刻清 live + 标离线 ──
+  app.post("/presence/wa/offline", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = offlineSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(reply, req);
+    const u = req.user!;
+    const now = new Date();
+    const envId = parsed.data.env_id?.trim() || null;
+
+    const deleted = await prisma.$transaction(async (tx) => {
+      const whereLive = envId
+        ? { tenantId: u.tenant_id, userId: u.sub, envId }
+        : { tenantId: u.tenant_id, userId: u.sub };
+      const del = await tx.waLivePresence.deleteMany({ where: whereLive });
+
+      const remaining = await tx.waLivePresence.count({
+        where: { tenantId: u.tenant_id, userId: u.sub }
+      });
+
+      // 该用户已无任何 live：标离线；仅清某一环境且仍有其它环境 live 时保持 online
+      if (remaining === 0) {
+        await tx.userPresence.upsert({
+          where: { userId: u.sub },
+          create: { userId: u.sub, tenantId: u.tenant_id, status: "offline", lastSeenAt: now },
+          update: { status: "offline", lastSeenAt: now, tenantId: u.tenant_id }
+        });
+      }
+
+      if (parsed.data.fingerprint) {
+        await tx.device.updateMany({
+          where: { tenantId: u.tenant_id, fingerprint: parsed.data.fingerprint, status: "bound" },
+          data: { lastSeenAt: now }
+        });
+      }
+
+      return del.count;
+    });
+
+    hub.sendToTenant(u.tenant_id, "presence.wa.changed", {
+      user_id: u.sub,
+      env_id: envId,
+      reason: parsed.data.reason ?? "offline",
+      cleared: deleted,
+      at: now.toISOString()
+    });
+
+    return reply.send({
+      ok: true,
+      data: { cleared: deleted, env_id: envId, at: now.toISOString() }
+    });
+  });
+
   // ── Admin 工作台：在线账号树 + 可接管会话 ──
   app.get("/takeover/workspace", { preHandler: [requireAuth, requirePermission("TAKEOVER_CONTROL")] }, async (req, reply) => {
     const u = req.user!;
@@ -456,6 +516,11 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           source: "live" as const,
           last_seen_at: r.lastSeenAt.toISOString()
         }));
+      }
+      const p = presenceByUser.get(userId);
+      // 显式离线 / 无近期在线：不用归档兜底，避免关客户端后会话长时间幽灵残留
+      if (!p || p.status === "offline" || p.lastSeenAt.getTime() < liveCutoff.getTime()) {
+        return [];
       }
       const seen = new Set<string>();
       const out: FlatChat[] = [];
