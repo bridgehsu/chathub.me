@@ -121,12 +121,27 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         if (traceStatus) setArchiveTrace(traceStatus);
       }
     });
-    // 登录 deferred / 页面 reload 后主进程会异步再 start，轮询把「已启动/已注入」刷到 UI
+    // 登录 deferred / 页面 reload / 自动登录竞态后主进程会异步再 start，轮询把「已启动/已注入」刷到 UI；
+    // 若仍未注入则主动再调 start（覆盖退出再登、默认环境漏注入）。
     const poll = window.setInterval(() => {
       if (cancelled) return;
-      void wa.archiveTrace.status().then((s) => {
+      void wa.archiveTrace.status().then(async (s) => {
         const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
         if (traceStatus) setArchiveTrace(traceStatus);
+        const installed = Boolean(traceStatus?.installed || traceStatus?.enabled);
+        if (installed) return;
+        const accessToken = apiClient.tokens.getAccess();
+        if (!accessToken) return;
+        const retry = await wa.archiveTrace.start({
+          tenant_id: user.tenant_id,
+          user_id: user.user_id,
+          role: user.role,
+          account_env_id: accountEnvId,
+          access_token: accessToken,
+          api_base_url: archiveApiBaseUrl()
+        });
+        const next = (retry as { status?: ArchiveTraceStatus }).status;
+        if (next) setArchiveTrace(next);
       });
     }, 3000);
     // 主进程心跳用静态 token，定时同步渲染进程当前 access，避免 401 失效

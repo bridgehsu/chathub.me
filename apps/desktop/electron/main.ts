@@ -134,6 +134,9 @@ let recentDlpDesired = false;
 let archiveTraceDesired: ArchiveTraceConfig | null = null;
 /** 扫码登录页暂缓启动归档；进入会话壳后再 start。 */
 let archiveTracePending: ArchiveTraceConfig | null = null;
+/** 暂缓启动后的全局重试（不依赖 did-finish-load 的短时 loginWatch，避免自动登录竞态漏注入）。 */
+let archiveTraceDeferredRetryTimer: ReturnType<typeof setInterval> | null = null;
+let archiveTraceDeferredRetryTicks = 0;
 let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 let outboundTranslationAccessToken: string | null = null;
@@ -339,6 +342,64 @@ function stopWaPresenceHeartbeat(reason?: string): void {
   stopTakeoverWatch(reason);
 }
 
+/** 关闭客户端 / WA 退出：立刻通知后端清 live 并标离线（不等 90s TTL）。 */
+async function flushWaPresenceOffline(
+  reason: string,
+  opts?: { envId?: string; accessToken?: string; baseUrl?: string }
+): Promise<void> {
+  const token = (opts?.accessToken || presenceHeartbeatConfig?.accessToken || backendAccessToken || "").trim();
+  const base = (opts?.baseUrl || presenceHeartbeatConfig?.baseUrl || backendBaseUrl()).replace(/\/+$/, "");
+  if (!token) {
+    diagLog("wa_presence_offline_skip", { reason, cause: "no_token", no_chat_text_logged: true });
+    return;
+  }
+  const body: Record<string, string> = { reason, fingerprint: deviceFingerprint() };
+  if (opts?.envId) body.env_id = opts.envId;
+  try {
+    const res = await fetch(`${base}/presence/wa/offline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      keepalive: true
+    });
+    diagLog("wa_presence_offline_ok", {
+      reason,
+      status: res.status,
+      env_id: opts?.envId || "",
+      no_chat_text_logged: true
+    });
+  } catch (e) {
+    diagLog("wa_presence_offline_error", { reason, error: String(e), no_chat_text_logged: true });
+  }
+}
+
+/** 停止心跳并视原因立刻上报离线。 */
+async function stopWaPresenceHeartbeatAndFlush(
+  reason: string,
+  opts?: { envId?: string; flush?: boolean }
+): Promise<void> {
+  const cfg = presenceHeartbeatConfig;
+  const flush =
+    opts?.flush !== undefined
+      ? opts.flush
+      : reason === "client_quit" ||
+        reason === "clear_session" ||
+        reason === "wa_logout" ||
+        reason === "wa_environments_closed" ||
+        reason === "wa_login_page";
+  if (flush && cfg) {
+    await flushWaPresenceOffline(reason, {
+      envId: opts?.envId,
+      accessToken: cfg.accessToken,
+      baseUrl: cfg.baseUrl
+    });
+  }
+  stopWaPresenceHeartbeat(reason);
+}
+
 async function tickWaPresenceHeartbeat(): Promise<void> {
   if (presenceHeartbeatInFlight) return;
   const cfg = presenceHeartbeatConfig;
@@ -398,6 +459,22 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
 
     if (wa_accounts.length === 0) {
       diagLog("wa_presence_heartbeat_skip", { reason: "no_env_accounts", no_chat_text_logged: true });
+      // 所有环境都采不到账号：再确认是否已回到扫码/未登录，避免 Store 瞬时抖动误清
+      if (entries.length > 0) {
+        let allLogin = true;
+        for (const entry of entries) {
+          if (!(await probeWaLoginLikely(entry.view.webContents))) {
+            allLogin = false;
+            break;
+          }
+        }
+        if (allLogin) {
+          await flushWaPresenceOffline("wa_logout", {
+            accessToken: cfg.accessToken,
+            baseUrl: cfg.baseUrl
+          });
+        }
+      }
       return;
     }
 
@@ -838,9 +915,26 @@ const WA_UI_PROBE_JS = `(() => {
     '#pane-side [data-testid="cell-frame-container"], #pane-side [data-testid="list-item-"], #pane-side [role="listitem"], #pane-side [role="row"]'
   ).length;
   const hasQr = canvas > 0 || !!document.querySelector('[data-testid="qrcode"], [data-ref="qrcode"]');
-  const sessionReady = chatCells > 0;
+  // 自动登录时会话列表 DOM 可能晚于 Store；有本机号即可视为已登录（空账号也需心跳上报）。
+  let hasMe = false;
+  try {
+    const conn = window.Store && window.Store.Conn;
+    if (conn && (conn.wid || conn.me || conn.meUser || conn.user)) hasMe = true;
+  } catch (e) {}
+  if (!hasMe) {
+    try {
+      if (typeof window.require === "function") {
+        const me = window.require("WAWebUserPrefsMeUser");
+        const id =
+          me.getMaybeMePnUser?.() || me.getMePnUser?.() || me.getMaybeMeUser?.() || me.getMeUser?.()
+          || me.getMaybeMeLidUser?.() || me.getMeLidUser?.();
+        if (id) hasMe = true;
+      }
+    } catch (e) {}
+  }
+  const sessionReady = chatCells > 0 || (hasMe && !hasQr);
   const loginLikely = !sessionReady;
-  return { loginLikely, sessionReady, pane, main, canvas, chatCells, hasQr, pending, ready: document.readyState };
+  return { loginLikely, sessionReady, pane, main, canvas, chatCells, hasQr, hasMe, pending, ready: document.readyState };
 })()`;
 
 async function probeWaLoginLikely(wc: WebContents | null | undefined): Promise<boolean> {
@@ -851,6 +945,80 @@ async function probeWaLoginLikely(wc: WebContents | null | undefined): Promise<b
   } catch {
     return true;
   }
+}
+
+function stopArchiveTraceDeferredRetry(reason?: string): void {
+  if (archiveTraceDeferredRetryTimer) {
+    clearInterval(archiveTraceDeferredRetryTimer);
+    archiveTraceDeferredRetryTimer = null;
+  }
+  if (reason && archiveTraceDeferredRetryTicks > 0) {
+    diagLog("archive_trace_deferred_retry_stopped", {
+      reason,
+      ticks: archiveTraceDeferredRetryTicks,
+      no_chat_text_logged: true
+    });
+  }
+  archiveTraceDeferredRetryTicks = 0;
+}
+
+/**
+ * 会话已就绪时启动归档注入 + presence 心跳。
+ * 覆盖：自动登录竞态、退出再登（SPA 无 did-finish-load）、切环境复用视图。
+ */
+async function tryStartArchiveTraceAndPresence(reason: string): Promise<boolean> {
+  const config = archiveTracePending || archiveTraceDesired;
+  const wc = waView?.webContents;
+  if (!config || !wc || wc.isDestroyed()) return false;
+  if (await probeWaLoginLikely(wc)) return false;
+  try {
+    archiveTracePending = null;
+    await archiveTrace.start(wc, config);
+    startWaPresenceHeartbeat({
+      accessToken: config.accessToken,
+      accountEnvId: config.accountEnvId,
+      baseUrl: config.baseUrl
+    });
+    stopArchiveTraceDeferredRetry("started");
+    diagLog("archive_trace_started", {
+      account_env_id: config.accountEnvId,
+      deferred: reason !== "immediate",
+      reason,
+      no_chat_text_logged: true
+    });
+    return true;
+  } catch (error) {
+    diagLog("archive_trace_start_error", { error: String(error), reason, no_chat_text_logged: true });
+    return false;
+  }
+}
+
+/** 暂缓注入后持续探测，直到 Store/会话列表就绪（最长约 10 分钟）。 */
+function scheduleArchiveTraceDeferredRetry(reason: string): void {
+  if (!archiveTracePending && !archiveTraceDesired) return;
+  if (archiveTraceDeferredRetryTimer) return;
+  archiveTraceDeferredRetryTicks = 0;
+  diagLog("archive_trace_deferred_retry_started", { reason, no_chat_text_logged: true });
+  archiveTraceDeferredRetryTimer = setInterval(() => {
+    archiveTraceDeferredRetryTicks += 1;
+    if (archiveTraceDeferredRetryTicks > 300) {
+      stopArchiveTraceDeferredRetry("max_ticks");
+      return;
+    }
+    if (!archiveTracePending && !archiveTraceDesired) {
+      stopArchiveTraceDeferredRetry("no_config");
+      return;
+    }
+    void tryStartArchiveTraceAndPresence("deferred_retry").then((ok) => {
+      if (ok) return;
+      // 仍在扫码页：保持 pending，继续等
+      if (archiveTraceDesired && !archiveTracePending) {
+        archiveTracePending = archiveTraceDesired;
+      }
+    });
+  }, 2000);
+  // 立刻尝试一次（自动登录常在 1–3s 内 Store 就绪）
+  void tryStartArchiveTraceAndPresence(reason);
 }
 
 function stableEnvironmentHash(parts: string[]): string {
@@ -910,7 +1078,8 @@ function closeAllWhatsAppViews(reason: string): void {
   archiveTrace.stop();
   archiveTraceDesired = null;
   archiveTracePending = null;
-  stopWaPresenceHeartbeat(reason);
+  stopArchiveTraceDeferredRetry(reason);
+  void stopWaPresenceHeartbeatAndFlush("wa_environments_closed", { flush: true });
   sendGuardDesired = false;
   recentDlpDesired = false;
   const count = cachedWaViews.size;
@@ -988,27 +1157,11 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
         .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
     }
     // pending（本次 deferred）优先；否则用 desired（reload 后恢复）
-    const toStart =
-      currentWaEnvironmentHash === environmentHash
-        ? (archiveTracePending || archiveTraceDesired)
-        : null;
-    if (toStart) {
-      archiveTracePending = null;
-      void archiveTrace
-        .start(wc, toStart)
-        .then(() => {
-          diagLog("archive_trace_started", {
-            account_env_id: toStart.accountEnvId,
-            deferred: true,
-            no_chat_text_logged: true
-          });
-          startWaPresenceHeartbeat({
-            accessToken: toStart.accessToken,
-            accountEnvId: toStart.accountEnvId,
-            baseUrl: toStart.baseUrl
-          });
-        })
-        .catch((e: unknown) => diagLog("archive_trace_start_error", { error: String(e) }));
+    if (currentWaEnvironmentHash === environmentHash) {
+      if (archiveTraceDesired && !archiveTracePending) archiveTracePending = archiveTraceDesired;
+      void tryStartArchiveTraceAndPresence("post_login_safety").then((ok) => {
+        if (!ok) scheduleArchiveTraceDeferredRetry("post_login_safety_wait");
+      });
     }
   };
   const probeWaUi = (): Promise<{
@@ -1093,11 +1246,15 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
           .executeJavaScript(buildSendGuardDisableInjection(), true)
           .then(() => diagLog("sendguard_stripped_on_login"))
           .catch(() => undefined);
-        // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety 会再 start
+        // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety / deferredRetry 会再 start
         try {
           if (archiveTraceDesired) archiveTracePending = archiveTraceDesired;
           archiveTrace.stop();
-          stopWaPresenceHeartbeat("wa_login_page");
+          stopWaPresenceHeartbeatAndFlush("wa_login_page", {
+            flush: true,
+            envId: accountEnvId || currentWaAccountEnvId || undefined
+          }).catch(() => undefined);
+          scheduleArchiveTraceDeferredRetry("wa_login_page");
         } catch {
           /* ignore */
         }
@@ -1147,6 +1304,14 @@ function activateWhatsAppView(entry: CachedWaView): void {
     sendStatus(resolveWaViewState(entry, wc));
     // 切环境后立即刷新接管遮罩（被接管立刻遮挡，接管人立刻提示）
     void applyTakeoverMaskToWc(wc);
+    // 复用已登录视图 / 默认环境首次激活：补上可能因自动登录竞态漏掉的会话注入与心跳。
+    // 仅当 desired 已是当前环境（同 env 重激活）；切到新环境时由随后的 archiveTrace.start 更新 desired。
+    if (archiveTraceDesired && archiveTraceDesired.accountEnvId === entry.accountEnvId) {
+      archiveTracePending = archiveTraceDesired;
+      void tryStartArchiveTraceAndPresence("activate_view").then((ok) => {
+        if (!ok) scheduleArchiveTraceDeferredRetry("activate_view_wait");
+      });
+    }
   }
 }
 
@@ -1292,6 +1457,7 @@ function registerIpc(): void {
     archiveTraceDesired = config;
     if (await probeWaLoginLikely(waView.webContents)) {
       archiveTracePending = config;
+      scheduleArchiveTraceDeferredRetry("ipc_deferred_login");
       diagLog("archive_trace_deferred_login", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
       return { ok: true, deferred: true, status: archiveTrace.getStatus() };
     }
@@ -1303,17 +1469,22 @@ function registerIpc(): void {
         accountEnvId: config.accountEnvId,
         baseUrl: config.baseUrl
       });
+      stopArchiveTraceDeferredRetry("ipc_started");
       diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
       return { ok: true, status };
     } catch (error) {
       diagLog("archive_trace_start_error", { error: String(error) });
-      return { ok: false, error: String(error) };
+      // Store 偶发未就绪：转入 deferred 重试，避免默认环境永久漏注入
+      archiveTracePending = config;
+      scheduleArchiveTraceDeferredRetry("ipc_start_error");
+      return { ok: false, error: String(error), deferred: true, status: archiveTrace.getStatus() };
     }
   });
 
   ipcMain.handle("hx:wa:archive-trace-stop", async () => {
     archiveTraceDesired = null;
     archiveTracePending = null;
+    stopArchiveTraceDeferredRetry("ipc_stop");
     const status = archiveTrace.stop();
     // Presence 心跳与归档解耦：停止归档不影响接管工作台在线态。
     diagLog("archive_trace_stopped", { no_chat_text_logged: true });
@@ -1351,7 +1522,7 @@ function registerIpc(): void {
     if (entry) {
       destroyCachedWaView(entry);
       setCurrentWaView(null);
-      stopWaPresenceHeartbeat("clear_session");
+      stopWaPresenceHeartbeatAndFlush("clear_session", { flush: true }).catch(() => undefined);
       sendStatus("disabled");
       return { cleared: true, need_reopen: true };
     }
@@ -2129,6 +2300,13 @@ function createWindow(): void {
     }
   });
 
+  // macOS 关窗未必 quit；关主窗口时也立刻上报离线
+  win.on("close", () => {
+    if (presenceHeartbeatConfig) {
+      void flushWaPresenceOffline("window_close");
+    }
+  });
+
   win.webContents.on("did-finish-load", () => {
     console.log("[hx] renderer loaded:", win!.webContents.getURL());
     if (VERIFY) {
@@ -2629,6 +2807,20 @@ void app.whenReady().then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+let presenceOfflineFlushOnQuitStarted = false;
+app.on("before-quit", (e) => {
+  if (presenceOfflineFlushOnQuitStarted || !presenceHeartbeatConfig) return;
+  presenceOfflineFlushOnQuitStarted = true;
+  e.preventDefault();
+  void (async () => {
+    try {
+      await stopWaPresenceHeartbeatAndFlush("client_quit", { flush: true });
+    } finally {
+      app.quit();
+    }
+  })();
 });
 
 app.on("window-all-closed", () => {

@@ -283,11 +283,11 @@ export function TakeoverPage() {
     reload: reloadWorkspace
   } = useAsync(() => getTakeoverWorkspace(), []);
 
-  // 桌面心跳约 30s 一轮，后台自动刷新以便看到 live 状态
+  // 桌面心跳约 30s；离线会即时上报。缩短刷新间隔以便后台尽快反映在线/会话变化
   useEffect(() => {
     const timer = window.setInterval(() => {
       reloadWorkspace();
-    }, 15_000);
+    }, 5_000);
     return () => window.clearInterval(timer);
   }, [reloadWorkspace]);
 
