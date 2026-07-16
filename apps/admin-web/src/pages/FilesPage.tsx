@@ -1,7 +1,8 @@
 /*
- * 素材管理页：Table 展示 + 上传 / 编辑 / 删除 / 预览
+ * 素材管理：四分类 Tab（图片 / 视频 / 文字 / 文件）分开展示与分页。
+ * 图片：缩略图网格 + 弹窗预览；视频：图标卡片 + 弹窗播放；文件：图标卡片 + 下载；文字：表格。
  */
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect, type ReactNode } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, Select, Tabs, Textarea } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
@@ -63,20 +64,15 @@ const TYPE_TONES: Record<MediaFileType, "success" | "info" | "warning" | "neutra
   image: "success", video: "info", text: "warning", file: "neutral"
 };
 
-const TYPE_ICONS: Record<MediaFileType, string> = {
-  image: "🖼", video: "🎬", text: "📄", file: "📎"
-};
-
 const ACCESS_LABELS: Record<MediaAccessMode, string> = {
   public: "公开", presigned: "临时链接"
 };
 
-const TYPE_FILTER_OPTS = [
-  { value: "", label: "全部类型" },
-  { value: "image", label: "图片" },
-  { value: "video", label: "视频" },
-  { value: "text", label: "文字" },
-  { value: "file", label: "文件" }
+const CATEGORY_TABS: { key: MediaFileType; label: string }[] = [
+  { key: "image", label: "图片" },
+  { key: "video", label: "视频" },
+  { key: "text", label: "文字" },
+  { key: "file", label: "文件" }
 ];
 
 const ACCESS_OPTS = [
@@ -103,6 +99,10 @@ const TEXT_UPLOAD_TAB_ITEMS = [
 
 type UploadTabKey = (typeof UPLOAD_TAB_ITEMS)[number]["key"];
 type TextUploadTabKey = (typeof TEXT_UPLOAD_TAB_ITEMS)[number]["key"];
+type PageMap = Record<MediaFileType, number>;
+
+const INITIAL_PAGES: PageMap = { image: 1, video: 1, text: 1, file: 1 };
+const INITIAL_PAGE_SIZES: PageMap = { image: 10, video: 10, text: 10, file: 10 };
 
 /** 与后端 parseTextSegments 一致：按换行拆分，忽略空行。 */
 function parseTextSegments(raw: string): string[] {
@@ -112,22 +112,106 @@ function parseTextSegments(raw: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+function detectFrontendType(mime: string): MediaFileType {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime === "text/plain") return "text";
+  return "file";
+}
+
+/** 按需拉取媒体 URL（缩略图 / 预览）。 */
+function useMediaUrl(fileId: string | null): { url: string | null; loading: boolean; error: boolean } {
+  const [url, setUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(fileId));
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    if (!fileId) {
+      setUrl(null);
+      setLoading(false);
+      setError(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(false);
+    setUrl(null);
+    void getMediaFileUrl(fileId)
+      .then((r) => {
+        if (!cancelled) {
+          setUrl(r.url);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(true);
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId]);
+
+  return { url, loading, error };
+}
+
+function MediaMeta({ file }: { file: MediaFile }) {
+  return (
+    <div className="hx-media-card__meta">
+      <div className="hx-media-card__name" title={file.name}>
+        {truncateText(file.name, 48)}
+      </div>
+      <div className="hx-media-card__sub">
+        {formatSize(file.size)} · {ACCESS_LABELS[file.access_mode]}
+      </div>
+      <div className="hx-media-card__sub">{new Date(file.created_at).toLocaleString()}</div>
+      {file.remark ? <div className="hx-media-card__sub" title={file.remark}>备注：{truncateText(file.remark, 36)}</div> : null}
+      <div className="hx-media-card__sub">上传人：{file.uploaded_by}</div>
+    </div>
+  );
+}
+
+function ImageThumb({ fileId, alt }: { fileId: string; alt: string }) {
+  const { url, loading, error } = useMediaUrl(fileId);
+  if (loading) return <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">加载中…</div>;
+  if (error || !url) return <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">无法加载</div>;
+  return <img className="hx-media-card__thumb" src={url} alt={alt} loading="lazy" />;
+}
+
+function MediaCardActions({ children }: { children: ReactNode }) {
+  return <div className="hx-media-card__actions">{children}</div>;
+}
+
+type PreviewState =
+  | { kind: "image"; file: MediaFile; url: string }
+  | { kind: "video"; file: MediaFile; url: string };
+
 // ── 主组件 ────────────────────────────────────────────────────────────────────
 
 export function FilesPage() {
   const { user, matrix } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "MEDIA_WRITE");
 
-  // 筛选
-  const [typeFilter, setTypeFilter] = useState<string>("");
-  const [keyword, setKeyword] = useState<string>("");
-  const [searchKw, setSearchKw] = useState<string>("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [activeType, setActiveType] = useState<MediaFileType>("image");
+  const [pages, setPages] = useState<PageMap>(INITIAL_PAGES);
+  const [pageSizes, setPageSizes] = useState<PageMap>(INITIAL_PAGE_SIZES);
+  const [keyword, setKeyword] = useState("");
+  const [searchKw, setSearchKw] = useState("");
+
+  const page = pages[activeType];
+  const pageSize = pageSizes[activeType];
 
   const { data: result, loading, error, reload } = useAsync(
-    () => listMediaFiles({ type: typeFilter || undefined, keyword: searchKw || undefined, page, page_size: pageSize }),
-    [typeFilter, searchKw, page, pageSize]
+    () =>
+      listMediaFiles({
+        type: activeType,
+        keyword: searchKw || undefined,
+        page,
+        page_size: pageSize
+      }),
+    [activeType, searchKw, page, pageSize]
   );
 
   const files = result?.data ?? [];
@@ -136,6 +220,8 @@ export function FilesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [copySuccess, setCopySuccess] = useState<string | null>(null);
   const copyTipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
 
   // ── 上传弹窗 ──────────────────────────────────────────────────────────────
   const [showUpload, setShowUpload] = useState(false);
@@ -168,7 +254,11 @@ export function FilesPage() {
   const openUpload = useCallback(async () => {
     setActionError(null);
     resetUploadForm();
-    try { setSizeConfig(await getSizeConfig()); } catch { /* 忽略，后端会校验 */ }
+    try {
+      setSizeConfig(await getSizeConfig());
+    } catch {
+      /* 忽略，后端会校验 */
+    }
     setShowUpload(true);
   }, [resetUploadForm]);
 
@@ -209,24 +299,27 @@ export function FilesPage() {
       return;
     }
 
-    void readFileAsDecodedText(f).then((raw) => {
-      const segments = parseTextSegments(raw);
-      setTxtPreview(segments);
-      if (segments.length === 0) {
-        setActionError("txt 文件中没有有效文字段落（空行会被忽略）");
-      }
-    }).catch(() => {
-      setActionError("无法读取 txt 文件");
-      setUploadFile(null);
-      e.target.value = "";
-    });
+    void readFileAsDecodedText(f)
+      .then((raw) => {
+        const segments = parseTextSegments(raw);
+        setTxtPreview(segments);
+        if (segments.length === 0) {
+          setActionError("txt 文件中没有有效文字段落（空行会被忽略）");
+        }
+      })
+      .catch(() => {
+        setActionError("无法读取 txt 文件");
+        setUploadFile(null);
+        e.target.value = "";
+      });
   }
 
-  const canSubmitUpload = uploadTab === "text"
-    ? textUploadTab === "type"
-      ? uploadText.trim().length > 0
-      : Boolean(uploadFile) && txtPreview.length > 0
-    : Boolean(uploadFile);
+  const canSubmitUpload =
+    uploadTab === "text"
+      ? textUploadTab === "type"
+        ? uploadText.trim().length > 0
+        : Boolean(uploadFile) && txtPreview.length > 0
+      : Boolean(uploadFile);
 
   async function handleUpload() {
     setUploading(true);
@@ -234,6 +327,7 @@ export function FilesPage() {
     setUploadSuccess(null);
     try {
       let successMsg = "上传成功";
+      let jumpType: MediaFileType = activeType;
       if (uploadTab === "text") {
         if (textUploadTab === "type") {
           const content = uploadText.trim();
@@ -246,6 +340,7 @@ export function FilesPage() {
             remark: uploadRemark || undefined
           });
           successMsg = "已上传 1 条文字素材";
+          jumpType = "text";
         } else {
           if (!uploadFile || txtPreview.length === 0) return;
           const res = await uploadMediaFile({
@@ -257,14 +352,18 @@ export function FilesPage() {
           });
           const total = res.total ?? res.files?.length ?? txtPreview.length;
           successMsg = `已批量上传 ${total} 条文字素材`;
+          jumpType = "text";
         }
       } else {
         if (!uploadFile) return;
+        jumpType = detectFrontendType(uploadFile.type);
         await uploadMediaFile({ file: uploadFile, accessMode: uploadAccessMode, remark: uploadRemark || undefined });
       }
       setShowUpload(false);
       resetUploadForm();
       setUploadSuccess(successMsg);
+      setActiveType(jumpType);
+      setPages((prev) => ({ ...prev, [jumpType]: 1 }));
       reload();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "上传失败");
@@ -313,9 +412,10 @@ export function FilesPage() {
     }
   }
 
-  const canSaveEdit = editTarget?.type === "text"
-    ? Boolean(editName.trim()) && editContent.trim().length > 0 && !editContentLoading
-    : Boolean(editName.trim());
+  const canSaveEdit =
+    editTarget?.type === "text"
+      ? Boolean(editName.trim()) && editContent.trim().length > 0 && !editContentLoading
+      : Boolean(editName.trim());
 
   async function handleSaveEdit() {
     if (!editTarget || !canSaveEdit) return;
@@ -338,7 +438,6 @@ export function FilesPage() {
     }
   }
 
-  // ── 删除 ──────────────────────────────────────────────────────────────────
   async function handleDelete(f: MediaFile) {
     if (!confirm(`确认删除「${truncateText(f.name, 40)}」？此操作不可恢复。`)) return;
     setActionError(null);
@@ -350,7 +449,6 @@ export function FilesPage() {
     }
   }
 
-  // ── 复制/预览 URL ─────────────────────────────────────────────────────────
   async function handleCopyUrl(f: MediaFile) {
     setActionError(null);
     setCopySuccess(null);
@@ -365,34 +463,66 @@ export function FilesPage() {
     }
   }
 
-  async function handlePreview(f: MediaFile) {
+  async function openInPagePreview(f: MediaFile, kind: "image" | "video") {
     setActionError(null);
+    setPreviewLoadingId(f.id);
     try {
       const { url } = await getMediaFileUrl(f.id);
-      window.open(url, "_blank");
+      setPreview({ kind, file: f, url });
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "获取预览链接失败");
+    } finally {
+      setPreviewLoadingId(null);
     }
   }
 
-  // ── Table 列 ──────────────────────────────────────────────────────────────
-  const cols: TableColumn<MediaFile>[] = [
+  async function handleDownload(f: MediaFile) {
+    setActionError(null);
+    try {
+      const { url } = await getMediaFileUrl(f.id);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = f.name;
+      a.target = "_blank";
+      a.rel = "noreferrer";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "下载失败");
+    }
+  }
+
+  function setPageForActive(next: number) {
+    setPages((prev) => ({ ...prev, [activeType]: next }));
+  }
+
+  function setPageSizeForActive(next: number) {
+    setPageSizes((prev) => ({ ...prev, [activeType]: next }));
+    setPages((prev) => ({ ...prev, [activeType]: 1 }));
+  }
+
+  function switchType(key: string) {
+    const t = key as MediaFileType;
+    setActiveType(t);
+    setActionError(null);
+  }
+
+  // ── 文字表格列 ────────────────────────────────────────────────────────────
+  const textCols: TableColumn<MediaFile>[] = [
     {
       key: "name",
       header: "名称 / 内容",
       render: (r) => (
-        <span style={{ display: "flex", alignItems: "flex-start", gap: "var(--hx-space-1)", maxWidth: 360 }}>
-          <span>{TYPE_ICONS[r.type]}</span>
-          <span style={{ wordBreak: "break-word" }}>
-            {r.type === "text" ? truncateText(r.name, 120) : r.name}
-          </span>
+        <span style={{ wordBreak: "break-word", maxWidth: 420, display: "inline-block" }}>
+          {truncateText(r.name, 120)}
         </span>
       )
     },
     {
       key: "type",
       header: "类型",
-      render: (r) => <Badge tone={TYPE_TONES[r.type]}>{TYPE_LABELS[r.type]}</Badge>
+      render: () => <Badge tone={TYPE_TONES.text}>{TYPE_LABELS.text}</Badge>
     },
     {
       key: "size",
@@ -426,34 +556,137 @@ export function FilesPage() {
       header: "操作",
       render: (r) => (
         <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
-          {r.type !== "text" && <Button variant="ghost" onClick={() => void handlePreview(r)}>预览</Button>}
-          {r.type !== "text" && <Button variant="ghost" onClick={() => void handleCopyUrl(r)}>复制链接</Button>}
-          {canWrite && <Button variant="ghost" onClick={() => void openEdit(r)}>编辑</Button>}
-          {canWrite && <Button variant="ghost" onClick={() => void handleDelete(r)}>删除</Button>}
+          {canWrite && (
+            <Button variant="ghost" onClick={() => void openEdit(r)}>
+              编辑
+            </Button>
+          )}
+          {canWrite && (
+            <Button variant="ghost" onClick={() => void handleDelete(r)}>
+              删除
+            </Button>
+          )}
         </span>
       )
     }
   ];
 
+  const totalPages = pagination ? Math.max(1, Math.ceil(pagination.total / pagination.page_size)) : 1;
+
+  function renderMediaGrid(kind: "image" | "video" | "file") {
+    return (
+      <AsyncView
+        loading={loading}
+        error={error}
+        data={files}
+        onRetry={reload}
+        isEmpty={(d) => d.length === 0}
+        emptyTitle={`暂无${TYPE_LABELS[kind]}素材`}
+      >
+        {(d) => (
+          <div className="hx-media-grid">
+            {d.map((f) => (
+              <article key={f.id} className="hx-media-card">
+                {kind === "image" ? (
+                  <ImageThumb fileId={f.id} alt={f.name} />
+                ) : (
+                  <div className={`hx-media-card__icon hx-media-card__icon--${kind}`} aria-hidden>
+                    {kind === "video" ? (
+                      <svg viewBox="0 0 64 64" width="48" height="48">
+                        <rect x="8" y="12" width="48" height="40" rx="6" fill="currentColor" opacity="0.18" />
+                        <path d="M26 22v20l18-10z" fill="currentColor" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 64 64" width="48" height="48">
+                        <path
+                          d="M18 10h20l12 12v32a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4z"
+                          fill="currentColor"
+                          opacity="0.18"
+                        />
+                        <path d="M38 10v12h12" fill="none" stroke="currentColor" strokeWidth="3" />
+                        <path d="M22 34h20M22 42h14" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                      </svg>
+                    )}
+                  </div>
+                )}
+                <MediaMeta file={f} />
+                <MediaCardActions>
+                  {kind === "image" && (
+                    <Button
+                      variant="ghost"
+                      disabled={previewLoadingId === f.id}
+                      onClick={() => void openInPagePreview(f, "image")}
+                    >
+                      {previewLoadingId === f.id ? "…" : "预览"}
+                    </Button>
+                  )}
+                  {kind === "video" && (
+                    <Button
+                      variant="ghost"
+                      disabled={previewLoadingId === f.id}
+                      onClick={() => void openInPagePreview(f, "video")}
+                    >
+                      {previewLoadingId === f.id ? "…" : "预览"}
+                    </Button>
+                  )}
+                  {kind === "file" && (
+                    <Button variant="ghost" onClick={() => void handleDownload(f)}>
+                      下载
+                    </Button>
+                  )}
+                  <Button variant="ghost" onClick={() => void handleCopyUrl(f)}>
+                    复制链接
+                  </Button>
+                  {canWrite && (
+                    <Button variant="ghost" onClick={() => void openEdit(f)}>
+                      编辑
+                    </Button>
+                  )}
+                  {canWrite && (
+                    <Button variant="ghost" onClick={() => void handleDelete(f)}>
+                      删除
+                    </Button>
+                  )}
+                </MediaCardActions>
+              </article>
+            ))}
+          </div>
+        )}
+      </AsyncView>
+    );
+  }
+
   return (
     <div>
       <div className="hx-page-title">素材管理</div>
 
-      <div className="hx-page-actions">
-        <Select
-          options={TYPE_FILTER_OPTS}
-          value={typeFilter}
-          onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}
-        />
+      <Tabs items={CATEGORY_TABS} value={activeType} onChange={switchType} />
+
+      <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
         <Input
-          placeholder="搜索名称或文字内容…"
+          placeholder={activeType === "text" ? "搜索名称或文字内容…" : "搜索文件名…"}
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") { setSearchKw(keyword); setPage(1); } }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              setSearchKw(keyword);
+              setPageForActive(1);
+            }
+          }}
         />
-        <Button variant="ghost" onClick={() => { setSearchKw(keyword); setPage(1); }}>搜索</Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setSearchKw(keyword);
+            setPageForActive(1);
+          }}
+        >
+          搜索
+        </Button>
         {canWrite && <Button onClick={() => void openUpload()}>上传素材</Button>}
-        <Button variant="ghost" onClick={reload}>刷新</Button>
+        <Button variant="ghost" onClick={reload}>
+          刷新
+        </Button>
       </div>
 
       {actionError && (
@@ -475,51 +708,134 @@ export function FilesPage() {
       )}
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
-        <AsyncView loading={loading} error={error} data={files} onRetry={reload} isEmpty={(d) => d.length === 0} emptyTitle="暂无素材">
-          {(d) => <Table columns={cols} rows={d} rowKey={(r) => r.id} />}
-        </AsyncView>
+        {activeType === "image" && renderMediaGrid("image")}
+        {activeType === "video" && renderMediaGrid("video")}
+        {activeType === "file" && renderMediaGrid("file")}
+        {activeType === "text" && (
+          <AsyncView
+            loading={loading}
+            error={error}
+            data={files}
+            onRetry={reload}
+            isEmpty={(d) => d.length === 0}
+            emptyTitle="暂无文字素材"
+          >
+            {(d) => <Table columns={textCols} rows={d} rowKey={(r) => r.id} />}
+          </AsyncView>
+        )}
       </div>
 
-      {/* 分页 */}
       {pagination && pagination.total > 0 && (
-        <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
+        <div
+          className="hx-row"
+          style={{
+            gap: "var(--hx-space-2)",
+            marginTop: "var(--hx-space-3)",
+            justifyContent: "center",
+            alignItems: "center",
+            flexWrap: "wrap"
+          }}
+        >
           <Select
             options={PAGE_SIZE_OPTS}
             value={String(pageSize)}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value) || 10);
-              setPage(1);
-            }}
+            onChange={(e) => setPageSizeForActive(Number(e.target.value) || 10)}
           />
-          <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>上一页</Button>
+          <Button variant="ghost" disabled={page <= 1} onClick={() => setPageForActive(page - 1)}>
+            上一页
+          </Button>
           <span className="hx-page-sub">
-            第 {page} 页 / 共 {Math.max(1, Math.ceil(pagination.total / pagination.page_size))} 页
-            （共 {pagination.total} 条）
+            {TYPE_LABELS[activeType]} · 第 {page} 页 / 共 {totalPages} 页（共 {pagination.total} 条）
           </span>
-          <Button
-            variant="ghost"
-            disabled={page >= Math.ceil(pagination.total / pagination.page_size)}
-            onClick={() => setPage((p) => p + 1)}
-          >
+          <Button variant="ghost" disabled={page >= totalPages} onClick={() => setPageForActive(page + 1)}>
             下一页
           </Button>
         </div>
       )}
 
+      {/* 图片 / 视频预览弹窗 */}
+      <Modal
+        open={!!preview}
+        title={preview ? `预览 · ${truncateText(preview.file.name, 40)}` : "预览"}
+        onClose={() => setPreview(null)}
+        footer={
+          preview?.kind === "video" ? (
+            <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (preview) window.open(preview.url, "_blank");
+                }}
+              >
+                新窗口打开
+              </Button>
+              <Button variant="ghost" onClick={() => setPreview(null)}>
+                关闭
+              </Button>
+            </span>
+          ) : (
+            <Button variant="ghost" onClick={() => setPreview(null)}>
+              关闭
+            </Button>
+          )
+        }
+      >
+        {preview?.kind === "image" && (
+          <img
+            src={preview.url}
+            alt={preview.file.name}
+            style={{
+              display: "block",
+              maxWidth: "100%",
+              maxHeight: "70vh",
+              margin: "0 auto",
+              borderRadius: "var(--hx-radius-md)"
+            }}
+          />
+        )}
+        {preview?.kind === "video" && (
+          <video
+            src={preview.url}
+            controls
+            playsInline
+            autoPlay
+            preload="metadata"
+            style={{
+              display: "block",
+              width: "100%",
+              maxHeight: "70vh",
+              margin: "0 auto",
+              borderRadius: "var(--hx-radius-md)",
+              background: "#000"
+            }}
+          />
+        )}
+      </Modal>
+
       {/* 上传弹窗 */}
       <Modal
         open={showUpload}
         title="上传素材"
-        onClose={() => { setShowUpload(false); resetUploadForm(); setActionError(null); }}
+        onClose={() => {
+          setShowUpload(false);
+          resetUploadForm();
+          setActionError(null);
+        }}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-            <Button
-              onClick={() => void handleUpload()}
-              disabled={uploading || !canSubmitUpload}
-            >
+            <Button onClick={() => void handleUpload()} disabled={uploading || !canSubmitUpload}>
               {uploading ? "上传中…" : "确认上传"}
             </Button>
-            <Button variant="ghost" onClick={() => { setShowUpload(false); resetUploadForm(); setActionError(null); }}>取消</Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setShowUpload(false);
+                resetUploadForm();
+                setActionError(null);
+              }}
+            >
+              取消
+            </Button>
           </span>
         }
       >
@@ -611,8 +927,7 @@ export function FilesPage() {
                       >
                         {txtPreview.map((seg, i) => (
                           <div key={i} style={{ marginBottom: "var(--hx-space-1)" }}>
-                            <Badge tone="neutral">#{i + 1}</Badge>{" "}
-                            {truncateText(seg, 100)}
+                            <Badge tone="neutral">#{i + 1}</Badge> {truncateText(seg, 100)}
                           </div>
                         ))}
                       </div>
@@ -649,21 +964,32 @@ export function FilesPage() {
       <Modal
         open={!!editTarget}
         title={editTarget?.type === "text" ? "编辑文字素材" : "编辑文件信息"}
-        onClose={() => { resetEditForm(); setActionError(null); }}
+        onClose={() => {
+          resetEditForm();
+          setActionError(null);
+        }}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button onClick={() => void handleSaveEdit()} disabled={saving || !canSaveEdit}>
               {saving ? "保存中…" : "保存"}
             </Button>
-            <Button variant="ghost" onClick={() => { resetEditForm(); setActionError(null); }}>取消</Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                resetEditForm();
+                setActionError(null);
+              }}
+            >
+              取消
+            </Button>
           </span>
         }
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-3)" }}>
           {actionError && <Alert tone="danger">{actionError}</Alert>}
 
-          {editTarget?.type === "text" && (
-            editContentLoading ? (
+          {editTarget?.type === "text" &&
+            (editContentLoading ? (
               <div className="hx-page-sub">加载文字内容…</div>
             ) : (
               <Textarea
@@ -673,8 +999,7 @@ export function FilesPage() {
                 placeholder="修改后将更新 MinIO 中的 txt 文件，桌面端发送时使用最新内容"
                 rows={8}
               />
-            )
-          )}
+            ))}
 
           <label>
             <div className="hx-page-sub">
@@ -712,12 +1037,4 @@ export function FilesPage() {
       </Modal>
     </div>
   );
-}
-
-/** 前端根据 MIME 推断类型（与后端保持一致） */
-function detectFrontendType(mime: string): MediaFileType {
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
-  if (mime === "text/plain") return "text";
-  return "file";
 }
