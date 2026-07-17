@@ -1,18 +1,126 @@
-import { Modal, Button, SafetyNotice } from "@hx/ui";
-import { defaultTranslationSettings } from "@hx/mock-data";
+import { useEffect, useState } from "react";
+import { Modal, Button, SafetyNotice, Alert } from "@hx/ui";
+import { translateReceived } from "../../api/translationApi";
+import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api/translationLang";
+import { readGlobalLanguageSettings } from "../../api/translationSettings";
+import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
+import { apiClient } from "../../api/apiClient";
 
 export interface TranslateConfirmModalProps {
   open: boolean;
   original: string;
+  accountEnvId: string;
   onCancel: () => void;
-  /** MVP 1：仅关闭弹窗，不触发任何发送路径。 */
-  onConfirm: () => void;
+  /** 确认发送前调用：用于先露出 WhatsApp 视图 */
+  onBeforeSend?: () => void;
+  onSent: () => void;
 }
 
-const mockPreview = (zh: string): string => (zh.trim() ? `[EN · mock] ${zh}` : "（无内容）");
+/**
+ * 发送翻译预览：先译后确认发送。
+ * 同源语言跳过翻译直接可发原文；敏感内容由后端/本地拒绝且不发送。
+ */
+export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, onBeforeSend, onSent }: TranslateConfirmModalProps) {
+  const langs = readGlobalLanguageSettings();
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [translated, setTranslated] = useState("");
+  const [sameLang, setSameLang] = useState(false);
+  const [detected, setDetected] = useState<string | null>(null);
 
-export function TranslateConfirmModal({ open, original, onCancel, onConfirm }: TranslateConfirmModalProps) {
-  const ts = defaultTranslationSettings;
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setTranslated("");
+    setSameLang(false);
+    setDetected(null);
+
+    void (async () => {
+      const text = original.trim();
+      if (!text) {
+        setError("输入框为空，请先输入要发送的内容");
+        setLoading(false);
+        return;
+      }
+      try {
+        const loaded = await loadDesktopTranslationPolicy(apiClient);
+        const policy = resolveDesktopTranslationPolicy(loaded.policy, {
+          source_lang: langs.source_lang,
+          target_lang: langs.send_target_lang
+        });
+        if (!policy.translation_allowed && !looksLikeTargetLanguage(text, langs.send_target_lang) && !langsEquivalent(langs.source_lang, langs.send_target_lang)) {
+          setError(policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译");
+          setLoading(false);
+          return;
+        }
+
+        if (langsEquivalent(langs.source_lang, langs.send_target_lang) || looksLikeTargetLanguage(text, langs.send_target_lang)) {
+          if (cancelled) return;
+          setSameLang(true);
+          setTranslated(text);
+          setDetected(langs.source_lang !== "auto" ? langs.source_lang : langs.send_target_lang);
+          setLoading(false);
+          return;
+        }
+
+        const result = await translateReceived({
+          redacted_text: text,
+          target_lang: langs.send_target_lang,
+          source_lang: langs.source_lang,
+          fallback_provider: policy.fallback_provider,
+          retry_count_limit: policy.retry_limit,
+          direction: "outbound_preview",
+          platform: "whatsapp",
+          account_env_id: accountEnvId
+        });
+        if (cancelled) return;
+        const same = langsEquivalent(result.detected_source_lang, langs.send_target_lang);
+        setSameLang(same);
+        setDetected(result.detected_source_lang);
+        setTranslated(same ? text : result.translated_text);
+      } catch (e) {
+        if (cancelled) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/UNSAFE|敏感|sensitive/i.test(msg)) {
+          setError("内容含敏感信息，已拦截，不能翻译发送");
+        } else {
+          setError(msg || "翻译失败");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, original, accountEnvId, langs.source_lang, langs.send_target_lang]);
+
+  async function handleConfirm() {
+    const payload = (translated || original).trim();
+    if (!payload || error) return;
+    setSending(true);
+    setError(null);
+    try {
+      onBeforeSend?.();
+      // 等 React 露出 WA WebContentsView
+      await new Promise((r) => setTimeout(r, 180));
+      const res = await window.hx?.wa?.sendTranslatedText?.({ text: payload });
+      if (!res || res.ok === false) {
+        setError(res?.error || res?.reason || "发送失败");
+        return;
+      }
+      onSent();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
+  }
+
   return (
     <Modal
       open={open}
@@ -20,29 +128,44 @@ export function TranslateConfirmModal({ open, original, onCancel, onConfirm }: T
       onClose={onCancel}
       footer={
         <>
-          <Button variant="ghost" onClick={onCancel}>取消（Esc）</Button>
-          <Button variant="primary" onClick={onConfirm}>确认发送</Button>
+          <Button variant="ghost" onClick={onCancel} disabled={sending}>
+            取消
+          </Button>
+          <Button variant="primary" onClick={() => void handleConfirm()} disabled={loading || sending || !!error || !translated.trim()}>
+            {sending ? "发送中…" : sameLang ? "直接发送原文" : "确认发送"}
+          </Button>
         </>
       }
     >
       <div className="hx-stack">
-        <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-          <span className="hx-lang-pill">发送：{ts.sendLang}</span>
-          <span className="hx-lang-pill">接收：{ts.recvLang}</span>
+        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+          <span className="hx-lang-pill">发送目标：{displayLang(langs.send_target_lang)}</span>
+          {detected ? <span className="hx-lang-pill">检测源语：{displayLang(detected)}</span> : null}
+          {sameLang ? <span className="hx-lang-pill">同源跳过翻译</span> : null}
         </div>
+        {error && <Alert tone="danger">{error}</Alert>}
         <div>
-          <div className="hx-field-label">原文（中文）</div>
-          <div style={{ background: "var(--hx-bg-space-700)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-2) var(--hx-space-3)" }}>
+          <div className="hx-field-label">原文</div>
+          <div style={{ background: "var(--hx-bg-space-700)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-2) var(--hx-space-3)", whiteSpace: "pre-wrap" }}>
             {original.trim() || "（无内容）"}
           </div>
         </div>
         <div>
-          <div className="hx-field-label">译文（{ts.sendLang}）</div>
-          <div style={{ background: "var(--hx-bg-space-700)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-2) var(--hx-space-3)", color: "var(--hx-accent-green-400)" }}>
-            {mockPreview(original)}
+          <div className="hx-field-label">{sameLang ? "将发送（原文）" : `译文（${displayLang(langs.send_target_lang)}）`}</div>
+          <div
+            style={{
+              background: "var(--hx-bg-space-700)",
+              borderRadius: "var(--hx-radius-md)",
+              padding: "var(--hx-space-2) var(--hx-space-3)",
+              color: sameLang ? "var(--hx-text-secondary)" : "var(--hx-accent-green-400)",
+              whiteSpace: "pre-wrap",
+              minHeight: 40
+            }}
+          >
+            {loading ? "翻译中…" : translated.trim() || "—"}
           </div>
         </div>
-        <SafetyNotice>确认前不会发送。T2 中「确认发送」仅关闭弹窗，不触发任何真实发送路径。</SafetyNotice>
+        <SafetyNotice>确认前不会发送。敏感内容会被拦截；同源语言不会调用翻译以节约用量。</SafetyNotice>
       </div>
     </Modal>
   );

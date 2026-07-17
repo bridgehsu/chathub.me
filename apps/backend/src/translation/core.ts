@@ -231,6 +231,26 @@ export async function translateWithFallback(input: {
     };
   }
 
+  // 显式源语与目标语相同：直接回原文，不调 provider
+  const src = normalizeLang(input.sourceLang || "auto");
+  const tgt = normalizeLang(input.targetLang);
+  if (src !== "auto" && src === tgt) {
+    return {
+      ok: true,
+      translatedText: input.redactedText,
+      detectedSourceLanguage: src,
+      provider: input.provider,
+      providerStatus: "same_language_skipped",
+      retryCount: 0,
+      fallbackUsed: false,
+      traceId,
+      cacheHit: false,
+      latencyMs: Math.max(0, (input.now?.() ?? Date.now()) - started),
+      safePayloadConfirmed: true,
+      lowConfidenceLanguage: false
+    };
+  }
+
   const cacheKey = translationCacheKey({
     provider: input.provider,
     sourceLang: input.sourceLang,

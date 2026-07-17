@@ -17,6 +17,7 @@ import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
+import { TranslationSettingsBadge } from "./TranslationSettingsBadge";
 import { ImPage } from "../im/ImPage";
 import { openImSocket } from "../im/imSocket";
 import type { ToolPanel } from "../state/useWorkspace";
@@ -63,6 +64,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   });
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
   const [imOpen, setImOpen] = useState(false);
+  const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
+  const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
   useEffect(() => {
     const next = loadSessionEnvironments(user);
@@ -117,6 +120,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.activePanel !== null ||
     ws.sessionConfigOpen ||
     ws.translateConfirmOpen ||
+    // 译发预览弹窗期间隐藏 WA；确认发送前会先露出 WA，避免 replace_failed
+    (Boolean(outboundPreview) && !outboundSending) ||
     ws.ttsGenerateOpen ||
     ws.ttsVoiceSampleOpen;
 
@@ -126,19 +131,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     void (async () => {
       const bridge = window.hx?.wa;
       const settings = readGlobalLanguageSettings();
-      const sendOn = readTranslationToggles().send_on;
       try {
-        const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
-        const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
-          source_lang: settings.source_lang,
-          target_lang: settings.send_target_lang
-        });
-        if (sendOn) await bridge?.sendGuard?.enable?.();
+        // 始终启用 Send Guard（敏感拦截）；发送翻译改走「译发」按钮
+        await bridge?.sendGuard?.enable?.();
         if (cancelled) return;
         await bridge?.translation?.configureOutbound?.({
-          enabled: sendOn && policy.translation_allowed,
-          target_lang: policy.target_lang,
-          source_lang: policy.source_lang,
+          enabled: false,
+          target_lang: settings.send_target_lang,
+          source_lang: settings.source_lang,
           access_token: apiClient.tokens.getAccess()
         });
       } catch {
@@ -147,6 +147,17 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     })();
     return () => { cancelled = true; };
   }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  // WA「译发」按钮 → 打开预览弹窗
+  useEffect(() => {
+    if (!waMode) return;
+    const off = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
+      const text = String(payload?.text || "").trim();
+      if (!text) return;
+      setOutboundPreview({ original: text });
+    });
+    return () => { off?.(); };
+  }, [waMode]);
 
   useEffect(() => {
     if (!waMode || !defaultTranslationSettings.recvOn) return;
@@ -253,6 +264,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <span>Audit <b>{auditStatus ?? "idle"}</b></span>
         {!backendOnline && <span className="hx-authbar__warn">后台不可用，DLP / Send Guard 继续本地生效</span>}
         <span className="hx-authbar__spacer" />
+        <TranslationSettingsBadge />
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
@@ -318,10 +330,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       />
 
       <TranslateConfirmModal
-        open={ws.translateConfirmOpen}
-        original={ws.composer}
-        onCancel={ws.closeTranslateConfirm}
-        onConfirm={ws.closeTranslateConfirm}
+        open={Boolean(outboundPreview) || ws.translateConfirmOpen}
+        original={outboundPreview?.original ?? ws.composer}
+        accountEnvId={ws.selectedEnvId}
+        onCancel={() => {
+          setOutboundSending(false);
+          setOutboundPreview(null);
+          ws.closeTranslateConfirm();
+        }}
+        onBeforeSend={() => {
+          // 先露出 WA，再写回译文（WebContentsView 隐藏时 DOM/原生写入都会失败）
+          setOutboundSending(true);
+        }}
+        onSent={() => {
+          setOutboundSending(false);
+          setOutboundPreview(null);
+          ws.closeTranslateConfirm();
+        }}
       />
 
       <TtsGenerateModal

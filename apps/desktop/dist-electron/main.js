@@ -2229,6 +2229,69 @@ function registerIpc() {
             return { ok: false, error: String(e) };
         }
     });
+    // WA 页「译发」按钮 → 读输入框 → 通知 React 弹出预览
+    electron_1.ipcMain.on("hx:wa:outbound-translate-clicked", () => {
+        void (async () => {
+            try {
+                if (!waView || waView.webContents.isDestroyed()) {
+                    win?.webContents.send("hx:wa:outbound-translate-preview", { text: "", error: "wa_disabled" });
+                    return;
+                }
+                const read = (await execWA((0, wa_compose_read_js_1.buildReadComposeTextInjection)()));
+                const text = typeof read?.text === "string" ? read.text.trim() : "";
+                win?.webContents.send("hx:wa:outbound-translate-preview", {
+                    text,
+                    error: text ? undefined : (read?.error || "empty_compose")
+                });
+            }
+            catch (e) {
+                win?.webContents.send("hx:wa:outbound-translate-preview", {
+                    text: "",
+                    error: e instanceof Error ? e.message : String(e)
+                });
+            }
+        })();
+    });
+    // 预览确认后：先露出 WA，再写回译文并发送；DOM 失败则走原生输入兜底
+    electron_1.ipcMain.handle("hx:wa:send-translated-text", async (_e, payload) => {
+        const p = (payload && typeof payload === "object" ? payload : {});
+        const text = typeof p.text === "string" ? p.text.trim() : "";
+        if (!text)
+            return { ok: false, error: "empty_text" };
+        if (!waView || waView.webContents.isDestroyed())
+            return { ok: false, error: "wa_disabled" };
+        try {
+            try {
+                waView.setVisible(true);
+            }
+            catch {
+                /* ignore */
+            }
+            await delay(120);
+            try {
+                waView.webContents.focus();
+            }
+            catch {
+                /* ignore */
+            }
+            await delay(40);
+            let result = (await execWA((0, wa_send_guard_js_1.buildOutboundTranslationSendInjection)(text)));
+            const ok = Boolean(result && result.ok === true);
+            if (ok) {
+                diagLog("translation_outbound_sent", { via: "dom", no_chat_text_logged: true });
+                return { ok: true, ...(result || {}) };
+            }
+            const reason = String(result?.reason || result?.error || "replace_failed");
+            diagLog("translation_outbound_dom_failed", { reason, no_chat_text_logged: true });
+            // Lexical / 视图刚显示时 DOM 写常失败 → 原生选中清空 + insertText + Enter
+            await nativeReplaceComposerText(true, text);
+            diagLog("translation_outbound_sent", { via: "native_fallback", no_chat_text_logged: true });
+            return { ok: true, native_fallback: true, previous_reason: reason };
+        }
+        catch (e) {
+            return { ok: false, error: String(e) };
+        }
+    });
     const emitTtsProgress = (phase, percent) => {
         try {
             win?.webContents.send("hx:tts:progress", { phase, percent });

@@ -33,11 +33,11 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const collected = run<{ targets: TranslationTarget[]; requested: number; pane_side_touched: boolean; scope_main_only: boolean }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(collected.requested).toBe(4);
+    expect(collected.requested).toBe(8);
     expect(collected.targets.every((target) => target.trace_id.startsWith("trace_"))).toBe(true);
     expect(collected.targets.every((target) => target.message_fingerprint_hash.startsWith("msg_hash_"))).toBe(true);
-    expect(collected.targets.filter((target) => target.segment === "quote")).toHaveLength(1);
-    expect(collected.targets.filter((target) => target.segment === "body")).toHaveLength(3);
+    expect(collected.targets.filter((target) => target.segment === "quote")).toHaveLength(2);
+    expect(collected.targets.filter((target) => target.segment === "body")).toHaveLength(6);
     expect(collected.targets.some((target) => /😂|🎉/.test(target.redacted_text))).toBe(false);
     expect(collected.pane_side_touched).toBe(false);
     expect(collected.scope_main_only).toBe(true);
@@ -79,13 +79,15 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     ]));
 
     const quote = document.querySelector('[data-testid="quoted-message"]')!;
+    const quoteSlot = quote.nextElementSibling as HTMLElement;
     const body = document.querySelector('[data-id="true_test@c.us_MSG3"] .copyable-text')!;
     expect(applied.applied).toBe(2);
-    expect(quote.querySelector("[data-hx-translated]")?.textContent).toBe("引用译文占位");
-    expect(quote.querySelector("[data-hx-translated]")?.parentElement).toBe(quote);
+    expect(quote.querySelector("[data-hx-translated]")).toBeNull();
+    expect(quoteSlot?.hasAttribute("data-hx-quote-translation-slot")).toBe(true);
+    expect(quoteSlot.querySelector("[data-hx-translated]")?.textContent).toBe("引用译文占位");
     expect(quote.querySelector(".selectable-text")?.querySelector("[data-hx-translated]")).toBeNull();
-    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("正文译文占位");
-    expect(quote.querySelector("[data-hx-retranslate-button]")).toBeNull();
+    expect(body.querySelector(":scope > [data-hx-translated]")?.textContent).toBe("正文译文占位");
+    expect(quoteSlot.querySelector("[data-hx-retranslate-button]")).toBeNull();
     expect(body.querySelector("[data-hx-retranslate-button]")).toBeTruthy();
     expect(body.querySelector("[data-hx-language-low-confidence]")).toBeTruthy();
     expect(applied.no_overlay_translation).toBe(true);
@@ -189,9 +191,82 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const nextBatch = run<{ targets: TranslationTarget[]; requested: number; skipped: number }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(nextBatch.requested).toBe(3);
+    expect(nextBatch.requested).toBe(7);
     expect(nextBatch.targets.map((t) => t.trace_id)).not.toContain(firstBatch.targets[0].trace_id);
     expect(nextBatch.skipped).toBeGreaterThanOrEqual(1);
+  });
+
+  it("collects group message body not sender display name", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const groupBody = collected.targets.find((t) => t.redacted_text.includes("会议纪要"));
+    expect(groupBody).toBeTruthy();
+    expect(groupBody!.segment).toBe("body");
+    expect(groupBody!.redacted_text).not.toContain("英杰刘");
+    expect(collected.targets.some((t) => t.redacted_text === "英杰刘")).toBe(false);
+
+    const applied = run<{ applied: number }>(buildApplyTranslationResultsInjection([{
+      trace_id: groupBody!.trace_id,
+      ok: true,
+      translated_text: "Meeting notes placeholder",
+      provider: "google",
+      retry_count: 0,
+      fallback_used: false
+    }]));
+    expect(applied.applied).toBe(1);
+    const author = document.querySelector('[data-id="true_g.us_MSG8"] [data-testid="author"]')!;
+    const body = document.querySelector('[data-id="true_g.us_MSG8"] .copyable-text')!;
+    expect(author.querySelector("[data-hx-translated]")).toBeNull();
+    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("Meeting notes placeholder");
+  });
+
+  it("translates nested quote reply body separately from quoted text", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const quoteTargets = collected.targets.filter((t) => t.segment === "quote" && t.redacted_text.includes(".txt"));
+    const body = collected.targets.find((t) => t.segment === "body" && t.redacted_text.includes("两个都可以"));
+    expect(quoteTargets).toHaveLength(1);
+    expect(body).toBeTruthy();
+    expect(body!.redacted_text).toBe("两个都可以");
+    expect(body!.redacted_text).not.toContain(".txt");
+
+    run(buildApplyTranslationResultsInjection([
+      { trace_id: quoteTargets[0].trace_id, ok: true, translated_text: "quote EN", provider: "google", retry_count: 0, fallback_used: false },
+      { trace_id: body!.trace_id, ok: true, translated_text: "Both are fine", provider: "google", retry_count: 0, fallback_used: false }
+    ]));
+    const bubble = document.querySelector('[data-id="true_g.us_MSG9"]')!;
+    const quoteEl = bubble.querySelector('[data-testid="quoted-message"]')!;
+    const quoteSlot = quoteEl.nextElementSibling as HTMLElement;
+    const copyable = bubble.querySelector(".copyable-text")!;
+    expect(quoteEl.querySelector("[data-hx-translated]")).toBeNull();
+    expect(quoteSlot?.querySelector("[data-hx-translated]")?.textContent).toBe("quote EN");
+    expect(copyable.querySelectorAll("[data-hx-translated]")).toHaveLength(2);
+    expect(copyable.querySelector(":scope > [data-hx-translated]")?.textContent).toBe("Both are fine");
+  });
+
+  it("collects multi-paragraph body as one joined target", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const multi = collected.targets.find((t) => t.redacted_text.includes("第一段") && t.redacted_text.includes("第三段"));
+    expect(multi).toBeTruthy();
+    expect(multi!.segment).toBe("body");
+    expect(multi!.redacted_text).toContain("第二段");
+  });
+
+  it("shows a short-lived toast after copying translation", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: collected.targets[0].trace_id,
+      ok: true,
+      translated_text: "安全译文占位",
+      provider: "google",
+      retry_count: 0,
+      fallback_used: false
+    }]));
+    const copyBtn = document.querySelector("[data-hx-copy-translation-button]") as HTMLButtonElement;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => undefined }
+    });
+    copyBtn.click();
+    expect(document.querySelector("[data-hx-copy-toast]")?.textContent).toBe("已复制译文");
   });
 
   it("recollects a manually requested translated bubble once without duplicate blocks", () => {
@@ -213,7 +288,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const retryBatch = run<{ targets: TranslationTarget[]; requested: number; skipped: number }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(retryBatch.requested).toBe(4);
+    expect(retryBatch.requested).toBe(8);
     expect(retryBatch.targets.map((t) => t.trace_id)).toContain(firstBatch.targets[0].trace_id);
     const retried = retryBatch.targets.find((t) => t.trace_id === firstBatch.targets[0].trace_id);
     expect(retried?.redacted_text).not.toContain("安全译文占位");

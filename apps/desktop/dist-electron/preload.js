@@ -47,6 +47,12 @@ const wa = {
     },
     readComposeText: () => electron_1.ipcRenderer.invoke("hx:wa:read-compose-text"),
     clearComposeText: () => electron_1.ipcRenderer.invoke("hx:wa:clear-compose-text"),
+    sendTranslatedText: (input) => electron_1.ipcRenderer.invoke("hx:wa:send-translated-text", input),
+    onOutboundTranslatePreview: (cb) => {
+        const handler = (_e, p) => cb(p || { text: "" });
+        electron_1.ipcRenderer.on("hx:wa:outbound-translate-preview", handler);
+        return () => electron_1.ipcRenderer.removeListener("hx:wa:outbound-translate-preview", handler);
+    },
     onStatus: (cb) => {
         const handler = (_e, p) => cb(p);
         electron_1.ipcRenderer.on("hx:wa:status", handler);

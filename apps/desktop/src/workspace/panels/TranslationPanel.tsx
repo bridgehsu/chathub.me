@@ -22,6 +22,7 @@ import {
   readTranslationToggles,
   saveTranslationToggles
 } from "../../api/translationSettings";
+import { notifyTranslationSettingsChanged } from "../TranslationSettingsBadge";
 import {
   buildTranslationPolicyAuditMetadata,
   getCachedDesktopTranslationPolicy,
@@ -38,7 +39,6 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
   const initialLang = readGlobalLanguageSettings();
   const initialToggles = readTranslationToggles();
   const [recvOn, setRecvOn] = useState(ts.recvOn && initialToggles.recv_on);
-  const [sendOn, setSendOn] = useState(ts.sendOn && initialToggles.send_on);
   const [autoDetect, setAutoDetect] = useState(ts.autoDetect);
   const [targetLang, setTargetLang] = useState(initialLang.target_lang);
   const [sendTargetLang, setSendTargetLang] = useState(initialLang.send_target_lang);
@@ -122,21 +122,23 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
 
   useEffect(() => {
     saveGlobalLanguageSettings({ source_lang: sourceLang, target_lang: targetLang, send_target_lang: sendTargetLang });
+    notifyTranslationSettingsChanged();
   }, [sendTargetLang, sourceLang, targetLang]);
 
   useEffect(() => {
-    saveTranslationToggles({ recv_on: recvOn, send_on: sendOn });
-  }, [recvOn, sendOn]);
+    saveTranslationToggles({ recv_on: recvOn });
+    notifyTranslationSettingsChanged();
+  }, [recvOn]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        if (sendOn) await window.hx?.wa?.sendGuard?.enable?.();
+        // Send Guard 仅做敏感拦截；发送翻译改为输入框旁「译发」按钮
+        await window.hx?.wa?.sendGuard?.enable?.();
         if (cancelled) return;
-        const policy = resolveDesktopTranslationPolicy(policyState.policy, { source_lang: sourceLang, target_lang: sendTargetLang });
         await window.hx?.wa?.translation?.configureOutbound?.({
-          enabled: sendOn && policy.translation_allowed,
+          enabled: false,
           target_lang: sendTargetLang,
           source_lang: sourceLang,
           access_token: apiClient.tokens.getAccess()
@@ -146,7 +148,7 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [policyState.policy, sendOn, sendTargetLang, sourceLang]);
+  }, [policyState.policy, sendTargetLang, sourceLang]);
 
   const prepareGoogleTranslationSurface = useCallback(async () => {
     await window.hx?.wa?.bubble?.clear?.();
@@ -406,8 +408,8 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
         <Switch checked={recvOn} onChange={setRecvOn} label="接收消息翻译" />
       </div>
       <div className="hx-panel-row">
-        <span>发送消息翻译</span>
-        <Switch checked={sendOn} onChange={setSendOn} label="发送消息翻译" />
+        <span>发送翻译</span>
+        <span className="hx-page-sub">输入框旁「译发」按钮 · 预览后发送</span>
       </div>
       <div className="hx-panel-section">
         <div className="hx-panel-label">翻译通道</div>
@@ -471,7 +473,7 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
       </div>
       {operationResult && <Alert tone={operationResult.includes("失败") || operationResult.includes("不能") ? "warning" : "success"}>{operationResult}</Alert>}
       {checkResult && <Alert tone={checkResult.tone}>{checkResult.text}</Alert>}
-      <Alert tone="info">发送和接收翻译都先经过安全过滤；命中手机号、邮箱、银行卡、加密地址或助记词时不会发送原文。</Alert>
+      <Alert tone="info">接收翻译可自动扫描可见消息；发送请用输入框旁「译发」预览确认。敏感内容会被拦截，不会发送原文。</Alert>
     </div>
   );
 }

@@ -932,17 +932,161 @@ function naturalizeOutboundChatTranslation(translatedText, targetLang = "auto") 
     }
     return out || original;
 }
+/** 「译发」按钮：固定悬浮在 WA 发送按钮正上方（body + fixed），避免插入 footer 被重排乱跳。 */
+function removeOutboundTranslateButton() {
+    try {
+        const store = ensureSendGuardStore();
+        if (store.outboundBtnTimer) {
+            clearInterval(store.outboundBtnTimer);
+            store.outboundBtnTimer = null;
+        }
+        const el = document.getElementById("hx-outbound-translate-btn");
+        if (el && el.parentNode)
+            el.parentNode.removeChild(el);
+    }
+    catch {
+        /* */
+    }
+}
+function applyOutboundTranslateButtonBaseStyle(btn) {
+    // 固定紧凑尺寸，避免 left+right 同时存在时被拉成通栏长条
+    btn.style.position = "fixed";
+    btn.style.zIndex = "2147483000";
+    btn.style.boxSizing = "border-box";
+    btn.style.height = "30px";
+    btn.style.minHeight = "30px";
+    btn.style.maxHeight = "30px";
+    btn.style.width = "auto";
+    btn.style.minWidth = "72px";
+    btn.style.maxWidth = "120px";
+    btn.style.padding = "0 12px";
+    btn.style.margin = "0";
+    btn.style.borderRadius = "15px";
+    btn.style.border = "1px solid #1f8f5f";
+    btn.style.background = "#10241b";
+    btn.style.color = "#9ff0c0";
+    btn.style.font = "12px/1 system-ui,-apple-system,sans-serif";
+    btn.style.fontWeight = "600";
+    btn.style.whiteSpace = "nowrap";
+    btn.style.overflow = "hidden";
+    btn.style.textOverflow = "ellipsis";
+    btn.style.cursor = "pointer";
+    btn.style.display = "inline-flex";
+    btn.style.alignItems = "center";
+    btn.style.justifyContent = "center";
+    btn.style.boxShadow = "0 4px 14px rgba(0,0,0,.35)";
+    btn.style.pointerEvents = "auto";
+    btn.style.flex = "0 0 auto";
+}
+function positionOutboundTranslateButton(btn) {
+    // 每次定位前清掉互斥属性，防止 left+right / top+bottom 同时生效把按钮拉长
+    btn.style.left = "";
+    btn.style.right = "";
+    btn.style.top = "";
+    btn.style.bottom = "";
+    btn.style.transform = "";
+    btn.style.width = "auto";
+    const sendBtn = getSendButton();
+    if (sendBtn && typeof sendBtn.getBoundingClientRect === "function") {
+        const r = sendBtn.getBoundingClientRect();
+        // 有效可见的发送钮（过滤掉 0x0 / 屏外）
+        if (r.width >= 20 && r.height >= 20 && r.bottom > 0 && r.top < (window.innerHeight || 800)) {
+            btn.style.left = Math.round(r.left + r.width / 2) + "px";
+            btn.style.top = Math.round(r.top - 10) + "px";
+            btn.style.transform = "translate(-50%, -100%)";
+            btn.style.visibility = "visible";
+            btn.style.opacity = "1";
+            btn.style.pointerEvents = "auto";
+            return;
+        }
+    }
+    // 发送钮未就绪：先藏起来，避免错误兜底样式（通栏/错位）
+    btn.style.visibility = "hidden";
+    btn.style.opacity = "0";
+    btn.style.pointerEvents = "none";
+    btn.style.left = "0";
+    btn.style.top = "0";
+}
+function ensureOutboundTranslateButton(store) {
+    try {
+        if (typeof document === "undefined" || !document.body)
+            return;
+        const s = store;
+        if (!store.enabled) {
+            removeOutboundTranslateButton();
+            return;
+        }
+        let btn = document.getElementById("hx-outbound-translate-btn");
+        const created = !btn;
+        if (!btn) {
+            btn = document.createElement("button");
+            btn.id = "hx-outbound-translate-btn";
+            btn.type = "button";
+            btn.setAttribute("data-hx-ui", "1");
+            btn.setAttribute("data-hx-outbound-translate-btn", "1");
+            btn.title = "翻译后发送（先预览再确认）";
+            btn.addEventListener("click", (ev) => {
+                try {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (typeof ev.stopImmediatePropagation === "function") {
+                        ev.stopImmediatePropagation();
+                    }
+                }
+                catch {
+                    /* */
+                }
+                try {
+                    const bridge = window.hxWaBridge;
+                    if (bridge && typeof bridge.requestOutboundTranslate === "function") {
+                        bridge.requestOutboundTranslate();
+                    }
+                }
+                catch {
+                    /* */
+                }
+            }, true);
+            document.body.appendChild(btn);
+        }
+        const lang = store.outboundTranslationTargetLang || "en";
+        btn.textContent = "译发·" + String(lang).toUpperCase();
+        // 仅创建时写完整样式；之后只刷新文案与坐标，避免与定位属性互相覆盖
+        if (created)
+            applyOutboundTranslateButtonBaseStyle(btn);
+        positionOutboundTranslateButton(btn);
+        if (!s.outboundBtnTimer) {
+            s.outboundBtnTimer = setInterval(() => {
+                try {
+                    const el = document.getElementById("hx-outbound-translate-btn");
+                    if (!el || !ensureSendGuardStore().enabled)
+                        return;
+                    const st = ensureSendGuardStore();
+                    const nextLang = st.outboundTranslationTargetLang || "en";
+                    const label = "译发·" + String(nextLang).toUpperCase();
+                    if (el.textContent !== label)
+                        el.textContent = label;
+                    positionOutboundTranslateButton(el);
+                }
+                catch {
+                    /* */
+                }
+            }, 250);
+        }
+    }
+    catch {
+        /* 按钮异常不影响守卫 */
+    }
+}
 function configureOutboundTranslationGuard(opts) {
     const store = ensureSendGuardStore();
-    store.outboundTranslationEnabled = !!opts?.enabled;
+    // enabled 保留字段兼容；自动拦截发送翻译已取消，按钮始终可按目标语配置展示。
+    store.outboundTranslationEnabled = false;
     store.outboundTranslationTargetLang = safeOutboundLangCode(opts?.target_lang, "en");
     store.outboundTranslationSourceLang = safeOutboundLangCode(opts?.source_lang, "auto");
-    if (!store.outboundTranslationEnabled) {
-        store.outboundTranslationRequests = [];
-        store.outboundTranslationPendingHashes = [];
-        store.outboundTranslationReadyHash = null;
-    }
+    store.outboundTranslationRequests = [];
+    store.outboundTranslationPendingHashes = [];
     updateGuardPill(store);
+    ensureOutboundTranslateButton(store);
     return getSendGuardStatus();
 }
 function enqueueOutboundTranslationRequest(store, text) {
@@ -1024,8 +1168,24 @@ function sendOutboundTranslatedText(translatedText, requestHash) {
     if (!ready || ready.ok === false)
         return ready;
     const composeEl = getComposeEl();
-    const replaced = replaceComposeWithSafeText(composeEl, trimmed);
-    const currentText = composeEl ? readComposeText(composeEl).trim() : "";
+    if (!composeEl) {
+        store.outboundTranslationReadyHash = null;
+        store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
+        return { ok: false, reason: "no_compose", no_chat_text_logged: true, no_sensitive_value_logged: true };
+    }
+    try {
+        composeEl.focus();
+    }
+    catch {
+        /* */
+    }
+    let replaced = replaceComposeWithSafeText(composeEl, trimmed);
+    let currentText = readComposeText(composeEl).trim();
+    // Lexical 偶发首轮写不进：立刻再试一次
+    if (!replaced || currentText !== trimmed) {
+        replaced = replaceComposeWithSafeText(composeEl, trimmed);
+        currentText = readComposeText(composeEl).trim();
+    }
     if (!replaced || currentText !== trimmed) {
         store.outboundTranslationReadyHash = null;
         store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
@@ -1203,6 +1363,8 @@ function classifySendGesture(e) {
     let onEditable = null;
     let btnish = null;
     try {
+        if (t && t.closest && t.closest("[data-hx-ui]"))
+            return { isSend: false, compose: null };
         onSend = t && t.closest ? t.closest(SEND_SELECTORS.join(",")) : null;
         inFooter = t && t.closest ? t.closest("footer") : null;
         onEditable = t && t.closest ? t.closest('[contenteditable="true"]') : null;
@@ -1245,6 +1407,7 @@ function updateGuardPill(store) {
                 " · 拦截" + (store.blockedCount || 0) +
                 " · 占位符已发" + (store.placeholderSentCount || 0) +
                 (last ? " · 上次:" + last.outcome : "");
+        // 译发按钮由独立 timer 定位，避免每次手势重写样式导致错位/拉长
     }
     catch {
         /* 药丸异常不影响守卫 */
@@ -1392,25 +1555,7 @@ function handleSendAttempt(e) {
             pushTrace(store, trace);
             return;
         }
-        if (trimmedText && store.outboundTranslationEnabled) {
-            try {
-                e.preventDefault();
-                e.stopPropagation();
-                if (typeof e.stopImmediatePropagation === "function") {
-                    e.stopImmediatePropagation();
-                }
-            }
-            catch {
-                /* */
-            }
-            store.gestureBlockedCount = (store.gestureBlockedCount || 0) + 1;
-            store.lastGestureBlocked = true;
-            const queued = enqueueOutboundTranslationRequest(store, trimmedText);
-            trace.blocked = true;
-            trace.outcome = queued.queued ? "outbound_translation_requested" : "outbound_translation_rejected_" + queued.reason;
-            pushTrace(store, trace);
-            return;
-        }
+        // 发送翻译改为输入框旁按钮 + 预览确认，不再根据 outboundTranslationEnabled 自动拦截发送。
         trace.outcome = "no_sensitive_passthrough"; // 放行：普通发送绝不干预
         pushTrace(store, trace);
         return;
@@ -1848,6 +1993,7 @@ function installSendGuard(opts) {
     startPostSendWatcher();
     updatePolicyLockOverlay(store);
     updateGuardPill(store); // 显示实时状态药丸
+    ensureOutboundTranslateButton(store);
     return getSendGuardDiagnostics();
 }
 function uninstallSendGuard() {
@@ -1868,6 +2014,7 @@ function uninstallSendGuard() {
     stopPostSendWatcher();
     updatePolicyLockOverlay(store);
     updateGuardPill(store); // enabled=false → 移除药丸
+    removeOutboundTranslateButton();
     return getSendGuardStatus();
 }
 function installSendGuardPolicyRules(rules) {
@@ -2026,6 +2173,10 @@ function buildSendGuardDefs() {
         "var applyEnglishChatContractions=" + applyEnglishChatContractions.toString() + ";",
         "var isAsciiChatText=" + isAsciiChatText.toString() + ";",
         "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
+        "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
+        "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
+        "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",
+        "var ensureOutboundTranslateButton=" + ensureOutboundTranslateButton.toString() + ";",
         "var configureOutboundTranslationGuard=" + configureOutboundTranslationGuard.toString() + ";",
         "var enqueueOutboundTranslationRequest=" + enqueueOutboundTranslationRequest.toString() + ";",
         "var drainOutboundTranslationRequests=" + drainOutboundTranslationRequests.toString() + ";",

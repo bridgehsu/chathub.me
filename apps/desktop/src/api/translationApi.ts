@@ -1,5 +1,6 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
+import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
 
 export interface TranslateReceivedInput {
   redacted_text: string;
@@ -83,6 +84,9 @@ export interface TranslationRuntimeApplyResult {
   error_code?: string;
   error_safe_message?: string;
   low_confidence_language?: boolean;
+  /** 源语已与目标语相同，未调用/未展示译文（省 token） */
+  skipped_same_language?: boolean;
+  detected_source_lang?: string | null;
 }
 
 export interface TranslationReliabilityStats {
@@ -176,11 +180,41 @@ async function worker(
       out.push({ trace_id: target.trace_id, ok: false, error_code: target.locked ? "CHAT_LOCKED" : "UNSAFE_PAYLOAD_REJECTED", error_safe_message: "翻译失败，可重试", retry_count: 0 });
       continue;
     }
+    // 同源语言：不调 provider，省 token
+    if (
+      langsEquivalent(target.source_lang, target.target_lang) ||
+      looksLikeTargetLanguage(target.redacted_text, target.target_lang)
+    ) {
+      stats.skipped += 1;
+      out.push({
+        trace_id: target.trace_id,
+        ok: true,
+        translated_text: target.redacted_text,
+        provider: opts.provider,
+        retry_count: 0,
+        skipped_same_language: true,
+        detected_source_lang: target.source_lang && target.source_lang !== "auto" ? target.source_lang : target.target_lang
+      });
+      continue;
+    }
     const key = cacheKey(target, opts.provider);
     const cached = localTranslationCache.get(key);
     if (cached) {
       reliabilityStats.cache_hit_count += 1;
       stats.cache_hit += 1;
+      if (langsEquivalent(cached.detected_source_lang, target.target_lang)) {
+        stats.skipped += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: true,
+          translated_text: target.redacted_text,
+          provider: opts.provider,
+          retry_count: cached.retry_count ?? 0,
+          skipped_same_language: true,
+          detected_source_lang: cached.detected_source_lang
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
@@ -190,7 +224,8 @@ async function worker(
         retry_count: cached.retry_count ?? 0,
         fallback_used: cached.fallback_used,
         fallback_provider: cached.fallback_provider,
-        low_confidence_language: cached.low_confidence_language
+        low_confidence_language: cached.low_confidence_language,
+        detected_source_lang: cached.detected_source_lang
       });
       continue;
     }
@@ -217,6 +252,19 @@ async function worker(
       localTranslationCache.set(key, translated);
       reliabilityStats.provider_status = translated.provider_status ?? "ok";
       if (translated.fallback_used) reliabilityStats.fallback_count += 1;
+      if (langsEquivalent(translated.detected_source_lang, target.target_lang)) {
+        stats.skipped += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: true,
+          translated_text: target.redacted_text,
+          provider: opts.provider,
+          retry_count: translated.retry_count ?? 0,
+          skipped_same_language: true,
+          detected_source_lang: translated.detected_source_lang
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
@@ -226,7 +274,8 @@ async function worker(
         retry_count: translated.retry_count ?? 0,
         fallback_used: translated.fallback_used,
         fallback_provider: translated.fallback_provider,
-        low_confidence_language: translated.low_confidence_language
+        low_confidence_language: translated.low_confidence_language,
+        detected_source_lang: translated.detected_source_lang
       });
     } catch (error) {
       reliabilityStats.failure_count += 1;
