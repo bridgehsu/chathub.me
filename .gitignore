@@ -1,6 +1,8 @@
 node_modules/
 dist/
+# Electron 编译产物：本地可生成，勿跟踪/提交
 dist-electron/
+apps/desktop/dist-electron/
 release/
 out/
 *.log
@@ -22,4 +24,3 @@ apps/backend/test.db*
 # TTS generated audio files
 storage/
 apps/backend/storage/
-/apps/desktop/dist-electron/

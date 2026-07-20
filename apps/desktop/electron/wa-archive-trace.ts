@@ -23,7 +23,7 @@ export type ArchiveTraceConfig = {
 };
 
 type RawTraceEvent =
-  | { kind: "message"; event: "created" | "updated"; message: RawTraceMessage }
+  | { kind: "message"; event: "created" | "updated" | "deleted"; message: RawTraceMessage }
   | { kind: "group"; event: "created" | "updated" | "dissolved"; group: RawTraceGroup };
 
 type RawTraceMessage = {
@@ -66,10 +66,10 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v17") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v19") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v17", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v19", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -553,8 +553,23 @@ const TRACE_INJECTION = String.raw`
       ack: readNumber(msg.ack)
     };
   };
+  const isRevokedMessage = (msg, message) => {
+    const t = String(message?.type || readString(msg?.type) || readString(msg?.__x_type) || "").toLowerCase();
+    if (t === "revoked") return true;
+    if (msg?.isRevoked === true || msg?.__x_isRevoked === true) return true;
+    // WA 撤回后常见：subtype / protocolMessageType 标记撤销
+    const subtype = String(readString(msg?.subtype) || readString(msg?.protocolMessageType) || "").toLowerCase();
+    if (subtype.includes("revoke") || subtype === "message_revoke_for_everyone" || subtype === "message_revoke_me") return true;
+    // protocol + 空正文，且曾是聊天类：按撤回处理
+    if (t === "protocol") {
+      const body = String(message?.body || "").trim();
+      if (!body) return true;
+    }
+    return false;
+  };
   const isRecentNewMessage = (msg, message) => {
     if (!message.id || !message.chatId) return false;
+    if (isRevokedMessage(msg, message)) return false;
     if (msg?.isNewMsg === true) return true;
     // 自己发出的消息一律采集（不要求 body），避免出站漏档
     if (message.fromMe === true) return true;
@@ -566,6 +581,8 @@ const TRACE_INJECTION = String.raw`
     const data = messageData(msg);
     if (data?.type === "ciphertext") return;
     const message = normalizeMessage(msg);
+    // 撤回/删除占位绝不新建归档行，否则管理端会出现「原文一条 + 删除一条」
+    if (isRevokedMessage(data, message)) return;
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
     const type = (message.type || "").toLowerCase();
@@ -594,6 +611,14 @@ const TRACE_INJECTION = String.raw`
     }
     enqueue({ kind: "message", event: "created", message });
     enqueueGroupFromMessage(message);
+  };
+  const enqueueDeletedMessage = (msg) => {
+    const message = normalizeMessage(msg);
+    if (!message.id) return;
+    if (wasSeen("message:delete:" + message.id)) return;
+    // 标记 type，便于主进程识别；指纹仍用原 id
+    message.type = "revoked";
+    enqueue({ kind: "message", event: "deleted", message });
   };
   /** 仅在创建/解散，或标题/正数人数相对上次快照有变化时上报 */
   const emitGroupIfChanged = (groupId, info, event) => {
@@ -665,6 +690,10 @@ const TRACE_INJECTION = String.raw`
     storeMsg.on("change:body", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
+      if (isRevokedMessage(msg, message)) {
+        enqueueDeletedMessage(msg);
+        return;
+      }
       // 出站空 body→有正文时，按 create 再试一次（避免仅 update 被跳过）
       if (message.fromMe === true) enqueueCreatedMessage(msg);
       if (wasSeen("message:update:" + message.id + ":" + (message.body || "").slice(0, 64))) return;
@@ -673,10 +702,24 @@ const TRACE_INJECTION = String.raw`
     storeMsg.on("change:type", (msg) => {
       const message = normalizeMessage(msg);
       if (!message.id) return;
+      if (isRevokedMessage(msg, message)) {
+        enqueueDeletedMessage(msg);
+        return;
+      }
       if (message.fromMe === true) enqueueCreatedMessage(msg);
       if (wasSeen("message:update_type:" + message.id + ":" + message.type)) return;
       enqueue({ kind: "message", event: "updated", message });
     });
+    // 部分环境撤回走 remove；仍按原 id 记删除，不新建行
+    if (typeof storeMsg.on === "function") {
+      try {
+        storeMsg.on("remove", (msg) => {
+          const message = normalizeMessage(msg);
+          if (!message.id) return;
+          enqueueDeletedMessage(msg);
+        });
+      } catch (e) { /* ignore */ }
+    }
     if (storeChat && typeof storeChat.on === "function") {
       const emitGroup = (chat, event) => {
         const groupId = serializedId(chat?.id) || readString(chat?.id);
@@ -946,12 +989,18 @@ function normalizeBaseUrl(baseUrl: string): string {
 
 function msgType(type?: string): "text" | "image" | "video" | "file" | "voice" | "emoji" | "sticker" | "system" {
   const t = (type || "chat").toLowerCase();
+  if (t === "revoked" || t === "protocol") return "system";
   if (t === "chat" || t === "text") return "text";
   if (t === "ptt" || t === "audio") return "voice";
   if (t === "document") return "file";
   if (t === "image" || t === "video" || t === "sticker") return t;
   if (t === "e2e_notification" || t === "notification") return "system";
   return "text";
+}
+
+function isRevokedType(type?: string): boolean {
+  const t = (type || "").toLowerCase();
+  return t === "revoked" || t === "protocol";
 }
 
 function fingerprint(message: RawTraceMessage): string {
@@ -1205,13 +1254,35 @@ export class WhatsAppArchiveTrace {
     }
   }
 
-  private async syncMessage(event: "created" | "updated", message: RawTraceMessage): Promise<void> {
+  private async syncMessage(event: "created" | "updated" | "deleted", message: RawTraceMessage): Promise<void> {
     const config = this.config;
     if (!config || !message.chatId) return;
     const fp = fingerprint(message);
     const body = (message.body || "").trim();
     const previousBody = this.messageBodiesByFingerprint.get(fp);
     this.status.captured_message_count++;
+
+    const looksDeleted =
+      event === "deleted"
+      || isRevokedType(message.type)
+      || (event === "updated" && !!previousBody && previousBody !== "__pending_upload__" && !body);
+
+    // 删除/撤回：同一 fingerprint 增量更新，绝不新建行
+    if (looksDeleted) {
+      const res = await this.post("/archive/operations", {
+        fingerprint: fp,
+        op: "delete",
+        at: new Date().toISOString()
+      });
+      // 404：本地未见过 / 从未入库，忽略（勿新建撤回占位）
+      if (!res.ok && res.status !== 404) throw new Error(`archive_operation_failed:${res.status}`);
+      if (res.ok) {
+        this.messageBodiesByFingerprint.set(fp, "");
+        this.status.synced_operation_count++;
+        this.markSyncOk();
+      }
+      return;
+    }
 
     if (event === "updated" && previousBody != null && previousBody !== "__pending_upload__" && body && body !== previousBody) {
       const res = await this.post("/archive/operations", { fingerprint: fp, op: "edit", edited_body: body, at: new Date().toISOString() });
@@ -1225,6 +1296,9 @@ export class WhatsAppArchiveTrace {
     }
 
     if (previousBody != null) return;
+
+    // 撤回类消息禁止走创建入库
+    if (isRevokedType(message.type)) return;
 
     await this.attachPageMediaIfNeeded(message);
 
