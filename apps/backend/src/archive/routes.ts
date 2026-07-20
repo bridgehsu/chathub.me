@@ -95,6 +95,149 @@ const dec = (v: string | null): string | null => {
     return null;
   }
 };
+
+type SoftSibling = {
+  id: string;
+  fingerprint: string;
+  bodyEnc: string | null;
+  editedBodyEnc: string | null;
+  edited: boolean;
+  editCount: number;
+  deleted: boolean;
+  editedAt: Date | null;
+  deletedAt: Date | null;
+  capturedAt: Date;
+};
+
+/** 软去重键：同一会话、同一秒、同方向、同对端 → 视为同一条消息的裂变副本 */
+function softSiblingWhere(args: {
+  tenantId: string;
+  conversationRef: string;
+  direction: string;
+  envId: string | null;
+  platform: string;
+  sentAt: Date | null;
+  peerAccountHash?: string | null;
+}) {
+  return {
+    tenantId: args.tenantId,
+    conversationRef: args.conversationRef,
+    direction: args.direction,
+    envId: args.envId,
+    platform: args.platform, // 精确匹配平台；已排除用 platform=im 的镜像
+    sentAt: args.sentAt,
+    ...(args.peerAccountHash !== undefined ? { peerAccountHash: args.peerAccountHash } : {})
+  };
+}
+
+function softKeyOf(m: {
+  tenantId: string;
+  conversationRef: string;
+  direction: string;
+  envId: string | null;
+  platform: string;
+  sentAt: Date | null;
+}): string {
+  const sent = m.sentAt ? m.sentAt.toISOString() : "null";
+  return [m.tenantId, m.conversationRef, m.direction, m.envId ?? "", m.platform, sent].join("|");
+}
+
+/** 选主记录：优先有编辑/有正文的，删除占位垫底 */
+function pickPrimaryMessage<T extends SoftSibling>(rows: T[]): T {
+  return [...rows].sort((a, b) => {
+    if (b.editCount !== a.editCount) return b.editCount - a.editCount;
+    if (a.edited !== b.edited) return Number(b.edited) - Number(a.edited);
+    const aBody = !!(a.editedBodyEnc || a.bodyEnc);
+    const bBody = !!(b.editedBodyEnc || b.bodyEnc);
+    if (aBody !== bBody) return Number(bBody) - Number(aBody);
+    if (a.deleted !== b.deleted) return Number(a.deleted) - Number(b.deleted);
+    return a.capturedAt.getTime() - b.capturedAt.getTime();
+  })[0]!;
+}
+
+/** 仅在像「编辑行 + 删除行」裂变时合并，避免误并同一秒两条真实消息 */
+function looksLikeFingerprintSplit(rows: SoftSibling[]): boolean {
+  if (rows.length < 2) return false;
+  const anyDeleted = rows.some((r) => r.deleted);
+  const anyEdited = rows.some((r) => r.edited || r.editCount > 0);
+  if (anyDeleted && anyEdited) return true;
+  const withBody = rows.some((r) => !!(r.editedBodyEnc || r.bodyEnc));
+  const withoutBody = rows.some((r) => !(r.editedBodyEnc || r.bodyEnc));
+  return withBody && withoutBody;
+}
+
+/** 把 sibling 的修订并入 primary，再删掉 sibling 行（修复历史裂变双行） */
+async function absorbArchiveSiblings(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  primary: SoftSibling,
+  siblings: SoftSibling[]
+): Promise<SoftSibling> {
+  let merged: SoftSibling = { ...primary };
+  for (const sib of siblings) {
+    if (sib.id === primary.id) continue;
+    const baseRev = await tx.archivedMessageRevision.count({ where: { messageId: primary.id } });
+    const sibRevs = await tx.archivedMessageRevision.findMany({
+      where: { messageId: sib.id },
+      orderBy: { revision: "asc" }
+    });
+    let offset = 0;
+    for (const r of sibRevs) {
+      // 跳过重复的 create（主记录已有）；其余 edit/delete 并入时间线
+      if (r.op === "create" && baseRev > 0) continue;
+      await tx.archivedMessageRevision.create({
+        data: {
+          tenantId: r.tenantId,
+          messageId: primary.id,
+          revision: baseRev + offset,
+          op: r.op,
+          operatorUserId: r.operatorUserId,
+          bodyEnc: r.bodyEnc,
+          occurredAt: r.occurredAt
+        }
+      });
+      offset++;
+    }
+    await tx.archivedMessageRevision.deleteMany({ where: { messageId: sib.id } });
+    await tx.archivedMessage.delete({ where: { id: sib.id } });
+
+    // 把 sibling 上更完整的编辑态写回主记录
+    const nextEditCount = Math.max(merged.editCount, sib.editCount);
+    const preferSibEdit = sib.edited && (!merged.edited || sib.editCount >= merged.editCount);
+    merged = {
+      ...merged,
+      edited: merged.edited || sib.edited,
+      editCount: nextEditCount,
+      editedBodyEnc: preferSibEdit ? sib.editedBodyEnc ?? merged.editedBodyEnc : merged.editedBodyEnc,
+      bodyEnc: merged.bodyEnc || sib.bodyEnc,
+      editedAt: preferSibEdit ? sib.editedAt ?? merged.editedAt : merged.editedAt ?? sib.editedAt,
+      deleted: merged.deleted || sib.deleted,
+      deletedAt: merged.deletedAt ?? sib.deletedAt
+    };
+  }
+  if (
+    merged.edited !== primary.edited
+    || merged.editCount !== primary.editCount
+    || merged.editedBodyEnc !== primary.editedBodyEnc
+    || merged.bodyEnc !== primary.bodyEnc
+    || merged.deleted !== primary.deleted
+  ) {
+    await tx.archivedMessage.update({
+      where: { id: primary.id },
+      data: {
+        edited: merged.edited,
+        editCount: merged.editCount,
+        editedBodyEnc: merged.editedBodyEnc,
+        bodyEnc: merged.bodyEnc,
+        editedAt: merged.editedAt,
+        deleted: merged.deleted,
+        deletedAt: merged.deletedAt
+      }
+    });
+  }
+  return merged;
+}
+
 export async function archiveRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -149,19 +292,42 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         existed++;
         continue; // 幂等：不覆盖已入库真实正文
       }
+      const conversationRef = hashForLookup(it.conversation_id);
+      const platform = it.platform ?? "whatsapp";
+      const sentAt = it.sent_at ? new Date(it.sent_at) : null;
+      const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
+      // 软去重：同一会话同一秒同方向同对端已有行时，不新建（防止 fingerprint 分裂成两条）
+      if (sentAt) {
+        const softDup = await prisma.archivedMessage.findFirst({
+          where: softSiblingWhere({
+            tenantId: u.tenant_id,
+            conversationRef,
+            direction: it.direction,
+            envId: it.env_id ?? null,
+            platform,
+            sentAt,
+            peerAccountHash
+          }),
+          select: { id: true }
+        });
+        if (softDup) {
+          existed++;
+          continue;
+        }
+      }
       const isEdited = it.edited_body != null;
       const created_ = await prisma.$transaction(async (tx) => {
         const m = await tx.archivedMessage.create({
           data: {
             tenantId: u.tenant_id, operatorUserId: u.sub, envId: it.env_id ?? null,
-            platform: it.platform ?? "whatsapp", chatType: it.chat_type,
-            conversationRef: hashForLookup(it.conversation_id), groupNameEnc: enc(it.group_name),
+            platform, chatType: it.chat_type,
+            conversationRef, groupNameEnc: enc(it.group_name),
             direction: it.direction, type: it.type ?? "text",
             selfAccountHash: it.self_account ? hashForLookup(it.self_account) : null, selfAccountEnc: enc(it.self_account), selfNameEnc: enc(it.self_name),
             peerAccountHash: it.peer_account ? hashForLookup(it.peer_account) : null, peerAccountEnc: enc(it.peer_account), peerNameEnc: enc(it.peer_name),
             bodyEnc: enc(it.body), editedBodyEnc: enc(it.edited_body), edited: isEdited, editCount: isEdited ? 1 : 0,
             deleted: it.deleted ?? false, fingerprint: it.fingerprint,
-            sentAt: it.sent_at ? new Date(it.sent_at) : null,
+            sentAt,
             editedAt: it.edited_at ? new Date(it.edited_at) : null,
             deletedAt: it.deleted_at ? new Date(it.deleted_at) : null
           }
@@ -178,7 +344,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       });
       void created_;
       created++;
-      platforms.add(it.platform ?? "whatsapp");
+      platforms.add(platform);
     }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_INGESTED",
@@ -189,42 +355,85 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(201).send({ ok: true, data: { accepted: created + existed, created, existed, rejected: [] } });
   });
 
-  // ── 编辑/删除操作（增量更新 + 追加修订） ──
+  // ── 编辑/删除操作（增量更新 + 追加修订；同秒裂变副本合并为一条） ──
   app.post("/archive/operations", { preHandler: [requireAuth, requirePermission("ARCHIVE_INGEST")] }, async (req, reply) => {
     const parsed = operationSchema.safeParse(req.body);
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
     const d = parsed.data;
     if (d.op === "edit" && d.edited_body == null) return bad(reply, req);
-    const m = await prisma.archivedMessage.findUnique({
+    const hit = await prisma.archivedMessage.findUnique({
       where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: d.fingerprint } }
     });
-    if (!m) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (!hit) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
     const when = d.at ? new Date(d.at) : new Date();
-    const nextRev = await prisma.archivedMessageRevision.count({ where: { messageId: m.id } });
-    await prisma.$transaction(async (tx) => {
+
+    const targetId = await prisma.$transaction(async (tx) => {
+      // 拉取同软键副本并合并到主记录，避免「已编辑」与「已删除」各占一行
+      const cluster = hit.sentAt
+        ? await tx.archivedMessage.findMany({
+            where: softSiblingWhere({
+              tenantId: hit.tenantId,
+              conversationRef: hit.conversationRef,
+              direction: hit.direction,
+              envId: hit.envId,
+              platform: hit.platform,
+              sentAt: hit.sentAt
+              // 不强制 peer：裂变副本可能一边缺对端字段
+            })
+          })
+        : [hit];
+      const primary = pickPrimaryMessage(cluster.length > 0 ? cluster : [hit]);
+      const others = looksLikeFingerprintSplit(cluster)
+        ? cluster.filter((x) => x.id !== primary.id)
+        : [];
+      let m = primary;
+      if (others.length > 0) {
+        m = await absorbArchiveSiblings(tx, primary, others);
+      }
+
+      const nextRev = await tx.archivedMessageRevision.count({ where: { messageId: m.id } });
       if (d.op === "edit") {
         await tx.archivedMessage.update({
-          where: { id: m.id }, data: { editedBodyEnc: enc(d.edited_body), edited: true, editCount: { increment: 1 }, editedAt: when }
+          where: { id: m.id },
+          data: { editedBodyEnc: enc(d.edited_body), edited: true, editCount: { increment: 1 }, editedAt: when }
         });
         await tx.archivedMessageRevision.create({
-          data: { tenantId: u.tenant_id, messageId: m.id, revision: nextRev, op: "edit", operatorUserId: u.sub, bodyEnc: enc(d.edited_body), occurredAt: when }
+          data: {
+            tenantId: u.tenant_id,
+            messageId: m.id,
+            revision: nextRev,
+            op: "edit",
+            operatorUserId: u.sub,
+            bodyEnc: enc(d.edited_body),
+            occurredAt: when
+          }
         });
       } else {
         await tx.archivedMessage.update({ where: { id: m.id }, data: { deleted: true, deletedAt: when } });
-        const snapshot = m.edited ? m.editedBodyEnc : m.bodyEnc; // 留删除前内容
+        const snapshot = m.edited ? m.editedBodyEnc : m.bodyEnc;
         await tx.archivedMessageRevision.create({
-          data: { tenantId: u.tenant_id, messageId: m.id, revision: nextRev, op: "delete", operatorUserId: u.sub, bodyEnc: snapshot, occurredAt: when }
+          data: {
+            tenantId: u.tenant_id,
+            messageId: m.id,
+            revision: nextRev,
+            op: "delete",
+            operatorUserId: u.sub,
+            bodyEnc: snapshot,
+            occurredAt: when
+          }
         });
       }
+      return m.id;
     });
+
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_OPERATION",
-      resourceType: "archived_message", resourceId: m.id,
+      resourceType: "archived_message", resourceId: targetId,
       metadata: { success: true, action: d.op, message_fingerprint_hash: hashForLookup(d.fingerprint), no_chat_text_logged: true },
       ip: req.ip, userAgent: ua(req)
     });
-    return reply.send({ ok: true, data: { id: m.id, op: d.op } });
+    return reply.send({ ok: true, data: { id: targetId, op: d.op } });
   });
 
   // ── 列表筛选项：客服下拉 + 环境下拉 ──
@@ -289,12 +498,45 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         };
       }
       const total = await prisma.archivedMessage.count({ where });
-      const rows = await prisma.archivedMessage.findMany({
+      // 多取一些再按软键折叠，避免「已编辑 / 已删除」裂变双行同页出现
+      const fetchSize = Math.min(pageSize * 3, 300);
+      const rowsRaw = await prisma.archivedMessage.findMany({
         where,
         orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
         skip: (page - 1) * pageSize,
-        take: pageSize
+        take: fetchSize
       });
+      const bySoft = new Map<string, typeof rowsRaw>();
+      for (const m of rowsRaw) {
+        const key = softKeyOf(m);
+        const arr = bySoft.get(key) ?? [];
+        arr.push(m);
+        bySoft.set(key, arr);
+      }
+      const collapsed: typeof rowsRaw = [];
+      const consumed = new Set<string>();
+      for (const m of rowsRaw) {
+        if (consumed.has(m.id)) continue;
+        const key = softKeyOf(m);
+        const cluster = bySoft.get(key) ?? [m];
+        if (looksLikeFingerprintSplit(cluster)) {
+          const primary = pickPrimaryMessage(cluster);
+          const others = cluster.filter((x) => x.id !== primary.id);
+          // 列表读时顺带合并入库，永久消掉裂变双行
+          await prisma.$transaction(async (tx) => absorbArchiveSiblings(tx, primary, others));
+          for (const x of cluster) consumed.add(x.id);
+          const healedRow = await prisma.archivedMessage.findUnique({ where: { id: primary.id } });
+          if (healedRow) collapsed.push(healedRow);
+        } else {
+          for (const row of cluster) {
+            if (consumed.has(row.id)) continue;
+            consumed.add(row.id);
+            collapsed.push(row);
+          }
+        }
+        if (collapsed.length >= pageSize) break;
+      }
+      const rows = collapsed.slice(0, pageSize);
       const names = await operatorNameMap(u.tenant_id, rows.map((m) => m.operatorUserId));
       const data = rows.map((m) => ({
         id: m.id,

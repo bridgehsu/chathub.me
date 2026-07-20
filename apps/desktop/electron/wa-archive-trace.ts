@@ -66,10 +66,10 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v19") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v20") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v19", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v20", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -476,14 +476,16 @@ const TRACE_INJECTION = String.raw`
     // 媒体消息 body 常为缩略图 base64，文案优先用 caption
     const body = caption || (looksLikeRawBase64(rawBody) ? "" : rawBody);
     const timestamp = readNumber(msg.timestamp) ?? readNumber(msg.t) ?? readNumber(msg.__x_t);
-    const stableId = id || ("tmp:" + chatId + ":" + from + ":" + to + ":" + (timestamp || "0") + ":" + body.slice(0, 32));
+    const fromMe = readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self);
+    // 稳定 id：禁止把正文拼进临时 id（编辑后 body 变了会生成新指纹 → 管理端出现两条）
+    // 无正式 WA id 时 id 留空，等 change:id 后再入库
+    const stableId = id;
     const headerTitle = (() => {
       try {
         const el = document.querySelector("#main header span[title], #main header [data-testid='conversation-info-header-chat-title']");
         return readString(el?.getAttribute?.("title")) || readString(el?.textContent);
       } catch (e) { return ""; }
     })();
-    const fromMe = readBoolean(msg.fromMe) || readBoolean(msg.id?.fromMe) || readBoolean(msg.isSentByMe) || readBoolean(msg.self);
     const resolveContactName = (wid) => {
       if (!wid) return "";
       try {
@@ -569,6 +571,7 @@ const TRACE_INJECTION = String.raw`
   };
   const isRecentNewMessage = (msg, message) => {
     if (!message.id || !message.chatId) return false;
+    if (String(message.id).startsWith("tmp:")) return false;
     if (isRevokedMessage(msg, message)) return false;
     if (msg?.isNewMsg === true) return true;
     // 自己发出的消息一律采集（不要求 body），避免出站漏档
@@ -583,6 +586,8 @@ const TRACE_INJECTION = String.raw`
     const message = normalizeMessage(msg);
     // 撤回/删除占位绝不新建归档行，否则管理端会出现「原文一条 + 删除一条」
     if (isRevokedMessage(data, message)) return;
+    // 必须等正式 WA id；临时 id/空 id 入库会在编辑删除时裂成两条
+    if (!message.id || String(message.id).startsWith("tmp:")) return;
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
     const type = (message.type || "").toLowerCase();
@@ -614,9 +619,22 @@ const TRACE_INJECTION = String.raw`
   };
   const enqueueDeletedMessage = (msg) => {
     const message = normalizeMessage(msg);
-    if (!message.id) return;
-    if (wasSeen("message:delete:" + message.id)) return;
-    // 标记 type，便于主进程识别；指纹仍用原 id
+    // 协议撤回消息的 id 是新的；优先解析被撤原文的 key，保证与入库 fingerprint 一致
+    let targetId = message.id || "";
+    try {
+      const data = messageData(msg);
+      const orig =
+        serializedId(data?.protocolMessage?.key)
+        || serializedId(data?.protocolMessage?.key?.id)
+        || serializedId(msg?.protocolMessage?.key)
+        || serializedId(msg?.protocolMessageKey)
+        || serializedId(data?.latestEditMsgKey)
+        || "";
+      if (orig) targetId = orig;
+    } catch (e) { /* ignore */ }
+    if (!targetId || String(targetId).startsWith("tmp:")) return;
+    if (wasSeen("message:delete:" + targetId)) return;
+    message.id = targetId;
     message.type = "revoked";
     enqueue({ kind: "message", event: "deleted", message });
   };
@@ -1004,8 +1022,16 @@ function isRevokedType(type?: string): boolean {
 }
 
 function fingerprint(message: RawTraceMessage): string {
-  if (message.id) return `wa:${message.id}`;
-  return `wa:${sha256([message.chatId, message.from, message.to, message.timestamp, message.body].join("|"))}`;
+  const id = String(message.id || "");
+  // 只用正式 WA id；tmp/空 id 不入库（由页面侧拦住）
+  if (id && !id.startsWith("tmp:")) return `wa:${id}`;
+  return `wa:soft:${sha256([
+    message.chatId || "",
+    message.from || "",
+    message.to || "",
+    String(message.timestamp || 0),
+    message.fromMe ? "1" : "0"
+  ].join("|"))}`;
 }
 
 function isoFromTimestamp(timestamp?: number): string | undefined {
@@ -1257,6 +1283,9 @@ export class WhatsAppArchiveTrace {
   private async syncMessage(event: "created" | "updated" | "deleted", message: RawTraceMessage): Promise<void> {
     const config = this.config;
     if (!config || !message.chatId) return;
+    const id = String(message.id || "");
+    // 无正式 id 不入库，避免编辑/删除时指纹分裂成两条
+    if (!id || id.startsWith("tmp:")) return;
     const fp = fingerprint(message);
     const body = (message.body || "").trim();
     const previousBody = this.messageBodiesByFingerprint.get(fp);

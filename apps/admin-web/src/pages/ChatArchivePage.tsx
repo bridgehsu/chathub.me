@@ -232,7 +232,9 @@ function BodyCell({
     <div style={{ maxWidth: 420 }}>
       <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
-        {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
+        {row.edited || (row.edit_count ?? 0) > 0 ? (
+          <Badge tone="neutral">已编辑×{row.edit_count ?? 1}</Badge>
+        ) : null}
         {row.deleted ? (
           <span style={{ color: "#999" }}>[已删除]</span>
         ) : media.kind === "text" ? (
