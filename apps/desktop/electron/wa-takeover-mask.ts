@@ -56,17 +56,20 @@ export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): 
   };
   const esc = (v) => String(v || "").replace(/[<>&]/g, "");
   const ensureStyle = () => {
-    if (document.getElementById(STYLE_ID)) return;
-    const s = document.createElement("style");
-    s.id = STYLE_ID;
-    s.setAttribute("data-hx-ui", "1");
+    // 每次刷新 CSS：纯色不透明遮罩，避免半透明透出聊天内容；已注入页也能热更新样式。
+    let s = document.getElementById(STYLE_ID);
+    if (!s) {
+      s = document.createElement("style");
+      s.id = STYLE_ID;
+      s.setAttribute("data-hx-ui", "1");
+      (document.head || document.documentElement).appendChild(s);
+    }
     s.textContent =
-      "#" + OVERLAY_ID + "{position:absolute;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(12,18,28,.78);backdrop-filter:blur(2px);pointer-events:auto;}" +
-      "#" + OVERLAY_ID + " .hx-takeover-card{max-width:360px;margin:16px;padding:20px 22px;border-radius:12px;background:#111827;color:#f3f4f6;border:1px solid #374151;box-shadow:0 12px 40px rgba(0,0,0,.35);font:14px/1.5 system-ui,-apple-system,sans-serif;text-align:center;}" +
+      "#" + OVERLAY_ID + "{position:absolute;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#0a0f18;pointer-events:auto;}" +
+      "#" + OVERLAY_ID + " .hx-takeover-card{max-width:360px;margin:16px;padding:20px 22px;border-radius:12px;background:#111827;color:#f3f4f6;border:1px solid #374151;box-shadow:0 12px 40px rgba(0,0,0,.45);font:14px/1.5 system-ui,-apple-system,sans-serif;text-align:center;}" +
       "#" + OVERLAY_ID + " .hx-takeover-title{font-size:16px;font-weight:600;margin:0 0 8px;color:#fbbf24;}" +
       "#" + OVERLAY_ID + " .hx-takeover-sub{margin:0;color:#d1d5db;font-size:13px;}" +
-      "#" + BANNER_ID + "{position:absolute;top:0;left:0;right:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px;background:rgba(17,24,39,.92);color:#fde68a;border-bottom:1px solid #92400e;font:13px/1.4 system-ui,-apple-system,sans-serif;pointer-events:none;}";
-    (document.head || document.documentElement).appendChild(s);
+      "#" + BANNER_ID + "{position:absolute;top:0;left:0;right:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px;background:#111827;color:#fde68a;border-bottom:1px solid #92400e;font:13px/1.4 system-ui,-apple-system,sans-serif;pointer-events:none;}";
   };
   const resolveActiveChat = () => {
     try {

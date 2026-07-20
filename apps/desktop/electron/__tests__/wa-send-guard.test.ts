@@ -199,66 +199,43 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(getSendGuardStatus().blocked_count).toBe(0);
   });
 
-  it("queues normal outbound text for translation and only passes the translated text once", () => {
+  it("does not auto-queue outbound translation on Enter (译发按钮预览流程)", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();
     configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
     const ev = pressEnter(fx.compose);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(fx.sent.length).toBe(0);
-    const requests = drainOutboundTranslationRequests();
-    expect(requests).toHaveLength(1);
-    expect(requests[0].target_lang).toBe("en");
-    expect(requests[0].source_lang).toBe("auto");
-    expect(getSendGuardStatus().outbound_translation_requested_count).toBe(1);
-
-    fx.compose.textContent = "hello";
-    const ready = markOutboundTranslationReady("hello", requests[0].message_fingerprint_hash);
-    expect(ready.ok).toBe(true);
-    const clickEv = new MouseEvent("click", { bubbles: true, cancelable: true });
-    fx.sendBtn.dispatchEvent(clickEv);
-    expect(clickEv.defaultPrevented).toBe(false);
-    expect(fx.sent).toEqual(["hello"]);
+    expect(ev.defaultPrevented).toBe(false);
     expect(drainOutboundTranslationRequests()).toHaveLength(0);
-    expect(getSendGuardStatus().outbound_translation_completed_count).toBe(1);
+    expect(getSendGuardStatus().outbound_translation_enabled).toBe(false);
   });
 
-  it("replaces compose with translated outbound text and sends it without re-queueing", () => {
+  it("replaces compose with translated outbound text and sends it via sendOutboundTranslatedText", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();
-    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
-    const ev = pressEnter(fx.compose);
-    expect(ev.defaultPrevented).toBe(true);
-    const requests = drainOutboundTranslationRequests();
-    expect(requests).toHaveLength(1);
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
 
-    const sent = sendOutboundTranslatedText("hello", requests[0].message_fingerprint_hash);
+    const sent = sendOutboundTranslatedText("hello");
     expect(sent.ok).toBe(true);
     expect(fx.sent).toEqual(["hello"]);
     expect((fx.compose.textContent || "").trim()).toBe("hello");
-    expect(drainOutboundTranslationRequests()).toHaveLength(0);
     expect(getSendGuardStatus().outbound_translation_completed_count).toBe(1);
   });
 
   it("naturalizes translated outbound text before sending", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();
-    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
-    const ev = pressEnter(fx.compose);
-    expect(ev.defaultPrevented).toBe(true);
-    const requests = drainOutboundTranslationRequests();
-    expect(requests).toHaveLength(1);
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
 
-    const sent = sendOutboundTranslatedText("I am going now.", requests[0].message_fingerprint_hash);
+    const sent = sendOutboundTranslatedText("I am going now.");
     expect(sent.ok).toBe(true);
     expect(fx.sent).toEqual(["I'm going now"]);
     expect((fx.compose.textContent || "").trim()).toBe("I'm going now");
   });
 
-  it("keeps sensitive sends on the placeholder path even when outbound translation is enabled", () => {
+  it("keeps sensitive sends on the placeholder path (DLP independent of outbound translate button)", () => {
     const fx = buildComposeFixture("my number is " + SAMPLE.PHONE);
     installSendGuard();
-    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
     const ev = pressEnter(fx.compose);
     expect(ev.defaultPrevented).toBe(true);
     expect((fx.compose.textContent || "").trim()).toBe("🔒");

@@ -38,6 +38,33 @@
         <div class="copyable-text"><span class="selectable-text" dir="ltr">Message with a reaction</span></div>
         <div data-testid="reactions"><span>👍 1</span></div>
       </div>
+      <!-- 群聊：发送者昵称在气泡顶部独立 selectable-text，正文在 .copyable-text（不得把人名当正文） -->
+      <div data-id="true_g.us_MSG8" data-testid="msg-container" data-pre-plain-text="[12:07, 6/29] 英杰刘: ">
+        <span data-testid="author" class="selectable-text" dir="auto">英杰刘</span>
+        <div class="copyable-text"><span class="selectable-text" dir="ltr">【0717会议纪要】请大家查收会议链接</span></div>
+        <div data-testid="msg-meta"><span>15:45</span></div>
+      </div>
+      <!-- 引用嵌在 copyable-text 内，且带多层可匹配节点（长引用易重复挂载） -->
+      <div data-id="true_g.us_MSG9" data-testid="msg-container" data-pre-plain-text="[12:08, 6/29] 文杰朱: ">
+        <span data-testid="author" class="selectable-text" dir="auto">文杰朱</span>
+        <div class="copyable-text">
+          <div data-testid="quoted-message" aria-label="Quoted message">
+            <div class="quoted-mention" aria-label="Quoted">
+              <span dir="auto">你</span>
+              <span class="selectable-text" dir="ltr">是输入框 打一段话传上去 还是发一个.txt文件上传去</span>
+            </div>
+          </div>
+          <span class="selectable-text" dir="ltr">两个都可以</span>
+        </div>
+      </div>
+      <!-- 多段正文：应整段采集，不能只取最长一段 -->
+      <div data-id="true_test@c.us_MSG10" data-testid="msg-container" data-pre-plain-text="[12:09, 6/29] A: ">
+        <div class="copyable-text">
+          <span class="selectable-text" dir="ltr">第一段：打包功能验证</span>
+          <span class="selectable-text" dir="ltr">第二段：强制更新在使用中也会强制更新，包括安装与卸载</span>
+          <span class="selectable-text" dir="ltr">第三段：功能演示通过</span>
+        </div>
+      </div>
       <!-- 语音 -->
       <div data-id="true_test@c.us_MSG7" data-testid="msg-container" data-pre-plain-text="[12:06, 6/29] A: ">
         <div data-testid="audio-player" aria-label="Voice message"></div>
