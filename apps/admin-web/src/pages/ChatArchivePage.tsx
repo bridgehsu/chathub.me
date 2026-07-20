@@ -14,6 +14,11 @@ import { can } from "../auth/rbac";
 import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
 import { useImArchiveFilterOptions } from "../hooks/useImArchiveFilterOptions";
 import { decodeTextBytes } from "../textEncoding";
+import {
+  EditHistoryToggle,
+  hasEditHistory,
+  MessageEditHistoryLoader
+} from "../components/MessageEditHistory";
 import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
 
 export type ChatArchiveMode = "whatsapp" | "im";
@@ -211,65 +216,73 @@ function linkStyle(extra?: CSSProperties): CSSProperties {
 
 function BodyCell({
   row,
+  mode,
   onOpen
 }: {
   row: ArchivedMessageRow;
+  mode: ChatArchiveMode;
   onOpen: (row: ArchivedMessageRow, media: BodyMedia) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const raw = row.body ?? row.preview ?? "";
   const media = parseMessageBody(raw, row.type);
+  const history = hasEditHistory(row);
 
   return (
-    <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: 360 }}>
-      {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
-      {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
-      {media.kind === "text" ? (
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={media.text}>
-          {media.text}
-        </span>
-      ) : (
-        <>
-          {media.kind === "image" ? (
-            <img
-              src={media.src}
-              alt={media.label}
-              style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0 }}
-              onClick={() => onOpen(row, media)}
-            />
-          ) : null}
-          {media.kind === "video" ? (
-            <video
-              src={media.src}
-              muted
-              playsInline
-              preload="metadata"
-              style={{ width: 72, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0, background: "#111" }}
-              onClick={() => onOpen(row, media)}
-            />
-          ) : null}
-          {media.kind === "file" || media.kind === "audio" ? (
-            <Badge tone="info">
-              {media.label}
-              {media.kind === "file" ? ` · ${filenameFromUrl(media.src)}` : ""}
-            </Badge>
-          ) : null}
-          <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onOpen(row, media)}>
-            {media.kind === "file" ? "预览" : "查看详情"}
-          </button>
-          <a
-            href={media.src}
-            target="_blank"
-            rel="noreferrer"
-            download={media.kind === "file" ? filenameFromUrl(media.src) : undefined}
-            className="hx-page-sub"
-            style={linkStyle()}
-            onClick={(e) => e.stopPropagation()}
-          >
-            下载
-          </a>
-        </>
-      )}
-    </span>
+    <div style={{ maxWidth: 420 }}>
+      <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
+        {row.edited ? <Badge tone="neutral">已编辑×{row.edit_count}</Badge> : null}
+        {media.kind === "text" ? (
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 280 }} title={media.text}>
+            {media.text}
+          </span>
+        ) : (
+          <>
+            {media.kind === "image" ? (
+              <img
+                src={media.src}
+                alt={media.label}
+                style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0 }}
+                onClick={() => onOpen(row, media)}
+              />
+            ) : null}
+            {media.kind === "video" ? (
+              <video
+                src={media.src}
+                muted
+                playsInline
+                preload="metadata"
+                style={{ width: 72, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0, background: "#111" }}
+                onClick={() => onOpen(row, media)}
+              />
+            ) : null}
+            {media.kind === "file" || media.kind === "audio" ? (
+              <Badge tone="info">
+                {media.label}
+                {media.kind === "file" ? ` · ${filenameFromUrl(media.src)}` : ""}
+              </Badge>
+            ) : null}
+            <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onOpen(row, media)}>
+              {media.kind === "file" ? "预览" : "查看详情"}
+            </button>
+            <a
+              href={media.src}
+              target="_blank"
+              rel="noreferrer"
+              download={media.kind === "file" ? filenameFromUrl(media.src) : undefined}
+              className="hx-page-sub"
+              style={linkStyle()}
+              onClick={(e) => e.stopPropagation()}
+            >
+              下载
+            </a>
+          </>
+        )}
+        {history ? <EditHistoryToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
+      </span>
+      <MessageEditHistoryLoader messageId={row.id} mode={mode} expanded={expanded} />
+    </div>
   );
 }
 
@@ -380,7 +393,7 @@ function MediaDetail({ media }: { media: BodyMedia }) {
 export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
   const isIm = mode === "im";
   const { user, matrix } = useAuth();
-  const canExport = !isIm && can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
+  const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
   const waFilters = useArchiveFilterOptions();
   const imFilters = useImArchiveFilterOptions();
   const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
@@ -428,12 +441,14 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
         {
           key: "body",
           header: "消息内容",
-          render: (r) => <BodyCell row={r} onOpen={(row, media) => setDetail({ row, media })} />
+          render: (r) => (
+            <BodyCell row={r} mode={mode} onOpen={(row, media) => setDetail({ row, media })} />
+          )
         }
       );
       return base;
     },
-    [isIm, accountLabel]
+    [isIm, accountLabel, mode]
   );
 
   const total = data?.pagination?.filtered_total ?? 0;
@@ -444,8 +459,8 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
       <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
       <Alert tone="info">
         {isIm
-          ? "只读 · 内部 IM 消息归档；媒体链接可预览/下载。"
-          : "只读 · 媒体链接可预览/下载；历史 Base64 仍兼容展示。"}
+          ? "只读 · 内部 IM 消息归档；编辑/删除为同一条，可展开查看编辑详情；媒体链接可预览/下载。"
+          : "只读 · 编辑/删除为同一条，可展开查看编辑详情；媒体链接可预览/下载；历史 Base64 仍兼容展示。"}
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
@@ -511,7 +526,11 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
         </AsyncView>
       </div>
 
-      {!isIm ? <ChatArchiveExportDialog open={exportOpen} onClose={() => setExportOpen(false)} /> : null}
+      <ChatArchiveExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        mode={isIm ? "im" : "whatsapp"}
+      />
 
       <Modal
         open={!!detail}

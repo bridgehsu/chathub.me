@@ -428,6 +428,14 @@ export interface ArchiveExportConversation {
   last_at: string | null;
 }
 
+export interface ArchiveExportRevision {
+  revision: number;
+  op: string;
+  operator_user_id: string | null;
+  content: string | null;
+  occurred_at: string;
+}
+
 export interface ArchiveExportMessage {
   id: string;
   direction: MsgDir;
@@ -436,8 +444,11 @@ export interface ArchiveExportMessage {
   body: string | null;
   deleted: boolean;
   edited: boolean;
+  edit_count?: number;
   sent_at: string | null;
   captured_at: string;
+  /** 编辑/删除时间线；收起时只看 body（最终态） */
+  revisions?: ArchiveExportRevision[];
 }
 
 export interface ArchiveExportPayload {

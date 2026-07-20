@@ -572,10 +572,41 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           body: m.deleted ? "" : dec(m.edited ? m.editedBodyEnc : m.bodyEnc),
           deleted: m.deleted,
           edited: m.edited,
+          edit_count: m.editCount,
           sent_at: m.sentAt ? m.sentAt.toISOString() : null,
-          captured_at: m.capturedAt.toISOString()
+          captured_at: m.capturedAt.toISOString(),
+          revisions: [] as Array<{
+            revision: number;
+            op: string;
+            operator_user_id: string | null;
+            content: string | null;
+            occurred_at: string;
+          }>
         };
       });
+      // 编辑/删除消息附带修订时间线，供导出展开查看
+      const historyIds = rows.filter((m) => m.edited || m.deleted || m.editCount > 0).map((m) => m.id);
+      if (historyIds.length > 0) {
+        const revs = await prisma.archivedMessageRevision.findMany({
+          where: { tenantId: u.tenant_id, messageId: { in: historyIds } },
+          orderBy: [{ messageId: "asc" }, { revision: "asc" }]
+        });
+        const byMsg = new Map<string, typeof messages[number]["revisions"]>();
+        for (const r of revs) {
+          const list = byMsg.get(r.messageId) || [];
+          list.push({
+            revision: r.revision,
+            op: r.op,
+            operator_user_id: r.operatorUserId,
+            content: dec(r.bodyEnc),
+            occurred_at: r.occurredAt.toISOString()
+          });
+          byMsg.set(r.messageId, list);
+        }
+        for (const msg of messages) {
+          msg.revisions = byMsg.get(msg.id) || [];
+        }
+      }
       await writeAudit(prisma, {
         tenantId: u.tenant_id,
         userId: u.sub,

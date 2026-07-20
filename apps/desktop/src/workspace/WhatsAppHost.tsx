@@ -286,9 +286,11 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
         <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>客户/群聊留痕归档</span>
         <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>{archiveTrace?.enabled ? "已启动" : "未启动"}</Badge>
         <Badge tone={archiveTrace?.installed ? "success" : "warning"}>{archiveTrace?.installed ? "已注入" : "等待 WhatsApp Store"}</Badge>
+        {/* 暂时隐藏归档计数：消息/操作/群/失败
         <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
           消息 {archiveTrace?.synced_message_count ?? 0} / 操作 {archiveTrace?.synced_operation_count ?? 0} / 群 {archiveTrace?.synced_group_count ?? 0} / 失败 {archiveTrace?.failed_sync_count ?? 0}
         </span>
+        */}
         {archiveTrace?.last_error ? (
           <span title={archiveTrace.last_error}>
             <Badge tone="danger">同步异常</Badge>

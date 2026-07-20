@@ -107,6 +107,13 @@ export function getMessageRevisions(
   return client.get<RevisionRow[]>(`/archive/messages/${id}/revisions`);
 }
 
+export function getImMessageRevisions(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<RevisionRow[]> {
+  return client.get<RevisionRow[]>(`/archive/im/messages/${id}/revisions`);
+}
+
 export function listArchivedGroups(
   filters: GroupArchiveFilters = {},
   client: ApiClient = apiClient
@@ -152,4 +159,31 @@ export function exportArchiveConversation(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportPayload> {
   return client.post<ArchiveExportPayload>("/archive/export", input);
+}
+
+/** IM 归档导出（与 WA /archive/export* 分离） */
+export function listImArchiveExportOperators(
+  chatType: "direct" | "group",
+  client: ApiClient = apiClient
+): Promise<ArchiveExportOperator[]> {
+  return client.get<ArchiveExportOperator[]>("/archive/im/export/operators", {
+    query: { chat_type: chatType }
+  });
+}
+
+export function listImArchiveExportConversations(
+  chatType: "direct" | "group",
+  operatorUserId: string,
+  client: ApiClient = apiClient
+): Promise<ArchiveExportConversation[]> {
+  return client.get<ArchiveExportConversation[]>("/archive/im/export/conversations", {
+    query: { chat_type: chatType, operator_user_id: operatorUserId }
+  });
+}
+
+export function exportImArchiveConversation(
+  input: { chat_type: "direct" | "group"; operator_user_id: string; conversation_ref: string },
+  client: ApiClient = apiClient
+): Promise<ArchiveExportPayload> {
+  return client.post<ArchiveExportPayload>("/archive/im/export", input);
 }
