@@ -26,6 +26,7 @@ import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
 import { recordDesktopAudit } from "../api/auditApi";
 import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
+import { ApiError } from "../api/errors";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
 import {
   buildTranslationPolicyAuditMetadata,
@@ -68,6 +69,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
+  const mediaTranslationRunningRef = useRef(false);
   useEffect(() => {
     const next = loadSessionEnvironments(user);
     setSessionEnvs(next);
@@ -195,67 +197,6 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             limit: 30
           });
           const targets = collected.targets ?? [];
-
-          // 图片 / 语音：本地抽媒体 → 后端 Google OCR/STT → 自动翻译 → 气泡展示识别文+译文
-          try {
-            const drained = await bridge.drainMediaRequests?.();
-            const mediaReqs = drained?.requests ?? [];
-            const mediaErrors = drained?.errors ?? [];
-            if (mediaErrors.length) {
-              await bridge.applyMediaResults?.(
-                mediaErrors.map((err) => ({
-                  message_id: err.message_id,
-                  kind: err.kind === "audio" ? "audio" as const : "image" as const,
-                  ok: false,
-                  error_code: err.error,
-                  error_safe_message:
-                    err.error === "media_extract_failed"
-                      ? "无法读取媒体内容，请打开大图/播放后再试"
-                      : "媒体翻译请求无效"
-                }))
-              );
-            }
-            for (const req of mediaReqs) {
-              if (cancelled) break;
-              await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: true });
-              try {
-                const recognized = await recognizeAndTranslateMedia({
-                  kind: req.kind,
-                  mime_type: req.mime_type,
-                  content_base64: req.content_base64,
-                  media_fingerprint_hash: req.media_fingerprint_hash,
-                  message_fingerprint_hash: req.message_fingerprint_hash,
-                  target_lang: policy.target_lang,
-                  source_lang: "auto",
-                  platform: "whatsapp",
-                  account_env_id: ws.selectedEnvId,
-                  fallback_provider: policy.fallback_provider
-                });
-                await bridge.applyMediaResults?.([{
-                  message_id: req.message_id,
-                  kind: req.kind,
-                  ok: true,
-                  recognized_text: recognized.recognized_text,
-                  translated_text: recognized.translated_text,
-                  skipped_same_language: recognized.skipped_same_language
-                }]);
-              } catch (e) {
-                const msg = e instanceof Error ? e.message : String(e);
-                await bridge.applyMediaResults?.([{
-                  message_id: req.message_id,
-                  kind: req.kind,
-                  ok: false,
-                  error_code: /not_configured|provider/i.test(msg) ? "MEDIA_PROVIDER_NOT_CONFIGURED" : "MEDIA_RECOGNIZE_FAILED",
-                  error_safe_message: /not_configured|provider/i.test(msg)
-                    ? "未启用图片/语音翻译或 Google API Key 未配置"
-                    : (msg || "识别翻译失败")
-                }]);
-              }
-            }
-          } catch {
-            /* media pipeline best-effort */
-          }
-
           if (cancelled || targets.length === 0) return;
           const conversationHash = targets[0]?.conversation_fingerprint_hash ?? "conv_hash_empty_visible";
           await recordDesktopAudit({
@@ -314,6 +255,142 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       autoReceiveTranslationRunningRef.current = false;
     };
   }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  // 图片/语音翻译：独立轮询（不依赖文本自动翻译开关拦截后的早退），失败弹 toast
+  useEffect(() => {
+    if (!waMode) return;
+    let cancelled = false;
+    const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
+      void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
+    };
+    const mediaErrorMessage = (e: unknown): string => {
+      if (e instanceof ApiError) {
+        const reason = e.reasonCode || "";
+        if (/MEDIA_PROVIDER_NOT_CONFIGURED|PROVIDER_NOT_CONFIGURED|google_api_key/i.test(reason + e.message)) {
+          return "未启用图片/语音翻译，或 Google API Key 未配置";
+        }
+        if (/NO_TEXT_DETECTED|no_text/i.test(reason + e.message)) return "未识别到文字内容";
+        if (/media_too_large|413/i.test(reason + e.message)) return "媒体文件过大，请压缩后重试";
+        if (/media_extract/i.test(reason + e.message)) return "无法读取媒体，请打开大图或播放语音后再试";
+        if (e.code === "network") return "无法连接后端，请确认服务已启动";
+        return e.message || "识别翻译失败";
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/not_configured|provider|api.?key/i.test(msg)) return "未启用图片/语音翻译，或 Google API Key 未配置";
+      return msg || "识别翻译失败";
+    };
+    const tick = () => {
+      if (mediaTranslationRunningRef.current) return;
+      mediaTranslationRunningRef.current = true;
+      void (async () => {
+        try {
+          const bridge = window.hx?.wa?.translation;
+          if (!bridge?.drainMediaRequests) return;
+          const drained = await bridge.drainMediaRequests();
+          if (cancelled) return;
+          const mediaReqs = drained?.requests ?? [];
+          const mediaErrors = drained?.errors ?? [];
+          if (!mediaReqs.length && !mediaErrors.length) return;
+
+          const settings = readGlobalLanguageSettings();
+          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+            source_lang: settings.source_lang,
+            target_lang: settings.target_lang
+          });
+
+          if (mediaErrors.length) {
+            const mapped = mediaErrors.map((err) => ({
+              message_id: err.message_id,
+              kind: (err.kind === "audio" ? "audio" : "image") as "image" | "audio",
+              ok: false as const,
+              error_code: err.error,
+              error_safe_message:
+                err.error === "media_extract_failed"
+                  ? "无法读取媒体内容，请打开大图/播放后再试"
+                  : "媒体翻译请求无效"
+            }));
+            await bridge.applyMediaResults?.(mapped);
+            toast(mapped[0]?.error_safe_message || "媒体翻译失败", "danger", 3200);
+          }
+
+          for (const req of mediaReqs) {
+            if (cancelled) break;
+            await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: true });
+            if (!policy.translation_allowed) {
+              const msg = policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译";
+              await bridge.applyMediaResults?.([{
+                message_id: req.message_id,
+                kind: req.kind,
+                ok: false,
+                error_code: policy.reason_code,
+                error_safe_message: msg
+              }]);
+              toast(msg, "danger", 3200);
+              continue;
+            }
+            if (!backendOnline) {
+              const msg = "后端离线，无法识别翻译";
+              await bridge.applyMediaResults?.([{
+                message_id: req.message_id,
+                kind: req.kind,
+                ok: false,
+                error_code: "BACKEND_OFFLINE",
+                error_safe_message: msg
+              }]);
+              toast(msg, "danger", 3200);
+              continue;
+            }
+            try {
+              toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              const recognized = await recognizeAndTranslateMedia({
+                kind: req.kind,
+                mime_type: req.mime_type,
+                content_base64: req.content_base64,
+                media_fingerprint_hash: req.media_fingerprint_hash,
+                message_fingerprint_hash: req.message_fingerprint_hash,
+                target_lang: policy.target_lang,
+                source_lang: "auto",
+                platform: "whatsapp",
+                account_env_id: ws.selectedEnvId,
+                fallback_provider: policy.fallback_provider
+              });
+              await bridge.applyMediaResults?.([{
+                message_id: req.message_id,
+                kind: req.kind,
+                ok: true,
+                recognized_text: recognized.recognized_text,
+                translated_text: recognized.translated_text,
+                skipped_same_language: recognized.skipped_same_language
+              }]);
+            } catch (e) {
+              const msg = mediaErrorMessage(e);
+              await bridge.applyMediaResults?.([{
+                message_id: req.message_id,
+                kind: req.kind,
+                ok: false,
+                error_code: e instanceof ApiError ? (e.reasonCode || e.code) : "MEDIA_RECOGNIZE_FAILED",
+                error_safe_message: msg
+              }]);
+              toast(msg, "danger", 3600);
+            }
+          }
+        } catch (e) {
+          toast(mediaErrorMessage(e), "danger", 3200);
+        } finally {
+          mediaTranslationRunningRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setTimeout(tick, 500);
+    const interval = window.setInterval(tick, 1000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      mediaTranslationRunningRef.current = false;
+    };
+  }, [waMode, ws.selectedEnvId, backendOnline]);
 
   return (
     <div className="hx-root hx-starfield hx-shell-wrap">

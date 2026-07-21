@@ -82,6 +82,7 @@ interface HxWaBridge {
       error_safe_message?: string;
       error_code?: string;
     }>): Promise<Record<string, unknown> | { error: string }>;
+    showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
     configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
   };
   sendGuard: {

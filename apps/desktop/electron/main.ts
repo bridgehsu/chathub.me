@@ -36,6 +36,7 @@ import {
   buildDrainMediaTranslationRequestsInjection,
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
+  buildShowToastInjection,
   type TranslationApplyResult,
   type MediaTranslationApplyPayload
 } from "./translation-dom";
@@ -1661,6 +1662,14 @@ function registerIpc(): void {
     const results = Array.isArray(p.results) ? (p.results as MediaTranslationApplyPayload[]) : [];
     diagLog("translation_media_apply", { result_count: results.length, no_chat_text_logged: true });
     return execWA(buildApplyMediaTranslationInjection(results));
+  });
+  ipcMain.handle("hx:wa:translation-toast", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const message = typeof p.message === "string" ? p.message.trim() : "";
+    if (!message) return { ok: false };
+    const ms = typeof p.ms === "number" && Number.isFinite(p.ms) ? Math.max(800, Math.min(8000, Math.round(p.ms))) : 2000;
+    const tone = p.tone === "danger" ? "danger" : "info";
+    return execWA(buildShowToastInjection(message, ms, tone));
   });
 
   ipcMain.handle("hx:wa:translation-configure-outbound", async (_e, payload: unknown) => {
