@@ -897,10 +897,16 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
   };
 
   const readHookedBlobs = async () => {
-    // 取最大 blob（语音通常大于波形/缩略图）
-    const sorted = hookedBlobs.slice().sort((a, b) => b.size - a.size);
+    const score = (blob: Blob) => {
+      const t = String(blob.type || "").toLowerCase();
+      if (t.startsWith("audio/") || t.includes("ogg") || t.includes("opus") || t.includes("mpeg")) return 4;
+      if (!t || t === "application/octet-stream" || t === "application/ogg") return 3;
+      if (t.startsWith("image/") || t.startsWith("video/") || t.startsWith("text/")) return 0;
+      return 1;
+    };
+    const sorted = hookedBlobs.slice().sort((a, b) => score(b) - score(a) || b.size - a.size);
     for (const blob of sorted) {
-      if (blob.size < 64) continue;
+      if (blob.size < 64 || score(blob) === 0) continue;
       const got = await readBlobLike(blob, blob.type || "audio/ogg");
       if (got && got.bytes >= 64) {
         if (!got.mime.startsWith("audio/") && !got.mime.includes("ogg")) {

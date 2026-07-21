@@ -88,6 +88,25 @@ function normalizeMediaMime(mime: string, kind: "image" | "audio"): string {
   return "audio/ogg";
 }
 
+function mediaRecognizeSafeMessage(code: string, kind: "image" | "audio"): string {
+  switch (code) {
+    case "PROVIDER_AUTH_FAILED":
+      return kind === "image"
+        ? "Google Vision API 未启用或 API Key 无权限，请在 GCP 开通 Vision API"
+        : "Google Speech-to-Text API 未启用或 API Key 无权限，请在 GCP 开通 Speech-to-Text API";
+    case "PROVIDER_TIMEOUT":
+      return "识别超时，请稍后重试";
+    case "PROVIDER_RATE_LIMITED":
+      return "识别配额已用尽或触发限流，请稍后重试";
+    case "UNSUPPORTED_AUDIO":
+      return "音频格式无法识别，请换一条语音或先播放后再试";
+    case "PROVIDER_NETWORK_ERROR":
+      return kind === "image" ? "调用 Google Vision 失败，请检查出站网络/代理" : "调用 Google Speech 失败，请检查出站网络/代理";
+    default:
+      return kind === "image" ? "图片识别失败，请稍后重试" : "语音识别失败，请稍后重试";
+  }
+}
+
 const usageQuerySchema = z.object({
   provider: z.string().optional(),
   role: z.string().optional(),
@@ -440,10 +459,12 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
         ip: req.ip,
         userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
       });
-      return reply.status(502).send({
+      const status = code === "PROVIDER_AUTH_FAILED" || code === "UNSUPPORTED_AUDIO" ? 400 : 502;
+      return reply.status(status).send({
         ok: false,
         error: "media_recognize_failed",
         reason_code: code,
+        message: mediaRecognizeSafeMessage(code, body.kind),
         reqId: req.id
       });
     }
@@ -526,6 +547,7 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
         ok: false,
         error: "translate_failed",
         reason_code: run.errorCode || "UNKNOWN_ERROR",
+        message: "语音/图片已识别，但翻译失败，请稍后重试",
         recognized_text: recognized.slice(0, 5000),
         reqId: req.id
       });
