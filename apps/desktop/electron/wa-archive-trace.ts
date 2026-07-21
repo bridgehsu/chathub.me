@@ -66,10 +66,10 @@ type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v20") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v21") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v20", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v21", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -449,6 +449,15 @@ const TRACE_INJECTION = String.raw`
         if (fromDec) return { base64: bytesToBase64(fromDec.bytes), mime: fromDec.mime || mime, filename };
       }
     } catch (e) {}
+
+    // 最后兜底：图片/贴纸正文里的缩略图 base64（可比 [image] 占位，管理端可预览）
+    if (type === "image" || type === "sticker") {
+      const thumb = readString(msg.body) || readString(msg.__x_body) || readString(md.preview) || "";
+      const compact = thumb.replace(/\s/g, "");
+      if (compact.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+        return { base64: compact, mime: mime || "image/jpeg", filename };
+      }
+    }
     return null;
   };
   const looksLikeRawBase64 = (value) => {
@@ -610,6 +619,8 @@ const TRACE_INJECTION = String.raw`
             mime: media.mime || "",
             filename: media.filename || ""
           };
+          // 媒体就绪后补一次 updated，避免主进程已先落成 [image] 占位后不再上传
+          enqueue({ kind: "message", event: "updated", message: { ...message, hasMedia: true } });
         }
       })();
       return;
@@ -1038,6 +1049,12 @@ function isoFromTimestamp(timestamp?: number): string | undefined {
   return typeof timestamp === "number" ? new Date(timestamp * 1000).toISOString() : undefined;
 }
 
+function isMediaPlaceholderBody(body: string): boolean {
+  return /^\[(image|video|file|voice|sticker)\]$/i.test(body.trim());
+}
+
+const MEDIA_PENDING = "__pending_media__";
+
 export class WhatsAppArchiveTrace {
   private wc: WebContentsLike | null = null;
   private config: ArchiveTraceConfig | null = null;
@@ -1048,6 +1065,7 @@ export class WhatsAppArchiveTrace {
   private lastError: string | null = null;
   private pendingEvents: RawTraceEvent[] = [];
   private messageBodiesByFingerprint = new Map<string, string>();
+  private mediaRetryCount = new Map<string, number>();
   private syncedGroupRefs = new Map<string, string>();
   private status: ArchiveTraceStatus = {
     enabled: false,
@@ -1134,6 +1152,7 @@ export class WhatsAppArchiveTrace {
     this.installed = false;
     this.pendingEvents = [];
     this.messageBodiesByFingerprint.clear();
+    this.mediaRetryCount.clear();
     this.syncedGroupRefs.clear();
     this.status.enabled = false;
     this.status.installed = false;
@@ -1294,7 +1313,14 @@ export class WhatsAppArchiveTrace {
     const looksDeleted =
       event === "deleted"
       || isRevokedType(message.type)
-      || (event === "updated" && !!previousBody && previousBody !== "__pending_upload__" && !body);
+      || (
+        event === "updated"
+        && !!previousBody
+        && previousBody !== "__pending_upload__"
+        && previousBody !== MEDIA_PENDING
+        && !isMediaPlaceholderBody(previousBody)
+        && !body
+      );
 
     // 删除/撤回：同一 fingerprint 增量更新，绝不新建行
     if (looksDeleted) {
@@ -1313,7 +1339,15 @@ export class WhatsAppArchiveTrace {
       return;
     }
 
-    if (event === "updated" && previousBody != null && previousBody !== "__pending_upload__" && body && body !== previousBody) {
+    if (
+      event === "updated"
+      && previousBody != null
+      && previousBody !== "__pending_upload__"
+      && previousBody !== MEDIA_PENDING
+      && !isMediaPlaceholderBody(previousBody)
+      && body
+      && body !== previousBody
+    ) {
       const res = await this.post("/archive/operations", { fingerprint: fp, op: "edit", edited_body: body, at: new Date().toISOString() });
       if (!res.ok && res.status !== 404) throw new Error(`archive_operation_failed:${res.status}`);
       if (res.ok) {
@@ -1324,7 +1358,15 @@ export class WhatsAppArchiveTrace {
       return;
     }
 
-    if (previousBody != null) return;
+    // 已成功入库的正文：跳过；占位 / 等待媒体时可继续尝试上传
+    if (
+      previousBody != null
+      && previousBody !== MEDIA_PENDING
+      && previousBody !== "__pending_upload__"
+      && !isMediaPlaceholderBody(previousBody)
+    ) {
+      return;
+    }
 
     // 撤回类消息禁止走创建入库
     if (isRevokedType(message.type)) return;
@@ -1362,6 +1404,7 @@ export class WhatsAppArchiveTrace {
     // 视频/文件等：落盘排队上传，成功后再入库（不阻塞 drain）
     if (this.needsMediaUpload(message) && message.mediaBase64) {
       this.messageBodiesByFingerprint.set(fp, "__pending_upload__");
+      this.mediaRetryCount.delete(fp);
       try {
         const bytes = Buffer.from(message.mediaBase64, "base64");
         await archiveMediaUploadQueue.enqueue({
@@ -1396,6 +1439,22 @@ export class WhatsAppArchiveTrace {
       return;
     }
 
+    // 媒体类型但尚未抽到文件：先挂起重试，避免永久落成 [image]
+    const wantsMedia =
+      type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker";
+    if (wantsMedia && !message.mediaBase64) {
+      const retries = (this.mediaRetryCount.get(fp) || 0) + 1;
+      this.mediaRetryCount.set(fp, retries);
+      if (retries <= 20) {
+        this.messageBodiesByFingerprint.set(fp, MEDIA_PENDING);
+        const retryMsg = { ...message };
+        setTimeout(() => {
+          void this.syncMessage("created", retryMsg).catch((err) => this.markSyncFail(err));
+        }, 1500);
+        return;
+      }
+    }
+
     // 媒体类型但未提取到文件：仍入库占位，避免漏档
     const fallbackBody =
       body
@@ -1404,6 +1463,7 @@ export class WhatsAppArchiveTrace {
         : undefined);
     await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
+    this.mediaRetryCount.delete(fp);
     this.status.synced_message_count++;
     this.markSyncOk();
     if (message.id && message.hasMedia) await this.dropPageMedia(message.id);

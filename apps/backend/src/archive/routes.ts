@@ -289,6 +289,26 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: it.fingerprint } }
       });
       if (dup) {
+        // 允许用实际上传 URL 覆盖媒体占位正文（如 [image]），否则管理端永远无法预览
+        const existingBody = dec(dup.bodyEnc)?.trim() || "";
+        const incoming = (it.body || "").trim();
+        const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+        const upgrade =
+          placeholder
+          && (
+            /^https?:\/\//i.test(incoming)
+            || /^data:[\w.+/-]+;base64,/i.test(incoming)
+            || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+          );
+        if (upgrade) {
+          await prisma.archivedMessage.update({
+            where: { id: dup.id },
+            data: {
+              bodyEnc: enc(it.body),
+              type: it.type ?? dup.type
+            }
+          });
+        }
         existed++;
         continue; // 幂等：不覆盖已入库真实正文
       }
@@ -307,10 +327,28 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             platform,
             sentAt,
             peerAccountHash
-          }),
-          select: { id: true }
+          })
         });
         if (softDup) {
+          const existingBody = dec(softDup.bodyEnc)?.trim() || "";
+          const incoming = (it.body || "").trim();
+          const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+          const upgrade =
+            placeholder
+            && (
+              /^https?:\/\//i.test(incoming)
+              || /^data:[\w.+/-]+;base64,/i.test(incoming)
+              || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+            );
+          if (upgrade) {
+            await prisma.archivedMessage.update({
+              where: { id: softDup.id },
+              data: {
+                bodyEnc: enc(it.body),
+                type: it.type ?? softDup.type
+              }
+            });
+          }
           existed++;
           continue;
         }
