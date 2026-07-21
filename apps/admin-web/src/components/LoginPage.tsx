@@ -3,7 +3,7 @@
  * 红线：不 console.log 用户名/密码；失败只展示 friendly 错误文案。
  */
 import { useState, type FormEvent } from "react";
-import { Button, Input, PasswordInput, Alert, Card, SafetyNotice } from "@hx/ui";
+import { Button, Input, PasswordInput, Alert, Card } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { ApiError } from "../api/errors";
 
@@ -49,7 +49,6 @@ export function LoginPage() {
           <Button type="submit" variant="primary" loading={submitting} disabled={!username || !password}>
             登录
           </Button>
-          <SafetyNotice>登录态为 MVP 临时方案（token 暂存浏览器本地），后续将迁移更安全存储。</SafetyNotice>
         </form>
       </Card>
     </div>

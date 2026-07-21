@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export interface TableColumn<T> {
   key: string;
   header: string;
-  render?: (row: T) => ReactNode;
+  render?: (row: T, index: number) => ReactNode;
 }
 
 export interface TableProps<T> {
@@ -23,11 +23,11 @@ export function Table<T>({ columns, rows, rowKey }: TableProps<T>) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
+        {rows.map((row, index) => (
           <tr key={rowKey(row)}>
             {columns.map((c) => (
               <td key={c.key}>
-                {c.render ? c.render(row) : String((row as Record<string, unknown>)[c.key] ?? "")}
+                {c.render ? c.render(row, index) : String((row as Record<string, unknown>)[c.key] ?? "")}
               </td>
             ))}
           </tr>

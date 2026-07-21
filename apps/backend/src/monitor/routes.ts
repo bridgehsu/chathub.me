@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
-import { hashForLookup } from "../crypto/encryption.js";
+import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { getPrisma } from "../db.js";
 import { requirePermission } from "../rbac/middleware.js";
 
@@ -20,6 +20,9 @@ const inventorySchema = z.object({
   items: z.array(z.object({ name: z.string().min(1).max(256), version: z.string().max(128).optional(), install_path: z.string().max(1024).optional(), publisher: z.string().max(256).optional(), source: z.string().max(128).optional(), process_ids: z.array(z.number().int().nonnegative()).max(1000).default([]) }).strict()).max(10_000)
 }).strict();
 const createCommandSchema = z.object({ device_id: z.string().min(1).max(64), command: z.string().min(1).max(10_000) }).strict();
+const scanConfigSchema = z.object({ macos_paths: z.array(z.string().min(1).max(1024)).max(100), windows_paths: z.array(z.string().min(1).max(1024)).max(100) }).strict();
+const SCAN_CONFIG_KEY = "monitor.scan_config";
+const DEFAULT_SCAN_CONFIG = { macos_paths: ["/Applications", "/System/Applications"], windows_paths: ["C:\\Program Files", "C:\\Program Files (x86)"] };
 
 function agentToken(req: FastifyRequest): string | null {
   const value = req.headers["x-monitor-device-token"];
@@ -36,16 +39,28 @@ function pageNumber(value: unknown, fallback: number): number {
 
 /**
  * 终端监控 API。管理端统一使用既有 JWT/RBAC；agent 使用每设备 token。
- * 注册额外要求 MONITOR_ENROLLMENT_TOKEN，避免匿名设备进入任意租户。
+ * 当前 MVP 阶段，Agent 注册、拉取指令和回传结果接口公开；后续接入设备身份认证。
  */
 export async function monitorRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
+  const readScanConfig = async (tenantId: string) => {
+    const row = await prisma.systemSetting.findUnique({ where: { tenantId_key: { tenantId, key: SCAN_CONFIG_KEY } } });
+    return row ? decryptJson<typeof DEFAULT_SCAN_CONFIG>(row.valueEncrypted) : DEFAULT_SCAN_CONFIG;
+  };
+
+  app.get("/monitor/scan-config", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => reply.send({ ok: true, data: await readScanConfig(req.user!.tenant_id) }));
+  app.put("/monitor/scan-config", { preHandler: [requireAuth, requirePermission("SETTINGS_UPDATE")] }, async (req, reply) => {
+    const config = scanConfigSchema.parse(req.body);
+    const u = req.user!;
+    await prisma.systemSetting.upsert({ where: { tenantId_key: { tenantId: u.tenant_id, key: SCAN_CONFIG_KEY } }, update: { valueEncrypted: encryptJson(config), updatedBy: u.sub }, create: { tenantId: u.tenant_id, key: SCAN_CONFIG_KEY, valueEncrypted: encryptJson(config), updatedBy: u.sub } });
+    return reply.send({ ok: true, data: config });
+  });
+  app.get<{ Querystring: { tenant_id?: string } }>("/monitor/agent/scan-config", async (req, reply) => {
+    if (!req.query.tenant_id) return reply.status(400).send({ ok: false, error: "tenant_id_required", reqId: req.id });
+    return reply.send({ ok: true, data: await readScanConfig(req.query.tenant_id) });
+  });
 
   app.post("/monitor/agent/register", async (req, reply) => {
-    const enrollment = req.headers["x-monitor-enrollment-token"];
-    if (!process.env.MONITOR_ENROLLMENT_TOKEN || enrollment !== process.env.MONITOR_ENROLLMENT_TOKEN) {
-      return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
-    }
     const body = registerSchema.parse(req.body);
     const tenant = await prisma.tenant.findUnique({ where: { id: body.tenant_id }, select: { id: true } });
     if (!tenant) return reply.status(404).send({ ok: false, error: "tenant_not_found", reqId: req.id });
@@ -71,7 +86,7 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
     const deviceId = req.query.device_id;
     if (!deviceId) return reply.status(400).send({ ok: false, error: "device_id_required", reqId: req.id });
     const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
-    if (!device || !agentAuthorized(req, device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+    if (!device) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
     const commands = await prisma.monitorCommand.findMany({ where: { deviceId, status: "pending" }, orderBy: { createdAt: "asc" }, take: 100 });
     await prisma.monitorCommand.updateMany({ where: { id: { in: commands.map((c) => c.id) }, status: "pending" }, data: { status: "running" } });
     return reply.send({ ok: true, data: commands.map((c) => ({ id: c.id, command: c.command })) });
@@ -80,7 +95,7 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
   app.post("/monitor/agent/command-result", async (req, reply) => {
     const body = commandResultSchema.parse(req.body);
     const command = await prisma.monitorCommand.findUnique({ where: { id: body.command_id }, include: { device: true } });
-    if (!command || !agentAuthorized(req, command.device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+    if (!command) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
     await prisma.monitorCommand.update({ where: { id: command.id }, data: { output: body.output, exitCode: body.exit_code, status: body.exit_code === 0 ? "success" : "failed" } });
     return reply.send({ ok: true, data: { status: "ok" } });
   });
@@ -96,10 +111,16 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { status: "ok" } });
   });
 
-  app.get<{ Querystring: { page?: string; page_size?: string } }>("/monitor/devices", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => {
+  app.get<{ Querystring: { page?: string; page_size?: string; keyword?: string; status?: string } }>("/monitor/devices", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => {
     const page = pageNumber(req.query.page, 1);
     const pageSize = Math.min(pageNumber(req.query.page_size, 20), PAGE_SIZE_MAX);
-    const where = { tenantId: req.user!.tenant_id };
+    const keyword = req.query.keyword?.trim();
+    const status = req.query.status === "online" || req.query.status === "offline" ? req.query.status : undefined;
+    const where = {
+      tenantId: req.user!.tenant_id,
+      ...(keyword ? { name: { contains: keyword, mode: "insensitive" as const } } : {}),
+      ...(status ? { status } : {})
+    };
     const [total, rows] = await Promise.all([prisma.monitorDevice.count({ where }), prisma.monitorDevice.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize })]);
     return reply.send({ ok: true, data: rows.map((d) => ({ id: d.id, machine_id: d.machineId, name: d.name, os: d.os, version: d.version, ip_address: d.ipAddress, status: d.status, last_seen_at: d.lastSeenAt.toISOString(), created_at: d.createdAt.toISOString() })), pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total } });
   });

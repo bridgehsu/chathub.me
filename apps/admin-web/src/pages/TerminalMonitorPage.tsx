@@ -1,18 +1,115 @@
-import { useState } from "react";
-import { Alert, Badge, Button, Input, Modal, Select, Table, Tabs } from "@hx/ui";
+import { useEffect, useState } from "react";
+import { Alert, Badge, Button, Input, Modal, Select, StatusDot, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { AsyncView } from "../components/AsyncView";
 import { useAsync } from "../hooks/useAsync";
-import { createMonitorCommand, deleteMonitorDevice, listMonitorCommands, listMonitorDevices, listMonitorSoftware } from "../api/monitorApi";
-import type { MonitorCommand, MonitorDevice, MonitorSoftware } from "../api/types";
-const tone = (v: string) => v === "online" || v === "success" ? "success" : v === "failed" ? "danger" : v === "pending" ? "warning" : "neutral";
-export function TerminalMonitorPage({ initialTab = "devices" }: { initialTab?: "devices" | "commands" }) {
- const { user, matrix } = useAuth(); const [tab,setTab]=useState(initialTab),[cmd,setCmd]=useState(""),[device,setDevice]=useState(""),[err,setErr]=useState<string|null>(null),[software,setSoftware]=useState<MonitorSoftware[]|null>(null),[title,setTitle]=useState("");
- const devices=useAsync(()=>listMonitorDevices(),[]), commands=useAsync(()=>listMonitorCommands(),[]); const canSend=can(matrix,user?.role??null,"MONITOR_COMMAND_WRITE"),canDelete=can(matrix,user?.role??null,"MONITOR_DEVICE_DELETE");
- const dcols:TableColumn<MonitorDevice>[]=[{key:"name",header:"终端名称"},{key:"os",header:"系统",render:d=>d.os??"—"},{key:"ip_address",header:"IP 地址",render:d=>d.ip_address??"—"},{key:"status",header:"状态",render:d=><Badge tone={tone(d.status)}>{d.status==="online"?"在线":"离线"}</Badge>},{key:"last_seen_at",header:"最后在线",render:d=>new Date(d.last_seen_at).toLocaleString()},{key:"ops",header:"操作",render:d=><span className="hx-row" style={{gap:8}}><Button variant="ghost" onClick={()=>void (async()=>{setTitle(d.name);setSoftware(await listMonitorSoftware(d.id));})()}>软件</Button>{canDelete&&<Button variant="ghost" onClick={()=>void (async()=>{if(window.confirm(`确认删除终端「${d.name}」？`)){await deleteMonitorDevice(d.id);devices.reload();}})()}>删除</Button>}</span>}];
- const ccols:TableColumn<MonitorCommand>[]=[{key:"created_at",header:"创建时间",render:c=>new Date(c.created_at).toLocaleString()},{key:"device_id",header:"设备 ID",render:c=><code>{c.device_id.slice(0,12)}…</code>},{key:"command",header:"命令"},{key:"status",header:"状态",render:c=><Badge tone={tone(c.status)}>{c.status}</Badge>},{key:"exit_code",header:"退出码",render:c=>c.exit_code??"—"},{key:"output",header:"输出",render:c=>c.output?<details><summary>查看</summary><pre style={{whiteSpace:"pre-wrap"}}>{c.output}</pre></details>:"—"}];
- async function send(){if(!device||!cmd.trim())return;try{await createMonitorCommand(device,cmd.trim());setCmd("");commands.reload();setTab("commands");}catch{setErr("命令下发失败");}}
- return <div><div className="hx-page-title">终端监控</div><div className="hx-page-sub">已登记终端的软件清单与远程命令。</div>{err&&<Alert tone="danger">{err}</Alert>}{canSend&&<div className="hx-row" style={{gap:8,marginTop:16}}><Select value={device} onChange={e=>setDevice(e.target.value)} options={[{value:"",label:"选择在线终端…"},...(devices.data?.data??[]).filter(d=>d.status==="online").map(d=>({value:d.id,label:`${d.name} (${d.ip_address??"无 IP"})`}))]}/><Input value={cmd} onChange={e=>setCmd(e.target.value)} placeholder="输入命令"/><Button onClick={()=>void send()}>发送</Button></div>}<div style={{marginTop:16}}><Tabs value={tab} onChange={key=>setTab(key as "devices" | "commands")} items={[{key:"devices",label:"终端"},{key:"commands",label:"命令记录"}]}/>{tab==="devices"?<AsyncView loading={devices.loading} error={devices.error} data={devices.data} onRetry={devices.reload} isEmpty={()=>false}>{data=><Table columns={dcols} rows={data.data} rowKey={row=>row.id}/>}</AsyncView>:<AsyncView loading={commands.loading} error={commands.error} data={commands.data} onRetry={commands.reload} isEmpty={()=>false}>{data=><Table columns={ccols} rows={data.data} rowKey={row=>row.id}/>}</AsyncView>}</div><Modal open={software!==null} title={`${title} · 软件清单`} onClose={()=>setSoftware(null)}><Table columns={[{key:"name",header:"名称"},{key:"version",header:"版本",render:(s:MonitorSoftware)=>s.version??"—"},{key:"source",header:"来源",render:(s:MonitorSoftware)=>s.source??"—"},{key:"process_ids",header:"PID",render:(s:MonitorSoftware)=>s.process_ids.join(", ")||"—"}]} rows={software??[]} rowKey={row=>row.id}/></Modal></div>;
+import { createMonitorCommand, deleteMonitorDevice, getMonitorScanConfig, listMonitorDevices, listMonitorSoftware, saveMonitorScanConfig } from "../api/monitorApi";
+import type { MonitorDevice, MonitorSoftware } from "../api/types";
+
+const formatDate = (value: string) => new Date(value).toLocaleString();
+
+export function TerminalMonitorPage() {
+  const { user, matrix } = useAuth();
+  const [keyword, setKeyword] = useState("");
+  const [status, setStatus] = useState<"" | "online" | "offline">("");
+  const [query, setQuery] = useState({ keyword: "", status: "" as "" | "online" | "offline" });
+  const [page, setPage] = useState(1);
+  const [softwarePage, setSoftwarePage] = useState(1);
+  const [softwareKeyword, setSoftwareKeyword] = useState("");
+  const [softwareStatus, setSoftwareStatus] = useState<"" | "running" | "stopped">("");
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ tone: "success" | "danger"; message: string } | null>(null);
+  const [closingSoftware, setClosingSoftware] = useState<MonitorSoftware | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [scanConfig, setScanConfig] = useState({ macos_paths: "", windows_paths: "" });
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const softwareDeviceId = searchParams.get("software");
+  const softwareDeviceName = searchParams.get("device") ?? "终端";
+  const devices = useAsync(() => listMonitorDevices({ page, page_size: 20, keyword: query.keyword || undefined, status: query.status || undefined }), [page, query]);
+  const softwareList = useAsync(() => softwareDeviceId ? listMonitorSoftware(softwareDeviceId) : Promise.resolve([]), [softwareDeviceId]);
+  const canDelete = can(matrix, user?.role ?? null, "MONITOR_DEVICE_DELETE");
+  const total = devices.data?.total ?? 0;
+  const hasNext = page * 20 < total;
+  const filteredSoftware = (softwareList.data ?? []).filter((item) => item.name.toLocaleLowerCase().includes(softwareKeyword.trim().toLocaleLowerCase()) && (!softwareStatus || (softwareStatus === "running" ? item.process_ids.length > 0 : item.process_ids.length === 0)));
+  useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(null), 3000); return () => window.clearTimeout(timer); }, [toast]);
+
+  function applyQuery() {
+    setPage(1);
+    setQuery({ keyword: keyword.trim(), status });
+    if (page === 1 && query.keyword === keyword.trim() && query.status === status) devices.reload();
+  }
+  function resetDeviceQuery() { setKeyword(""); setStatus(""); setPage(1); setQuery({ keyword: "", status: "" }); }
+  async function openConfig() { const config = await getMonitorScanConfig(); setScanConfig({ macos_paths: config.macos_paths.join("\n"), windows_paths: config.windows_paths.join("\n") }); setConfigOpen(true); }
+  async function saveConfig() { await saveMonitorScanConfig({ macos_paths: scanConfig.macos_paths.split("\n").map((v) => v.trim()).filter(Boolean), windows_paths: scanConfig.windows_paths.split("\n").map((v) => v.trim()).filter(Boolean) }); setConfigOpen(false); setToast({ tone: "success", message: "Agent 扫描目录配置成功。" }); }
+
+  async function showSoftware(device: MonitorDevice) {
+    setSoftwarePage(1);
+    navigate(`/devices?software=${encodeURIComponent(device.id)}&device=${encodeURIComponent(device.name)}`);
+  }
+  async function removeDevice(device: MonitorDevice) {
+    if (!window.confirm(`确认删除终端「${device.name}」？`)) return;
+    try { await deleteMonitorDevice(device.id); devices.reload(); } catch { setError("终端删除失败，请稍后重试。"); }
+  }
+  async function closeSoftware(item: MonitorSoftware) {
+    if (!softwareDeviceId || item.process_ids.length === 0) return;
+    try {
+      await createMonitorCommand(softwareDeviceId, `kill ${item.process_ids.join(" ")}`);
+      setClosingSoftware(null);
+      setToast({ tone: "success", message: `已向设备下发关闭「${item.name}」的指令。` });
+    } catch {
+      setClosingSoftware(null); setToast({ tone: "danger", message: "关闭指令下发失败，请稍后重试。" });
+    }
+  }
+
+  const columns: TableColumn<MonitorDevice>[] = [
+    { key: "sequence", header: "序号", render: (_device, index) => (page - 1) * 20 + index + 1 },
+    { key: "name", header: "终端名称", render: (device) => <div className="hx-monitor-device"><span className="hx-monitor-device__name">{device.name}</span><span className="hx-monitor-device__id">{device.machine_id}</span></div> },
+    { key: "os", header: "系统", render: (device) => <div>{device.os ?? "—"}<div className="hx-monitor-muted">{device.version ?? "未知版本"}</div></div> },
+    { key: "ip_address", header: "IP 地址", render: (device) => device.ip_address ?? "—" },
+    { key: "status", header: "设备状态", render: (device) => <span className="hx-monitor-status"><StatusDot status={device.status} /><Badge tone={device.status === "online" ? "success" : "neutral"}>{device.status === "online" ? "在线" : "离线"}</Badge></span> },
+    { key: "last_seen_at", header: "最后在线", render: (device) => formatDate(device.last_seen_at) },
+    { key: "ops", header: "操作", render: (device) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" onClick={() => void showSoftware(device)}>软件</Button>{canDelete && <Button variant="ghost" onClick={() => void removeDevice(device)}>删除</Button>}</span> }
+  ];
+
+  const softwareColumns: TableColumn<MonitorSoftware>[] = [
+    { key: "sequence", header: "序号", render: (_item, index) => (softwarePage - 1) * 20 + index + 1 },
+    { key: "name", header: "软件名称" },
+    { key: "version", header: "版本", render: (item) => item.version ?? "-" },
+    { key: "publisher", header: "发布者", render: (item) => item.publisher ?? "-" },
+    { key: "install_path", header: "安装路径", render: (item) => item.install_path ?? "—" },
+    { key: "process_ids", header: "进程号", render: (item) => {
+      const value = item.process_ids.join(", ");
+      return value ? <span className="hx-monitor-processes" title={value}>{value.length > 30 ? `${value.slice(0, 30)}…` : value}</span> : "—";
+    } },
+    { key: "source", header: "来源", render: (item) => item.source ?? "—" },
+    { key: "ops", header: "操作", render: (item) => <Button variant="ghost" disabled={item.process_ids.length === 0} onClick={() => setClosingSoftware(item)}>关闭</Button> }
+  ];
+
+  if (softwareDeviceId) {
+    return <div>
+      <div className="hx-monitor-software-header"><div className="hx-page-title">{softwareDeviceName} · 软件</div><Button variant="secondary" onClick={() => navigate("/devices")}>返回设备列表</Button></div>
+      {error && <Alert tone="danger">{error}</Alert>}
+      {toast && <div className={`hx-monitor-toast hx-monitor-toast--${toast.tone}`} role="status" aria-live="polite"><span className="hx-monitor-toast__icon">{toast.tone === "success" ? "✓" : "!"}</span><span>{toast.message}</span></div>}
+      <div className="hx-monitor-filter-panel"><div className="hx-monitor-software-toolbar"><Input value={softwareKeyword} onChange={(event) => { setSoftwareKeyword(event.target.value); setSoftwarePage(1); }} placeholder="按软件名称查询" /><Select value={softwareStatus} onChange={(event) => { setSoftwareStatus(event.target.value as "" | "running" | "stopped"); setSoftwarePage(1); }} options={[{ value: "", label: "全部状态" }, { value: "running", label: "启动" }, { value: "stopped", label: "停止" }]} /><Button variant="secondary" disabled={!softwareKeyword && !softwareStatus} onClick={() => { setSoftwareKeyword(""); setSoftwareStatus(""); setSoftwarePage(1); }}>重置</Button></div></div>
+      <div className="hx-monitor-table-panel"><div className="hx-monitor-table-panel__body"><AsyncView loading={softwareList.loading} error={softwareList.error} data={softwareList.data} onRetry={softwareList.reload} isEmpty={() => filteredSoftware.length === 0} emptyTitle="未找到软件" emptyDescription="请调整软件名称查询条件。">{() => <><Table columns={softwareColumns} rows={filteredSoftware.slice((softwarePage - 1) * 20, softwarePage * 20)} rowKey={(row) => row.id} /><div className="hx-monitor-pagination"><Button variant="ghost" disabled={softwarePage <= 1} onClick={() => setSoftwarePage((value) => value - 1)}>上一页</Button><span className="hx-page-sub">第 {softwarePage} 页 · 共 {filteredSoftware.length} 条</span><Button variant="ghost" disabled={softwarePage * 20 >= filteredSoftware.length} onClick={() => setSoftwarePage((value) => value + 1)}>下一页</Button></div></>}</AsyncView></div></div>
+      <Modal open={closingSoftware !== null} title="确认关闭软件" onClose={() => setClosingSoftware(null)}><div className="hx-stack"><div>确认结束「{closingSoftware?.name}」上报的全部 {closingSoftware?.process_ids.length ?? 0} 个进程吗？</div><div className="hx-page-sub">关闭后可能导致该软件正在执行的任务中断。</div><div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}><Button variant="secondary" onClick={() => setClosingSoftware(null)}>取消</Button><Button onClick={() => closingSoftware && void closeSoftware(closingSoftware)}>确认关闭</Button></div></div></Modal>
+    </div>;
+  }
+
+  return <div>
+    <div className="hx-page-title">终端监控</div>
+    {error && <Alert tone="danger">{error}</Alert>}
+    <div className="hx-monitor-filter-panel">
+      <div className="hx-monitor-filters"><Input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="按设备名称查询" /><Select value={status} onChange={(event) => setStatus(event.target.value as "" | "online" | "offline")} options={[{ value: "", label: "全部状态" }, { value: "online", label: "在线" }, { value: "offline", label: "离线" }]} /><Button variant="secondary" onClick={applyQuery}>查询</Button><Button variant="secondary" disabled={!keyword && !status} onClick={resetDeviceQuery}>重置</Button>
+      <span className="hx-monitor-config"><Button variant="secondary" onClick={() => void openConfig()}>+ 配置</Button></span></div>
+    </div>
+    <div className="hx-monitor-table-panel">
+      <div className="hx-monitor-table-panel__body"><AsyncView loading={devices.loading} error={devices.error} data={devices.data} onRetry={devices.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="未找到终端" emptyDescription="请调整设备名称或状态查询条件。">{(data) => <><Table columns={columns} rows={data.data} rowKey={(row) => row.id} /><div className="hx-monitor-pagination"><Button variant="ghost" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>上一页</Button><span className="hx-page-sub">第 {page} 页 · 共 {total} 条</span><Button variant="ghost" disabled={!hasNext} onClick={() => setPage((value) => value + 1)}>下一页</Button></div></>}</AsyncView></div>
+    </div>
+    <Modal open={configOpen} title="Agent 扫描目录配置" onClose={() => setConfigOpen(false)}><div className="hx-stack"><Input label="macOS 扫描目录（每行一个）" value={scanConfig.macos_paths} onChange={(event) => setScanConfig((v) => ({ ...v, macos_paths: event.target.value }))} /><Input label="Windows 扫描目录（每行一个）" value={scanConfig.windows_paths} onChange={(event) => setScanConfig((v) => ({ ...v, windows_paths: event.target.value }))} /><div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}><Button variant="secondary" onClick={() => setConfigOpen(false)}>取消</Button><Button onClick={() => void saveConfig()}>保存</Button></div></div></Modal>
+  </div>;
 }

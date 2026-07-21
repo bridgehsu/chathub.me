@@ -49,7 +49,6 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "releases": "releases",
   "materials": "mediaFiles",
   "device-management": "terminalMonitor",
-  "command-management": "terminalMonitor"
 };
 
 export function AdminShell() {
@@ -57,7 +56,7 @@ export function AdminShell() {
   const { user, matrix, logout } = useAuth();
   const caps = navCaps(matrix, user?.role ?? null);
 
-  const activeItems = adminNavFull.filter((n) => n.status === "active" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
+  const activeItems = adminNavFull.filter((n) => n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
 
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
   // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
@@ -116,8 +115,7 @@ export function AdminShell() {
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
-          {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage initialTab="devices" />}
-          {nav.active === "command-management" && caps.terminalMonitor && <TerminalMonitorPage initialTab="commands" />}
+          {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
         </div>
       </main>
     </div>
