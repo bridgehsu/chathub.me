@@ -1990,7 +1990,7 @@ function registerIpc(): void {
       ok: policyRefresh.ok,
       policy_count: policyRefresh.policy_count,
       source: policyRefresh.source || "unknown",
-      reason: policyRefresh.reason || null,
+      reason: policyRefresh.reason || "",
       no_chat_text_logged: true
     });
     // Admin 等账号常开发送翻译保护；扫码页注入会干扰二维码生成，登录后再挂。
