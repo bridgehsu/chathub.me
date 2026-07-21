@@ -266,13 +266,28 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     const mediaErrorMessage = (e: unknown): string => {
       if (e instanceof ApiError) {
         const reason = e.reasonCode || "";
-        if (/MEDIA_PROVIDER_NOT_CONFIGURED|PROVIDER_NOT_CONFIGURED|google_api_key/i.test(reason + e.message)) {
+        const blob = `${reason} ${e.message} ${e.code}`;
+        if (/MEDIA_PROVIDER_NOT_CONFIGURED|PROVIDER_NOT_CONFIGURED|google_api_key/i.test(blob)) {
           return "未启用图片/语音翻译，或 Google API Key 未配置";
         }
-        if (/NO_TEXT_DETECTED|no_text/i.test(reason + e.message)) return "未识别到文字内容";
-        if (/media_too_large|413/i.test(reason + e.message)) return "媒体文件过大，请压缩后重试";
-        if (/media_extract/i.test(reason + e.message)) return "无法读取媒体，请打开大图或播放语音后再试";
+        if (/PROVIDER_AUTH_FAILED/i.test(blob)) {
+          return "Google Vision/Speech API 未启用或 Key 无权限，请在 GCP 开通对应 API";
+        }
+        if (/UNSUPPORTED_AUDIO/i.test(blob)) return "音频格式无法识别，请先播放语音后再试";
+        if (/PROVIDER_TIMEOUT/i.test(blob)) return "识别超时，请稍后重试";
+        if (/PROVIDER_RATE_LIMITED/i.test(blob)) return "识别限流或配额不足，请稍后重试";
+        if (/PROVIDER_NETWORK_ERROR|media_recognize_failed/i.test(blob)) {
+          return "调用 Google 识别失败，请检查后端出站网络/代理";
+        }
+        if (/translate_failed/i.test(blob)) return "已识别但翻译失败，请稍后重试";
+        if (/NO_TEXT_DETECTED|no_text/i.test(blob)) return "未识别到文字内容";
+        if (/media_too_large|413/i.test(blob)) return "媒体文件过大，请压缩后重试";
+        if (/media_extract/i.test(blob)) return "无法读取媒体，请打开大图或播放语音后再试";
         if (e.code === "network") return "无法连接后端，请确认服务已启动";
+        // 后端若返回了安全 message，优先展示（避免笼统「服务异常」）
+        if (e.message && e.message !== "服务异常，请稍后重试。" && e.message !== "请求参数不合法。") {
+          return e.message;
+        }
         return e.message || "识别翻译失败";
       }
       const msg = e instanceof Error ? e.message : String(e);

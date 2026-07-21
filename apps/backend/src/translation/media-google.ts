@@ -36,6 +36,7 @@ function mapHttpError(status: number, fallback: string): GoogleMediaError {
   if (status === 401 || status === 403) return new GoogleMediaError("provider_auth_failed", "PROVIDER_AUTH_FAILED", status);
   if (status === 408 || status === 504) return new GoogleMediaError("provider_timeout", "PROVIDER_TIMEOUT", status);
   if (status === 429) return new GoogleMediaError("provider_rate_limited", "PROVIDER_RATE_LIMITED", status);
+  if (status === 400) return new GoogleMediaError(fallback, "UNSUPPORTED_AUDIO", status);
   return new GoogleMediaError(fallback, "PROVIDER_NETWORK_ERROR", status);
 }
 
@@ -75,7 +76,11 @@ export async function ocrWithGoogleVision(input: GoogleOcrInput): Promise<string
   if (!res.ok) throw mapHttpError(res.status, "vision_request_failed");
   const first = json?.responses?.[0];
   if (first?.error?.message) {
-    throw new GoogleMediaError(first.error.message, "PROVIDER_NETWORK_ERROR", res.status);
+    const msg = first.error.message;
+    if (/API has not been used|PERMISSION_DENIED|not been enabled|API_KEY_SERVICE_BLOCKED/i.test(msg)) {
+      throw new GoogleMediaError(msg, "PROVIDER_AUTH_FAILED", res.status);
+    }
+    throw new GoogleMediaError(msg, "PROVIDER_NETWORK_ERROR", res.status);
   }
   const text =
     first?.fullTextAnnotation?.text?.trim()
@@ -118,40 +123,63 @@ export async function sttWithGoogleSpeech(input: GoogleSttInput): Promise<string
   const fetchImpl = input.fetchFn ?? fetch;
   const url = new URL("https://speech.googleapis.com/v1/speech:recognize");
   url.searchParams.set("key", input.apiKey);
-  const enc = speechEncodingForMime(input.mimeType);
   const langs = speechLanguageCode(input.languageHint);
-  const config: Record<string, unknown> = {
-    encoding: enc.encoding,
-    languageCode: langs.languageCode,
-    alternativeLanguageCodes: langs.alternativeLanguageCodes,
-    enableAutomaticPunctuation: true,
-    model: "default"
-  };
-  if (enc.sampleRateHertz) config.sampleRateHertz = enc.sampleRateHertz;
-  const init: FetchInitWithDispatcher = {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      config,
-      audio: { content: stripDataUrl(input.audioBase64) }
-    })
-  };
-  if (input.timeoutMs && input.timeoutMs > 0) init.signal = AbortSignal.timeout(input.timeoutMs);
-  if (input.dispatcher) init.dispatcher = input.dispatcher;
-  const res = await fetchImpl(url.toString(), init as RequestInit);
-  const json = (await res.json().catch(() => null)) as {
-    results?: Array<{ alternatives?: Array<{ transcript?: string }> }>;
-    error?: { message?: string; status?: string; code?: number };
-  } | null;
-  if (!res.ok) {
-    const msg = json?.error?.message || "speech_request_failed";
-    if (/invalid|encoding|audio/i.test(msg)) {
-      throw new GoogleMediaError(msg, "UNSUPPORTED_AUDIO", res.status);
-    }
-    throw mapHttpError(res.status, msg);
+  const primary = speechEncodingForMime(input.mimeType);
+  // WA 语音偶发 mime 不准：主编码失败后再试 OGG_OPUS / WEBM_OPUS
+  const encodings = [primary];
+  for (const alt of [
+    { encoding: "OGG_OPUS" },
+    { encoding: "WEBM_OPUS" }
+  ] as Array<{ encoding: string; sampleRateHertz?: number }>) {
+    if (!encodings.some((e) => e.encoding === alt.encoding)) encodings.push(alt);
   }
-  const parts = (json?.results || [])
-    .map((r) => r.alternatives?.[0]?.transcript?.trim() || "")
-    .filter(Boolean);
-  return parts.join(" ").trim();
+
+  let lastError: GoogleMediaError | null = null;
+  for (const enc of encodings) {
+    const config: Record<string, unknown> = {
+      encoding: enc.encoding,
+      languageCode: langs.languageCode,
+      alternativeLanguageCodes: langs.alternativeLanguageCodes,
+      enableAutomaticPunctuation: true,
+      model: "default"
+    };
+    if (enc.sampleRateHertz) config.sampleRateHertz = enc.sampleRateHertz;
+    const init: FetchInitWithDispatcher = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        config,
+        audio: { content: stripDataUrl(input.audioBase64) }
+      })
+    };
+    if (input.timeoutMs && input.timeoutMs > 0) init.signal = AbortSignal.timeout(input.timeoutMs);
+    if (input.dispatcher) init.dispatcher = input.dispatcher;
+    let res: Response;
+    try {
+      res = await fetchImpl(url.toString(), init as RequestInit);
+    } catch {
+      lastError = new GoogleMediaError("speech_network_error", "PROVIDER_NETWORK_ERROR");
+      continue;
+    }
+    const json = (await res.json().catch(() => null)) as {
+      results?: Array<{ alternatives?: Array<{ transcript?: string }> }>;
+      error?: { message?: string; status?: string; code?: number };
+    } | null;
+    if (!res.ok) {
+      const msg = json?.error?.message || "speech_request_failed";
+      if (/API has not been used|PERMISSION_DENIED|CONSUMER_INVALID|API_KEY_SERVICE_BLOCKED|not been enabled/i.test(msg)) {
+        throw new GoogleMediaError(msg, "PROVIDER_AUTH_FAILED", res.status);
+      }
+      if (/invalid|encoding|audio|recognition|decode/i.test(msg)) {
+        lastError = new GoogleMediaError(msg, "UNSUPPORTED_AUDIO", res.status);
+        continue;
+      }
+      throw mapHttpError(res.status, msg);
+    }
+    const parts = (json?.results || [])
+      .map((r) => r.alternatives?.[0]?.transcript?.trim() || "")
+      .filter(Boolean);
+    return parts.join(" ").trim();
+  }
+  throw lastError || new GoogleMediaError("speech_request_failed", "PROVIDER_NETWORK_ERROR");
 }
