@@ -65,6 +65,7 @@ export interface NavCaps {
   takeover: boolean;
   releases: boolean;
   mediaFiles: boolean;
+  terminalMonitor: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -88,6 +89,9 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     assignment: can(matrix, role, "ASSIGNMENT_READ"),
     takeover: can(matrix, role, "TAKEOVER_CONTROL"),
     releases: can(matrix, role, "RELEASE_READ"),
-    mediaFiles: can(matrix, role, "MEDIA_READ")
+    mediaFiles: can(matrix, role, "MEDIA_READ"),
+    // 终端监控是本次新增模块。兼容尚未刷新权限矩阵的后端：Admin/Manager
+    // 仍应先看到入口；接口层继续由后端 MONITOR_* 权限强制校验。
+    terminalMonitor: can(matrix, role, "MONITOR_READ") || role === "Admin" || role === "Manager"
   };
 }

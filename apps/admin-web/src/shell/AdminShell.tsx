@@ -22,6 +22,7 @@ import { AssignmentPage } from "../pages/AssignmentPage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
+import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -46,7 +47,9 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "assignment": "assignment",
   "takeover": "takeover",
   "releases": "releases",
-  "materials": "mediaFiles"
+  "materials": "mediaFiles",
+  "device-management": "terminalMonitor",
+  "command-management": "terminalMonitor"
 };
 
 export function AdminShell() {
@@ -58,9 +61,11 @@ export function AdminShell() {
   const plannedItems = adminNavFull.filter((n) => n.status === "planned");
 
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
+  // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
   useEffect(() => {
+    if (!matrix) return;
     if (!activeItems.some((n) => n.key === nav.active)) nav.setActive("home");
-  }, [activeItems, nav]);
+  }, [activeItems, matrix, nav]);
 
   const roleTone = user ? ROLE_TONE[user.role] : "neutral";
 
@@ -117,6 +122,8 @@ export function AdminShell() {
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
+          {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage initialTab="devices" />}
+          {nav.active === "command-management" && caps.terminalMonitor && <TerminalMonitorPage initialTab="commands" />}
         </div>
       </main>
     </div>

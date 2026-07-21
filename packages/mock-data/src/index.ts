@@ -204,6 +204,8 @@ export const adminNavFull: NavItem[] = [
   { key: "proxy", label: "IP 代理管理", status: "planned" },
   { key: "ws-protocol", label: "WS 协议号", status: "planned" },
   { key: "materials", label: "素材管理", status: "active" },
+  { key: "device-management", label: "设备管理", status: "active" },
+  { key: "command-management", label: "指令管理", status: "active" },
   { key: "ws-group", label: "WS 群管理", status: "planned" },
   { key: "rules", label: "规则与记录", status: "planned" },
   { key: "inout-stats", label: "进退群统计", status: "planned" },

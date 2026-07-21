@@ -387,7 +387,9 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const others = looksLikeFingerprintSplit(cluster)
         ? cluster.filter((x) => x.id !== primary.id)
         : [];
-      let m = primary;
+      // 合并 sibling 后仅依赖 SoftSibling 的公共字段；显式收窄类型，
+      // 避免 Prisma 行类型与 absorbArchiveSiblings 返回类型不兼容。
+      let m: SoftSibling = primary;
       if (others.length > 0) {
         m = await absorbArchiveSiblings(tx, primary, others);
       }

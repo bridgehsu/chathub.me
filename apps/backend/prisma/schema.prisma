@@ -666,6 +666,62 @@ model DeviceBindingToken {
   @@map("device_binding_tokens")
 }
 
+// 终端监控：与上面的 Device（客服桌面绑定）刻意分离，避免同名概念混用。
+// agentTokenHash 仅用于设备 API 鉴权，明文仅在首次注册时返回。
+model MonitorDevice {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  machineId      String   @map("machine_id")
+  name           String
+  os             String?
+  version        String?
+  ipAddress      String?  @map("ip_address")
+  agentTokenHash String   @map("agent_token_hash")
+  status         String   @default("offline") // online|offline
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  commands       MonitorCommand[]
+  software       MonitorSoftware[]
+
+  @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
+  @@index([tenantId, status], map: "ix_monitor_device_tenant_status")
+  @@map("monitor_devices")
+}
+
+model MonitorCommand {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  deviceId  String   @map("device_id")
+  command   String
+  status    String   @default("pending") // pending|running|success|failed
+  output    String?
+  exitCode  Int?     @map("exit_code")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  device    MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt], map: "ix_monitor_command_tenant_created")
+  @@index([deviceId, status], map: "ix_monitor_command_device_status")
+  @@map("monitor_commands")
+}
+
+model MonitorSoftware {
+  id          String   @id @default(cuid())
+  deviceId    String   @map("device_id")
+  name        String
+  version     String?
+  installPath String?  @map("install_path")
+  publisher   String?
+  source      String?
+  processIds  String   @default("[]") @map("process_ids") // JSON number[]
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  device      MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, name], map: "ix_monitor_software_device_name")
+  @@map("monitor_software")
+}
+
 model TakeoverSession {
   id                String    @id @default(cuid())
   tenantId          String    @map("tenant_id")
