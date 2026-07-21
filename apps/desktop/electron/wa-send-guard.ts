@@ -113,6 +113,7 @@ interface SendGuardPolicyEval {
   matched_policy_names: string[];
   levels: SendGuardPolicyRule["level"][];
   sensitive_types: string[];
+  matched_keywords: string[];
   counts: Record<string, number>;
   risk_hash: string;
   message_hash: string;
@@ -140,8 +141,9 @@ interface SendGuardTraceEntry {
 
 interface SendGuardNativeRequest {
   id: number;
-  action: "replace_placeholder" | "replace_and_send_placeholder";
+  action: "replace_placeholder" | "replace_and_send_placeholder" | "replace_safe_text_and_send";
   placeholder: string;
+  safe_text?: string;
   reason_code: string;
   created_at: string;
   no_chat_text_logged: true;
@@ -216,6 +218,7 @@ interface SendGuardStore {
   outboundTranslationSeq: number;
   outboundTranslationPendingHashes: string[];
   outboundTranslationReadyHash: string | null;
+  keywordMaskedReadyHash: string | null;
   outboundTranslationRequestedCount: number;
   outboundTranslationCompletedCount: number;
   outboundTranslationFailedCount: number;
@@ -312,6 +315,7 @@ export function ensureSendGuardStore(): SendGuardStore {
       outboundTranslationSeq: 0,
       outboundTranslationPendingHashes: [],
       outboundTranslationReadyHash: null,
+      keywordMaskedReadyHash: null,
       outboundTranslationRequestedCount: 0,
       outboundTranslationCompletedCount: 0,
       outboundTranslationFailedCount: 0
@@ -677,12 +681,48 @@ function policyScopeMatches(policy: SendGuardPolicyRule, store: SendGuardStore, 
   return true;
 }
 
+function uniqPolicyKeywords(words: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of words) {
+    const kw = String(raw || "").trim();
+    if (!kw) continue;
+    const key = kw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(kw);
+  }
+  out.sort((a, b) => b.length - a.length);
+  return out;
+}
+
+function escapeRegExpLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function replaceMatchedKeywordsWithMask(text: string, keywords: string[], maskChar: string): string {
+  let out = String(text || "");
+  const uniq = uniqPolicyKeywords(keywords);
+  if (!uniq.length) return out;
+  for (const kw of uniq) {
+    const re = new RegExp(escapeRegExpLiteral(kw), "gi");
+    const repl = String(maskChar || "🔒").repeat(Math.max(kw.length, 1));
+    out = out.replace(re, repl);
+  }
+  return out;
+}
+
+function keywordOnlyPolicyReplace(policy: SendGuardPolicyEval): boolean {
+  return policy.action === "replace_with_placeholder" && policy.sensitive_types.length > 0 && policy.sensitive_types.every((t) => t === "KEYWORD");
+}
+
 function evaluateSendGuardPolicies(text: string, direction: string, store: SendGuardStore): SendGuardPolicyEval {
   const rules = (store.policyRules || []).slice().sort((a, b) => (b.priority || 0) - (a.priority || 0));
   const matchedIds: string[] = [];
   const matchedNames: string[] = [];
   const levels: SendGuardPolicyRule["level"][] = [];
   const sensitiveTypes: string[] = [];
+  const matchedKeywords: string[] = [];
   const counts: Record<string, number> = {};
   let highest: SendGuardPolicyEval["highest_level"] = "none";
   let bestRank = 0;
@@ -707,7 +747,11 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
 
     if (policy.rule_type === "KEYWORD" || policy.rule_type === "CUSTOM") {
       for (const kw of c.keywords || []) {
-        if (kw && lower.indexOf(String(kw).toLowerCase()) >= 0) addLocal("KEYWORD", 1);
+        const word = String(kw || "").trim();
+        if (word && lower.indexOf(word.toLowerCase()) >= 0) {
+          addLocal("KEYWORD", 1);
+          matchedKeywords.push(word);
+        }
       }
     }
     if (policy.rule_type === "REGEX" && c.regex) {
@@ -750,6 +794,7 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
     matched_policy_names: matchedNames,
     levels,
     sensitive_types: sensitiveTypes,
+    matched_keywords: uniqPolicyKeywords(matchedKeywords),
     counts,
     risk_hash: riskHash,
     message_hash: messageHash,
@@ -912,10 +957,11 @@ export function drainSendGuardEvents(): SendGuardMetadata[] {
 
 function enqueueNativeReplacementRequest(
   store: SendGuardStore,
-  action: "replace_placeholder" | "replace_and_send_placeholder",
-  reasonCode: string
+  action: "replace_placeholder" | "replace_and_send_placeholder" | "replace_safe_text_and_send",
+  reasonCode: string,
+  safeText?: string
 ): void {
-  store.placeholderInputBlockUntil = Date.now() + 1200;
+  store.placeholderInputBlockUntil = action === "replace_safe_text_and_send" ? 0 : Date.now() + 1200;
   if (store.nativeRequestPending) return;
   store.nativeRequestPending = true;
   store.nativeRequestSeq = (store.nativeRequestSeq || 0) + 1;
@@ -924,6 +970,7 @@ function enqueueNativeReplacementRequest(
     id: store.nativeRequestSeq,
     action,
     placeholder: store.placeholder,
+    ...(action === "replace_safe_text_and_send" && safeText ? { safe_text: safeText } : {}),
     reason_code: reasonCode,
     created_at: new Date().toISOString(),
     no_chat_text_logged: true,
@@ -1539,18 +1586,23 @@ function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPo
 /* ----------------------- 发送拦截核心 ----------------------- */
 /** 该事件是否「发送触发」，并返回触发它的 compose 编辑器（找不到则 null）。 */
 function classifySendGesture(e: Event): { isSend: boolean; compose: Element | null } {
-  if (e.type === "keydown" || e.type === "keypress") {
+  // 同一动作会依次产生 keydown/keypress/beforeinput 或 pointerdown/mousedown/click。
+  // 只处理 keydown 与 click，避免一次发送被重复替换 3 次。
+  if (e.type === "keypress" || e.type === "pointerdown" || e.type === "mousedown") {
+    return { isSend: false, compose: null };
+  }
+  if (e.type === "keydown") {
     const ke = e as KeyboardEvent;
     if (ke.key !== "Enter") return { isSend: false, compose: null };
     if (ke.shiftKey) return { isSend: false, compose: null }; // 换行不拦
     return { isSend: true, compose: composerFromEvent(e) };
   }
+  // 某些 Lexical 版本不派发可拦截的 keydown，只派发 beforeinput；保留此安全兜底。
   if (e.type === "beforeinput") {
-    const it = (e as InputEvent).inputType || "";
-    if (it === "insertParagraph" || it === "insertLineBreak") {
-      return { isSend: true, compose: composerFromEvent(e) };
-    }
-    return { isSend: false, compose: null };
+    const inputType = (e as InputEvent).inputType || "";
+    return inputType === "insertParagraph" || inputType === "insertLineBreak"
+      ? { isSend: true, compose: composerFromEvent(e) }
+      : { isSend: false, compose: null };
   }
   // click / pointerdown / mousedown：明确发送按钮，或 footer 内任意按钮/图标（排除输入框本身）。
   // 关键：真机 send 按钮 selector 常不命中 → 改为「sensitive 时拦 footer 内一切按钮点击」，
@@ -1674,6 +1726,33 @@ export function handleSendAttempt(e: Event): void {
         pushTrace(store, trace);
         return;
       }
+      if (keywordOnlyPolicyReplace(policy) && policy.matched_keywords.length > 0) {
+        const masked = replaceMatchedKeywordsWithMask(text, policy.matched_keywords, store.placeholder || SEND_GUARD_PLACEHOLDER);
+        // 不再直接操作 WhatsApp Lexical DOM。一次点击会触发多组事件，DOM 写入会被回滚并叠加。
+        // 将已掩码且通过内置敏感复检的安全文本交给主进程，一次性全选、写入、发送。
+        if (masked && masked !== text && !detectOutboundSensitiveTypes(masked).anyHit) {
+          store.keywordMaskedReadyHash = hashStr(masked.trim());
+          enqueueNativeReplacementRequest(store, "replace_safe_text_and_send", "policy_keyword_mask_native_requested", masked);
+          store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
+          trace.replaced = true;
+          trace.replaced_to_placeholder = false;
+          trace.outcome = "policy_keyword_mask_native_requested";
+          pushTrace(store, trace);
+          recordSendGuardPolicyEvent(
+            store,
+            policy,
+            {
+              action_type: "DLP_POLICY_REPLACEMENT_REQUESTED",
+              sent_to_platform: false,
+              sent_payload_safe: true,
+              reason_code: "policy_keyword_mask_native_requested"
+            },
+            false
+          );
+          return;
+        }
+        store.keywordMaskedReadyHash = null;
+      }
       const previousPlaceholder = store.placeholder;
       store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
       const replaced = replaceComposeWithPlaceholder(composeEl);
@@ -1714,11 +1793,28 @@ export function handleSendAttempt(e: Event): void {
       return;
     }
   }
+  if ((store.policyRules || []).length > 0) {
+    const trimmedText = (text || "").trim();
+    if (trimmedText && store.keywordMaskedReadyHash === hashStr(trimmedText)) {
+      store.keywordMaskedReadyHash = null;
+      trace.outcome = "policy_keyword_mask_ready_passthrough";
+    } else {
+      trace.outcome = "configured_policy_no_match_passthrough";
+    }
+    pushTrace(store, trace);
+    return;
+  }
   const det = detectOutboundSensitiveTypes(text);
   trace.detected = det.anyHit;
   trace.types = det.hits.map((h) => h.type);
   if (!det.anyHit) {
     const trimmedText = (text || "").trim();
+    if (trimmedText && store.keywordMaskedReadyHash === hashStr(trimmedText)) {
+      store.keywordMaskedReadyHash = null;
+      trace.outcome = "policy_keyword_mask_ready_passthrough";
+      pushTrace(store, trace);
+      return;
+    }
     if (trimmedText && trimmedText === store.placeholder) {
       trace.outcome = "placeholder_passthrough";
       pushTrace(store, trace);
@@ -1816,6 +1912,11 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
     return;
   }
   const trimmed = text.trim();
+  if (store.keywordMaskedReadyHash && store.keywordMaskedReadyHash === hashStr(trimmed)) {
+    // 二级关键词文内掩码结果（如“我要🔒🔒100”）允许保留到下一次安全发送；
+    // 不触发旧的“混有占位符就整条归一为单个 🔒”兜底。
+    return;
+  }
   if (trimmed.indexOf(store.placeholder) >= 0 && trimmed !== store.placeholder) {
     store.sanitizing = true;
     let normalized = false;
@@ -1849,6 +1950,10 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
   }
   const policy = evaluateSendGuardPolicies(text, "outgoing", store);
   if (policy.matched) {
+    if (keywordOnlyPolicyReplace(policy)) {
+      // 关键词二级规则按“点击发送时再替换并发送”执行，输入阶段不做整条占位符替换。
+      return;
+    }
     if (policy.action === "alert_only") {
       recordSendGuardPolicyEvent(
         store,
@@ -1938,6 +2043,12 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
       send_selector: findSendWithSelector().selector,
       outcome: ok ? source + "_policy_sanitized_to_placeholder" : source + "_policy_sanitize_failed"
     });
+    return;
+  }
+  // 已加载可配置规则时，以后台启用状态为唯一依据。未命中即放行，
+  // 不再继续执行旧的硬编码 PHONE/EMAIL 检测，否则后台“停用”不会生效。
+  if ((store.policyRules || []).length > 0) {
+    store.failedContentHash = null;
     return;
   }
   let det;
@@ -2348,6 +2459,10 @@ function buildSendGuardDefs(): string {
     "var POLICY_LEVEL_RANK=" + JSON.stringify(POLICY_LEVEL_RANK) + ";",
     "var POLICY_LEVEL_ACTION=" + JSON.stringify(POLICY_LEVEL_ACTION) + ";",
     "var policyScopeMatches=" + policyScopeMatches.toString() + ";",
+    "var uniqPolicyKeywords=" + uniqPolicyKeywords.toString() + ";",
+    "var escapeRegExpLiteral=" + escapeRegExpLiteral.toString() + ";",
+    "var replaceMatchedKeywordsWithMask=" + replaceMatchedKeywordsWithMask.toString() + ";",
+    "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
     "var evaluateSendGuardPolicies=" + evaluateSendGuardPolicies.toString() + ";",
     "var buildSendGuardPolicyMetadata=" + buildSendGuardPolicyMetadata.toString() + ";",
     "var recordSendGuardPolicyEvent=" + recordSendGuardPolicyEvent.toString() + ";",

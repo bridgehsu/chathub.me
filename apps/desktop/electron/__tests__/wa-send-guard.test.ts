@@ -5,6 +5,7 @@ import {
   uninstallSendGuard,
   getSendGuardStatus,
   drainSendGuardEvents,
+  drainSendGuardNativeRequests,
   configureOutboundTranslationGuard,
   drainOutboundTranslationRequests,
   markOutboundTranslationReady,
@@ -13,6 +14,7 @@ import {
   triggerSafePlaceholderSend,
   composeIsPlaceholderOnly,
   replaceComposeWithPlaceholder,
+  buildSendGuardEnableInjection,
   SEND_GUARD_PLACEHOLDER
 } from "../wa-send-guard.js";
 
@@ -513,6 +515,22 @@ describe("M3.9 hardening — layered robustness (real-DOM bug fix)", () => {
 });
 
 describe("M3.11 configurable DLP policy rules", () => {
+  it("serializes keyword policy helpers before the evaluator", () => {
+    const script = buildSendGuardEnableInjection();
+    const evaluatorAt = script.indexOf("var evaluateSendGuardPolicies=");
+    expect(evaluatorAt).toBeGreaterThan(0);
+    for (const helper of [
+      "var uniqPolicyKeywords=",
+      "var escapeRegExpLiteral=",
+      "var replaceMatchedKeywordsWithMask=",
+      "var keywordOnlyPolicyReplace="
+    ]) {
+      const helperAt = script.indexOf(helper);
+      expect(helperAt).toBeGreaterThan(0);
+      expect(helperAt).toBeLessThan(evaluatorAt);
+    }
+  });
+
   const rules = [
     {
       id: "policy_lock",
@@ -564,16 +582,25 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(JSON.stringify(events)).not.toContain("testlock");
   });
 
-  it("Level 2 replaces policy keyword text with the placeholder", () => {
-    const fx = buildComposeFixture("testreplace");
-    installSendGuard({ policyRules: rules });
+  it("Level 2 queues one native send with only the matched keyword masked", () => {
+    const keywordRules = rules.map((rule) =>
+      rule.id === "policy_replace" ? { ...rule, conditions: { keywords: ["充值"] } } : rule
+    );
+    const fx = buildComposeFixture("我要充值100");
+    installSendGuard({ policyRules: keywordRules });
     const ev = pressEnter(fx.compose);
     expect(ev.defaultPrevented).toBe(true);
-    expect((fx.compose.textContent || "").trim()).toBe("🔒");
-    expect(fx.sent).toEqual(["🔒"]);
+    expect((fx.compose.textContent || "").trim()).toBe("我要充值100");
+    expect(fx.sent).toEqual([]);
+    const nativeRequests = drainSendGuardNativeRequests();
+    expect(nativeRequests).toHaveLength(1);
+    expect(nativeRequests[0]).toMatchObject({
+      action: "replace_safe_text_and_send",
+      safe_text: "我要🔒🔒100"
+    });
     const events = drainSendGuardEvents();
-    expect(events.some((e) => e.action_type === "DLP_POLICY_REPLACED_AND_SENT_PLACEHOLDER")).toBe(true);
-    expect(JSON.stringify(events)).not.toContain("testreplace");
+    expect(events.some((e) => e.action_type === "DLP_POLICY_REPLACEMENT_REQUESTED")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("充值");
   });
 
   it("Level 3 alerts only and does not block the original send gesture", () => {
@@ -608,6 +635,27 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(ev.defaultPrevented).toBe(false);
     expect((fx.compose.textContent || "").trim()).toBe("testreplace");
     expect(drainSendGuardEvents().length).toBe(0);
+  });
+
+  it("does not run the legacy phone fallback when configured PHONE policies are disabled", () => {
+    const fx = buildComposeFixture("call 15738651234");
+    installSendGuard({
+      policyRules: [{
+        id: "disabled_phone",
+        name: "手机号规则（停用）",
+        level: "LEVEL_2_REPLACE_AND_ALERT",
+        rule_type: "SENSITIVE_TYPE",
+        enabled: false,
+        conditions: { sensitive_types: ["PHONE"] },
+        actions: ["replace_with_placeholder"],
+        placeholder: "🔒",
+        scan_direction: "outgoing"
+      }]
+    });
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(false);
+    expect((fx.compose.textContent || "").trim()).toBe("call 15738651234");
+    expect(drainSendGuardNativeRequests()).toHaveLength(0);
   });
 
   it("uninstall restores a Level 1 locked composer to editable", () => {
