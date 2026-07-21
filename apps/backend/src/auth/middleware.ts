@@ -1,4 +1,5 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
+import { getPrisma } from "../db.js";
 import { verifyAccess, type AccessPayload } from "./tokens.js";
 
 declare module "fastify" {
@@ -7,7 +8,7 @@ declare module "fastify" {
   }
 }
 
-/** requireAuth：校验 access token，注入 req.user；失败 401。 */
+/** requireAuth：校验 access token，并确认账号仍为 active；停用后立即 401。 */
 export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   const h = req.headers.authorization;
   if (!h || !h.startsWith("Bearer ")) {
@@ -15,8 +16,25 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Pro
     return;
   }
   try {
-    req.user = verifyAccess(h.slice(7));
+    const payload = verifyAccess(h.slice(7));
+    const prisma = getPrisma();
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { status: true }
+    });
+    if (!user || user.status !== "active") {
+      reply.status(401).send({
+        ok: false,
+        error: "unauthorized",
+        reason_code: "ACCOUNT_DISABLED",
+        message: "账号已停用，请重新登录。",
+        reqId: req.id
+      });
+      return;
+    }
+    req.user = payload;
   } catch {
     reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+    return;
   }
 }
