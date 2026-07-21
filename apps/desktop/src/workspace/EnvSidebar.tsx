@@ -11,17 +11,64 @@ export interface EnvSidebarProps {
   selectedEnvId: string;
   onSelectEnv: (id: string) => void;
   onNewSession: () => void;
+  /** 整栏向左收起（通知外壳改 grid 列宽） */
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
 }
 
-export function EnvSidebar({ sessionEnvs, selectedEnvId, onSelectEnv, onNewSession }: EnvSidebarProps) {
+export function EnvSidebar({
+  sessionEnvs,
+  selectedEnvId,
+  onSelectEnv,
+  onNewSession,
+  collapsed,
+  onCollapsedChange
+}: EnvSidebarProps) {
+  const selected = sessionEnvs.find((e) => e.id === selectedEnvId);
+
+  if (collapsed) {
+    return (
+      <div className="hx-env hx-env--rail">
+        <button
+          type="button"
+          className="hx-env__rail-expand"
+          title="展开会话环境"
+          aria-expanded={false}
+          onClick={() => onCollapsedChange(false)}
+        >
+          <span className="hx-env__rail-chevron" aria-hidden>
+            ›
+          </span>
+          <span className="hx-env__rail-label">会话环境</span>
+          {selected ? <StatusDot status={loginDot(selected.loginStatus)} label={selected.loginStatus} /> : null}
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div className="hx-env">
       <div className="hx-env__head">
-        <span style={{ fontWeight: "var(--hx-fw-semibold)" }}>会话环境</span>
+        <button
+          type="button"
+          className="hx-env__collapse-btn"
+          title="向左收起"
+          aria-expanded={true}
+          onClick={() => onCollapsedChange(true)}
+        >
+          <span className="hx-env__collapse-chevron" aria-hidden>
+            ‹
+          </span>
+          <span>会话环境</span>
+        </button>
       </div>
       <div className="hx-env__actions">
-        <Button variant="secondary" onClick={() => undefined}>+ 新增分组</Button>
-        <Button variant="primary" onClick={onNewSession}>+ 新增会话</Button>
+        <Button variant="secondary" onClick={() => undefined}>
+          + 新增分组
+        </Button>
+        <Button variant="primary" onClick={onNewSession}>
+          + 新增会话
+        </Button>
       </div>
       <div style={{ padding: "0 var(--hx-space-2)" }}>
         <SidebarItem label="聚合会话" icon="✦" />
@@ -59,6 +106,6 @@ export function EnvSidebar({ sessionEnvs, selectedEnvId, onSelectEnv, onNewSessi
           </div>
         ))}
       </div>
-    </>
+    </div>
   );
 }

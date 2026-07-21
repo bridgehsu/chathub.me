@@ -44,18 +44,21 @@ function isEmojiOnlyText(value: string): boolean {
 
 function mediaKindForBubble(bubble: HTMLElement): "image" | "audio" | null {
   if (bubble.querySelector('[data-testid="image-thumb"], img[src^="blob:"], [data-testid="media-content"]')) return "image";
-  if (bubble.querySelector('audio, [data-testid="audio-player"], [data-icon="audio-play"], [aria-label*="Voice"], [aria-label*="语音"]')) return "audio";
+  if (bubble.querySelector('audio, [data-testid="audio-player"], [data-testid="ptt"], [data-icon="audio-play"], [data-icon="ptt-out-blue"], [data-icon="ptt-in-blue"], [aria-label*="Voice"], [aria-label*="语音"], [aria-label*="PTT"]')) return "audio";
   return null;
 }
 
 function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
   const kind = mediaKindForBubble(bubble);
   if (!kind) return false;
-  if (bubble.querySelector("[data-hx-media-translate-button]")) return true;
+  const existing = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
+  if (existing?.getAttribute("data-hx-media-ux") === "v2") return true;
+  existing?.remove();
   const button = document.createElement("button");
   button.type = "button";
   button.setAttribute("data-hx-media-translate-button", kind);
   button.setAttribute("data-hx-media-kind", kind);
+  button.setAttribute("data-hx-media-ux", "v2");
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
   button.style.gap = "6px";
@@ -67,8 +70,17 @@ function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
   button.style.color = "#fff";
   button.style.font = "600 14px/1.2 system-ui,-apple-system,sans-serif";
   button.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (button.disabled || bubble.getAttribute("data-hx-media-translation-state") === "pending") {
+      showCopyToast("正在处理中，请稍候…", 1600);
+      return;
+    }
     bubble.setAttribute("data-hx-media-translation-requested", kind);
+    button.disabled = true;
+    button.textContent = kind === "image" ? "识别翻译中…" : "转写翻译中…";
+    showCopyToast(kind === "image" ? "已开始识别图片文字…" : "已开始识别语音文字…", 1800);
   });
   const mount = bubble.querySelector(".copyable-text") || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement || bubble;
   mount.appendChild(button);
@@ -312,7 +324,7 @@ function scrollMainToLatestMessage(main: Element): boolean {
   return true;
 }
 
-function showCopyToast(message: string, ms = 1000): void {
+function showCopyToast(message: string, ms = 1000, tone: "info" | "danger" = "info"): void {
   let toast = document.querySelector("[data-hx-copy-toast]") as HTMLElement | null;
   if (!toast) {
     toast = document.createElement("div");
@@ -323,17 +335,20 @@ function showCopyToast(message: string, ms = 1000): void {
       bottom: "96px",
       transform: "translateX(-50%)",
       zIndex: "2147483646",
-      background: "rgba(15, 23, 42, 0.92)",
       color: "#f8fafc",
       padding: "10px 16px",
       borderRadius: "8px",
       font: "14px/1.3 system-ui, -apple-system, sans-serif",
       pointerEvents: "none",
       opacity: "0",
-      transition: "opacity 0.18s ease"
+      transition: "opacity 0.18s ease",
+      maxWidth: "min(420px, 90vw)",
+      textAlign: "center",
+      boxShadow: "0 8px 24px rgba(0,0,0,.28)"
     } as CSSStyleDeclaration);
     document.body.appendChild(toast);
   }
+  toast.style.background = tone === "danger" ? "rgba(127, 29, 29, 0.94)" : "rgba(15, 23, 42, 0.92)";
   toast.textContent = message;
   toast.style.opacity = "1";
   const prev = Number(toast.getAttribute("data-hx-timer") || "0");
@@ -512,8 +527,592 @@ function statusDriver() {
   };
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchUrlAsBase64(url: string): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const mime = (res.headers.get("content-type") || "").split(";")[0].trim() || "application/octet-stream";
+    const buf = await res.arrayBuffer();
+    if (!buf.byteLength) return null;
+    return { base64: arrayBufferToBase64(buf), mime, bytes: buf.byteLength };
+  } catch {
+    return null;
+  }
+}
+
+async function extractImagePayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const img = bubble.querySelector(
+    'img[src^="blob:"], img[src^="data:"], [data-testid="image-thumb"] img, [data-testid="media-canvas"] img, img'
+  ) as HTMLImageElement | null;
+  if (img?.src) {
+    const fromUrl = await fetchUrlAsBase64(img.src);
+    if (fromUrl) return fromUrl;
+    try {
+      const canvas = document.createElement("canvas");
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (w > 0 && h > 0) {
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/, "");
+        return { base64, mime: "image/jpeg", bytes: Math.floor((base64.length * 3) / 4) };
+      }
+    } catch {
+      /* canvas tainted */
+    }
+  }
+  return null;
+}
+
+async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const pushUnique = (list: string[], url: string) => {
+    const u = String(url || "").trim();
+    if (!u || list.includes(u)) return;
+    list.push(u);
+  };
+  const normalizeAudioMime = (mime: string, url: string) => {
+    if (mime.startsWith("audio/") || mime.includes("ogg") || mime.includes("mpeg") || mime.includes("opus")) {
+      return mime.split(";")[0].trim() || "audio/ogg";
+    }
+    return url.includes(".mp3") ? "audio/mpeg" : "audio/ogg";
+  };
+  const collectDomAudioUrls = (root: Element): string[] => {
+    const candidates: string[] = [];
+    root.querySelectorAll("audio, source").forEach((el) => {
+      const media = el as HTMLMediaElement & HTMLSourceElement;
+      pushUnique(candidates, media.currentSrc || media.src || el.getAttribute("src") || "");
+    });
+    root.querySelectorAll("a[href^='blob:'], a[href*='.ogg'], a[href*='.opus'], a[href*='.mp3']").forEach((el) => {
+      pushUnique(candidates, (el as HTMLAnchorElement).href || "");
+    });
+    root.querySelectorAll("[data-url], [data-src], [data-blob-url]").forEach((el) => {
+      pushUnique(candidates, el.getAttribute("data-url") || el.getAttribute("data-src") || el.getAttribute("data-blob-url") || "");
+    });
+    return candidates;
+  };
+  const collectPageAudioUrls = (): string[] => {
+    const candidates: string[] = [];
+    document.querySelectorAll("audio, source").forEach((el) => {
+      const media = el as HTMLMediaElement & HTMLSourceElement;
+      pushUnique(candidates, media.currentSrc || media.src || el.getAttribute("src") || "");
+    });
+    return candidates.filter((u) => u.startsWith("blob:") || /\.(ogg|opus|mp3|m4a)(\?|$)/i.test(u));
+  };
+  const tryFetchCandidates = async (candidates: string[]) => {
+    for (const url of candidates) {
+      const got = await fetchUrlAsBase64(url);
+      if (!got) continue;
+      got.mime = normalizeAudioMime(got.mime, url);
+      return got;
+    }
+    return null;
+  };
+  const readBlobLike = async (blob: unknown, fallbackMime: string) => {
+    if (!blob) return null;
+    try {
+      if (typeof (blob as Blob).arrayBuffer === "function") {
+        const buf = await (blob as Blob).arrayBuffer();
+        if (buf.byteLength > 0) {
+          const mime = ((blob as Blob).type || fallbackMime).split(";")[0].trim() || "audio/ogg";
+          return { base64: arrayBufferToBase64(buf), mime, bytes: buf.byteLength };
+        }
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof (blob as { url?: () => string }).url === "function") {
+        const u = (blob as { url: () => string }).url();
+        const got = u ? await fetchUrlAsBase64(u) : null;
+        if (got) {
+          got.mime = normalizeAudioMime(got.mime || fallbackMime, u);
+          return got;
+        }
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+  const extractFromStoreMessage = async (msg: Record<string, unknown>) => {
+    const md = (msg.mediaData || msg.__x_mediaData || {}) as Record<string, unknown>;
+    const mime = String(md.mimetype || msg.mimetype || "audio/ogg; codecs=opus");
+
+    // 触发 WA 侧拉媒体（若有）
+    try {
+      if (typeof md.download === "function") {
+        await (md.download as () => Promise<unknown>)();
+      } else if (typeof (msg as { downloadMedia?: () => Promise<unknown> }).downloadMedia === "function") {
+        await (msg as { downloadMedia: () => Promise<unknown> }).downloadMedia();
+      }
+    } catch { /* ignore */ }
+
+    const renderable = String(md.renderableUrl || msg.renderableUrl || "");
+    if (renderable) {
+      const got = await fetchUrlAsBase64(renderable);
+      if (got) {
+        got.mime = normalizeAudioMime(got.mime, renderable);
+        return got;
+      }
+    }
+    const fromBlob = await readBlobLike(md.mediaBlob || msg.mediaBlob, mime);
+    if (fromBlob) return fromBlob;
+
+    const w = window as Window & {
+      Store?: { DownloadManager?: Record<string, unknown> };
+      require?: (name: string) => unknown;
+    };
+    try {
+      const downloadMedia = msg.downloadMedia;
+      if (typeof downloadMedia === "function") {
+        const decrypted = await (downloadMedia as (opts?: Record<string, unknown>) => Promise<unknown>).call(msg, {
+          downloadEvenIfExpensive: true,
+          rmrReason: 1
+        });
+        const fromDl = await readBlobLike(decrypted, mime);
+        if (fromDl) return fromDl;
+        if (decrypted instanceof ArrayBuffer && decrypted.byteLength > 0) {
+          return { base64: arrayBufferToBase64(decrypted), mime: mime.split(";")[0] || "audio/ogg", bytes: decrypted.byteLength };
+        }
+      }
+    } catch { /* ignore */ }
+
+    let DM = w.Store?.DownloadManager;
+    if (!DM && typeof w.require === "function") {
+      try { DM = w.require("WAWebDownloadManager") as Record<string, unknown>; } catch { /* ignore */ }
+    }
+    const download = DM && (DM.downloadAndMaybeDecrypt || DM.downloadAndDecrypt);
+    if (typeof download === "function" && (msg.mediaKey || md.mediaKey || msg.directPath || md.directPath)) {
+      const decrypted = await (download as (this: unknown, opts: Record<string, unknown>) => Promise<unknown>).call(DM, {
+        directPath: msg.directPath || md.directPath,
+        encFilehash: msg.encFilehash || md.encFilehash,
+        filehash: msg.filehash || md.filehash,
+        mediaKey: msg.mediaKey || md.mediaKey,
+        mediaKeyTimestamp: msg.mediaKeyTimestamp || md.mediaKeyTimestamp,
+        mimetype: mime,
+        type: msg.type || md.type || "ptt"
+      });
+      if (decrypted instanceof ArrayBuffer && decrypted.byteLength > 0) {
+        return { base64: arrayBufferToBase64(decrypted), mime: mime.split(";")[0] || "audio/ogg", bytes: decrypted.byteLength };
+      }
+      const fromDec = await readBlobLike(decrypted, mime);
+      if (fromDec) return fromDec;
+    }
+    return null;
+  };
+  const findStoreMessage = (id: string): Record<string, unknown> | null => {
+    if (!id) return null;
+    const w = window as Window & {
+      Store?: { Msg?: { get?: (key: unknown) => unknown; models?: unknown[]; _models?: unknown[]; find?: (key: unknown) => unknown } };
+      require?: (name: string) => unknown;
+    };
+    const getMsgCollection = () => {
+      if (w.Store?.Msg) return w.Store.Msg;
+      try {
+        if (typeof w.require === "function") {
+          const cols = w.require("WAWebCollections") as { Msg?: NonNullable<typeof w.Store>["Msg"] };
+          if (cols?.Msg) return cols.Msg;
+        }
+      } catch { /* ignore */ }
+      return null;
+    };
+    const serialized = (value: unknown): string => {
+      if (!value) return "";
+      if (typeof value === "string") return value;
+      if (typeof value === "object") {
+        const o = value as { _serialized?: string; id?: unknown };
+        if (typeof o._serialized === "string") return o._serialized;
+        if (o.id != null && o.id !== value) return serialized(o.id);
+      }
+      return String(value);
+    };
+    const Msg = getMsgCollection();
+    if (!Msg) return null;
+    const tryGet = (key: unknown) => {
+      if (key == null) return null;
+      try {
+        if (typeof Msg.get === "function") {
+          const hit = Msg.get(key) as Record<string, unknown> | undefined;
+          if (hit) return hit;
+        }
+      } catch { /* ignore */ }
+      try {
+        if (typeof Msg.find === "function") {
+          const hit = Msg.find(key) as Record<string, unknown> | undefined;
+          if (hit) return hit;
+        }
+      } catch { /* ignore */ }
+      return null;
+    };
+    let hit = tryGet(id);
+    if (hit) return hit;
+    try {
+      if (typeof w.require === "function") {
+        const MsgKeyMod = w.require("WAWebMsgKey") as unknown;
+        if (typeof (MsgKeyMod as { fromString?: (s: string) => unknown }).fromString === "function") {
+          hit = tryGet((MsgKeyMod as { fromString: (s: string) => unknown }).fromString(id));
+          if (hit) return hit;
+        }
+        // data-id: true_<jid>_<msgid>（jid 可能含 @）
+        const m = id.match(/^(true|false)_(.+)_([^_]+)$/);
+        if (m && typeof MsgKeyMod === "function") {
+          let remote: unknown = m[2];
+          try {
+            const WidFactory = w.require("WAWebWidFactory") as { createWid?: (s: string) => unknown };
+            if (typeof WidFactory?.createWid === "function") remote = WidFactory.createWid(m[2]);
+          } catch { /* ignore */ }
+          const key = new (MsgKeyMod as new (opts: Record<string, unknown>) => unknown)({
+            fromMe: m[1] === "true",
+            remote,
+            id: m[3]
+          });
+          hit = tryGet(key);
+          if (hit) return hit;
+        }
+      }
+    } catch { /* ignore */ }
+    const models = (Msg._models || Msg.models || []) as Array<Record<string, unknown>>;
+    const tail = id.includes("_") ? id.slice(id.lastIndexOf("_") + 1) : id;
+    for (const msg of models) {
+      const sid = serialized(msg.id) || serialized(msg.__x_id);
+      if (!sid) continue;
+      if (sid === id || sid.endsWith("_" + tail) || id.endsWith(sid) || sid.endsWith(tail)) return msg;
+      const inner = msg.id && typeof msg.id === "object" ? String((msg.id as { id?: string }).id || "") : "";
+      if (inner && (inner === tail || id.endsWith("_" + inner))) return msg;
+      const type = String(msg.type || msg.__x_type || "").toLowerCase();
+      // 最后兜底：当前聊天里同 id 尾部的 ptt/audio
+      if ((type === "ptt" || type === "audio") && inner === tail) return msg;
+    }
+    return null;
+  };
+
+  // 1) 已有 DOM audio/blob
+  const first = await tryFetchCandidates(collectDomAudioUrls(bubble));
+  if (first) return first;
+
+  // 2) WA Store / DownloadManager（语音气泡常无 <audio src>，必须走内部解密）
+  try {
+    const messageId = bubble.getAttribute("data-id") || "";
+    const msg = findStoreMessage(messageId);
+    if (msg) {
+      const fromStore = await extractFromStoreMessage(msg);
+      if (fromStore) return fromStore;
+    }
+  } catch {
+    /* Store 未就绪时忽略 */
+  }
+
+  // 3) 点击播放前挂钩：保留 Blob 本体（勿只记 URL，WA 常立刻 revoke）
+  const hookedUrls: string[] = [];
+  const hookedBlobs: Blob[] = [];
+  const rememberUrl = (url: string) => {
+    const u = String(url || "").trim();
+    if (u) pushUnique(hookedUrls, u);
+  };
+  const rememberBlob = (obj: unknown) => {
+    if (obj instanceof Blob && obj.size > 0) hookedBlobs.push(obj);
+  };
+  const origCreateObjectURL = URL.createObjectURL.bind(URL);
+  const origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+  const mediaProto = HTMLMediaElement.prototype as HTMLMediaElement & {
+    play: (...args: unknown[]) => Promise<void>;
+  };
+  const origPlay = mediaProto.play;
+  const srcDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+  const srcObjectDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "srcObject");
+  let hooksInstalled = false;
+  try {
+    URL.createObjectURL = ((obj: Blob | MediaSource) => {
+      const u = origCreateObjectURL(obj);
+      try {
+        rememberUrl(u);
+        // WA 语音 blob 常为 application/octet-stream / 空 type，不能按 audio/* 过滤
+        if (obj instanceof Blob) rememberBlob(obj);
+      } catch { /* ignore */ }
+      return u;
+    }) as typeof URL.createObjectURL;
+    // 抽取窗口内禁止 revoke，避免 fetch(blob) 竞态失败
+    URL.revokeObjectURL = ((url: string) => {
+      rememberUrl(url);
+      /* defer revoke */
+    }) as typeof URL.revokeObjectURL;
+    mediaProto.play = function (this: HTMLMediaElement, ...args: unknown[]) {
+      try {
+        rememberUrl(this.currentSrc || this.src || "");
+        const so = this.srcObject;
+        if (so && typeof (so as Blob).arrayBuffer === "function") rememberBlob(so);
+      } catch { /* ignore */ }
+      return origPlay.apply(this, args as []);
+    };
+    if (srcDesc?.set && srcDesc.get) {
+      Object.defineProperty(HTMLMediaElement.prototype, "src", {
+        configurable: true,
+        enumerable: srcDesc.enumerable,
+        get(this: HTMLMediaElement) {
+          return srcDesc.get!.call(this);
+        },
+        set(this: HTMLMediaElement, value: string) {
+          rememberUrl(String(value || ""));
+          return srcDesc.set!.call(this, value);
+        }
+      });
+    }
+    if (srcObjectDesc?.set && srcObjectDesc.get) {
+      Object.defineProperty(HTMLMediaElement.prototype, "srcObject", {
+        configurable: true,
+        enumerable: srcObjectDesc.enumerable,
+        get(this: HTMLMediaElement) {
+          return srcObjectDesc.get!.call(this);
+        },
+        set(this: HTMLMediaElement, value: MediaProvider | null) {
+          try {
+            if (value && typeof (value as Blob).arrayBuffer === "function") rememberBlob(value);
+          } catch { /* ignore */ }
+          return srcObjectDesc.set!.call(this, value);
+        }
+      });
+    }
+    hooksInstalled = true;
+  } catch { /* ignore */ }
+
+  const restoreHooks = () => {
+    if (!hooksInstalled) return;
+    try { URL.createObjectURL = origCreateObjectURL; } catch { /* ignore */ }
+    try { URL.revokeObjectURL = origRevokeObjectURL; } catch { /* ignore */ }
+    try { mediaProto.play = origPlay; } catch { /* ignore */ }
+    try {
+      if (srcDesc) Object.defineProperty(HTMLMediaElement.prototype, "src", srcDesc);
+      if (srcObjectDesc) Object.defineProperty(HTMLMediaElement.prototype, "srcObject", srcObjectDesc);
+    } catch { /* ignore */ }
+  };
+
+  const readHookedBlobs = async () => {
+    // 取最大 blob（语音通常大于波形/缩略图）
+    const sorted = hookedBlobs.slice().sort((a, b) => b.size - a.size);
+    for (const blob of sorted) {
+      if (blob.size < 64) continue;
+      const got = await readBlobLike(blob, blob.type || "audio/ogg");
+      if (got && got.bytes >= 64) {
+        if (!got.mime.startsWith("audio/") && !got.mime.includes("ogg")) {
+          got.mime = "audio/ogg";
+        }
+        return got;
+      }
+    }
+    return null;
+  };
+  const collectPlayingAudioUrls = (): string[] => {
+    const candidates: string[] = [];
+    document.querySelectorAll("audio").forEach((a) => {
+      pushUnique(candidates, a.currentSrc || a.src || "");
+    });
+    return candidates.filter(Boolean);
+  };
+
+  const player = bubble.querySelector('[data-testid="audio-player"], [data-testid="ptt"], audio') as HTMLElement | null;
+  const playBtn = (
+    bubble.querySelector(
+      '[data-icon="audio-play"], [data-testid="audio-play"], [data-icon="ptt-out-blue"], [data-icon="ptt-in-blue"], button[aria-label*="Play"], button[aria-label*="播放"], [role="button"][aria-label*="Voice"], [role="button"][aria-label*="语音"]'
+    ) || player?.querySelector("button, [role='button'], [data-icon]") || player
+  ) as HTMLElement | null;
+  if (playBtn) {
+    try { playBtn.click(); } catch { /* ignore */ }
+  }
+
+  const deadline = Date.now() + 6000;
+  try {
+    while (Date.now() < deadline) {
+      await sleep(150);
+      const fromBlob = await readHookedBlobs();
+      if (fromBlob) return fromBlob;
+      const fromHook = await tryFetchCandidates(hookedUrls.slice());
+      if (fromHook) return fromHook;
+      const fromDom = await tryFetchCandidates([
+        ...collectDomAudioUrls(bubble),
+        ...collectPageAudioUrls(),
+        ...collectPlayingAudioUrls()
+      ]);
+      if (fromDom) return fromDom;
+      try {
+        const messageId = bubble.getAttribute("data-id") || "";
+        const msg = findStoreMessage(messageId);
+        if (msg) {
+          const again = await extractFromStoreMessage(msg);
+          if (again) return again;
+        }
+      } catch { /* ignore */ }
+    }
+    const lateBlob = await readHookedBlobs();
+    if (lateBlob) return lateBlob;
+    return tryFetchCandidates([...hookedUrls, ...collectPlayingAudioUrls(), ...collectPageAudioUrls()]);
+  } finally {
+    restoreHooks();
+  }
+}
+
+export interface MediaTranslationApplyPayload {
+  message_id: string;
+  kind: "image" | "audio";
+  ok: boolean;
+  recognized_text?: string;
+  translated_text?: string;
+  skipped_same_language?: boolean;
+  error_safe_message?: string;
+  error_code?: string;
+}
+
+function applyMediaTranslationDriver(results: MediaTranslationApplyPayload[]) {
+  const main = document.querySelector("#main");
+  const out = { applied: 0, failed: 0, skipped: 0 };
+  if (!main) return out;
+  for (const result of results) {
+    const bubble = Array.from(main.querySelectorAll('[data-testid="msg-container"]')).find((n) => {
+      const id = (n as HTMLElement).getAttribute("data-id") || "";
+      return id === result.message_id || id.endsWith(result.message_id);
+    }) as HTMLElement | undefined;
+    if (!bubble) {
+      out.skipped++;
+      continue;
+    }
+    bubble.removeAttribute("data-hx-media-translation-requested");
+    bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach((n) => n.remove());
+    const mount =
+      bubble.querySelector("[data-hx-media-translate-button]")?.parentElement
+      || bubble.querySelector(".copyable-text")
+      || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement
+      || bubble;
+    const panel = document.createElement("div");
+    panel.setAttribute("data-hx-media-translation-panel", result.kind);
+    panel.style.display = "block";
+    panel.style.marginTop = "8px";
+    panel.style.padding = "8px 10px";
+    panel.style.borderRadius = "8px";
+    panel.style.background = "rgba(15, 23, 42, 0.06)";
+    panel.style.font = "13px/1.45 system-ui, -apple-system, sans-serif";
+
+    const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = result.kind === "image" ? "点击翻译图片" : "点击翻译语音";
+    }
+
+    if (!result.ok) {
+      const fail = document.createElement("div");
+      fail.setAttribute("data-hx-translation-failure", "");
+      fail.style.color = "#f59e0b";
+      fail.textContent = `${result.error_safe_message || "识别/翻译失败"} · ${result.error_code || "ERROR"}`;
+      panel.appendChild(fail);
+      bubble.setAttribute("data-hx-media-translation-state", "failed");
+      mount.appendChild(panel);
+      showCopyToast(result.error_safe_message || "识别/翻译失败", 3200, "danger");
+      out.failed++;
+      continue;
+    }
+
+    const labelRec = document.createElement("div");
+    labelRec.style.color = "#64748b";
+    labelRec.style.fontSize = "12px";
+    labelRec.style.marginBottom = "4px";
+    labelRec.textContent = result.kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）";
+    panel.appendChild(labelRec);
+
+    const rec = document.createElement("div");
+    rec.setAttribute("data-hx-media-recognized", "");
+    rec.style.whiteSpace = "pre-wrap";
+    rec.style.overflowWrap = "anywhere";
+    rec.style.color = "#334155";
+    rec.style.marginBottom = "8px";
+    rec.textContent = result.recognized_text || "—";
+    panel.appendChild(rec);
+
+    const labelTr = document.createElement("div");
+    labelTr.style.color = "#64748b";
+    labelTr.style.fontSize = "12px";
+    labelTr.style.marginBottom = "4px";
+    labelTr.textContent = result.skipped_same_language ? "译文（已是目标语言）" : "译文";
+    panel.appendChild(labelTr);
+
+    const tr = document.createElement("div");
+    tr.setAttribute("data-hx-translated", "");
+    tr.style.whiteSpace = "pre-wrap";
+    tr.style.overflowWrap = "anywhere";
+    tr.style.color = "#1fd18e";
+    tr.textContent = result.translated_text || result.recognized_text || "—";
+    panel.appendChild(tr);
+
+    const controls = document.createElement("div");
+    controls.style.display = "inline-flex";
+    controls.style.gap = "8px";
+    controls.style.marginTop = "8px";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "重新识别翻译";
+    retry.addEventListener("click", () => {
+      bubble.setAttribute("data-hx-media-translation-requested", result.kind);
+      panel.remove();
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "复制译文";
+    copy.addEventListener("click", () => {
+      const text = tr.textContent || "";
+      if (!text) return;
+      void navigator.clipboard?.writeText(text);
+      showCopyToast("已复制译文", 1000);
+    });
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "清除结果";
+    restore.addEventListener("click", () => {
+      panel.remove();
+      bubble.removeAttribute("data-hx-media-translation-state");
+    });
+    controls.appendChild(retry);
+    controls.appendChild(copy);
+    controls.appendChild(restore);
+    panel.appendChild(controls);
+
+    bubble.setAttribute("data-hx-media-translation-state", "done");
+    mount.appendChild(panel);
+    showCopyToast(result.kind === "image" ? "图片识别翻译完成" : "语音识别翻译完成", 1800);
+    out.applied++;
+  }
+  return out;
+}
+
+function setMediaButtonBusyDriver(messageId: string, kind: "image" | "audio", busy: boolean) {
+  const main = document.querySelector("#main");
+  if (!main) return { ok: false };
+  const bubble = Array.from(main.querySelectorAll('[data-testid="msg-container"]')).find((n) => {
+    const id = (n as HTMLElement).getAttribute("data-id") || "";
+    return id === messageId || id.endsWith(messageId);
+  }) as HTMLElement | undefined;
+  if (!bubble) return { ok: false };
+  const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = busy;
+    btn.textContent = busy
+      ? (kind === "image" ? "识别翻译中…" : "转写翻译中…")
+      : (kind === "image" ? "点击翻译图片" : "点击翻译语音");
+  }
+  if (busy) {
+    bubble.setAttribute("data-hx-media-translation-state", "pending");
+  }
+  return { ok: true };
+}
+
 export const buildCollectTranslationTargetsInjection = (targetLang: string, sourceLang = "auto", limit = 20): string =>
-  "(function(){var redactText=" + redactText.toString() + ";var stableHash=" + stableHash.toString() + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString() + ";var mediaKindForBubble=" + mediaKindForBubble.toString() + ";var ensureMediaTranslationButton=" + ensureMediaTranslationButton.toString() + ";return (" + targetDriver.toString() + ")(" + JSON.stringify({ targetLang, sourceLang, limit }) + ",redactText);})()";
+  "(function(){var redactText=" + redactText.toString() + ";var stableHash=" + stableHash.toString() + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString() + ";var mediaKindForBubble=" + mediaKindForBubble.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";var ensureMediaTranslationButton=" + ensureMediaTranslationButton.toString() + ";return (" + targetDriver.toString() + ")(" + JSON.stringify({ targetLang, sourceLang, limit }) + ",redactText);})()";
 
 export const buildApplyTranslationResultsInjection = (results: TranslationApplyResult[]): string =>
   "(function(){var removeExistingTranslation=" + removeExistingTranslation.toString() + ";var appendTranslationDivider=" + appendTranslationDivider.toString() + ";var isUserReadingHistory=" + isUserReadingHistory.toString() + ";var scrollMainToLatestMessage=" + scrollMainToLatestMessage.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";return (" + applyDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
@@ -523,3 +1122,55 @@ export const buildRestoreTranslationInjection = (): string =>
 
 export const buildTranslationDomStatusInjection = (): string =>
   "(" + statusDriver.toString() + ")()";
+
+/** 取出已点击「翻译图片/语音」的气泡媒体（本地 blob → base64） */
+export const buildDrainMediaTranslationRequestsInjection = (): string =>
+  `(async function(){
+    var arrayBufferToBase64=${arrayBufferToBase64.toString()};
+    var fetchUrlAsBase64=${fetchUrlAsBase64.toString()};
+    var extractImagePayload=${extractImagePayload.toString()};
+    var extractAudioPayload=${extractAudioPayload.toString()};
+    var stableHash=${stableHash.toString()};
+    var main=document.querySelector("#main");
+    var out={requests:[],errors:[]};
+    if(!main) return out;
+    var nodes=Array.from(main.querySelectorAll("[data-hx-media-translation-requested]"));
+    for (var i=0;i<nodes.length;i++){
+      var bubble=nodes[i];
+      var kind=bubble.getAttribute("data-hx-media-translation-requested");
+      var messageId=bubble.getAttribute("data-id")||("msg_"+i);
+      if(kind!=="image"&&kind!=="audio"){
+        bubble.removeAttribute("data-hx-media-translation-requested");
+        out.errors.push({message_id:messageId,kind:String(kind||""),error:"unsupported_kind"});
+        continue;
+      }
+      if(bubble.getAttribute("data-hx-media-translation-state")==="pending") continue;
+      var payload=kind==="image"?await extractImagePayload(bubble):await extractAudioPayload(bubble);
+      bubble.removeAttribute("data-hx-media-translation-requested");
+      if(!payload||!payload.base64){
+        out.errors.push({message_id:messageId,kind:kind,error:"media_extract_failed"});
+        continue;
+      }
+      var fp="media_hash_"+stableHash(messageId+":"+kind+":"+payload.bytes);
+      out.requests.push({
+        message_id:messageId,
+        kind:kind,
+        mime_type:payload.mime,
+        content_base64:payload.base64,
+        media_fingerprint_hash:fp,
+        message_fingerprint_hash:"msg_hash_"+stableHash(messageId),
+        byte_length:payload.bytes
+      });
+    }
+    return out;
+  })()`;
+
+export const buildApplyMediaTranslationInjection = (results: MediaTranslationApplyPayload[]): string =>
+  "(function(){var showCopyToast=" + showCopyToast.toString() + ";return (" + applyMediaTranslationDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
+
+export const buildSetMediaButtonBusyInjection = (messageId: string, kind: "image" | "audio", busy: boolean): string =>
+  "(" + setMediaButtonBusyDriver.toString() + ")(" + JSON.stringify(messageId) + "," + JSON.stringify(kind) + "," + JSON.stringify(busy) + ")";
+
+export const buildShowToastInjection = (message: string, ms = 2000, tone: "info" | "danger" = "info"): string =>
+  "(function(){var showCopyToast=" + showCopyToast.toString() + ";showCopyToast(" + JSON.stringify(message) + "," + JSON.stringify(ms) + "," + JSON.stringify(tone) + ");return{ok:true};})()";
+

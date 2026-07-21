@@ -59,3 +59,8 @@ export function displayLang(lang: string | null | undefined): string {
   if (!raw) return "—";
   return LANG_DISPLAY[raw] || LANG_DISPLAY[normalizeLangCode(raw)] || raw;
 }
+
+/** TTS 模板语言（zh|en）→ 翻译 API 目标语代码 */
+export function ttsLanguageToTranslateTarget(lang: "zh" | "en" | string): string {
+  return normalizeLangCode(lang) === "zh" ? "zh-cn" : "en";
+}

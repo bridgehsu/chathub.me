@@ -5,13 +5,23 @@ import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
-import { containsForbiddenTranslationField } from "./sanitize.js";
+import { containsForbiddenTranslationField, detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
+import { getEffectiveGoogleTranslateApiKey } from "../settings/integrations.js";
+import { getOutboundProxyDispatcher } from "../http/proxy.js";
+import { ocrWithGoogleVision, sttWithGoogleSpeech, GoogleMediaError } from "./media-google.js";
+import { translateWithGoogle } from "./google.js";
+import {
+  translateWithFallback,
+  mockFallbackTranslate,
+  type TranslationProvider
+} from "./core.js";
 import {
   getEffectiveTranslationSetting,
   getTranslationQuotaState,
   saveTranslationSetting,
   summarizeTranslationUsage,
   translationSettingDto,
+  recordTranslationUsage,
   TRANSLATION_PROVIDERS
 } from "./admin.js";
 
@@ -47,6 +57,36 @@ const mediaPreflightSchema = z.object({
   conversation_fingerprint_hash: safeHashSchema.optional(),
   message_fingerprint_hash: safeHashSchema.optional()
 }).strict();
+
+/** 混合识别：桌面本地抽媒体后上传 base64，服务端 Google OCR/STT + 自动翻译 */
+const mediaRecognizeSchema = z.object({
+  kind: z.enum(["image", "audio"]),
+  mime_type: z.string().min(3).max(128),
+  content_base64: z.string().min(32).max(12_000_000),
+  media_fingerprint_hash: safeHashSchema,
+  target_lang: z.string().min(2).max(16).default("zh-cn"),
+  source_lang: z.string().min(2).max(16).optional().default("auto"),
+  platform: z.string().min(1).max(64).default("whatsapp"),
+  account_env_id: z.string().min(1).max(128).optional(),
+  conversation_fingerprint_hash: safeHashSchema.optional(),
+  message_fingerprint_hash: safeHashSchema.optional(),
+  fallback_provider: z.enum(["mock", "none"]).optional().default("none")
+}).strict();
+
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+
+function approxDecodedBytes(b64: string): number {
+  const clean = b64.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
+  return Math.floor((clean.length * 3) / 4);
+}
+
+function normalizeMediaMime(mime: string, kind: "image" | "audio"): string {
+  const m = mime.toLowerCase().split(";")[0].trim();
+  if (kind === "image") return m.startsWith("image/") ? m : "image/jpeg";
+  if (m.startsWith("audio/") || m === "application/ogg") return m === "application/ogg" ? "audio/ogg" : m;
+  return "audio/ogg";
+}
 
 const usageQuerySchema = z.object({
   provider: z.string().optional(),
@@ -254,9 +294,11 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
     const q = parsed.data;
     const setting = await getEffectiveTranslationSetting(prisma, u.tenant_id);
     const provider = q.kind === "image" ? setting.mediaOcrProvider : setting.mediaSpeechProvider;
+    const googleKey = await getEffectiveGoogleTranslateApiKey(prisma, u.tenant_id);
+    const googleReady = Boolean(googleKey);
     const configured = q.kind === "image"
-      ? setting.mediaOcrEnabled && setting.mediaOcrProvider !== "none"
-      : setting.mediaSpeechEnabled && setting.mediaSpeechProvider !== "none";
+      ? setting.mediaOcrEnabled && setting.mediaOcrProvider === "google_vision" && googleReady
+      : setting.mediaSpeechEnabled && setting.mediaSpeechProvider === "google_speech" && googleReady;
     await writeAudit(prisma, {
       tenantId: u.tenant_id,
       userId: u.sub,
@@ -295,9 +337,263 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
         configured,
         provider,
         next_action: configured ? "local_media_extraction_required" : "provider_not_configured",
+        google_api_key_configured: googleReady,
         no_media_payload_uploaded: true,
         no_chat_text_logged: true,
         no_dom_html_logged: true
+      }
+    });
+  });
+
+  app.post("/translation/media/recognize", { preHandler: requireAuth, bodyLimit: 12 * 1024 * 1024 }, async (req, reply) => {
+    const parsed = mediaRecognizeSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const body = parsed.data;
+    const u = req.user!;
+    const setting = await getEffectiveTranslationSetting(prisma, u.tenant_id);
+    const mediaProvider = body.kind === "image" ? setting.mediaOcrProvider : setting.mediaSpeechProvider;
+    const mediaEnabled = body.kind === "image" ? setting.mediaOcrEnabled : setting.mediaSpeechEnabled;
+    const expectedProvider = body.kind === "image" ? "google_vision" : "google_speech";
+    const apiKey = await getEffectiveGoogleTranslateApiKey(prisma, u.tenant_id);
+
+    if (!mediaEnabled || mediaProvider !== expectedProvider) {
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "TRANSLATION_MEDIA_RECOGNIZE_REJECTED",
+        resourceType: "translation_media",
+        resourceIdHash: hashForLookup(body.media_fingerprint_hash),
+        reasonCode: "MEDIA_PROVIDER_NOT_CONFIGURED",
+        metadata: {
+          success: false,
+          media_kind: body.kind,
+          provider: mediaProvider,
+          no_chat_text_logged: true,
+          no_media_payload_retained: true
+        },
+        ip: req.ip,
+        userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      return reply.status(400).send({
+        ok: false,
+        error: "media_provider_not_configured",
+        reason_code: "MEDIA_PROVIDER_NOT_CONFIGURED",
+        reqId: req.id
+      });
+    }
+    if (!apiKey) {
+      return reply.status(400).send({
+        ok: false,
+        error: "google_api_key_not_configured",
+        reason_code: "PROVIDER_NOT_CONFIGURED",
+        reqId: req.id
+      });
+    }
+
+    const byteLen = approxDecodedBytes(body.content_base64);
+    const maxBytes = body.kind === "image" ? MAX_IMAGE_BYTES : MAX_AUDIO_BYTES;
+    if (byteLen > maxBytes) {
+      return reply.status(413).send({ ok: false, error: "media_too_large", max_bytes: maxBytes, reqId: req.id });
+    }
+
+    const mime = normalizeMediaMime(body.mime_type, body.kind);
+    const dispatcher = getOutboundProxyDispatcher();
+    let recognized = "";
+    try {
+      if (body.kind === "image") {
+        recognized = await ocrWithGoogleVision({
+          apiKey,
+          imageBase64: body.content_base64,
+          timeoutMs: Math.max(setting.timeoutMs, 15000),
+          dispatcher: dispatcher ?? undefined
+        });
+      } else {
+        recognized = await sttWithGoogleSpeech({
+          apiKey,
+          audioBase64: body.content_base64,
+          mimeType: mime,
+          languageHint: body.source_lang,
+          timeoutMs: Math.max(setting.timeoutMs, 20000),
+          dispatcher: dispatcher ?? undefined
+        });
+      }
+    } catch (e) {
+      const code = e instanceof GoogleMediaError ? e.code : "PROVIDER_NETWORK_ERROR";
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "TRANSLATION_MEDIA_RECOGNIZE_FAILED",
+        resourceType: "translation_media",
+        resourceIdHash: hashForLookup(body.media_fingerprint_hash),
+        reasonCode: code,
+        metadata: {
+          success: false,
+          media_kind: body.kind,
+          provider: mediaProvider,
+          error_code: code,
+          byte_length: byteLen,
+          no_chat_text_logged: true,
+          no_media_payload_retained: true
+        },
+        ip: req.ip,
+        userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      return reply.status(502).send({
+        ok: false,
+        error: "media_recognize_failed",
+        reason_code: code,
+        reqId: req.id
+      });
+    }
+
+    if (!recognized.trim()) {
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "TRANSLATION_MEDIA_RECOGNIZE_EMPTY",
+        resourceType: "translation_media",
+        resourceIdHash: hashForLookup(body.media_fingerprint_hash),
+        reasonCode: "NO_TEXT_DETECTED",
+        metadata: {
+          success: false,
+          media_kind: body.kind,
+          provider: mediaProvider,
+          no_chat_text_logged: true,
+          no_media_payload_retained: true
+        },
+        ip: req.ip,
+        userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      return reply.status(422).send({
+        ok: false,
+        error: "no_text_detected",
+        reason_code: "NO_TEXT_DETECTED",
+        reqId: req.id
+      });
+    }
+
+    const sensitive = detectSensitiveTranslationInput(recognized);
+    if (sensitive) {
+      return reply.status(400).send({
+        ok: false,
+        error: "translation_input_rejected",
+        reason_code: "SENSITIVE_TRANSLATION_INPUT",
+        reqId: req.id
+      });
+    }
+
+    const targetLang = normalizeLang(body.target_lang);
+    const sourceLangRaw = body.source_lang ? normalizeLang(body.source_lang) : "auto";
+    const sourceLang = sourceLangRaw !== "auto" ? sourceLangRaw : undefined;
+    const charCount = recognized.length;
+    const quota = await getTranslationQuotaState(prisma, setting, charCount);
+    if (quota.quotaExceeded && body.fallback_provider !== "mock" && !(setting.fallbackEnabled && setting.fallbackProvider === "mock")) {
+      return reply.status(429).send({ ok: false, error: "quota_exceeded", reqId: req.id });
+    }
+
+    const fallbackProvider: TranslationProvider | null =
+      body.fallback_provider === "mock" || (setting.fallbackEnabled && setting.fallbackProvider === "mock")
+        ? "mock"
+        : null;
+
+    const run = await translateWithFallback({
+      redactedText: recognized.slice(0, 5000),
+      targetLang,
+      sourceLang,
+      provider: "google",
+      fallbackProvider,
+      maxRetries: setting.retryLimit,
+      conversationFingerprintHash: body.conversation_fingerprint_hash,
+      primary: async () => {
+        const out = await translateWithGoogle({
+          apiKey,
+          redactedText: recognized.slice(0, 5000),
+          targetLang,
+          sourceLang,
+          timeoutMs: setting.timeoutMs,
+          dispatcher: dispatcher ?? undefined
+        });
+        return { translatedText: out.translatedText, detectedSourceLanguage: out.detectedSourceLanguage };
+      },
+      fallback: fallbackProvider === "mock" ? () => mockFallbackTranslate() : undefined
+    });
+
+    if (!run.ok || !run.translatedText) {
+      return reply.status(502).send({
+        ok: false,
+        error: "translate_failed",
+        reason_code: run.errorCode || "UNKNOWN_ERROR",
+        recognized_text: recognized.slice(0, 5000),
+        reqId: req.id
+      });
+    }
+
+    const detected = run.detectedSourceLanguage || null;
+    const sameLang = detected
+      ? normalizeLang(detected).replace(/-.*/, "") === targetLang.replace(/-.*/, "")
+      : false;
+    const translatedText = sameLang ? recognized : run.translatedText;
+
+    await recordTranslationUsage(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      platform: body.platform,
+      accountEnvId: body.account_env_id ?? null,
+      provider: setting.provider,
+      direction: "inbound",
+      sourceLang: detected || sourceLang || "auto",
+      targetLang,
+      charCount,
+      requestCount: 1,
+      cacheHit: run.cacheHit,
+      safePayloadConfirmed: true,
+      status: "success",
+      traceId: run.traceId,
+      messageFingerprintHash: body.message_fingerprint_hash ?? null,
+      conversationFingerprintHash: body.conversation_fingerprint_hash ?? null
+    });
+
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "TRANSLATION_MEDIA_RECOGNIZE_SUCCESS",
+      resourceType: "translation_media",
+      resourceIdHash: hashForLookup(body.media_fingerprint_hash),
+      reasonCode: "MEDIA_RECOGNIZE_OK",
+      metadata: {
+        success: true,
+        media_kind: body.kind,
+        provider: mediaProvider,
+        translate_provider: run.provider,
+        char_count: charCount,
+        skipped_same_language: sameLang,
+        byte_length: byteLen,
+        no_chat_text_logged: true,
+        no_media_payload_retained: true
+      },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+
+    return reply.send({
+      ok: true,
+      data: {
+        kind: body.kind,
+        recognized_text: recognized.slice(0, 5000),
+        translated_text: translatedText.slice(0, 5000),
+        detected_source_lang: detected,
+        target_lang: targetLang,
+        skipped_same_language: sameLang,
+        provider: mediaProvider,
+        translate_provider: run.provider,
+        media_fingerprint_hash: body.media_fingerprint_hash,
+        no_chat_text_logged: true,
+        no_media_payload_retained: true
       }
     });
   });

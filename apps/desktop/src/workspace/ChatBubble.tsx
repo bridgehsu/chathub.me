@@ -13,7 +13,7 @@ export function ChatBubble({ bubble }: { bubble: MockBubble }) {
     return (
       <div className={cls}>
         <div className="hx-bubble__image" aria-hidden>图片消息</div>
-        <Button variant="secondary" onClick={() => setOcrMsg("OCR 暂未开放")} style={{ marginTop: "var(--hx-space-2)" }}>
+        <Button variant="secondary" onClick={() => setOcrMsg("请在 WhatsApp 实机会话中使用图片/语音翻译（需管理端启用 Google OCR/STT）")} style={{ marginTop: "var(--hx-space-2)" }}>
           点击翻译图片
         </Button>
         {ocrMsg && <div className="hx-bubble__meta">{ocrMsg}</div>}

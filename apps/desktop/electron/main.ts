@@ -33,7 +33,12 @@ import {
   buildCollectTranslationTargetsInjection,
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
-  type TranslationApplyResult
+  buildDrainMediaTranslationRequestsInjection,
+  buildApplyMediaTranslationInjection,
+  buildSetMediaButtonBusyInjection,
+  buildShowToastInjection,
+  type TranslationApplyResult,
+  type MediaTranslationApplyPayload
 } from "./translation-dom";
 import {
   buildSendGuardEnableInjection,
@@ -1636,6 +1641,36 @@ function registerIpc(): void {
     return execWA(buildRestoreTranslationInjection());
   });
   ipcMain.handle("hx:wa:translation-status", async () => execWA(buildTranslationDomStatusInjection()));
+
+  ipcMain.handle("hx:wa:translation-media-drain", async () => {
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { requests: [], errors: [], deferred_login: true };
+    }
+    diagLog("translation_media_drain", { no_chat_text_logged: true });
+    return execWA(buildDrainMediaTranslationRequestsInjection());
+  });
+  ipcMain.handle("hx:wa:translation-media-busy", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const messageId = typeof p.message_id === "string" ? p.message_id : "";
+    const kind = p.kind === "audio" ? "audio" : "image";
+    const busy = p.busy === true;
+    if (!messageId) return { ok: false };
+    return execWA(buildSetMediaButtonBusyInjection(messageId, kind, busy));
+  });
+  ipcMain.handle("hx:wa:translation-media-apply", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const results = Array.isArray(p.results) ? (p.results as MediaTranslationApplyPayload[]) : [];
+    diagLog("translation_media_apply", { result_count: results.length, no_chat_text_logged: true });
+    return execWA(buildApplyMediaTranslationInjection(results));
+  });
+  ipcMain.handle("hx:wa:translation-toast", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const message = typeof p.message === "string" ? p.message.trim() : "";
+    if (!message) return { ok: false };
+    const ms = typeof p.ms === "number" && Number.isFinite(p.ms) ? Math.max(800, Math.min(8000, Math.round(p.ms))) : 2000;
+    const tone = p.tone === "danger" ? "danger" : "info";
+    return execWA(buildShowToastInjection(message, ms, tone));
+  });
 
   ipcMain.handle("hx:wa:translation-configure-outbound", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;

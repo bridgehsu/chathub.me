@@ -284,7 +284,9 @@ export function TranslationSettingsPage() {
 
                     <Card title="图片与语音翻译">
                       <div className="hx-stack">
-                        <Alert tone="info">图片 OCR 与语音转文字只保存供应商配置；当前预检接口只接收 hash，不上传图片、音频、截图或聊天正文。</Alert>
+                        <Alert tone="info">
+                          图片 OCR / 语音转写使用管理端已保存的 Google API Key（与翻译同一套）。桌面端本地抽取媒体后上传识别，自动翻译并同时展示「识别文本」与「译文」。请启用下方开关并选择 Google Vision / Google Speech。
+                        </Alert>
                         <div className="hx-panel-row">
                           <span>图片 OCR</span>
                           <Switch

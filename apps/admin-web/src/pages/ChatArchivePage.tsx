@@ -170,7 +170,25 @@ function filenameFromUrl(url: string): string {
 
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
-  if (!text) return { kind: "text", text: "—" };
+  if (!text) {
+    // 无正文时按消息类型给可读占位（仍无法预览）
+    if (type === "image" || type === "sticker") return { kind: "text", text: "[图片未归档]" };
+    if (type === "video") return { kind: "text", text: "[视频未归档]" };
+    if (type === "voice") return { kind: "text", text: "[语音未归档]" };
+    if (type === "file") return { kind: "text", text: "[文件未归档]" };
+    return { kind: "text", text: "—" };
+  }
+
+  // 桌面端媒体提取失败时的占位，不误当作可点链接
+  if (/^\[(image|video|file|voice|sticker)\]$/i.test(text)) {
+    if (type === "image" || type === "sticker" || /^\[image\]$/i.test(text)) {
+      return { kind: "text", text: "[图片未归档]" };
+    }
+    if (type === "video" || /^\[video\]$/i.test(text)) return { kind: "text", text: "[视频未归档]" };
+    if (type === "voice" || /^\[voice\]$/i.test(text)) return { kind: "text", text: "[语音未归档]" };
+    if (type === "file" || /^\[file\]$/i.test(text)) return { kind: "text", text: "[文件未归档]" };
+    return { kind: "text", text };
+  }
 
   const extracted = extractHttpUrl(text);
   if (extracted) {
