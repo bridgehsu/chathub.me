@@ -209,13 +209,18 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
   };
   const enableGuard = async () => {
     if (!wa) return;
-    if (!window.confirm("仅在【测试会话】启用发送保护：命中敏感信息（手机号/邮箱/银行卡/加密地址/助记词）时，原文不发送，自动替换为安全占位符 🔒 后发出。不要在真实客户会话使用。确认？")) return;
+    if (!window.confirm("仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？")) return;
     await wa.sendGuard.enable();
     await refreshGuard();
   };
   const disableGuard = async () => {
     if (!caps.canDisableSendGuard) { await onPermissionDenied("SEND_GUARD_DISABLE_DENIED"); return; }
     if (!wa) return; await wa.sendGuard.disable(); await refreshGuard();
+  };
+  const refreshGuardPolicies = async () => {
+    if (!wa) return;
+    await wa.sendGuard.refreshPolicies();
+    await refreshGuard();
   };
 
   // 容器位置/可见性同步：显示诊断时隐藏原生容器，让 React 诊断面板可见。
@@ -381,13 +386,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
               )}
             </div>
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
-              <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>发送保护（敏感→🔒，仅测试会话）</span>
+              <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>发送保护（一级/二级→🔒，三级仅报警）</span>
               <Button variant="primary" onClick={enableGuard}>启用</Button>
               {caps.canDisableSendGuard ? (
                 <Button variant="ghost" onClick={disableGuard}>关闭</Button>
               ) : (
                 <Badge tone="warning">当前角色不可关闭 Send Guard</Badge>
               )}
+              <Button variant="ghost" onClick={() => void refreshGuardPolicies()}>刷新规则</Button>
               <Button variant="ghost" onClick={refreshGuard}>刷新状态</Button>
               <Button variant={guardDiag != null ? "primary" : "ghost"} onClick={() => void runGuardDiag()}>
                 {guardDiag != null ? "关闭诊断" : "诊断"}
@@ -396,6 +402,11 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
               {guard && (
                 <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)", display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
                   <Badge tone={guard.enabled ? "success" : "neutral"}>{guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : "未开启"}</Badge>
+                  <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
+                    规则 {guard.backend_policy_count ?? 0}
+                    {(guard.policy_keyword_rule_count ?? 0) > 0 ? `（词 ${guard.policy_keyword_rule_count}）` : ""}
+                    {guard.backend_policy_configured === false ? "（未登录/无 token）" : ""}
+                  </Badge>
                   <span>拦截 {guard.blocked_count ?? 0}</span>
                   <span>占位符已发 {guard.placeholder_sent_count ?? 0}</span>
                   <span>未发 {guard.blocked_no_send_count ?? 0}</span>

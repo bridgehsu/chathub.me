@@ -61,6 +61,14 @@ describe("M3.11 DLP policies API + RBAC", () => {
     const r = await app.inject({ method: "GET", url: "/dlp/policies", headers: auth(tok.agent) });
     expect(r.statusCode).toBe(403);
   });
+
+  it("Agent can fetch runtime enabled policies for Send Guard", async () => {
+    const r = await app.inject({ method: "GET", url: "/dlp/policies/runtime", headers: auth(tok.agent) });
+    expect(r.statusCode).toBe(200);
+    const data = r.json().data as Array<{ enabled: boolean; id: string }>;
+    expect(data.length).toBeGreaterThanOrEqual(7);
+    expect(data.every((p) => p.enabled)).toBe(true);
+  });
   it("Admin creates, disables, and soft-deletes a policy", async () => {
     const create = await app.inject({ method: "POST", url: "/dlp/policies", headers: auth(tok.admin), payload: { name: "regex rule", level: "LEVEL_2_REPLACE_AND_ALERT", rule_type: "REGEX", conditions: { regex: "ABC-\\d+" }, actions: ["replace_with_placeholder"], placeholder: "🔒" } });
     expect(create.statusCode).toBe(201);

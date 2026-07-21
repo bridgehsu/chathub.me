@@ -27,6 +27,16 @@ export function createPolicy(input: CreatePolicyInput, client: ApiClient = apiCl
   return client.post<DlpPolicy>("/dlp/policies", input);
 }
 
+export type UpdatePolicyInput = Partial<CreatePolicyInput>;
+
+export function updatePolicy(id: string, input: UpdatePolicyInput, client: ApiClient = apiClient): Promise<DlpPolicy> {
+  return client.patch<DlpPolicy>(`/dlp/policies/${encodeURIComponent(id)}`, input);
+}
+
+export function deletePolicy(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/dlp/policies/${encodeURIComponent(id)}`);
+}
+
 export function setPolicyEnabled(id: string, enabled: boolean, client: ApiClient = apiClient): Promise<{ id: string; enabled: boolean }> {
   return client.post<{ id: string; enabled: boolean }>(`/dlp/policies/${id}/${enabled ? "enable" : "disable"}`);
 }

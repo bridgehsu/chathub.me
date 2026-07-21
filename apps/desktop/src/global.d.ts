@@ -181,6 +181,7 @@ declare global {
     outbound_translation_failed_count?: number;
     backend_policy_count?: number;
     backend_policy_configured?: boolean;
+    policy_keyword_rule_count?: number;
     backend_alert_status?: string;
     post_send_watcher_running?: boolean;
     local_queue_total?: number;

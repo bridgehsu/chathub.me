@@ -29,6 +29,18 @@ export const dlpPaths: Record<string, Op> = {
       ...created201("策略已创建")
     })
   },
+  "/dlp/policies/runtime": {
+    get: authed("DLP 运行时策略（桌面端）", ["DLP · 数据防泄漏"], {
+      operationId: "dlpPoliciesRuntime",
+      description: [
+        "返回本租户全部 **已启用** 策略，供桌面 Send Guard 本地评估。",
+        "任意已登录角色可调用（含 Agent）；管理端完整列表仍走 `/dlp/policies`（需 DLP_POLICY_READ）。",
+        "",
+        "返回解密后的 conditions / actions；不含聊天原文。"
+      ].join("\n"),
+      ...ok200("已启用策略数组")
+    })
+  },
   "/dlp/policies/{id}": {
     get: authed("DLP 策略详情", ["DLP · 数据防泄漏"], {
       operationId: "dlpPoliciesGet",
