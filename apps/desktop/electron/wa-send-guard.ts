@@ -1574,35 +1574,13 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
   return { isSend: false, compose: null };
 }
 
-/** 在 WhatsApp 左侧会话列表顶栏显示**实时状态药丸**（data-hx-ui，不遮挡右侧操作、不可点击）。
- *  让用户无需终端即可看出：守卫是否启用、是否见到发送手势、是否拦截/替换。绝无原文。 */
+/** 页面内药丸已迁至桌面「工具与安全」栏；此处仅清理历史残留节点。 */
 function updateGuardPill(store: SendGuardStore): void {
   try {
     if (typeof document === "undefined" || !document.body) return;
-    let pill = document.getElementById("hx-send-guard-pill");
-    if (!store.enabled) {
-      if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
-      return;
-    }
-    if (!pill) {
-      pill = document.createElement("div");
-      pill.id = "hx-send-guard-pill";
-      pill.setAttribute("data-hx-ui", "1");
-      document.body.appendChild(pill);
-    }
-    // 贴顶栏上沿，并整体左移，给右上角视频/通话/搜索/菜单留出空间
-    pill.style.cssText =
-    // 放在左侧会话列表顶栏「WhatsApp」标题旁，避免挡右侧聊天操作按钮
-    pill.style.cssText =
-      "position:fixed;top:10px;left:110px;right:auto;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:min(340px,calc(100vw - 140px))";
-    const last = store.trace && store.trace.length ? store.trace[store.trace.length - 1] : null;
-    pill.textContent =
-      "🛡 发送保护 开 · 输入消毒" + (store.inputSanitizedCount || 0) +
-      " · 手势" + (store.sendGestureCount || 0) +
-      " · 拦截" + (store.blockedCount || 0) +
-      " · 占位符已发" + (store.placeholderSentCount || 0) +
-      (last ? " · 上次:" + last.outcome : "");
-    // 译发按钮由独立 timer 定位，避免每次手势重写样式导致错位/拉长
+    const pill = document.getElementById("hx-send-guard-pill");
+    if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
+    void store;
   } catch {
     /* 药丸异常不影响守卫 */
   }
@@ -2252,6 +2230,7 @@ export function getSendGuardStatus(): Record<string, unknown> {
     placeholder_sent_count: store.placeholderSentCount || 0,
     blocked_no_send_count: store.blockedNoSendCount || 0,
     input_sanitized_count: store.inputSanitizedCount || 0,
+    send_gesture_count: store.sendGestureCount || 0,
     high_risk_attempt_count: store.highRiskAttemptCount || 0,
     paste_warned_count: store.pasteWarnedCount || 0,
     post_send_leak_count: store.postSendLeakCount || 0,

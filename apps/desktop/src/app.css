@@ -638,6 +638,24 @@ html, body, #root { height: 100%; margin: 0; }
   padding: var(--hx-space-2) var(--hx-space-3);
   border-top: 1px solid var(--hx-border-subtle);
   background: var(--hx-bg-space-800);
+  flex-wrap: wrap;
+}
+.hx-wa__send-guard-pill {
+  flex-shrink: 0;
+  background: #10241b;
+  color: #9ff0c0;
+  font: 12px/1.4 system-ui, -apple-system, sans-serif;
+  padding: 6px 10px;
+  border: 1px solid #1f8f5f;
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  max-width: 100%;
+}
+.hx-wa__send-guard-pill--off {
+  background: var(--hx-bg-space-700);
+  color: var(--hx-text-muted);
+  border-color: var(--hx-border-subtle);
+  box-shadow: none;
 }
 .hx-composer__actions {
   display: flex;

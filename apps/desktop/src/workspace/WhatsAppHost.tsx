@@ -249,6 +249,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     return wa.onStatus(setStatus);
   }, [wa]);
 
+  // 工具面板展开时轮询发送保护状态（药丸迁到 React 栏后需刷新计数）
+  useEffect(() => {
+    if (!wa || !toolsOpen) return;
+    void refreshGuard();
+    const t = window.setInterval(() => {
+      void refreshGuard();
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [wa, toolsOpen]);
+
   // ?diag：进入即自动运行一次只读诊断（便于截图）。
   useEffect(() => {
     if (showDiag && wa && diag === null) void wa.runDiagnostic().then(setDiag);
@@ -441,6 +451,17 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
                 </Button>
               )}
               <span className="hx-page-sub">采样后自动创建仅您可用的专属语音模板</span>
+              <div className="hx-wa__spacer" />
+              {guard?.enabled ? (
+                <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+                  🛡 发送保护 开 · 输入消毒{guard.input_sanitized_count ?? 0}
+                  {" · "}手势{guard.send_gesture_count ?? 0}
+                  {" · "}拦截{guard.blocked_count ?? 0}
+                  {" · "}占位符已发{guard.placeholder_sent_count ?? 0}
+                </span>
+              ) : (
+                <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
+              )}
             </div>
           </div>
         ) : null}

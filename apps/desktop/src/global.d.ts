@@ -154,6 +154,8 @@ declare global {
     blocked_count?: number;
     placeholder_sent_count?: number;
     blocked_no_send_count?: number;
+    input_sanitized_count?: number;
+    send_gesture_count?: number;
     high_risk_attempt_count?: number;
     paste_warned_count?: number;
     post_send_leak_count?: number;
