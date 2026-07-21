@@ -58,7 +58,6 @@ export function AdminShell() {
   const caps = navCaps(matrix, user?.role ?? null);
 
   const activeItems = adminNavFull.filter((n) => n.status === "active" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
-  const plannedItems = adminNavFull.filter((n) => n.status === "planned");
 
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
   // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
@@ -80,10 +79,6 @@ export function AdminShell() {
           {activeItems.map((n) => (
             <SidebarItem key={n.key} label={n.label} selected={nav.active === n.key} onClick={() => nav.setActive(n.key)} />
           ))}
-          <div className="hx-admin__nav-group">第二版规划</div>
-          {plannedItems.map((n) => (
-            <SidebarItem key={n.key} label={n.label} planned />
-          ))}
         </div>
       </aside>
 
@@ -91,7 +86,6 @@ export function AdminShell() {
         <div className="hx-admin__topbar">
           <span>
             <span className="hx-admin__topbar-title">管理控制台</span>
-            <span className="hx-page-sub">已接入 backend</span>
           </span>
           <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
             <Badge tone={roleTone}>{user?.role ?? "—"}</Badge>

@@ -1,0 +1,14 @@
+---
+description: Admin Web 前端规范（apps/admin-web）
+globs: apps/admin-web/**/*.{ts,tsx,css}
+alwaysApply: false
+---
+
+# Admin Web
+
+编辑管理端时遵循项目 skill **hx-frontend**（`.cursor/skills/hx-frontend/SKILL.md`）。
+
+要点：
+- 页面放 `src/pages/`，API 放 `src/api/*Api.ts`，相对导入带 `.js`
+- UI 用 `@hx/ui` + `--hx-*` tokens；导航对齐 `useAdminNav` / mock-data / `navCaps`
+- UI RBAC 只控展示；DTO 无聊天明文与密钥；禁止日志打 token
