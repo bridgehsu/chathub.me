@@ -169,7 +169,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     const s = await wa.sendGuard.status();
     if (s && !("error" in s)) setGuard(s as SendGuardStatus);
   };
-  const runGuardDiag = async () => { if (wa) setGuardDiag(await wa.sendGuard.diag()); };
+  const runGuardDiag = async () => {
+    if (!wa) return;
+    if (guardDiag != null) {
+      setGuardDiag(null);
+      return;
+    }
+    setGuardDiag(await wa.sendGuard.diag());
+  };
 
   const [dlp, setDlp] = useState<RecentDlpStatus | null>(null);
   const refreshDlp = async () => {
@@ -372,7 +379,9 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
                 <Badge tone="warning">当前角色不可关闭 Send Guard</Badge>
               )}
               <Button variant="ghost" onClick={refreshGuard}>刷新状态</Button>
-              <Button variant="ghost" onClick={runGuardDiag}>诊断</Button>
+              <Button variant={guardDiag != null ? "primary" : "ghost"} onClick={() => void runGuardDiag()}>
+                {guardDiag != null ? "关闭诊断" : "诊断"}
+              </Button>
               <div className="hx-wa__spacer" />
               {guard && (
                 <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)", display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
@@ -393,7 +402,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
             )}
             {guardDiag != null && (
               <div className="hx-wa__diag" style={{ position: "relative", inset: "auto", maxHeight: 220 }}>
-                <Alert tone="info">发送保护三层诊断（只读，无原文）：layer1 命中 / layer2 时序 / layer3 读取。</Alert>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <Alert tone="info">发送保护三层诊断（只读，无原文）：layer1 命中 / layer2 时序 / layer3 读取。</Alert>
+                  <Button variant="ghost" onClick={() => setGuardDiag(null)}>
+                    收起
+                  </Button>
+                </div>
                 <pre className="hx-wa__diag-json">{JSON.stringify(guardDiag, null, 2)}</pre>
               </div>
             )}

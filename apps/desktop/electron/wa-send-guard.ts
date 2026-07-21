@@ -1574,7 +1574,7 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
   return { isSend: false, compose: null };
 }
 
-/** 在 WhatsApp 页面右上角显示一个**实时状态药丸**（data-hx-ui，不遮挡内容、不可点击）。
+/** 在 WhatsApp 左侧会话列表顶栏显示**实时状态药丸**（data-hx-ui，不遮挡右侧操作、不可点击）。
  *  让用户无需终端即可看出：守卫是否启用、是否见到发送手势、是否拦截/替换。绝无原文。 */
 function updateGuardPill(store: SendGuardStore): void {
   try {
@@ -1592,7 +1592,9 @@ function updateGuardPill(store: SendGuardStore): void {
     }
     // 贴顶栏上沿，并整体左移，给右上角视频/通话/搜索/菜单留出空间
     pill.style.cssText =
-      "position:fixed;top:10px;right:200px;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:340px";
+    // 放在左侧会话列表顶栏「WhatsApp」标题旁，避免挡右侧聊天操作按钮
+    pill.style.cssText =
+      "position:fixed;top:10px;left:110px;right:auto;z-index:2147483647;background:#10241b;color:#9ff0c0;font:12px/1.4 system-ui,-apple-system,sans-serif;padding:6px 10px;border:1px solid #1f8f5f;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);pointer-events:none;max-width:min(340px,calc(100vw - 140px))";
     const last = store.trace && store.trace.length ? store.trace[store.trace.length - 1] : null;
     pill.textContent =
       "🛡 发送保护 开 · 输入消毒" + (store.inputSanitizedCount || 0) +
