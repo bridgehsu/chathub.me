@@ -57,6 +57,31 @@ interface HxWaBridge {
     }>): Promise<Record<string, unknown> | { error: string }>;
     restore(): Promise<Record<string, unknown> | { error: string }>;
     status(): Promise<Record<string, unknown> | { error: string }>;
+    drainMediaRequests(): Promise<{
+      requests?: Array<{
+        message_id: string;
+        kind: "image" | "audio";
+        mime_type: string;
+        content_base64: string;
+        media_fingerprint_hash: string;
+        message_fingerprint_hash: string;
+        byte_length: number;
+      }>;
+      errors?: Array<{ message_id: string; kind: string; error: string }>;
+      deferred_login?: boolean;
+      error?: string;
+    }>;
+    setMediaBusy(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
+    applyMediaResults(results: Array<{
+      message_id: string;
+      kind: "image" | "audio";
+      ok: boolean;
+      recognized_text?: string;
+      translated_text?: string;
+      skipped_same_language?: boolean;
+      error_safe_message?: string;
+      error_code?: string;
+    }>): Promise<Record<string, unknown> | { error: string }>;
     configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
   };
   sendGuard: {

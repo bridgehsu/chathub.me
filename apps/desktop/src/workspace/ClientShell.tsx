@@ -25,7 +25,7 @@ import type { AuthUser } from "../api/types";
 import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
 import { recordDesktopAudit } from "../api/auditApi";
-import { retranslateVisibleTargets } from "../api/translationApi";
+import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
 import {
   buildTranslationPolicyAuditMetadata,
@@ -195,6 +195,67 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             limit: 30
           });
           const targets = collected.targets ?? [];
+
+          // 图片 / 语音：本地抽媒体 → 后端 Google OCR/STT → 自动翻译 → 气泡展示识别文+译文
+          try {
+            const drained = await bridge.drainMediaRequests?.();
+            const mediaReqs = drained?.requests ?? [];
+            const mediaErrors = drained?.errors ?? [];
+            if (mediaErrors.length) {
+              await bridge.applyMediaResults?.(
+                mediaErrors.map((err) => ({
+                  message_id: err.message_id,
+                  kind: err.kind === "audio" ? "audio" as const : "image" as const,
+                  ok: false,
+                  error_code: err.error,
+                  error_safe_message:
+                    err.error === "media_extract_failed"
+                      ? "无法读取媒体内容，请打开大图/播放后再试"
+                      : "媒体翻译请求无效"
+                }))
+              );
+            }
+            for (const req of mediaReqs) {
+              if (cancelled) break;
+              await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: true });
+              try {
+                const recognized = await recognizeAndTranslateMedia({
+                  kind: req.kind,
+                  mime_type: req.mime_type,
+                  content_base64: req.content_base64,
+                  media_fingerprint_hash: req.media_fingerprint_hash,
+                  message_fingerprint_hash: req.message_fingerprint_hash,
+                  target_lang: policy.target_lang,
+                  source_lang: "auto",
+                  platform: "whatsapp",
+                  account_env_id: ws.selectedEnvId,
+                  fallback_provider: policy.fallback_provider
+                });
+                await bridge.applyMediaResults?.([{
+                  message_id: req.message_id,
+                  kind: req.kind,
+                  ok: true,
+                  recognized_text: recognized.recognized_text,
+                  translated_text: recognized.translated_text,
+                  skipped_same_language: recognized.skipped_same_language
+                }]);
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                await bridge.applyMediaResults?.([{
+                  message_id: req.message_id,
+                  kind: req.kind,
+                  ok: false,
+                  error_code: /not_configured|provider/i.test(msg) ? "MEDIA_PROVIDER_NOT_CONFIGURED" : "MEDIA_RECOGNIZE_FAILED",
+                  error_safe_message: /not_configured|provider/i.test(msg)
+                    ? "未启用图片/语音翻译或 Google API Key 未配置"
+                    : (msg || "识别翻译失败")
+                }]);
+              }
+            }
+          } catch {
+            /* media pipeline best-effort */
+          }
+
           if (cancelled || targets.length === 0) return;
           const conversationHash = targets[0]?.conversation_fingerprint_hash ?? "conv_hash_empty_visible";
           await recordDesktopAudit({

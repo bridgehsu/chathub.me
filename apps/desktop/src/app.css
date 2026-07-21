@@ -697,6 +697,15 @@ html, body, #root { height: 100%; margin: 0; }
   color: var(--hx-text-secondary);
 }
 
+.hx-tts-preview-box {
+  background: var(--hx-bg-space-700);
+  border-radius: var(--hx-radius-md);
+  padding: var(--hx-space-2) var(--hx-space-3);
+  white-space: pre-wrap;
+  font-size: var(--hx-fs-13);
+  color: var(--hx-text-secondary);
+}
+
 .hx-tts-script-header {
   display: flex;
   align-items: center;

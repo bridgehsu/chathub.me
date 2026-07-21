@@ -512,6 +512,227 @@ function statusDriver() {
   };
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchUrlAsBase64(url: string): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const mime = (res.headers.get("content-type") || "").split(";")[0].trim() || "application/octet-stream";
+    const buf = await res.arrayBuffer();
+    if (!buf.byteLength) return null;
+    return { base64: arrayBufferToBase64(buf), mime, bytes: buf.byteLength };
+  } catch {
+    return null;
+  }
+}
+
+async function extractImagePayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const img = bubble.querySelector(
+    'img[src^="blob:"], img[src^="data:"], [data-testid="image-thumb"] img, [data-testid="media-canvas"] img, img'
+  ) as HTMLImageElement | null;
+  if (img?.src) {
+    const fromUrl = await fetchUrlAsBase64(img.src);
+    if (fromUrl) return fromUrl;
+    try {
+      const canvas = document.createElement("canvas");
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (w > 0 && h > 0) {
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/, "");
+        return { base64, mime: "image/jpeg", bytes: Math.floor((base64.length * 3) / 4) };
+      }
+    } catch {
+      /* canvas tainted */
+    }
+  }
+  return null;
+}
+
+async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const candidates: string[] = [];
+  bubble.querySelectorAll("audio, source").forEach((el) => {
+    const src = (el as HTMLMediaElement).currentSrc || (el as HTMLSourceElement).src || el.getAttribute("src") || "";
+    if (src) candidates.push(src);
+  });
+  bubble.querySelectorAll("a[href^='blob:'], a[href*='.ogg'], a[href*='.opus']").forEach((el) => {
+    const href = (el as HTMLAnchorElement).href;
+    if (href) candidates.push(href);
+  });
+  for (const url of candidates) {
+    const got = await fetchUrlAsBase64(url);
+    if (got) {
+      if (!got.mime.startsWith("audio/") && !got.mime.includes("ogg")) {
+        got.mime = url.includes(".mp3") ? "audio/mpeg" : "audio/ogg";
+      }
+      return got;
+    }
+  }
+  return null;
+}
+
+export interface MediaTranslationApplyPayload {
+  message_id: string;
+  kind: "image" | "audio";
+  ok: boolean;
+  recognized_text?: string;
+  translated_text?: string;
+  skipped_same_language?: boolean;
+  error_safe_message?: string;
+  error_code?: string;
+}
+
+function applyMediaTranslationDriver(results: MediaTranslationApplyPayload[]) {
+  const main = document.querySelector("#main");
+  const out = { applied: 0, failed: 0, skipped: 0 };
+  if (!main) return out;
+  for (const result of results) {
+    const bubble = Array.from(main.querySelectorAll('[data-testid="msg-container"]')).find((n) => {
+      const id = (n as HTMLElement).getAttribute("data-id") || "";
+      return id === result.message_id || id.endsWith(result.message_id);
+    }) as HTMLElement | undefined;
+    if (!bubble) {
+      out.skipped++;
+      continue;
+    }
+    bubble.removeAttribute("data-hx-media-translation-requested");
+    bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach((n) => n.remove());
+    const mount =
+      bubble.querySelector("[data-hx-media-translate-button]")?.parentElement
+      || bubble.querySelector(".copyable-text")
+      || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement
+      || bubble;
+    const panel = document.createElement("div");
+    panel.setAttribute("data-hx-media-translation-panel", result.kind);
+    panel.style.display = "block";
+    panel.style.marginTop = "8px";
+    panel.style.padding = "8px 10px";
+    panel.style.borderRadius = "8px";
+    panel.style.background = "rgba(15, 23, 42, 0.06)";
+    panel.style.font = "13px/1.45 system-ui, -apple-system, sans-serif";
+
+    const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = result.kind === "image" ? "点击翻译图片" : "点击翻译语音";
+    }
+
+    if (!result.ok) {
+      const fail = document.createElement("div");
+      fail.setAttribute("data-hx-translation-failure", "");
+      fail.style.color = "#f59e0b";
+      fail.textContent = `${result.error_safe_message || "识别/翻译失败"} · ${result.error_code || "ERROR"}`;
+      panel.appendChild(fail);
+      bubble.setAttribute("data-hx-media-translation-state", "failed");
+      mount.appendChild(panel);
+      out.failed++;
+      continue;
+    }
+
+    const labelRec = document.createElement("div");
+    labelRec.style.color = "#64748b";
+    labelRec.style.fontSize = "12px";
+    labelRec.style.marginBottom = "4px";
+    labelRec.textContent = result.kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）";
+    panel.appendChild(labelRec);
+
+    const rec = document.createElement("div");
+    rec.setAttribute("data-hx-media-recognized", "");
+    rec.style.whiteSpace = "pre-wrap";
+    rec.style.overflowWrap = "anywhere";
+    rec.style.color = "#334155";
+    rec.style.marginBottom = "8px";
+    rec.textContent = result.recognized_text || "—";
+    panel.appendChild(rec);
+
+    const labelTr = document.createElement("div");
+    labelTr.style.color = "#64748b";
+    labelTr.style.fontSize = "12px";
+    labelTr.style.marginBottom = "4px";
+    labelTr.textContent = result.skipped_same_language ? "译文（已是目标语言）" : "译文";
+    panel.appendChild(labelTr);
+
+    const tr = document.createElement("div");
+    tr.setAttribute("data-hx-translated", "");
+    tr.style.whiteSpace = "pre-wrap";
+    tr.style.overflowWrap = "anywhere";
+    tr.style.color = "#1fd18e";
+    tr.textContent = result.translated_text || result.recognized_text || "—";
+    panel.appendChild(tr);
+
+    const controls = document.createElement("div");
+    controls.style.display = "inline-flex";
+    controls.style.gap = "8px";
+    controls.style.marginTop = "8px";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "重新识别翻译";
+    retry.addEventListener("click", () => {
+      bubble.setAttribute("data-hx-media-translation-requested", result.kind);
+      panel.remove();
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "复制译文";
+    copy.addEventListener("click", () => {
+      const text = tr.textContent || "";
+      if (!text) return;
+      void navigator.clipboard?.writeText(text);
+      showCopyToast("已复制译文", 1000);
+    });
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "清除结果";
+    restore.addEventListener("click", () => {
+      panel.remove();
+      bubble.removeAttribute("data-hx-media-translation-state");
+    });
+    controls.appendChild(retry);
+    controls.appendChild(copy);
+    controls.appendChild(restore);
+    panel.appendChild(controls);
+
+    bubble.setAttribute("data-hx-media-translation-state", "done");
+    mount.appendChild(panel);
+    out.applied++;
+  }
+  return out;
+}
+
+function setMediaButtonBusyDriver(messageId: string, kind: "image" | "audio", busy: boolean) {
+  const main = document.querySelector("#main");
+  if (!main) return { ok: false };
+  const bubble = Array.from(main.querySelectorAll('[data-testid="msg-container"]')).find((n) => {
+    const id = (n as HTMLElement).getAttribute("data-id") || "";
+    return id === messageId || id.endsWith(messageId);
+  }) as HTMLElement | undefined;
+  if (!bubble) return { ok: false };
+  const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = busy;
+    btn.textContent = busy
+      ? (kind === "image" ? "识别翻译中…" : "转写翻译中…")
+      : (kind === "image" ? "点击翻译图片" : "点击翻译语音");
+  }
+  if (busy) {
+    bubble.setAttribute("data-hx-media-translation-state", "pending");
+  }
+  return { ok: true };
+}
+
 export const buildCollectTranslationTargetsInjection = (targetLang: string, sourceLang = "auto", limit = 20): string =>
   "(function(){var redactText=" + redactText.toString() + ";var stableHash=" + stableHash.toString() + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString() + ";var mediaKindForBubble=" + mediaKindForBubble.toString() + ";var ensureMediaTranslationButton=" + ensureMediaTranslationButton.toString() + ";return (" + targetDriver.toString() + ")(" + JSON.stringify({ targetLang, sourceLang, limit }) + ",redactText);})()";
 
@@ -523,3 +744,52 @@ export const buildRestoreTranslationInjection = (): string =>
 
 export const buildTranslationDomStatusInjection = (): string =>
   "(" + statusDriver.toString() + ")()";
+
+/** 取出已点击「翻译图片/语音」的气泡媒体（本地 blob → base64） */
+export const buildDrainMediaTranslationRequestsInjection = (): string =>
+  `(async function(){
+    var arrayBufferToBase64=${arrayBufferToBase64.toString()};
+    var fetchUrlAsBase64=${fetchUrlAsBase64.toString()};
+    var extractImagePayload=${extractImagePayload.toString()};
+    var extractAudioPayload=${extractAudioPayload.toString()};
+    var stableHash=${stableHash.toString()};
+    var main=document.querySelector("#main");
+    var out={requests:[],errors:[]};
+    if(!main) return out;
+    var nodes=Array.from(main.querySelectorAll("[data-hx-media-translation-requested]"));
+    for (var i=0;i<nodes.length;i++){
+      var bubble=nodes[i];
+      var kind=bubble.getAttribute("data-hx-media-translation-requested");
+      var messageId=bubble.getAttribute("data-id")||("msg_"+i);
+      if(kind!=="image"&&kind!=="audio"){
+        bubble.removeAttribute("data-hx-media-translation-requested");
+        out.errors.push({message_id:messageId,kind:String(kind||""),error:"unsupported_kind"});
+        continue;
+      }
+      if(bubble.getAttribute("data-hx-media-translation-state")==="pending") continue;
+      var payload=kind==="image"?await extractImagePayload(bubble):await extractAudioPayload(bubble);
+      bubble.removeAttribute("data-hx-media-translation-requested");
+      if(!payload||!payload.base64){
+        out.errors.push({message_id:messageId,kind:kind,error:"media_extract_failed"});
+        continue;
+      }
+      var fp="media_hash_"+stableHash(messageId+":"+kind+":"+payload.bytes);
+      out.requests.push({
+        message_id:messageId,
+        kind:kind,
+        mime_type:payload.mime,
+        content_base64:payload.base64,
+        media_fingerprint_hash:fp,
+        message_fingerprint_hash:"msg_hash_"+stableHash(messageId),
+        byte_length:payload.bytes
+      });
+    }
+    return out;
+  })()`;
+
+export const buildApplyMediaTranslationInjection = (results: MediaTranslationApplyPayload[]): string =>
+  "(function(){var showCopyToast=" + showCopyToast.toString() + ";return (" + applyMediaTranslationDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
+
+export const buildSetMediaButtonBusyInjection = (messageId: string, kind: "image" | "audio", busy: boolean): string =>
+  "(" + setMediaButtonBusyDriver.toString() + ")(" + JSON.stringify(messageId) + "," + JSON.stringify(kind) + "," + JSON.stringify(busy) + ")";
+

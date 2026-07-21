@@ -439,8 +439,8 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
         <Select label="翻译失败显示方式" defaultValue="retry" options={[{ value: "retry", label: "安全失败提示" }, { value: "code", label: "错误代码 + 重试" }]} />
       </div>
       <div className="hx-panel-section">
-        <div className="hx-panel-label">图片翻译按钮设置</div>
-        <Badge tone="neutral">占位 · OCR 第二版接入</Badge>
+        <div className="hx-panel-label">图片 / 语音翻译</div>
+        <Badge tone="neutral">混合识别 · Google Vision / Speech</Badge>
       </div>
       <div className="hx-panel-section">
         <div className="hx-panel-label">后端翻译通道</div>

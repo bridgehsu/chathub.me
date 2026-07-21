@@ -61,6 +61,41 @@ export function preflightMediaTranslation(input: TranslationMediaPreflightInput,
   return client.post<TranslationMediaPreflightResult>("/translation/media/preflight", input);
 }
 
+export interface TranslationMediaRecognizeInput {
+  kind: "image" | "audio";
+  mime_type: string;
+  content_base64: string;
+  media_fingerprint_hash: string;
+  target_lang: string;
+  source_lang?: string;
+  platform?: "whatsapp" | "desktop";
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+  message_fingerprint_hash?: string;
+  fallback_provider?: "mock" | "none";
+}
+
+export interface TranslationMediaRecognizeResult {
+  kind: "image" | "audio";
+  recognized_text: string;
+  translated_text: string;
+  detected_source_lang: string | null;
+  target_lang: string;
+  skipped_same_language: boolean;
+  provider: string;
+  translate_provider: string;
+  media_fingerprint_hash: string;
+  no_chat_text_logged: true;
+  no_media_payload_retained: true;
+}
+
+export function recognizeAndTranslateMedia(
+  input: TranslationMediaRecognizeInput,
+  client: ApiClient = apiClient
+): Promise<TranslationMediaRecognizeResult> {
+  return client.post<TranslationMediaRecognizeResult>("/translation/media/recognize", input);
+}
+
 export interface TranslationRuntimeTarget {
   trace_id: string;
   redacted_text: string;
