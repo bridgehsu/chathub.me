@@ -64,6 +64,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   });
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
   const [imOpen, setImOpen] = useState(false);
+  const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
@@ -268,12 +269,27 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
-      <div className={waMode ? "hx-shell hx-shell--wa" : "hx-shell"}>
+      <div
+        className={[
+          "hx-shell",
+          waMode ? "hx-shell--wa" : "",
+          envSidebarCollapsed ? "hx-shell--env-collapsed" : ""
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
         <div className="hx-shell__col" aria-label="平台栏">
           <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
         </div>
-        <div className="hx-shell__col" aria-label="会话环境栏">
-          <EnvSidebar sessionEnvs={sessionEnvs} selectedEnvId={ws.selectedEnvId} onSelectEnv={ws.setSelectedEnvId} onNewSession={ws.openSessionConfig} />
+        <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
+          <EnvSidebar
+            sessionEnvs={sessionEnvs}
+            selectedEnvId={ws.selectedEnvId}
+            onSelectEnv={ws.setSelectedEnvId}
+            onNewSession={ws.openSessionConfig}
+            collapsed={envSidebarCollapsed}
+            onCollapsedChange={setEnvSidebarCollapsed}
+          />
         </div>
         {waMode ? (
           <div className="hx-shell__col" aria-label="WhatsApp 容器">
