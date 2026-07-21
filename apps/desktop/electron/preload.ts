@@ -37,6 +37,10 @@ const wa = {
     applyResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-apply-results", { results }),
     restore: () => ipcRenderer.invoke("hx:wa:translation-restore"),
     status: () => ipcRenderer.invoke("hx:wa:translation-status"),
+    drainMediaRequests: () => ipcRenderer.invoke("hx:wa:translation-media-drain"),
+    setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) => ipcRenderer.invoke("hx:wa:translation-media-busy", input),
+    applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-media-apply", { results }),
+    showToast: (input: { message: string; ms?: number; tone?: "info" | "danger" }) => ipcRenderer.invoke("hx:wa:translation-toast", input),
     configureOutbound: (input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) => ipcRenderer.invoke("hx:wa:translation-configure-outbound", input)
   },
   sendGuard: {
