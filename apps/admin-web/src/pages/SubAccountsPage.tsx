@@ -7,7 +7,7 @@ import { useState } from "react";
 import { Button, Table, Badge, StatusDot, Modal, Input, PasswordInput, Select, Alert } from "@hx/ui";
 import type { TableColumn, DotStatus } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
-import { usersUiCaps } from "../auth/rbac";
+import { usersUiCaps, canManageUserRole } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
 import { listUsers, createUser, updateUser, disableUser, enableUser } from "../api/usersApi";
@@ -114,10 +114,22 @@ export function SubAccountsPage() {
       reload();
       return true;
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "操作失败。");
+      if (e instanceof ApiError) {
+        if (e.reasonCode === "PEER_ROLE_FORBIDDEN" || /PEER_ROLE/i.test(e.message)) {
+          setActionError(e.message || "不能操作与自己同级或更高职级的账号。");
+        } else if (e.reasonCode === "SELF_DISABLE_FORBIDDEN") {
+          setActionError(e.message || "不能停用当前登录账号。");
+        } else {
+          setActionError(e.message);
+        }
+      } else {
+        setActionError("操作失败。");
+      }
       return false;
     }
   }
+
+  const actorRole = user?.role ?? null;
 
   const cols: TableColumn<SafeUser>[] = [
     { key: "username", header: "用户名" },
@@ -138,16 +150,18 @@ export function SubAccountsPage() {
     {
       key: "role",
       header: "角色",
-      render: (r) =>
-        caps.canUpdate ? (
+      render: (r) => {
+        const canEditRole = caps.canUpdate && canManageUserRole(actorRole, r.role);
+        return canEditRole ? (
           <Select
-            options={ROLE_OPTS}
+            options={ROLE_OPTS.filter((opt) => canManageUserRole(actorRole, opt.value))}
             value={r.role}
             onChange={(e) => void runMutation(() => updateUser(r.id, { role: e.target.value as Role }))}
           />
         ) : (
           <Badge tone="info">{r.role}</Badge>
-        )
+        );
+      }
     },
     {
       key: "status",
@@ -176,11 +190,19 @@ export function SubAccountsPage() {
             </Button>
           );
         }
+        const isSelf = r.id === user?.user_id;
+        const peerBlocked = !canManageUserRole(actorRole, r.role);
+        const disableBlocked = isSelf || peerBlocked;
+        const title = isSelf
+          ? "不能停用当前登录账号"
+          : peerBlocked
+            ? "不能停用与自己同级或更高职级的账号"
+            : undefined;
         return (
           <Button
             variant="ghost"
-            disabled={r.id === user?.user_id}
-            title={r.id === user?.user_id ? "不能停用当前登录账号" : undefined}
+            disabled={disableBlocked}
+            title={title}
             onClick={() => void runMutation(() => disableUser(r.id))}
           >
             停用

@@ -105,6 +105,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // 账号被停用后尽快退回登录：周期校验 /auth/me（配合后端 requireAuth 状态检查）
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    let alive = true;
+    async function checkSession() {
+      if (!apiClient.tokens.hasSession()) return;
+      try {
+        const me = await getMe();
+        if (!alive) return;
+        if (me.status && me.status !== "active") {
+          apiClient.tokens.clear();
+          void closeWhatsAppEnvironment("account_disabled");
+          setUser(null);
+          setStatus("anonymous");
+          setError("账号已停用，请联系管理员。");
+        }
+      } catch (err) {
+        if (!alive) return;
+        if (isBackendDown(err)) return;
+        // 401 unauthorized / ACCOUNT_DISABLED → 清会话回登录
+        if (err instanceof ApiError && (err.code === "unauthorized" || err.status === 401)) {
+          apiClient.tokens.clear();
+          void closeWhatsAppEnvironment("account_disabled");
+          setUser(null);
+          setStatus("anonymous");
+          setError(err.message || "账号已停用，请重新登录。");
+        }
+      }
+    }
+    void checkSession();
+    const id = window.setInterval(() => void checkSession(), 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [status]);
+
   useEffect(() => {
     let alive = true;
     async function restore() {

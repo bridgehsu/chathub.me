@@ -85,3 +85,20 @@ export const ALL_CAPABILITIES = Object.keys(CAPABILITY_MATRIX) as Capability[];
 export function hasCapability(role: Role, cap: Capability): boolean {
   return CAPABILITY_MATRIX[cap]?.[role] ?? false;
 }
+
+/** 职级：数值越大权限越高。同级不可互管（如 Admin 不能停用 Admin）。 */
+export const ROLE_RANK: Record<Role, number> = {
+  Admin: 3,
+  Manager: 2,
+  Agent: 1
+};
+
+export function isRole(value: string): value is Role {
+  return value === "Admin" || value === "Manager" || value === "Agent";
+}
+
+/** 仅可管理严格低于自己职级的账号。 */
+export function canManageUserRole(actorRole: string, targetRole: string): boolean {
+  if (!isRole(actorRole) || !isRole(targetRole)) return false;
+  return ROLE_RANK[actorRole] > ROLE_RANK[targetRole];
+}

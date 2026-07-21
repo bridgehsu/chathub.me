@@ -12,6 +12,15 @@ export function can(matrix: CapabilityMatrix | null, role: Role | null, capabili
   return matrix[capability]?.[role] ?? false;
 }
 
+/** 职级：仅可管理严格低于自己的账号（Admin 不能停用/改角色同级 Admin）。 */
+const ROLE_RANK: Record<Role, number> = { Admin: 3, Manager: 2, Agent: 1 };
+
+export function canManageUserRole(actorRole: Role | null | undefined, targetRole: Role | string | null | undefined): boolean {
+  if (!actorRole || !targetRole) return false;
+  if (targetRole !== "Admin" && targetRole !== "Manager" && targetRole !== "Agent") return false;
+  return ROLE_RANK[actorRole] > ROLE_RANK[targetRole];
+}
+
 /** 子账号管理页的按钮可见性。 */
 export interface UsersUiCaps {
   canCreate: boolean;
