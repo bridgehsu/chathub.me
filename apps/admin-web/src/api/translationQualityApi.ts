@@ -38,10 +38,16 @@ export function disableGlossaryTerm(id: string, client: ApiClient = apiClient): 
 // ── Protected Terms ──
 
 export function getProtectedTerms(
-  query: { category?: string; page?: number } = {},
+  query: { category?: string; enabled?: boolean; page?: number } = {},
   client: ApiClient = apiClient
 ): Promise<ApiEnvelope<ProtectedTermRow[]>> {
-  return client.getEnvelope<ProtectedTermRow[]>("/translation/protected-terms", { query });
+  return client.getEnvelope<ProtectedTermRow[]>("/translation/protected-terms", {
+    query: {
+      ...(query.category ? { category: query.category } : {}),
+      ...(query.enabled !== undefined ? { enabled: query.enabled ? "true" : "false" } : {}),
+      ...(query.page !== undefined ? { page: query.page } : {})
+    }
+  });
 }
 
 export function createProtectedTerm(
@@ -66,10 +72,16 @@ export function disableProtectedTerm(id: string, client: ApiClient = apiClient):
 // ── Blocked Terms ──
 
 export function getBlockedTerms(
-  query: { severity?: string; page?: number } = {},
+  query: { severity?: string; enabled?: boolean; page?: number } = {},
   client: ApiClient = apiClient
 ): Promise<ApiEnvelope<BlockedTermRow[]>> {
-  return client.getEnvelope<BlockedTermRow[]>("/translation/blocked-terms", { query });
+  return client.getEnvelope<BlockedTermRow[]>("/translation/blocked-terms", {
+    query: {
+      ...(query.severity ? { severity: query.severity } : {}),
+      ...(query.enabled !== undefined ? { enabled: query.enabled ? "true" : "false" } : {}),
+      ...(query.page !== undefined ? { page: query.page } : {})
+    }
+  });
 }
 
 export function createBlockedTerm(

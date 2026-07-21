@@ -56,6 +56,7 @@ import {
   naturalizeOutboundChatTranslation,
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
+import { DEFAULT_DLP_POLICIES } from "./dlp-policy-engine.js";
 import {
   buildRecentDlpEnableInjection,
   buildRecentDlpDisableInjection,
@@ -144,6 +145,8 @@ let archiveTraceDeferredRetryTimer: ReturnType<typeof setInterval> | null = null
 let archiveTraceDeferredRetryTicks = 0;
 let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
+/** 渲染进程登录后同步过来的 access token；Send Guard 拉规则优先用它。 */
+let mainProcessAccessToken: string | null = null;
 let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
@@ -341,6 +344,7 @@ function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void 
   }
   archiveTrace.updateAccessToken(token);
   outboundTranslationAccessToken = token;
+  mainProcessAccessToken = token;
   diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
 }
 
@@ -653,7 +657,47 @@ function backendPolicyCredentials(): { username: string; password: string } | nu
   return { username, password };
 }
 
+function sessionPolicyAccessToken(): string | null {
+  const candidates = [
+    mainProcessAccessToken,
+    outboundTranslationAccessToken,
+    presenceHeartbeatConfig?.accessToken || null
+  ];
+  for (const t of candidates) {
+    if (typeof t === "string" && t.trim()) return t.trim();
+  }
+  return null;
+}
+
+function hasPolicyFetchCapability(): boolean {
+  return !!sessionPolicyAccessToken() || !!backendPolicyCredentials();
+}
+
+function defaultSendGuardPolicyFallback(): SendGuardPolicyRule[] {
+  return DEFAULT_DLP_POLICIES.map((p) => ({
+    id: p.id,
+    name: p.name,
+    level: p.level,
+    rule_type: p.rule_type,
+    enabled: p.enabled,
+    priority: p.priority,
+    conditions: {
+      keywords: p.conditions.keywords,
+      regex: p.conditions.regex,
+      sensitive_types: p.conditions.sensitive_types
+    },
+    actions: p.actions,
+    placeholder: p.placeholder,
+    applies_to_roles: p.applies_to_roles,
+    applies_to_platforms: p.applies_to_platforms,
+    scan_direction: p.scan_direction
+  }));
+}
+
 async function backendPolicyAccessToken(): Promise<string | null> {
+  const sessionToken = sessionPolicyAccessToken();
+  if (sessionToken) return sessionToken;
+
   const creds = backendPolicyCredentials();
   if (!creds) return null;
   if (backendAccessToken && Date.now() - backendAccessTokenAt < 12 * 60 * 1000) return backendAccessToken;
@@ -709,26 +753,37 @@ function normalizeBackendPolicy(p: Record<string, unknown>): SendGuardPolicyRule
 async function fetchBackendDlpPolicies(): Promise<SendGuardPolicyRule[] | null> {
   const token = await backendPolicyAccessToken();
   if (!token) return null;
-  try {
-    const res = await fetch(`${backendBaseUrl()}/dlp/policies`, {
-      headers: { authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) {
-      diagLog("backend_policy_fetch_failed", { status: res.status });
-      if (res.status === 401) backendAccessToken = null;
-      return null;
+  // 优先 runtime（Agent 可用）；失败再试管理列表（Admin/Manager + 服务账号）。
+  const urls = [`${backendBaseUrl()}/dlp/policies/runtime`, `${backendBaseUrl()}/dlp/policies`];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        headers: { authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) {
+        diagLog("backend_policy_fetch_failed", { status: res.status, path: url.includes("/runtime") ? "runtime" : "admin" });
+        if (res.status === 401) {
+          backendAccessToken = null;
+          // 会话 token 过期时不立刻清空 mainProcessAccessToken（由渲染层刷新后 sync）；换下一条 URL。
+        }
+        continue;
+      }
+      const json = (await res.json()) as { data?: unknown[] };
+      const policies = (Array.isArray(json.data) ? json.data : [])
+        .map((p) => normalizeBackendPolicy((p || {}) as Record<string, unknown>))
+        .filter((p): p is SendGuardPolicyRule => !!p);
+      sendGuardPolicyCache = policies;
+      diagLog("backend_policy_fetch_ok", {
+        policy_count: policies.length,
+        keyword_rules: policies.filter((p) => p.rule_type === "KEYWORD").length,
+        path: url.includes("/runtime") ? "runtime" : "admin"
+      });
+      return policies;
+    } catch (e) {
+      diagLog("backend_policy_fetch_error", { error: String(e), path: url.includes("/runtime") ? "runtime" : "admin" });
     }
-    const json = (await res.json()) as { data?: unknown[] };
-    const policies = (Array.isArray(json.data) ? json.data : [])
-      .map((p) => normalizeBackendPolicy((p || {}) as Record<string, unknown>))
-      .filter((p): p is SendGuardPolicyRule => !!p);
-    sendGuardPolicyCache = policies;
-    diagLog("backend_policy_fetch_ok", { policy_count: policies.length });
-    return policies;
-  } catch (e) {
-    diagLog("backend_policy_fetch_error", { error: String(e) });
-    return null;
   }
+  return null;
 }
 
 async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean> {
@@ -1678,6 +1733,7 @@ function registerIpc(): void {
     const targetLang = typeof p.target_lang === "string" ? p.target_lang : "en";
     const sourceLang = typeof p.source_lang === "string" ? p.source_lang : "auto";
     outboundTranslationAccessToken = typeof p.access_token === "string" && p.access_token ? p.access_token : null;
+    if (outboundTranslationAccessToken) mainProcessAccessToken = outboundTranslationAccessToken;
     diagLog("translation_configure_outbound", {
       enabled,
       target_lang: targetLang,
@@ -1695,12 +1751,25 @@ function registerIpc(): void {
   // ── M3.9 Outbound Send Guard（敏感 → 占位符替换 + 占位符自动发送；仅测试会话，手动启用）──
   // metadata-only 本地队列（绝不含原文；M4.9 接 backend 后改为 POST 成功出队）。
   const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
-  const refreshSendGuardPolicies = async (): Promise<{ ok: boolean; policy_count: number; reason?: string }> => {
-    if (!backendPolicyCredentials()) return { ok: false, policy_count: sendGuardPolicyCache.length, reason: "backend_credentials_not_configured" };
+  const refreshSendGuardPolicies = async (): Promise<{ ok: boolean; policy_count: number; reason?: string; source?: string }> => {
     const policies = await fetchBackendDlpPolicies();
-    if (!policies) return { ok: false, policy_count: sendGuardPolicyCache.length, reason: "backend_fetch_failed" };
-    await execWA(buildSendGuardPolicyInstallInjection(policies));
-    return { ok: true, policy_count: policies.length };
+    if (policies) {
+      await execWA(buildSendGuardPolicyInstallInjection(policies));
+      return { ok: true, policy_count: policies.length, source: "backend" };
+    }
+    if (sendGuardPolicyCache.length) {
+      await execWA(buildSendGuardPolicyInstallInjection(sendGuardPolicyCache));
+      return { ok: true, policy_count: sendGuardPolicyCache.length, source: "memory_cache", reason: "backend_fetch_failed" };
+    }
+    const fallback = defaultSendGuardPolicyFallback();
+    sendGuardPolicyCache = fallback;
+    await execWA(buildSendGuardPolicyInstallInjection(fallback));
+    return {
+      ok: true,
+      policy_count: fallback.length,
+      source: "builtin_fallback",
+      reason: hasPolicyFetchCapability() ? "backend_fetch_failed" : "no_access_token"
+    };
   };
   // 取出页面缓冲的 metadata-only 事件 → 追加本地队列 + diagLog 计数。绝不写任何原文。
   const drainSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
@@ -1916,11 +1985,18 @@ function registerIpc(): void {
     if (!pp || pp.confirm !== true) return { error: "confirm_required" };
     diagLog("sendguard_enable");
     sendGuardDesired = true;
-    if (backendPolicyCredentials()) await refreshSendGuardPolicies();
+    const policyRefresh = await refreshSendGuardPolicies();
+    diagLog("sendguard_policy_refresh_on_enable", {
+      ok: policyRefresh.ok,
+      policy_count: policyRefresh.policy_count,
+      source: policyRefresh.source || "unknown",
+      reason: policyRefresh.reason || "",
+      no_chat_text_logged: true
+    });
     // Admin 等账号常开发送翻译保护；扫码页注入会干扰二维码生成，登录后再挂。
     if (await probeWaLoginLikely(waView?.webContents)) {
       diagLog("sendguard_deferred_login");
-      return { deferred: true, enabled: false, installed: false };
+      return { deferred: true, enabled: false, installed: false, ...policyRefresh };
     }
     const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
     if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
@@ -1947,7 +2023,14 @@ function registerIpc(): void {
   ipcMain.handle("hx:wa:sendguard-status", async () => {
     const status = await execWA(buildSendGuardStatusInjection());
     const q = await drainSendGuard();
-    return { ...(status as Record<string, unknown>), local_queue_total: q.queued_total, drained_now: q.drained, backend_policy_count: sendGuardPolicyCache.length, backend_policy_configured: !!backendPolicyCredentials() };
+    return {
+      ...(status as Record<string, unknown>),
+      local_queue_total: q.queued_total,
+      drained_now: q.drained,
+      backend_policy_count: sendGuardPolicyCache.length,
+      backend_policy_configured: hasPolicyFetchCapability(),
+      policy_keyword_rule_count: sendGuardPolicyCache.filter((p) => p.rule_type === "KEYWORD" && p.enabled).length
+    };
   });
   ipcMain.handle("hx:wa:sendguard-policy-refresh", async () => {
     diagLog("sendguard_policy_refresh_requested");

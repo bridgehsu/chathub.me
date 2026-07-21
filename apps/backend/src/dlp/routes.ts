@@ -92,6 +92,21 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: rows.map((r) => toPolicyDto(r as PolicyRow)) });
   });
 
+  // Desktop Send Guard 运行时拉取：任意已登录角色可取「已启用」策略（Agent 不可走管理列表 /dlp/policies）。
+  // 必须注册在 /dlp/policies/:id 之前，避免 "runtime" 被当成 id。
+  app.get("/dlp/policies/runtime", { preHandler: [requireAuth] }, async (req, reply) => {
+    const u = req.user!;
+    const rows = await prisma.dlpPolicy.findMany({
+      where: { tenantId: u.tenant_id, deletedAt: null, enabled: true },
+      orderBy: [{ priority: "desc" }, { createdAt: "asc" }]
+    });
+    return reply.send({
+      ok: true,
+      data: rows.map((r) => toPolicyDto(r as PolicyRow)),
+      no_chat_text_logged: true
+    });
+  });
+
   app.post("/dlp/policies", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
     const parsed = createSchema.safeParse(req.body);
     if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });

@@ -169,7 +169,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     const s = await wa.sendGuard.status();
     if (s && !("error" in s)) setGuard(s as SendGuardStatus);
   };
-  const runGuardDiag = async () => { if (wa) setGuardDiag(await wa.sendGuard.diag()); };
+  const runGuardDiag = async () => {
+    if (!wa) return;
+    if (guardDiag != null) {
+      setGuardDiag(null);
+      return;
+    }
+    setGuardDiag(await wa.sendGuard.diag());
+  };
 
   const [dlp, setDlp] = useState<RecentDlpStatus | null>(null);
   const refreshDlp = async () => {
@@ -202,13 +209,18 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
   };
   const enableGuard = async () => {
     if (!wa) return;
-    if (!window.confirm("仅在【测试会话】启用发送保护：命中敏感信息（手机号/邮箱/银行卡/加密地址/助记词）时，原文不发送，自动替换为安全占位符 🔒 后发出。不要在真实客户会话使用。确认？")) return;
+    if (!window.confirm("仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？")) return;
     await wa.sendGuard.enable();
     await refreshGuard();
   };
   const disableGuard = async () => {
     if (!caps.canDisableSendGuard) { await onPermissionDenied("SEND_GUARD_DISABLE_DENIED"); return; }
     if (!wa) return; await wa.sendGuard.disable(); await refreshGuard();
+  };
+  const refreshGuardPolicies = async () => {
+    if (!wa) return;
+    await wa.sendGuard.refreshPolicies();
+    await refreshGuard();
   };
 
   // 容器位置/可见性同步：显示诊断时隐藏原生容器，让 React 诊断面板可见。
@@ -241,6 +253,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
     void wa.getStatus().then(setStatus);
     return wa.onStatus(setStatus);
   }, [wa]);
+
+  // 工具面板展开时轮询发送保护状态（药丸迁到 React 栏后需刷新计数）
+  useEffect(() => {
+    if (!wa || !toolsOpen) return;
+    void refreshGuard();
+    const t = window.setInterval(() => {
+      void refreshGuard();
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [wa, toolsOpen]);
 
   // ?diag：进入即自动运行一次只读诊断（便于截图）。
   useEffect(() => {
@@ -364,19 +386,27 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
               )}
             </div>
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
-              <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>发送保护（敏感→🔒，仅测试会话）</span>
+              <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>发送保护（一级/二级→🔒，三级仅报警）</span>
               <Button variant="primary" onClick={enableGuard}>启用</Button>
               {caps.canDisableSendGuard ? (
                 <Button variant="ghost" onClick={disableGuard}>关闭</Button>
               ) : (
                 <Badge tone="warning">当前角色不可关闭 Send Guard</Badge>
               )}
+              <Button variant="ghost" onClick={() => void refreshGuardPolicies()}>刷新规则</Button>
               <Button variant="ghost" onClick={refreshGuard}>刷新状态</Button>
-              <Button variant="ghost" onClick={runGuardDiag}>诊断</Button>
+              <Button variant={guardDiag != null ? "primary" : "ghost"} onClick={() => void runGuardDiag()}>
+                {guardDiag != null ? "关闭诊断" : "诊断"}
+              </Button>
               <div className="hx-wa__spacer" />
               {guard && (
                 <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)", display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
                   <Badge tone={guard.enabled ? "success" : "neutral"}>{guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : "未开启"}</Badge>
+                  <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
+                    规则 {guard.backend_policy_count ?? 0}
+                    {(guard.policy_keyword_rule_count ?? 0) > 0 ? `（词 ${guard.policy_keyword_rule_count}）` : ""}
+                    {guard.backend_policy_configured === false ? "（未登录/无 token）" : ""}
+                  </Badge>
                   <span>拦截 {guard.blocked_count ?? 0}</span>
                   <span>占位符已发 {guard.placeholder_sent_count ?? 0}</span>
                   <span>未发 {guard.blocked_no_send_count ?? 0}</span>
@@ -393,7 +423,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
             )}
             {guardDiag != null && (
               <div className="hx-wa__diag" style={{ position: "relative", inset: "auto", maxHeight: 220 }}>
-                <Alert tone="info">发送保护三层诊断（只读，无原文）：layer1 命中 / layer2 时序 / layer3 读取。</Alert>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                  <Alert tone="info">发送保护三层诊断（只读，无原文）：layer1 命中 / layer2 时序 / layer3 读取。</Alert>
+                  <Button variant="ghost" onClick={() => setGuardDiag(null)}>
+                    收起
+                  </Button>
+                </div>
                 <pre className="hx-wa__diag-json">{JSON.stringify(guardDiag, null, 2)}</pre>
               </div>
             )}
@@ -427,6 +462,17 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
                 </Button>
               )}
               <span className="hx-page-sub">采样后自动创建仅您可用的专属语音模板</span>
+              <div className="hx-wa__spacer" />
+              {guard?.enabled ? (
+                <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+                  🛡 发送保护 开 · 输入消毒{guard.input_sanitized_count ?? 0}
+                  {" · "}手势{guard.send_gesture_count ?? 0}
+                  {" · "}拦截{guard.blocked_count ?? 0}
+                  {" · "}占位符已发{guard.placeholder_sent_count ?? 0}
+                </span>
+              ) : (
+                <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
+              )}
             </div>
           </div>
         ) : null}

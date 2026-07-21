@@ -1,0 +1,858 @@
+// ⚠️ 生成物，请勿手改 —— 由 scripts/prepare-sqlite.mjs 从 schema.prisma 派生（provider 换为 sqlite）。
+// 模型变更一律改 prisma/schema.prisma。
+
+// HX Translator backend schema (MVP 4)
+// SQLite for dev; Postgres-compatible: String ids(cuid), DateTime, String roles/enums,
+// encrypted blobs as String, explicit @@index, snake_case via @map/@@map.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  status    String   @default("active") // active|disabled
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  users      User[]
+  accounts   AccountEnv[]
+  auditLogs  AuditLog[]
+  settings   SystemSetting[]
+  translationSettings TranslationSetting[]
+  translationUsage    TranslationUsage[]
+  translationQuotaAlerts TranslationQuotaAlert[]
+
+  @@map("tenants")
+}
+
+model User {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  username          String
+  nickname          String    @default("") @map("nickname") // 展示昵称，最多 8 字符（应用层校验）
+  emailHash         String?   @map("email_hash")      // HMAC for lookup
+  emailEncrypted    String?   @map("email_encrypted") // AES-256-GCM blob
+  passwordHash      String    @map("password_hash")   // Argon2id
+  role              String    @default("Agent")       // Admin|Manager|Agent
+  status            String    @default("active")      // active|disabled
+  permissionVersion Int       @default(1) @map("permission_version")
+  lastLoginAt       DateTime? @map("last_login_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  refreshTokens RefreshToken[]
+  ownedEnvs     AccountEnv[]   @relation("OwnerEnvs")
+  assignedEnvs  AccountEnv[]   @relation("AssignedEnvs")
+  auditLogs     AuditLog[]
+  translationUsage TranslationUsage[]
+
+  @@unique([tenantId, username], map: "uq_user_tenant_username")
+  @@index([tenantId, emailHash], map: "ix_user_tenant_emailhash")
+  @@index([tenantId, role], map: "ix_user_tenant_role")
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @map("token_hash") // sha256/HMAC of refresh token
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId], map: "ix_refresh_user")
+  @@index([tokenHash], map: "ix_refresh_tokenhash")
+  @@map("refresh_tokens")
+}
+
+model Permission {
+  id         String  @id @default(cuid())
+  role       String  // Admin|Manager|Agent
+  capability String
+  allowed    Boolean @default(false)
+
+  @@unique([role, capability], map: "uq_permission_role_capability")
+  @@map("permissions")
+}
+
+model AccountEnv {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  platform          String   @default("whatsapp")
+  name              String
+  ownerUserId       String?  @map("owner_user_id")
+  assignedUserId    String?  @map("assigned_user_id")
+  status            String   @default("active")
+  metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  owner    User?  @relation("OwnerEnvs", fields: [ownerUserId], references: [id])
+  assignee User?  @relation("AssignedEnvs", fields: [assignedUserId], references: [id])
+
+  @@index([tenantId], map: "ix_env_tenant")
+  @@index([ownerUserId], map: "ix_env_owner")
+  @@index([assignedUserId], map: "ix_env_assignee")
+  @@map("account_envs")
+}
+
+model AuditLog {
+  id                String   @id @default(cuid())
+  tenantId          String?  @map("tenant_id")
+  userId            String?  @map("user_id")
+  role              String?
+  actionType        String   @map("action_type")
+  resourceType      String?  @map("resource_type")
+  resourceIdHash    String?  @map("resource_id_hash")  // HMAC
+  reasonCode        String?  @map("reason_code")
+  metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (whitelist metadata only)
+  ipHash            String?  @map("ip_hash")
+  userAgentHash     String?  @map("user_agent_hash")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id])
+  user   User?   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, createdAt], map: "ix_audit_tenant_created")
+  @@index([userId, createdAt], map: "ix_audit_user_created")
+  @@index([actionType], map: "ix_audit_action")
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  key            String
+  valueEncrypted String   @map("value_encrypted") // AES-256-GCM
+  updatedBy      String?  @map("updated_by")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, key], map: "uq_setting_tenant_key")
+  @@map("system_settings")
+}
+
+// ── M3.11 三级可配置 DLP 策略引擎 ──
+// conditions/action_config/metadata 存 AES-256-GCM 加密 blob；hash 用 HMAC；绝不存原文。
+model DlpPolicy {
+  id                    String    @id @default(cuid())
+  tenantId              String    @map("tenant_id")
+  name                  String
+  description           String?
+  level                 String    // LEVEL_1_LOCK_CHAT | LEVEL_2_REPLACE_AND_ALERT | LEVEL_3_ALERT_ONLY
+  ruleType              String    @map("rule_type")
+  enabled               Boolean   @default(true)
+  priority              Int       @default(0)
+  conditionsEncrypted   String    @map("conditions_encrypted")
+  actionConfigEncrypted String    @map("action_config_encrypted")
+  placeholder           String?
+  appliesToRoles        String?   @map("applies_to_roles")     // JSON string[]
+  appliesToPlatforms    String?   @map("applies_to_platforms") // JSON string[]
+  scanDirection         String    @default("all") @map("scan_direction")
+  recentWindowSize      Int       @default(10) @map("recent_window_size")
+  dedupWindowSeconds    Int       @default(60) @map("dedup_window_seconds")
+  createdBy             String?   @map("created_by")
+  updatedBy             String?   @map("updated_by")
+  deletedAt             DateTime? @map("deleted_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled])
+  @@index([tenantId, level])
+  @@map("dlp_policies")
+}
+
+model DlpPolicyHit {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  policyId          String   @map("policy_id")
+  userId            String?  @map("user_id")
+  role              String?
+  platform          String?
+  accountEnvId      String?  @map("account_env_id")
+  conversationHash  String?  @map("conversation_hash")
+  messageHash       String?  @map("message_hash")
+  riskHash          String?  @map("risk_hash")
+  level             String
+  actionTaken       String   @map("action_taken")
+  sensitiveTypes    String?  @map("sensitive_types") // JSON string[]
+  hitCounts         String?  @map("hit_counts")      // JSON object
+  metadataEncrypted String   @map("metadata_encrypted")
+  dedupKey          String?  @map("dedup_key")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, policyId])
+  @@map("dlp_policy_hits")
+}
+
+model DlpAlert {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  severity          String
+  status            String    @default("open")
+  source            String?
+  userId            String?   @map("user_id")
+  role              String?
+  platform          String?
+  conversationHash  String?   @map("conversation_hash")
+  ruleIds           String?   @map("rule_ids") // JSON string[]
+  actionTaken       String?   @map("action_taken")
+  metadataEncrypted String    @map("metadata_encrypted")
+  dedupKey          String?   @map("dedup_key")
+  acknowledgedBy    String?   @map("acknowledged_by")
+  acknowledgedAt    DateTime? @map("acknowledged_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  @@index([tenantId, status, createdAt])
+  @@map("dlp_alerts")
+}
+
+model TranslationSetting {
+  id                    String   @id @default(cuid())
+  tenantId              String   @map("tenant_id")
+  provider              String
+  enabled               Boolean  @default(true)
+  defaultSourceLang     String   @default("auto") @map("default_source_lang")
+  defaultTargetLang     String   @default("zh-cn") @map("default_target_lang")
+  fallbackProvider      String?  @map("fallback_provider")
+  fallbackEnabled       Boolean  @default(false) @map("fallback_enabled")
+  timeoutMs             Int      @default(8000) @map("timeout_ms")
+  retryLimit            Int      @default(2) @map("retry_limit")
+  rateLimitPerMinute    Int      @default(60) @map("rate_limit_per_minute")
+  dailyQuotaChars       Int      @default(100000) @map("daily_quota_chars")
+  monthlyQuotaChars     Int      @default(1000000) @map("monthly_quota_chars")
+  alertThresholdPercent Int      @default(80) @map("alert_threshold_percent")
+  configEncrypted       String?  @map("config_encrypted")
+  createdBy             String?  @map("created_by")
+  updatedBy             String?  @map("updated_by")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, provider], map: "uq_translation_setting_tenant_provider")
+  @@index([tenantId, enabled], map: "ix_translation_setting_tenant_enabled")
+  @@map("translation_settings")
+}
+
+model TranslationUsage {
+  id                          String   @id @default(cuid())
+  tenantId                    String   @map("tenant_id")
+  userId                      String?  @map("user_id")
+  role                        String?
+  platform                    String?
+  accountEnvId                String?  @map("account_env_id")
+  provider                    String
+  direction                   String
+  sourceLang                  String?  @map("source_lang")
+  targetLang                  String   @map("target_lang")
+  charCount                   Int      @default(0) @map("char_count")
+  requestCount                Int      @default(1) @map("request_count")
+  cacheHit                    Boolean  @default(false) @map("cache_hit")
+  safePayloadConfirmed        Boolean  @default(true) @map("safe_payload_confirmed")
+  status                      String
+  traceIdHash                 String?  @map("trace_id_hash")
+  messageFingerprintHash      String?  @map("message_fingerprint_hash")
+  conversationFingerprintHash String?  @map("conversation_fingerprint_hash")
+  createdAt                   DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User?  @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, createdAt], map: "ix_translation_usage_tenant_created")
+  @@index([tenantId, provider, createdAt], map: "ix_translation_usage_tenant_provider_created")
+  @@index([userId, createdAt], map: "ix_translation_usage_user_created")
+  @@map("translation_usage")
+}
+
+model TranslationQuotaAlert {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  provider         String
+  quotaType        String    @map("quota_type")
+  thresholdPercent Int       @map("threshold_percent")
+  usedChars        Int       @map("used_chars")
+  quotaChars       Int       @map("quota_chars")
+  status           String    @default("open")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  acknowledgedBy   String?   @map("acknowledged_by")
+  acknowledgedAt   DateTime? @map("acknowledged_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, status, createdAt], map: "ix_translation_quota_alert_tenant_status_created")
+  @@index([tenantId, provider, quotaType], map: "ix_translation_quota_alert_tenant_provider_type")
+  @@map("translation_quota_alerts")
+}
+
+// ── MVP5.6 翻译质量 / 术语表 / 保护词 / 黑名单词 ──
+// 所有词条内容加密存储；不存聊天原文；GET 路由不返回明文词条。
+
+model TranslationGlossaryTerm {
+  id                  String   @id @default(cuid())
+  tenantId            String   @map("tenant_id")
+  sourceTermHash      String   @map("source_term_hash")      // HMAC for lookup
+  sourceTermEncrypted String   @map("source_term_encrypted") // AES-256-GCM
+  targetTermEncrypted String   @map("target_term_encrypted") // AES-256-GCM
+  sourceLang          String   @map("source_lang")
+  targetLang          String   @map("target_lang")
+  category            String   @default("general")
+  priority            Int      @default(0)
+  enabled             Boolean  @default(true)
+  createdBy           String?  @map("created_by")
+  updatedBy           String?  @map("updated_by")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, sourceLang, targetLang, enabled], map: "ix_glossary_tenant_langs_enabled")
+  @@index([tenantId, sourceTermHash], map: "ix_glossary_tenant_hash")
+  @@map("translation_glossary_terms")
+}
+
+model TranslationProtectedTerm {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  termHash       String   @map("term_hash")       // HMAC for lookup
+  termEncrypted  String   @map("term_encrypted")  // AES-256-GCM
+  matchType      String   @default("exact") @map("match_type") // exact|contains|regex
+  category       String   @default("brand")
+  enabled        Boolean  @default(true)
+  createdBy      String?  @map("created_by")
+  updatedBy      String?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled], map: "ix_protected_term_tenant_enabled")
+  @@index([tenantId, termHash], map: "ix_protected_term_tenant_hash")
+  @@map("translation_protected_terms")
+}
+
+model TranslationBlockedTerm {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  termHash       String   @map("term_hash")       // HMAC for lookup
+  termEncrypted  String   @map("term_encrypted")  // AES-256-GCM
+  matchType      String   @default("exact") @map("match_type") // exact|contains|regex
+  severity       String   @default("medium")       // low|medium|high
+  enabled        Boolean  @default(true)
+  createdBy      String?  @map("created_by")
+  updatedBy      String?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, enabled], map: "ix_blocked_term_tenant_enabled")
+  @@index([tenantId, termHash], map: "ix_blocked_term_tenant_hash")
+  @@map("translation_blocked_terms")
+}
+
+model TranslationQualityEvent {
+  id                          String   @id @default(cuid())
+  tenantId                    String   @map("tenant_id")
+  userId                      String?  @map("user_id")
+  provider                    String
+  direction                   String
+  sourceLang                  String?  @map("source_lang")
+  targetLang                  String   @map("target_lang")
+  messageFingerprintHash      String?  @map("message_fingerprint_hash")
+  conversationFingerprintHash String?  @map("conversation_fingerprint_hash")
+  score                       Int      @default(100)
+  qualityFlags                String   @default("[]") @map("quality_flags") // JSON string[]
+  metadataEncrypted           String   @map("metadata_encrypted")            // AES-256-GCM
+  createdAt                   DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt], map: "ix_quality_event_tenant_created")
+  @@index([tenantId, provider], map: "ix_quality_event_tenant_provider")
+  @@index([tenantId, score], map: "ix_quality_event_tenant_score")
+  @@map("translation_quality_events")
+}
+
+// ── 内部 IM（#7 / MVP15）：自建员工即时通讯，与 WhatsApp/Telegram 无关 ──
+// 决议：消息明文存（支持全文检索）、全量修订历史、附件本轮不做、会话内角色 owner/admin/member、同租户全体可聊。
+// tenantId 用标量 + 索引（不建 Tenant 关系），改动收敛在 IM 表内。PG 兼容；本地/单测跑 SQLite。
+
+model ImConversation {
+  id         String    @id @default(cuid())
+  tenantId   String    @map("tenant_id")
+  type       String                                 // "direct"（1:1）| "group"（群频道）
+  title      String?                                // 群名（明文，仅 group）
+  pairKey    String?   @map("pair_key")             // direct 去重：HMAC(sorted(userA,userB))；group 为 null
+  createdBy  String    @map("created_by")           // 建会话人 userId
+  status     String    @default("active")           // active | dissolved
+  lastMsgAt  DateTime? @map("last_msg_at")          // 最近一条消息时间（列表排序）
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, pairKey], map: "uq_im_pair")  // direct 去重（pairKey=null 的 group 互不冲突）
+  @@index([tenantId, type, lastMsgAt], map: "ix_im_conv_list")
+  @@map("im_conversations")
+}
+
+model ImMembership {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  conversationId    String    @map("conversation_id")
+  userId            String    @map("user_id")
+  role              String    @default("member")     // owner | admin | member（会话内角色）
+  lastReadMessageId String?   @map("last_read_message_id") // 已读到的消息 id（算未读数）
+  muted             Boolean   @default(false)         // 免打扰
+  joinedAt          DateTime  @default(now()) @map("joined_at")
+  leftAt            DateTime? @map("left_at")         // 退出/被移除时间（软退，留痕）
+  @@unique([conversationId, userId], map: "uq_im_member")
+  @@index([tenantId, userId], map: "ix_im_member_user")
+  @@map("im_memberships")
+}
+
+model ImMessage {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  conversationId String    @map("conversation_id")
+  senderId       String    @map("sender_id")
+  clientMsgId    String?   @map("client_msg_id")     // 客户端幂等 id（重发去重）
+  type           String    @default("text")          // text | image | video | file | system
+  body           String?                             // 正文/说明（明文）
+  editedBody     String?   @map("edited_body")       // 最新编辑内容（明文）
+  edited         Boolean   @default(false)
+  deleted        Boolean   @default(false)            // 撤回/删除（软删，正文保留留痕）
+  storageKey     String?   @map("storage_key")       // MinIO object key（附件）
+  fileName       String?   @map("file_name")
+  mimeType       String?   @map("mime_type")
+  fileSize       Int?      @map("file_size")         // 字节
+  createdAt      DateTime  @default(now()) @map("created_at")
+  editedAt       DateTime? @map("edited_at")
+  deletedAt      DateTime? @map("deleted_at")
+  @@unique([conversationId, clientMsgId], map: "uq_im_msg_client") // 幂等（clientMsgId=null 不冲突）
+  @@index([conversationId, createdAt], map: "ix_im_msg_conv_time") // 历史翻页
+  @@map("im_messages")
+}
+
+// 消息编辑/删除全量修订快照：每次操作一行，明文，永不改写/删除。
+model ImMessageRevision {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  messageId  String   @map("message_id")
+  revision   Int                                     // 0=create，1,2…=edit/delete
+  op         String                                  // create | edit | delete
+  body       String?                                 // 该时间点内容快照（明文）
+  occurredAt DateTime @map("occurred_at")            // 操作发生时间点
+  createdAt  DateTime @default(now()) @map("created_at")
+  @@unique([messageId, revision], map: "uq_im_msg_rev")
+  @@map("im_message_revisions")
+}
+
+// 在线态（共享基础设施）：WS 连接维护；也供批次一 §5 skip_offline 使用。本轮 WS 未接，默认 offline。
+model UserPresence {
+  userId     String   @id @map("user_id")
+  tenantId   String   @map("tenant_id")
+  status     String   @default("offline")            // online | offline
+  lastSeenAt DateTime @default(now()) @updatedAt @map("last_seen_at")
+  @@index([tenantId, status], map: "ix_presence")
+  @@map("user_presence")
+}
+
+// ── #5 客服顺序分配 · 来源追踪（MVP10）──
+// 客户（跨平台联系人）：号/链接敏感 → HMAC 去重 + AES 加密原文；列表脱敏，SENSITIVE_VIEW 可见原文。
+model Customer {
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  platform        String                              // whatsapp|telegram|instagram|other
+  source          String                              // 来源平台/渠道标识
+  externalRefHash String    @map("external_ref_hash") // HMAC(号/链接) 去重
+  externalRefEnc  String    @map("external_ref_enc")  // AES-256-GCM 原始号/链接
+  displayNameEnc  String?   @map("display_name_enc")  // AES-256-GCM
+  originLinkRef   String?   @map("origin_link_ref")   // 来自哪个客服的好友添加链接
+  envId           String?   @map("env_id")            // 接收该客户的会话环境（分配范围来源）
+  assignedUserId  String?   @map("assigned_user_id")  // 顺序分配到的客服
+  assignedAt      DateTime? @map("assigned_at")
+  status          String    @default("active")        // active|closed
+  firstSeenAt     DateTime  @default(now()) @map("first_seen_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  @@unique([tenantId, platform, externalRefHash], map: "uq_customer_ref")
+  @@index([tenantId, assignedUserId], map: "ix_customer_assignee")
+  @@index([tenantId, source], map: "ix_customer_source")
+  @@map("customers")
+}
+
+// 顺序分配游标：每个"分配范围"一行（scopeKey = env:<id> / team:<id>，per_platform 再拼 :pf:<platform>）。
+model AssignmentState {
+  tenantId  String   @map("tenant_id")
+  scopeKey  String   @map("scope_key")
+  cursor    Int      @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at")
+  @@id([tenantId, scopeKey])
+  @@map("assignment_state")
+}
+
+// ── #8 版本发布 · 强制更新（MVP11/18）──
+// 全局分发（tenantId=null，供免鉴权 /updates/check 使用）；同 平台+通道+版本 唯一。
+model AppRelease {
+  id              String    @id @default(cuid())
+  tenantId        String?   @map("tenant_id")             // null=全局
+  platform        String                                  // mac_arm64|mac_x64|win_x64
+  version         String                                  // semver x.y.z
+  channel         String    @default("stable")
+  downloadUrl     String    @map("download_url")
+  fileSize        Int?      @map("file_size")
+  sha256          String                                  // 安装包校验和
+  mandatory       Boolean   @default(false)               // 是否强制更新
+  minSupportedVer String?   @map("min_supported_version") // 低于此版一律强制
+  releaseNotes    String?   @map("release_notes")
+  status          String    @default("published")         // draft|published|rolled_back
+  publishedBy     String?   @map("published_by")
+  publishedAt     DateTime  @default(now()) @map("published_at")
+  artifactId      String?   @map("artifact_id")           // 关联安装包记录
+  @@unique([platform, channel, version], map: "uq_release_ver")
+  @@index([platform, status], map: "ix_release_platform")
+  @@map("app_releases")
+}
+
+// 安装包上传记录（MinIO）；发布版本时从下拉选择，禁止手填 URL/SHA256。
+model ReleaseArtifact {
+  id          String   @id @default(cuid())
+  tenantId    String?  @map("tenant_id")                 // null=全局
+  platform    String                                     // mac_arm64|mac_x64|win_x64
+  filename    String
+  bucketKey   String   @map("bucket_key")
+  downloadUrl String   @map("download_url")
+  sha256      String
+  fileSize    Int      @map("file_size")
+  mimeType    String   @map("mime_type")
+  uploadedBy  String   @map("uploaded_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  @@index([platform, createdAt(sort: Desc)], map: "ix_release_artifact_platform")
+  @@map("release_artifacts")
+}
+
+// ── #2 客户留痕 · 聊天记录归档（MVP7）──
+// 正文/编辑内容/账户原文 一律字段级加密；账户与会话另存 HMAC 供索引；按 (tenant, fingerprint) 幂等。
+// operator_user_id = 当前操作客服（后端从 token 写，不接受入参）。附件本轮不做。
+model ArchivedMessage {
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  operatorUserId  String?   @map("operator_user_id")
+  envId           String?   @map("env_id")
+  platform        String    @default("whatsapp")
+  chatType        String    @map("chat_type")           // group|direct
+  conversationRef String    @map("conversation_ref")    // HMAC(内部会话 id)
+  groupNameEnc    String?   @map("group_name_enc")
+  direction       String                                // in|out
+  type            String    @default("text")            // text|image|video|file|voice|emoji|sticker|system
+  selfAccountHash String?   @map("self_account_hash")
+  selfAccountEnc  String?   @map("self_account_enc")
+  selfNameEnc     String?   @map("self_name_enc")
+  peerAccountHash String?   @map("peer_account_hash")
+  peerAccountEnc  String?   @map("peer_account_enc")
+  peerNameEnc     String?   @map("peer_name_enc")
+  bodyEnc         String?   @map("body_enc")            // 首版正文（加密）
+  editedBodyEnc   String?   @map("edited_body_enc")     // 最新编辑（加密）
+  edited          Boolean   @default(false)
+  editCount       Int       @default(0) @map("edit_count")
+  deleted         Boolean   @default(false)
+  fingerprint     String                                // 幂等指纹（客户端生成）
+  sentAt          DateTime? @map("sent_at")
+  editedAt        DateTime? @map("edited_at")
+  deletedAt       DateTime? @map("deleted_at")
+  capturedAt      DateTime  @default(now()) @map("captured_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, fingerprint], map: "uq_archive_fingerprint")
+  @@index([tenantId, envId, capturedAt], map: "ix_archive_env")
+  @@index([tenantId, operatorUserId, capturedAt], map: "ix_archive_operator")
+  @@index([tenantId, conversationRef], map: "ix_archive_conv")
+  @@index([tenantId, chatType], map: "ix_archive_chattype")
+  @@map("archived_messages")
+}
+
+// 全量修订历史：每次操作一行，永不改写/删除（留痕）。
+model ArchivedMessageRevision {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  messageId      String   @map("message_id")
+  revision       Int                                    // 0=create，1,2…=edit/delete
+  op             String                                 // create|edit|delete
+  operatorUserId String?  @map("operator_user_id")
+  bodyEnc        String?  @map("body_enc")              // 该时间点内容快照（加密）
+  occurredAt     DateTime @map("occurred_at")
+  capturedAt     DateTime @default(now()) @map("captured_at")
+  @@unique([messageId, revision], map: "uq_revision_msg_rev")
+  @@index([tenantId, messageId], map: "ix_revision_msg")
+  @@map("archived_message_revisions")
+}
+
+// ── #4 群聊创建/解散留痕（MVP9 群操作留痕）──
+// 复用 ARCHIVE_INGEST/READ 能力。群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
+model ArchivedGroup {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  operatorUserId String?   @map("operator_user_id")
+  envId          String?   @map("env_id")
+  platform       String    @default("whatsapp")
+  groupRef       String    @map("group_ref")            // HMAC(群 id)，幂等键
+  groupIdEnc     String?   @map("group_id_enc")
+  titleEnc       String?   @map("title_enc")
+  creatorHash    String?   @map("creator_hash")
+  creatorEnc     String?   @map("creator_enc")
+  creatorNameEnc String?   @map("creator_name_enc")
+  memberCount    Int?      @map("member_count")
+  status         String    @default("active")           // active|dissolved
+  createdAtSrc   DateTime? @map("created_at_src")        // 群创建时间（平台侧）
+  updatedAtSrc   DateTime? @map("updated_at_src")
+  dissolvedAt    DateTime? @map("dissolved_at")
+  capturedAt     DateTime  @default(now()) @map("captured_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, groupRef], map: "uq_group_ref")
+  @@index([tenantId, status], map: "ix_group_status")
+  @@index([tenantId, envId], map: "ix_group_env")
+  @@index([tenantId, operatorUserId], map: "ix_group_operator")
+  @@map("archived_groups")
+}
+
+// 群生命周期事件流水：建/改标题/人数变化/解散各一行，用于全量留痕与人数趋势。
+model ArchivedGroupEvent {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  groupId        String   @map("group_id")              // 归属 archived_groups.id
+  event          String                                 // created|title_changed|member_count_changed|updated|dissolved
+  operatorUserId String?  @map("operator_user_id")
+  titleEnc       String?  @map("title_enc")
+  memberCount    Int?     @map("member_count")
+  actorHash      String?  @map("actor_hash")            // 平台侧触发者（与 operator 区分）
+  occurredAt     DateTime @map("occurred_at")
+  capturedAt     DateTime @default(now()) @map("captured_at")
+  @@index([tenantId, groupId, occurredAt], map: "ix_group_event")
+  @@map("archived_group_events")
+}
+
+// ── #3 管理员接管（MVP8）：设备扫码绑定 + 接管标识 ──
+// 客服设备经管理员扫码关联；管理员置接管标识；客户端据标识遮罩。接管推送复用 /realtime（takeover.changed）。
+model Device {
+  id            String    @id @default(cuid())
+  tenantId      String    @map("tenant_id")
+  userId        String    @map("user_id")             // 归属客服
+  fingerprint   String                                // 设备指纹
+  name          String?
+  platform      String?                               // mac|win
+  status        String    @default("bound")           // bound|revoked
+  boundByUserId String?   @map("bound_by_user_id")     // 扫码绑定的管理员
+  boundAt       DateTime? @map("bound_at")
+  lastSeenAt    DateTime? @map("last_seen_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  @@unique([tenantId, fingerprint], map: "uq_device_fp")
+  @@index([tenantId, userId], map: "ix_device_user")
+  @@map("devices")
+}
+
+// 客服端生成的短时绑定令牌（二维码载荷）；管理员扫码后消费。
+model DeviceBindingToken {
+  token       String    @id
+  tenantId    String    @map("tenant_id")
+  userId      String    @map("user_id")               // 出示二维码的客服
+  fingerprint String
+  name        String?
+  platform    String?
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  @@index([tenantId, expiresAt], map: "ix_bindtoken_exp")
+  @@map("device_binding_tokens")
+}
+
+model TakeoverSession {
+  id                String    @id @default(cuid())
+  tenantId          String    @map("tenant_id")
+  targetUserId      String    @map("target_user_id")       // 被接管客服
+  byUserId          String    @map("by_user_id")           // 管理员
+  envId             String?   @map("env_id")
+  waAccountHash     String?   @map("wa_account_hash")     // HMAC(self_account)；会话级接管必填
+  conversationRef   String?   @map("conversation_ref")    // HMAC(conversation_id)
+  chatType          String?   @map("chat_type")           // direct|group
+  waAccountEnc      String?   @map("wa_account_enc")      // 快照：WA 本机号
+  conversationIdEnc String?   @map("conversation_id_enc") // 快照：会话 id（桌面遮罩匹配）
+  peerNameEnc       String?   @map("peer_name_enc")       // 快照：对方名/群名
+  peerAccountEnc    String?   @map("peer_account_enc")
+  status            String    @default("active")          // active|released
+  reasonCode        String?   @map("reason_code")
+  startedAt         DateTime  @default(now()) @map("started_at")
+  releasedAt        DateTime? @map("released_at")
+  @@index([tenantId, targetUserId, status], map: "ix_takeover_target")
+  @@index([tenantId, waAccountHash, conversationRef, status], map: "ix_takeover_chat")
+  @@map("takeover_sessions")
+}
+
+// 桌面心跳上报的 WA 账号 + 进行中会话快照（Admin/Agent 同一套）
+model WaLivePresence {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  userId            String   @map("user_id")
+  envId             String?  @map("env_id")
+  waAccountHash     String   @map("wa_account_hash")
+  waAccountEnc      String?  @map("wa_account_enc")
+  conversationRef   String   @map("conversation_ref")
+  conversationIdEnc String?  @map("conversation_id_enc")
+  chatType          String   @default("direct") @map("chat_type") // direct|group
+  peerNameEnc       String?  @map("peer_name_enc")
+  peerAccountEnc    String?  @map("peer_account_enc")
+  lastSeenAt        DateTime @default(now()) @updatedAt @map("last_seen_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  @@unique([tenantId, userId, waAccountHash, conversationRef], map: "uq_wa_live_presence")
+  @@index([tenantId, userId, lastSeenAt], map: "ix_wa_live_user")
+  @@index([tenantId, lastSeenAt], map: "ix_wa_live_seen")
+  @@map("wa_live_presences")
+}
+
+// ── 素材管理（MinIO 文件存储）──
+model MediaFile {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  name       String
+  type       String                         // image | video | text | file
+  mimeType   String   @map("mime_type")
+  size       Int                            // 字节数
+  bucketKey  String   @map("bucket_key")   // MinIO object key
+  accessMode String   @default("presigned") @map("access_mode") // public | presigned
+  status     String   @default("active")   // active | deleted
+  uploadedBy String   @map("uploaded_by")  // userId
+  remark     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([tenantId, type, status], map: "ix_media_tenant_type_status")
+  @@index([tenantId, createdAt],    map: "ix_media_tenant_created")
+  @@map("media_files")
+}
+
+// ── TTS 文字转语音（ElevenLabs 等 Provider）──
+model TtsApiKey {
+  id              String   @id @default(cuid())
+  tenantId        String   @map("tenant_id")
+  provider        String   @default("elevenlabs")
+  name            String
+  encryptedApiKey String   @map("encrypted_api_key")
+  maskedApiKey    String   @map("masked_api_key")
+  enabled         Boolean  @default(true)
+  remark          String?
+  createdBy       String?  @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  templates   TtsTemplate[]
+  logs        TtsGenerateLog[]
+  voiceClones TtsVoiceClone[]
+
+  @@index([tenantId, enabled], map: "ix_tts_api_key_tenant_enabled")
+  @@map("tts_api_keys")
+}
+
+model TtsVoiceClone {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  accountId         String   @map("account_id")
+  apiKeyId          String   @map("api_key_id")
+  templateId        String?  @unique @map("template_id")
+  voiceName         String   @map("voice_name")
+  elevenlabsVoiceId String?  @map("elevenlabs_voice_id")
+  language          String   @default("zh")
+  status            String   // cloning | ready | failed
+  errorMessage      String?  @map("error_message")
+  sampleCount       Int      @default(0) @map("sample_count")
+  consentConfirmed  Boolean  @default(false) @map("consent_confirmed")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  apiKey   TtsApiKey    @relation(fields: [apiKeyId], references: [id])
+  template TtsTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, accountId, createdAt], map: "ix_tts_voice_clone_account_created")
+  @@map("tts_voice_clones")
+}
+
+model TtsTemplate {
+  id              String   @id @default(cuid())
+  tenantId        String   @map("tenant_id")
+  templateName    String   @map("template_name")
+  provider        String   @default("elevenlabs")
+  apiKeyId        String   @map("api_key_id")
+  modelId         String   @map("model_id")
+  voiceId         String   @map("voice_id")
+  voiceName       String   @map("voice_name")
+  language        String   // zh | en
+  stability       Float    @default(0.5)
+  similarityBoost Float    @default(0.75) @map("similarity_boost")
+  style           Float    @default(0)
+  speed           Float    @default(1)
+  outputFormat    String   @default("mp3_44100_128") @map("output_format")
+  enabled         Boolean  @default(true)
+  isVoiceClone    Boolean  @default(false) @map("is_voice_clone")
+  ownerAccountId  String?  @map("owner_account_id")
+  remark          String?
+  createdBy       String?  @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  apiKey     TtsApiKey            @relation(fields: [apiKeyId], references: [id])
+  accounts   TtsTemplateAccount[]
+  logs       TtsGenerateLog[]
+  voiceClone TtsVoiceClone?
+
+  @@index([tenantId, enabled], map: "ix_tts_template_tenant_enabled")
+  @@index([apiKeyId], map: "ix_tts_template_api_key")
+  @@index([ownerAccountId], map: "ix_tts_template_owner_account")
+  @@map("tts_templates")
+}
+
+model TtsTemplateAccount {
+  id          String   @id @default(cuid())
+  templateId  String   @map("template_id")
+  accountId   String   @map("account_id")
+  accountRole String   @map("account_role")
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  template TtsTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, accountId], map: "uq_tts_template_account")
+  @@index([accountId, enabled], map: "ix_tts_template_account_user")
+  @@map("tts_template_accounts")
+}
+
+model TtsGenerateLog {
+  id           String   @id @default(cuid())
+  tenantId     String   @map("tenant_id")
+  templateId   String   @map("template_id")
+  apiKeyId     String?  @map("api_key_id")
+  accountId    String   @map("account_id")
+  chatId       String?  @map("chat_id")
+  textHash     String   @map("text_hash")
+  charCount    Int?     @map("char_count")
+  language     String
+  provider     String
+  voiceId      String   @map("voice_id")
+  modelId      String   @map("model_id")
+  audioUrl     String?  @map("audio_url")
+  duration     Float?
+  fileSize     Int?     @map("file_size")
+  status       String   // success | failed | sent | attach_only
+  errorMessage String?  @map("error_message")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  template TtsTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  apiKey   TtsApiKey?  @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt], map: "ix_tts_generate_log_tenant_created")
+  @@index([accountId, createdAt], map: "ix_tts_generate_log_account_created")
+  @@index([apiKeyId, createdAt], map: "ix_tts_generate_log_api_key_created")
+  @@map("tts_generate_logs")
+}

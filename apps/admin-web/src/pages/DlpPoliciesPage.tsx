@@ -1,7 +1,7 @@
 /*
- * DLP 规则与报警。接入 /dlp/policies、/dlp/alerts、/dlp/stats（M3.11 backend 已存在）。
- * RBAC：Admin 可增/启停；Manager 只读 + 可确认报警；Agent 不可见（侧栏已隐藏，后端亦 403）。
- * 红线：只展示 规则名/等级/类型/hash/类型计数；报警 metadata 仅 sensitive_types/counts，无原文。
+ * DLP 规则与报警。接入 /dlp/policies、/dlp/alerts、/dlp/stats（M3.11）。
+ * RBAC：Admin 增删改启停；Manager 只读 + 可确认报警；Agent 不可见。
+ * 红线：只展示规则名/等级/类型/条件摘要/hash/类型计数；报警 metadata 仅 sensitive_types/counts，无原文。
  */
 import { useState } from "react";
 import { Table, Badge, Alert, Button, Modal, Input, Select } from "@hx/ui";
@@ -10,11 +10,21 @@ import { useAuth } from "../auth/AuthContext";
 import { dlpUiCaps } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listPolicies, listAlerts, getDlpStats, createPolicy, setPolicyEnabled, ackAlert } from "../api/dlpApi";
+import {
+  listPolicies,
+  listAlerts,
+  getDlpStats,
+  createPolicy,
+  updatePolicy,
+  deletePolicy,
+  setPolicyEnabled,
+  ackAlert
+} from "../api/dlpApi";
 import { ApiError } from "../api/errors";
 import type { DlpAlert, DlpPolicy, DlpStats } from "../api/types";
 
 type Level = "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY";
+
 const LEVEL_BADGE: Record<string, { tone: "danger" | "warning" | "info" | "neutral"; label: string }> = {
   LEVEL_1_LOCK_CHAT: { tone: "danger", label: "一级·锁定会话" },
   LEVEL_2_REPLACE_AND_ALERT: { tone: "warning", label: "二级·替换发送" },
@@ -33,29 +43,56 @@ const RULE_TYPE_OPTS = [
   { value: "REGEX", label: "正则" },
   { value: "RECENT_10_WINDOW", label: "最近10条窗口" }
 ];
+const SENSITIVE_OPTS = [
+  { value: "PHONE", label: "手机号 PHONE" },
+  { value: "EMAIL", label: "邮箱 EMAIL" },
+  { value: "BANK_CARD", label: "银行卡 BANK_CARD" },
+  { value: "CRYPTO_ADDRESS", label: "加密地址 CRYPTO_ADDRESS" },
+  { value: "MNEMONIC", label: "助记词 MNEMONIC" },
+  { value: "ADDRESS", label: "地址 ADDRESS" }
+];
+const RULE_TYPE_LABEL: Record<string, string> = Object.fromEntries(RULE_TYPE_OPTS.map((o) => [o.value, o.label]));
 
-function defaultPolicyPayload(level: Level, ruleType: string) {
-  const actions =
-    level === "LEVEL_1_LOCK_CHAT"
-      ? ["lock_chat", "require_admin_unlock", "backend_alert"]
-      : level === "LEVEL_2_REPLACE_AND_ALERT"
-        ? ["replace_with_placeholder", "block_send", "backend_alert"]
-        : ["alert_only", "backend_alert"];
-  const conditions =
-    ruleType === "RECENT_10_WINDOW"
-      ? { digit_unit_threshold: 9, recent_window_size: 10 }
-      : ruleType === "SENSITIVE_TYPE"
-        ? { sensitive_types: ["PHONE"] }
-        : ruleType === "KEYWORD"
-          ? { keywords: ["testalert"] }
-          : { regex: "SAFE_TEST_PATTERN" };
-  return {
-    actions,
-    conditions,
-    placeholder: level === "LEVEL_2_REPLACE_AND_ALERT" ? "🔒" : undefined,
-    scan_direction: ruleType === "RECENT_10_WINDOW" ? "recent_window" : "all",
-    recent_window_size: 10
-  };
+function actionsForLevel(level: Level): string[] {
+  if (level === "LEVEL_1_LOCK_CHAT") return ["lock_chat", "require_admin_unlock", "backend_alert"];
+  if (level === "LEVEL_2_REPLACE_AND_ALERT") return ["replace_with_placeholder", "block_send", "backend_alert"];
+  return ["alert_only", "backend_alert"];
+}
+
+function summarizeConditions(ruleType: string, conditions: Record<string, unknown> | undefined): string {
+  if (!conditions) return "—";
+  if (ruleType === "KEYWORD") {
+    const kws = Array.isArray(conditions.keywords) ? (conditions.keywords as string[]) : [];
+    if (!kws.length) return "关键词：—";
+    const preview = kws.slice(0, 3).join("、");
+    return kws.length > 3 ? `关键词：${preview}…(+${kws.length - 3})` : `关键词：${preview}`;
+  }
+  if (ruleType === "SENSITIVE_TYPE") {
+    const types = Array.isArray(conditions.sensitive_types) ? (conditions.sensitive_types as string[]) : [];
+    return types.length ? `类型：${types.join("、")}` : "类型：—";
+  }
+  if (ruleType === "REGEX") {
+    const regex = typeof conditions.regex === "string" ? conditions.regex : "";
+    return regex ? `正则：${regex.length > 24 ? regex.slice(0, 24) + "…" : regex}` : "正则：—";
+  }
+  if (ruleType === "RECENT_10_WINDOW") {
+    const th = typeof conditions.digit_unit_threshold === "number" ? conditions.digit_unit_threshold : 9;
+    return `数字单元 ≥ ${th}`;
+  }
+  return "—";
+}
+
+function alertMetaSummary(metadata: Record<string, unknown> | undefined): string {
+  if (!metadata) return "—";
+  const types = Array.isArray(metadata.sensitive_types) ? (metadata.sensitive_types as string[]) : [];
+  const counts =
+    metadata.counts && typeof metadata.counts === "object"
+      ? Object.entries(metadata.counts as Record<string, number>)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(" ")
+      : "";
+  const parts = [types.length ? types.join(",") : "", counts].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "—";
 }
 
 interface DlpBundle {
@@ -84,7 +121,9 @@ export function DlpPoliciesPage() {
   }, []);
 
   const [showCreate, setShowCreate] = useState(false);
+  const [editing, setEditing] = useState<DlpPolicy | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   async function runMutation(fn: () => Promise<unknown>) {
     setActionError(null);
@@ -96,10 +135,25 @@ export function DlpPoliciesPage() {
     }
   }
 
+  async function handleDelete(policy: DlpPolicy) {
+    if (!window.confirm(`确认删除规则「${policy.name}」？删除后桌面端将不再使用该规则。`)) return;
+    setBusyId(policy.id);
+    try {
+      await runMutation(() => deletePolicy(policy.id));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const policyCols: TableColumn<DlpPolicy>[] = [
     { key: "name", header: "规则名称" },
     { key: "level", header: "等级", render: (r) => <Badge tone={levelBadge(r.level).tone}>{levelBadge(r.level).label}</Badge> },
-    { key: "rule_type", header: "类型" },
+    { key: "rule_type", header: "类型", render: (r) => RULE_TYPE_LABEL[r.rule_type] ?? r.rule_type },
+    {
+      key: "conditions",
+      header: "条件摘要",
+      render: (r) => <span className="hx-page-sub">{summarizeConditions(r.rule_type, r.conditions)}</span>
+    },
     { key: "priority", header: "优先级" },
     { key: "enabled", header: "状态", render: (r) => <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "停用"}</Badge> },
     {
@@ -107,9 +161,21 @@ export function DlpPoliciesPage() {
       header: "操作",
       render: (r) =>
         caps.canManagePolicies ? (
-          <Button variant="ghost" onClick={() => void runMutation(() => setPolicyEnabled(r.id, !r.enabled))}>
-            {r.enabled ? "停用" : "启用"}
-          </Button>
+          <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
+            <Button variant="ghost" onClick={() => setEditing(r)}>
+              编辑
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busyId === r.id}
+              onClick={() => void runMutation(() => setPolicyEnabled(r.id, !r.enabled))}
+            >
+              {r.enabled ? "停用" : "启用"}
+            </Button>
+            <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleDelete(r)}>
+              删除
+            </Button>
+          </div>
         ) : (
           <span className="hx-page-sub">只读</span>
         )
@@ -121,6 +187,12 @@ export function DlpPoliciesPage() {
     { key: "role", header: "角色", render: (r) => r.role ?? "—" },
     { key: "platform", header: "平台", render: (r) => r.platform ?? "—" },
     { key: "conversation_hash", header: "会话 hash", render: (r) => (r.conversation_hash ? r.conversation_hash.slice(0, 10) + "…" : "—") },
+    {
+      key: "rule_ids",
+      header: "命中规则",
+      render: (r) => (r.rule_ids?.length ? r.rule_ids.map((id) => id.slice(0, 8)).join(", ") + (r.rule_ids.some((id) => id.length > 8) ? "…" : "") : "—")
+    },
+    { key: "metadata", header: "类型/计数", render: (r) => <span className="hx-page-sub">{alertMetaSummary(r.metadata)}</span> },
     { key: "action_taken", header: "动作", render: (r) => r.action_taken ?? "—" },
     { key: "status", header: "状态", render: (r) => <Badge tone={r.status === "open" ? "warning" : "success"}>{r.status === "open" ? "待处理" : "已处理"}</Badge> },
     {
@@ -168,11 +240,27 @@ export function DlpPoliciesPage() {
               <Stat label="待处理报警" value={bundle.stats.pending_alerts} tone="neutral" />
             </div>
 
+            {bundle.stats.by_policy?.length ? (
+              <div style={{ marginBottom: "var(--hx-space-3)" }}>
+                <div style={{ fontWeight: 600, marginBottom: "var(--hx-space-2)" }}>按规则命中（今日）</div>
+                <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+                  {bundle.stats.by_policy.map((row) => {
+                    const name = bundle.policies.find((p) => p.id === row.policy_id)?.name ?? row.policy_id.slice(0, 8);
+                    return (
+                      <Badge key={row.policy_id} tone="neutral">
+                        {name} · {row.count}
+                      </Badge>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             <div style={{ fontWeight: 600, margin: "var(--hx-space-3) 0 var(--hx-space-2)" }}>规则（{bundle.policies.length} 条）</div>
             {bundle.policies.length ? (
               <Table columns={policyCols} rows={bundle.policies} rowKey={(r) => r.id} />
             ) : (
-              <Alert tone="info">暂无规则。</Alert>
+              <Alert tone="info">暂无规则。可新建关键词/敏感类型/正则规则，或依赖桌面端内置 fallback。</Alert>
             )}
 
             <div style={{ fontWeight: 600, margin: "var(--hx-space-4) 0 var(--hx-space-2)" }}>报警（metadata-only · 无原文）</div>
@@ -186,10 +274,22 @@ export function DlpPoliciesPage() {
       </AsyncView>
 
       {showCreate && caps.canManagePolicies && (
-        <CreatePolicyModal
+        <PolicyFormModal
+          mode="create"
           onClose={() => setShowCreate(false)}
-          onCreated={() => {
+          onSaved={() => {
             setShowCreate(false);
+            reload();
+          }}
+        />
+      )}
+      {editing && caps.canManagePolicies && (
+        <PolicyFormModal
+          mode="edit"
+          policy={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
             reload();
           }}
         />
@@ -198,21 +298,105 @@ export function DlpPoliciesPage() {
   );
 }
 
-function CreatePolicyModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const [name, setName] = useState("");
-  const [level, setLevel] = useState<Level>("LEVEL_3_ALERT_ONLY");
-  const [ruleType, setRuleType] = useState("SENSITIVE_TYPE");
+interface PolicyFormState {
+  name: string;
+  level: Level;
+  ruleType: string;
+  keywordsText: string;
+  sensitiveType: string;
+  regexText: string;
+  digitThreshold: string;
+  priority: string;
+  placeholder: string;
+}
+
+function formFromPolicy(policy?: DlpPolicy | null): PolicyFormState {
+  const c = policy?.conditions ?? {};
+  const kws = Array.isArray(c.keywords) ? (c.keywords as string[]) : [];
+  const types = Array.isArray(c.sensitive_types) ? (c.sensitive_types as string[]) : [];
+  return {
+    name: policy?.name ?? "",
+    level: (policy?.level as Level) ?? "LEVEL_2_REPLACE_AND_ALERT",
+    ruleType: policy?.rule_type ?? "KEYWORD",
+    keywordsText: kws.join(","),
+    sensitiveType: types[0] ?? "PHONE",
+    regexText: typeof c.regex === "string" ? c.regex : "",
+    digitThreshold: String(typeof c.digit_unit_threshold === "number" ? c.digit_unit_threshold : 9),
+    priority: String(policy?.priority ?? 50),
+    placeholder: policy?.placeholder ?? "🔒"
+  };
+}
+
+function PolicyFormModal({
+  mode,
+  policy,
+  onClose,
+  onSaved
+}: {
+  mode: "create" | "edit";
+  policy?: DlpPolicy;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState<PolicyFormState>(() => formFromPolicy(policy));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  function setField<K extends keyof PolicyFormState>(key: K, value: PolicyFormState[K]) {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
+
+  function buildConditions(): Record<string, unknown> | null {
+    if (form.ruleType === "KEYWORD") {
+      const keywords = form.keywordsText
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!keywords.length) return null;
+      return { keywords };
+    }
+    if (form.ruleType === "SENSITIVE_TYPE") {
+      return { sensitive_types: [form.sensitiveType] };
+    }
+    if (form.ruleType === "REGEX") {
+      const regex = form.regexText.trim();
+      if (!regex) return null;
+      return { regex };
+    }
+    const th = Number.parseInt(form.digitThreshold, 10);
+    return { digit_unit_threshold: Number.isFinite(th) && th > 0 ? th : 9, recent_window_size: 10 };
+  }
+
   async function submit() {
     setErr(null);
+    if (!form.name.trim()) {
+      setErr("请填写规则名称。");
+      return;
+    }
+    const conditions = buildConditions();
+    if (!conditions) {
+      setErr(form.ruleType === "REGEX" ? "请填写正则表达式。" : "请至少填写一个敏感词。");
+      return;
+    }
+    const priority = Number.parseInt(form.priority, 10);
+    const payload = {
+      name: form.name.trim(),
+      level: form.level,
+      rule_type: form.ruleType,
+      conditions,
+      actions: actionsForLevel(form.level),
+      placeholder: form.level === "LEVEL_2_REPLACE_AND_ALERT" ? form.placeholder.trim() || "🔒" : undefined,
+      scan_direction: form.ruleType === "RECENT_10_WINDOW" ? "recent_window" : "all",
+      recent_window_size: 10,
+      priority: Number.isFinite(priority) ? priority : 50
+    };
     setBusy(true);
     try {
-      await createPolicy({ name, level, rule_type: ruleType, ...defaultPolicyPayload(level, ruleType) });
-      onCreated();
+      if (mode === "create") await createPolicy(payload);
+      else if (policy) await updatePolicy(policy.id, payload);
+      onSaved();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "创建失败。");
+      setErr(e instanceof ApiError ? e.message : mode === "create" ? "创建失败。" : "保存失败。");
     } finally {
       setBusy(false);
     }
@@ -221,23 +405,47 @@ function CreatePolicyModal({ onClose, onCreated }: { onClose: () => void; onCrea
   return (
     <Modal
       open
-      title="新建 DLP 规则"
+      title={mode === "create" ? "新建 DLP 规则" : "编辑 DLP 规则"}
       onClose={onClose}
       footer={
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={busy} disabled={!name} onClick={() => void submit()}>
-            创建
+          <Button variant="primary" loading={busy} disabled={!form.name.trim()} onClick={() => void submit()}>
+            {mode === "create" ? "创建" : "保存"}
           </Button>
         </div>
       }
     >
       <div className="hx-stack">
-        <Input label="规则名称" value={name} onChange={(e) => setName(e.target.value)} />
-        <Select label="等级" options={LEVEL_OPTS} value={level} onChange={(e) => setLevel(e.target.value as Level)} />
-        <Select label="类型" options={RULE_TYPE_OPTS} value={ruleType} onChange={(e) => setRuleType(e.target.value)} />
+        <Input label="规则名称" value={form.name} onChange={(e) => setField("name", e.target.value)} placeholder="例如：敏感词替换发送" />
+        <Select label="等级" options={LEVEL_OPTS} value={form.level} onChange={(e) => setField("level", e.target.value as Level)} />
+        <Select label="类型" options={RULE_TYPE_OPTS} value={form.ruleType} onChange={(e) => setField("ruleType", e.target.value)} />
+        <Input label="优先级（数字越大越优先）" value={form.priority} onChange={(e) => setField("priority", e.target.value)} placeholder="50" />
+        {form.ruleType === "KEYWORD" ? (
+          <Input
+            label="敏感词（逗号分隔）"
+            value={form.keywordsText}
+            onChange={(e) => setField("keywordsText", e.target.value)}
+            placeholder="充值,钱包,私下联系"
+          />
+        ) : null}
+        {form.ruleType === "SENSITIVE_TYPE" ? (
+          <Select label="敏感类型" options={SENSITIVE_OPTS} value={form.sensitiveType} onChange={(e) => setField("sensitiveType", e.target.value)} />
+        ) : null}
+        {form.ruleType === "REGEX" ? (
+          <Input label="正则表达式" value={form.regexText} onChange={(e) => setField("regexText", e.target.value)} placeholder="例如：\\d{11}" />
+        ) : null}
+        {form.ruleType === "RECENT_10_WINDOW" ? (
+          <Input label="数字单元阈值" value={form.digitThreshold} onChange={(e) => setField("digitThreshold", e.target.value)} placeholder="9" />
+        ) : null}
+        {form.level === "LEVEL_2_REPLACE_AND_ALERT" ? (
+          <>
+            <Input label="替换占位符" value={form.placeholder} onChange={(e) => setField("placeholder", e.target.value)} placeholder="🔒" />
+            <Alert tone="info">二级规则命中后：原文不发出，替换为占位符再发送，并写入后台报警。</Alert>
+          </>
+        ) : null}
         {err && <Alert tone="danger">{err}</Alert>}
       </div>
     </Modal>
