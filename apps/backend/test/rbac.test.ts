@@ -53,7 +53,7 @@ describe("RBAC + users", () => {
     expect(r.body).not.toContain("email_encrypted");
   });
   it("2/3. Admin POST /users creates Agent; no password_hash in response", async () => {
-    const r = await app.inject({ method: "POST", url: "/users", headers: auth(tok.admin), payload: { username: "newbie", password: "Secret123!", role: "Agent", email: "n@x.com" } });
+    const r = await app.inject({ method: "POST", url: "/users", headers: auth(tok.admin), payload: { username: "newbie", nickname: "新账号", password: "Secret123!", role: "Agent", email: "n@x.com" } });
     expect(r.statusCode).toBe(201);
     expect(r.json().data.role).toBe("Agent");
     expect(r.body).not.toContain("password_hash");
@@ -118,11 +118,12 @@ describe("RBAC + users", () => {
   it("14. no token -> 401", async () => {
     expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
   });
-  it("15. disabled user's token -> 403", async () => {
+  it("15. disabled user's token -> 401", async () => {
     const a2 = await prisma.user.findFirst({ where: { username: "agent2" } });
     await app.inject({ method: "POST", url: `/users/${a2!.id}/disable`, headers: auth(tok.admin) });
     const r = await app.inject({ method: "GET", url: "/users", headers: auth(tok.agent2) });
-    expect(r.statusCode).toBe(403);
+    expect(r.statusCode).toBe(401);
+    expect(r.json().reason_code).toBe("ACCOUNT_DISABLED");
   });
   it("16/17. responses & audit metadata contain no secrets", async () => {
     const r = await app.inject({ method: "GET", url: "/users", headers: auth(tok.admin) });
@@ -134,11 +135,24 @@ describe("RBAC + users", () => {
     expect(JSON.stringify(meta)).not.toContain("Secret123");
     expect(JSON.stringify(meta)).not.toMatch(/password|token/i);
   });
-  it("18. last active Admin cannot be disabled", async () => {
+  it("18. Admin cannot disable peer Admin", async () => {
     const a2 = await prisma.user.findFirst({ where: { username: "admin2" } });
-    await app.inject({ method: "POST", url: `/users/${a2!.id}/disable`, headers: auth(tok.admin) }); // now 1 admin left
-    const a1 = await prisma.user.findFirst({ where: { username: "admin" } });
-    const r = await app.inject({ method: "POST", url: `/users/${a1!.id}/disable`, headers: auth(tok.admin) });
-    expect(r.statusCode).toBe(409);
+    const r = await app.inject({ method: "POST", url: `/users/${a2!.id}/disable`, headers: auth(tok.admin) });
+    expect(r.statusCode).toBe(403);
+    expect(r.json().reason_code).toBe("PEER_ROLE_FORBIDDEN");
+  });
+  it("19. disabled user refresh tokens are revoked", async () => {
+    const loginRes = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: { username: "manager", password: PW }
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const refresh = loginRes.json().data.refresh as string;
+    const manager = await prisma.user.findFirst({ where: { username: "manager" } });
+    const disable = await app.inject({ method: "POST", url: `/users/${manager!.id}/disable`, headers: auth(tok.admin) });
+    expect(disable.statusCode).toBe(200);
+    const refreshRes = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refresh } });
+    expect(refreshRes.statusCode).toBe(401);
   });
 });

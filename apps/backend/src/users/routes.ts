@@ -6,7 +6,7 @@ import { encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { CAPABILITY_MATRIX } from "../rbac/matrix.js";
+import { CAPABILITY_MATRIX, canManageUserRole } from "../rbac/matrix.js";
 
 /** 昵称：1–8 个可见字符（中英文均按字计量）。 */
 const nicknameSchema = z
@@ -74,6 +74,16 @@ const patchSchema = z.object({
   nickname: nicknameSchema.optional()
 });
 
+function peerRoleForbidden(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, reqId: string) {
+  return reply.status(403).send({
+    ok: false,
+    error: "forbidden",
+    reason_code: "PEER_ROLE_FORBIDDEN",
+    message: "不能操作与自己同级或更高职级的账号。",
+    reqId
+  });
+}
+
 export async function userRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
 
@@ -128,21 +138,39 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
     if (!target) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+
+    const touchesPrivilege = parsed.data.role !== undefined || parsed.data.status !== undefined;
+    if (touchesPrivilege && !canManageUserRole(u.role, target.role)) {
+      return peerRoleForbidden(reply, req.id);
+    }
+    if (parsed.data.role && !canManageUserRole(u.role, parsed.data.role)) {
+      return peerRoleForbidden(reply, req.id);
+    }
+
     // 不能把最后一个 active Admin 降级
     if (target.role === "Admin" && parsed.data.role && parsed.data.role !== "Admin") {
       const admins = await prisma.user.count({ where: { tenantId: u.tenant_id, role: "Admin", status: "active" } });
       if (admins <= 1) return reply.status(409).send({ ok: false, error: "last_admin_protected", reqId: req.id });
     }
+
+    const willDisable = parsed.data.status === "disabled" && target.status !== "disabled";
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: {
         role: parsed.data.role ?? undefined,
         status: parsed.data.status ?? undefined,
         nickname: parsed.data.nickname ?? undefined,
-        permissionVersion: parsed.data.role ? target.permissionVersion + 1 : undefined
+        permissionVersion:
+          parsed.data.role || willDisable ? target.permissionVersion + 1 : undefined
       },
       select: SAFE_SELECT
     });
+    if (willDisable) {
+      await prisma.refreshToken.updateMany({
+        where: { userId: target.id, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+    }
     await writeAudit(prisma, {
       tenantId: u.tenant_id,
       userId: u.sub,
@@ -158,16 +186,36 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: toSafe(updated) });
   });
 
-  // POST /users/:id/disable — Admin only
+  // POST /users/:id/disable — Admin only；不可停用自己或同级/更高职级
   app.post<{ Params: { id: string } }>("/users/:id/disable", { preHandler: [requireAuth, requirePermission("USERS_DISABLE")] }, async (req, reply) => {
     const u = req.user!;
     const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
     if (!target) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (target.id === u.sub) {
+      return reply.status(403).send({
+        ok: false,
+        error: "forbidden",
+        reason_code: "SELF_DISABLE_FORBIDDEN",
+        message: "不能停用当前登录账号。",
+        reqId: req.id
+      });
+    }
+    if (!canManageUserRole(u.role, target.role)) {
+      return peerRoleForbidden(reply, req.id);
+    }
     if (target.role === "Admin") {
       const admins = await prisma.user.count({ where: { tenantId: u.tenant_id, role: "Admin", status: "active" } });
       if (admins <= 1) return reply.status(409).send({ ok: false, error: "last_admin_protected", reqId: req.id });
     }
-    const updated = await prisma.user.update({ where: { id: target.id }, data: { status: "disabled" }, select: SAFE_SELECT });
+    const updated = await prisma.user.update({
+      where: { id: target.id },
+      data: { status: "disabled", permissionVersion: target.permissionVersion + 1 },
+      select: SAFE_SELECT
+    });
+    await prisma.refreshToken.updateMany({
+      where: { userId: target.id, revokedAt: null },
+      data: { revokedAt: new Date() }
+    });
     await writeAudit(prisma, {
       tenantId: u.tenant_id,
       userId: u.sub,
@@ -176,14 +224,14 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       reasonCode: "USER_DISABLE",
       resourceType: "user",
       resourceId: target.id,
-      metadata: { success: true },
+      metadata: { success: true, sessions_revoked: true },
       ip: req.ip,
       userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
     return reply.send({ ok: true, data: toSafe(updated) });
   });
 
-  // POST /users/:id/enable — Admin only；恢复已停用子账号
+  // POST /users/:id/enable — Admin only；恢复已停用子账号（允许同级启用以便恢复，停用仍禁同级）
   app.post<{ Params: { id: string } }>("/users/:id/enable", { preHandler: [requireAuth, requirePermission("USERS_DISABLE")] }, async (req, reply) => {
     const u = req.user!;
     const target = await prisma.user.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
