@@ -1,4 +1,5 @@
 import { Gallery } from "@hx/ui";
+import { BrowserRouter } from "react-router-dom";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
 import { AdminShell } from "../shell/AdminShell";
 import { LoginPage } from "../components/LoginPage";
@@ -23,8 +24,10 @@ export function App() {
     return <Gallery appName="HX 后台（Admin Web）" appTag="HX 后台" />;
   }
   return (
-    <AuthProvider>
-      <Gate />
-    </AuthProvider>
+    <BrowserRouter>
+      <AuthProvider>
+        <Gate />
+      </AuthProvider>
+    </BrowserRouter>
   );
 }

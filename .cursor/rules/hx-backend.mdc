@@ -1,0 +1,14 @@
+---
+description: Backend 规范（apps/backend Fastify/Prisma）
+globs: apps/backend/**/*.{ts,prisma,sql}
+alwaysApply: false
+---
+
+# Backend
+
+编辑后端时遵循项目 skill **hx-backend**（`.cursor/skills/hx-backend/SKILL.md`）。
+
+要点：
+- 路由 `xxxRoutes` + `requireAuth`/`requirePermission`；相对导入带 `.js`
+- 响应 `{ ok, data|error, reqId }`；Zod 校验；Prisma 显式 select
+- 审计 metadata-only；密钥仅 env，不回传客户端

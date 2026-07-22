@@ -83,6 +83,10 @@ export interface AuditLogRow {
 
 export type CapabilityMatrix = Record<string, Record<Role, boolean>>;
 
+export interface MonitorDevice { id: string; machine_id: string; name: string; os: string | null; version: string | null; ip_address: string | null; status: "online" | "offline"; last_seen_at: string; created_at: string; }
+export interface MonitorSoftware { id: string; name: string; version: string | null; install_path: string | null; publisher: string | null; source: string | null; process_ids: number[]; updated_at: string; }
+export interface MonitorCommand { id: string; device_id: string; command: string; status: "pending" | "running" | "success" | "failed"; output: string | null; exit_code: number | null; created_at: string; updated_at: string; }
+
 export interface DlpPolicy {
   id: string;
   name: string;

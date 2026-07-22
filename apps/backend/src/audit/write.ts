@@ -172,6 +172,8 @@ export const AUDIT_ACTION_TYPES = [
   "DEVICE_REVOKED",
   "TAKEOVER_STARTED",
   "TAKEOVER_STOPPED"
+  ,"MONITOR_COMMAND_CREATED"
+  ,"MONITOR_DEVICE_DELETED"
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];

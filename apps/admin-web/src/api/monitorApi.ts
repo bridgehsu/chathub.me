@@ -1,0 +1,11 @@
+import { apiClient, type ApiClient } from "./apiClient.js";
+import type { MonitorCommand, MonitorDevice, MonitorSoftware } from "./types.js";
+export interface MonitorDeviceQuery { page?: number; page_size?: number; keyword?: string; status?: "online" | "offline"; }
+export interface MonitorScanConfig { macos_paths: string[]; windows_paths: string[]; }
+export function getMonitorScanConfig(client: ApiClient = apiClient) { return client.get<MonitorScanConfig>("/monitor/scan-config"); }
+export function saveMonitorScanConfig(config: MonitorScanConfig, client: ApiClient = apiClient) { return client.put<MonitorScanConfig>("/monitor/scan-config", config); }
+export function listMonitorDevices(query: MonitorDeviceQuery = {}, client: ApiClient = apiClient) { return client.getEnvelope<MonitorDevice[]>("/monitor/devices", { query: { page: query.page ?? 1, page_size: query.page_size ?? 20, keyword: query.keyword, status: query.status } }).then((r) => ({ data: r.data ?? [], total: r.pagination?.filtered_total ?? 0 })); }
+export function deleteMonitorDevice(id: string, client: ApiClient = apiClient) { return client.del<{ id: string }>(`/monitor/devices/${id}`); }
+export function listMonitorCommands(page = 1, pageSize = 20, client: ApiClient = apiClient) { return client.getEnvelope<MonitorCommand[]>("/monitor/commands", { query: { page, page_size: pageSize } }).then((r) => ({ data: r.data ?? [], total: r.pagination?.filtered_total ?? 0 })); }
+export function listMonitorSoftware(id: string, client: ApiClient = apiClient): Promise<MonitorSoftware[]> { return client.get(`/monitor/devices/${id}/software`); }
+export function createMonitorCommand(deviceId: string, command: string, client: ApiClient = apiClient): Promise<MonitorCommand> { return client.post("/monitor/commands", { device_id: deviceId, command }); }

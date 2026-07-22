@@ -1,0 +1,14 @@
+---
+description: Desktop 桌面端规范（Electron main/preload/renderer）
+globs: apps/desktop/**/*.{ts,tsx}
+alwaysApply: false
+---
+
+# Desktop
+
+编辑桌面端时遵循项目 skill **hx-desktop**（`.cursor/skills/hx-desktop/SKILL.md`）。
+
+要点：
+- 严守 main / preload / renderer 边界；IPC 仅 `hx:*` 经 `window.hx`
+- WA 发送必须过 send-guard；禁止明文聊天进日志/IPC
+- 密钥不进 renderer；改发送/脱敏必跑相关测试与 send-guard-scan

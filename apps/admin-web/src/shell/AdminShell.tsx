@@ -22,6 +22,7 @@ import { AssignmentPage } from "../pages/AssignmentPage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
+import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -46,7 +47,8 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "assignment": "assignment",
   "takeover": "takeover",
   "releases": "releases",
-  "materials": "mediaFiles"
+  "materials": "mediaFiles",
+  "device-management": "terminalMonitor",
 };
 
 export function AdminShell() {
@@ -54,13 +56,14 @@ export function AdminShell() {
   const { user, matrix, logout } = useAuth();
   const caps = navCaps(matrix, user?.role ?? null);
 
-  const activeItems = adminNavFull.filter((n) => n.status === "active" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
-  const plannedItems = adminNavFull.filter((n) => n.status === "planned");
+  const activeItems = adminNavFull.filter((n) => n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
 
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
+  // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
   useEffect(() => {
+    if (!matrix) return;
     if (!activeItems.some((n) => n.key === nav.active)) nav.setActive("home");
-  }, [activeItems, nav]);
+  }, [activeItems, matrix, nav]);
 
   const roleTone = user ? ROLE_TONE[user.role] : "neutral";
 
@@ -75,10 +78,6 @@ export function AdminShell() {
           {activeItems.map((n) => (
             <SidebarItem key={n.key} label={n.label} selected={nav.active === n.key} onClick={() => nav.setActive(n.key)} />
           ))}
-          <div className="hx-admin__nav-group">第二版规划</div>
-          {plannedItems.map((n) => (
-            <SidebarItem key={n.key} label={n.label} planned />
-          ))}
         </div>
       </aside>
 
@@ -86,7 +85,6 @@ export function AdminShell() {
         <div className="hx-admin__topbar">
           <span>
             <span className="hx-admin__topbar-title">管理控制台</span>
-            <span className="hx-page-sub">已接入 backend</span>
           </span>
           <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
             <Badge tone={roleTone}>{user?.role ?? "—"}</Badge>
@@ -117,6 +115,7 @@ export function AdminShell() {
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
+          {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
         </div>
       </main>
     </div>
