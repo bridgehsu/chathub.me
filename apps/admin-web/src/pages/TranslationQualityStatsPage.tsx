@@ -87,12 +87,6 @@ export function TranslationQualityStatsPage() {
                   </div>
                 </Card>
               </div>
-
-              <div style={{ gridColumn: "1 / -1" }}>
-                <Alert tone="info">
-                  no_chat_text_logged: true · no_translation_text_stored: true
-                </Alert>
-              </div>
             </div>
           );
         }}
