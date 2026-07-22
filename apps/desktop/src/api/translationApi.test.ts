@@ -1,11 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { ApiClient } from "./apiClient.js";
 import { memoryStore, TokenStore } from "./tokenStore.js";
 import { cancelVisibleRetranslateQueue, clearLocalTranslationCache, getTranslationReliabilityStats, preflightMediaTranslation, probeTranslationLatency, retranslateVisibleTargets, translateReceived } from "./translationApi.js";
+import { invalidateRulesCache } from "../translation/glossaryRules.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+/** 规则/质量接口占位，避免重翻路径预热黑名单时干扰翻译调用计数。 */
+function rulesOrQualityStub(url: string): Response | null {
+  if (/\/translation\/(?:glossary|protected-terms|blocked-terms)\/rules/.test(url)) {
+    return jsonResponse(200, { ok: true, data: [] });
+  }
+  if (url.includes("/translation/quality-events")) {
+    return jsonResponse(201, { ok: true, data: { id: "qe_stub", score: 100, quality_flags: [], no_chat_text_logged: true } });
+  }
+  return null;
+}
+
+beforeEach(() => {
+  invalidateRulesCache();
+  clearLocalTranslationCache();
+});
 
 describe("desktop translation API client", () => {
   it("posts already-redacted received text and never includes raw-message fields", async () => {
@@ -121,15 +138,16 @@ describe("desktop translation API client", () => {
   });
 
   it("M5.4 retranslates visible targets with concurrency-safe stats and local hash cache", async () => {
-    clearLocalTranslationCache();
     const tokens = new TokenStore(memoryStore());
     tokens.set("access-a", "refresh-a");
-    let calls = 0;
+    let translateCalls = 0;
     const client = new ApiClient({
       baseUrl: "http://api",
       tokens,
-      fetchFn: async (_url, init) => {
-        calls += 1;
+      fetchFn: async (url, init) => {
+        const stub = rulesOrQualityStub(String(url));
+        if (stub) return stub;
+        translateCalls += 1;
         const body = JSON.parse(String(init?.body));
         expect(body.redacted_text).toBe("hello [PHONE]");
         expect(body.fallback_provider).toBe("mock");
@@ -167,19 +185,20 @@ describe("desktop translation API client", () => {
 
     expect(first.stats.success).toBe(1);
     expect(second.stats.cache_hit).toBe(1);
-    expect(calls).toBe(1);
+    expect(translateCalls).toBe(1);
     expect(second.results[0].ok).toBe(true);
     expect(getTranslationReliabilityStats().cache_hit_count).toBe(1);
   });
 
   it("M5.4 skips unsafe or locked targets before backend translation", async () => {
-    clearLocalTranslationCache();
     const tokens = new TokenStore(memoryStore());
     tokens.set("access-a", "refresh-a");
     const client = new ApiClient({
       baseUrl: "http://api",
       tokens,
-      fetchFn: async () => {
+      fetchFn: async (url) => {
+        const stub = rulesOrQualityStub(String(url));
+        if (stub) return stub;
         throw new Error("should not call backend");
       }
     });
@@ -213,17 +232,18 @@ describe("desktop translation API client", () => {
   });
 
   it("M5.4 cancels queued visible retranslations without storing text in queue state", async () => {
-    clearLocalTranslationCache();
     const tokens = new TokenStore(memoryStore());
     tokens.set("access-a", "refresh-a");
     let release!: () => void;
     const firstCall = new Promise<void>((resolve) => { release = resolve; });
-    let calls = 0;
+    let translateCalls = 0;
     const client = new ApiClient({
       baseUrl: "http://api",
       tokens,
-      fetchFn: async (_url, init) => {
-        calls += 1;
+      fetchFn: async (url, init) => {
+        const stub = rulesOrQualityStub(String(url));
+        if (stub) return stub;
+        translateCalls += 1;
         await firstCall;
         const body = JSON.parse(String(init?.body));
         return jsonResponse(200, {
@@ -256,13 +276,16 @@ describe("desktop translation API client", () => {
     }));
 
     const pending = retranslateVisibleTargets(targets, { accountEnvId: "env1", maxConcurrency: 1 }, client);
-    await Promise.resolve();
+    // 等待规则预热完成并进入第一条翻译请求
+    for (let i = 0; i < 20 && translateCalls === 0; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
     const cancelled = cancelVisibleRetranslateQueue();
     release();
     const out = await pending;
 
     expect(cancelled.no_raw_text_stored).toBe(true);
-    expect(calls).toBe(1);
+    expect(translateCalls).toBe(1);
     expect(out.stats.skipped).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(cancelled)).not.toContain("hello");
   });

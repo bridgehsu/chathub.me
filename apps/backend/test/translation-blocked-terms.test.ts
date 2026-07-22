@@ -125,4 +125,26 @@ describe("MVP5.6 Blocked Terms CRUD", () => {
     const audit = await prisma.auditLog.findFirst({ where: { actionType: "TRANSLATION_BLOCKED_TERM_CREATED" } });
     expect(audit).not.toBeNull();
   });
+
+  it("9. PATCH 可启停；DELETE 物理删除", async () => {
+    const created = await app.inject({
+      method: "POST", url: "/translation/blocked-terms",
+      headers: adminAuth(),
+      payload: { term: "todelete", match_type: "exact", severity: "medium" }
+    });
+    const id = created.json().data.id as string;
+    const disabled = await app.inject({
+      method: "PATCH", url: `/translation/blocked-terms/${id}`,
+      headers: adminAuth(),
+      payload: { enabled: false }
+    });
+    expect(disabled.statusCode).toBe(200);
+    expect(disabled.json().data.enabled).toBe(false);
+    const del = await app.inject({ method: "DELETE", url: `/translation/blocked-terms/${id}`, headers: adminAuth() });
+    expect(del.statusCode).toBe(200);
+    expect(del.json().data.deleted).toBe(true);
+    expect(await prisma.translationBlockedTerm.findFirst({ where: { id } })).toBeNull();
+    const audit = await prisma.auditLog.findFirst({ where: { actionType: "TRANSLATION_BLOCKED_TERM_DELETED" } });
+    expect(audit).not.toBeNull();
+  });
 });

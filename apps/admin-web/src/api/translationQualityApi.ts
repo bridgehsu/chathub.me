@@ -99,8 +99,12 @@ export function updateBlockedTerm(
   return client.patch<BlockedTermRow>(`/translation/blocked-terms/${encodeURIComponent(id)}`, input);
 }
 
-export function disableBlockedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; disabled: boolean }> {
-  return client.del<{ id: string; disabled: boolean }>(`/translation/blocked-terms/${encodeURIComponent(id)}`);
+export function disableBlockedTerm(id: string, client: ApiClient = apiClient): Promise<BlockedTermRow> {
+  return updateBlockedTerm(id, { enabled: false }, client);
+}
+
+export function deleteBlockedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/translation/blocked-terms/${encodeURIComponent(id)}`);
 }
 
 // ── Quality Stats ──

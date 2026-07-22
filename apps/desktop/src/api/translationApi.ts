@@ -1,6 +1,8 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
 import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
+import { gateTranslatedText } from "../translation/qualityGate.js";
+import { fetchGlossaryRules } from "../translation/glossaryRules.js";
 
 export interface TranslateReceivedInput {
   redacted_text: string;
@@ -194,6 +196,36 @@ export function cancelVisibleRetranslateQueue(): { cancelled: number; no_raw_tex
   return { cancelled: 1, no_raw_text_stored: true };
 }
 
+async function applyQualityGate(
+  translatedText: string,
+  target: TranslationRuntimeTarget,
+  opts: { provider: "google" | "mock"; direction: "inbound" | "outbound_preview" },
+  client: ApiClient
+): Promise<{ text: string; blocked: boolean; warning: string | null }> {
+  try {
+    const gated = await gateTranslatedText(
+      {
+        translatedText,
+        targetLang: target.target_lang,
+        sourceLang: target.source_lang,
+        originalCharCount: target.redacted_char_count || translatedText.length,
+        direction: opts.direction,
+        provider: opts.provider,
+        messageFingerprintHash: target.message_fingerprint_hash,
+        conversationFingerprintHash: target.conversation_fingerprint_hash
+      },
+      client
+    );
+    // 出站：黑名单命中绝不自动插入输入框；入站气泡仍可展示但已上报低质量统计。
+    if (gated.blocked && opts.direction === "outbound_preview") {
+      return { text: "", blocked: true, warning: gated.displayResult.warningMessage };
+    }
+    return { text: gated.restoredText || translatedText, blocked: gated.blocked, warning: gated.displayResult.warningMessage };
+  } catch {
+    return { text: translatedText, blocked: false, warning: null };
+  }
+}
+
 async function worker(
   queue: TranslationRuntimeTarget[],
   out: TranslationRuntimeApplyResult[],
@@ -250,11 +282,23 @@ async function worker(
         });
         continue;
       }
+      const gated = await applyQualityGate(cached.translated_text, target, opts, client);
+      if (gated.blocked && opts.direction === "outbound_preview") {
+        stats.failed += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: false,
+          error_code: "BLOCKED_TERM_DETECTED",
+          error_safe_message: gated.warning || "翻译结果含有黑名单词，不可自动插入",
+          retry_count: cached.retry_count ?? 0
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
         ok: true,
-        translated_text: cached.translated_text,
+        translated_text: gated.text,
         provider: opts.provider,
         retry_count: cached.retry_count ?? 0,
         fallback_used: cached.fallback_used,
@@ -300,11 +344,23 @@ async function worker(
         });
         continue;
       }
+      const gated = await applyQualityGate(translated.translated_text, target, opts, client);
+      if (gated.blocked && opts.direction === "outbound_preview") {
+        stats.failed += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: false,
+          error_code: "BLOCKED_TERM_DETECTED",
+          error_safe_message: gated.warning || "翻译结果含有黑名单词，不可自动插入",
+          retry_count: translated.retry_count ?? 0
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
         ok: true,
-        translated_text: translated.translated_text,
+        translated_text: gated.text,
         provider: opts.provider,
         retry_count: translated.retry_count ?? 0,
         fallback_used: translated.fallback_used,
@@ -340,6 +396,12 @@ export async function retranslateVisibleTargets(
   reliabilityStats.retry_count_limit = Math.max(0, Math.min(2, opts.retryCountLimit ?? 2));
   reliabilityStats.retry_enabled = reliabilityStats.retry_count_limit > 0;
   reliabilityStats.fallback_provider = opts.fallbackProvider ?? "mock";
+  // 预热黑名单/保护词规则缓存，避免首条译文漏检或并发重复拉取。
+  try {
+    await fetchGlossaryRules(client);
+  } catch {
+    /* 规则不可用时仍继续翻译，闸门内会降级为空规则 */
+  }
   await Promise.all(Array.from({ length: Math.min(maxConcurrency, queue.length || 1) }, () => worker(queue, results, stats, {
     accountEnvId: opts.accountEnvId,
     provider: opts.provider ?? "google",

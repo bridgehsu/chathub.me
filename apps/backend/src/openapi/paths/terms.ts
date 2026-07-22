@@ -168,6 +168,10 @@ function blockedTermPaths(): Record<string, Op> {
       }),
       delete: authed("删除黑名单词", ["Blocked Terms · 黑名单词"], {
         operationId: "blockedTermsDelete",
+        description: [
+          "物理删除黑名单词（不可恢复）。",
+          "启停请使用 PATCH `enabled`；词文创建后不可修改。"
+        ].join("\n"),
         parameters: [p("id", "黑名单词 ID")],
         ...ok200()
       })

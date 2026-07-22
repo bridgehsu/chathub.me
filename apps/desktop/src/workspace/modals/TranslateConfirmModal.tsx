@@ -5,6 +5,7 @@ import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api
 import { readGlobalLanguageSettings } from "../../api/translationSettings";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
 import { apiClient } from "../../api/apiClient";
+import { gateTranslatedText } from "../../translation/qualityGate";
 
 export interface TranslateConfirmModalProps {
   open: boolean;
@@ -19,12 +20,15 @@ export interface TranslateConfirmModalProps {
 /**
  * 发送翻译预览：先译后确认发送。
  * 同源语言跳过翻译直接可发原文；敏感内容由后端/本地拒绝且不发送。
+ * 黑名单词命中：标记低质量、上报统计，且不可插入输入框/发送译文。
  */
 export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, onBeforeSend, onSent }: TranslateConfirmModalProps) {
   const langs = readGlobalLanguageSettings();
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [qualityWarning, setQualityWarning] = useState<string | null>(null);
+  const [blocked, setBlocked] = useState(false);
   const [translated, setTranslated] = useState("");
   const [sameLang, setSameLang] = useState(false);
   const [detected, setDetected] = useState<string | null>(null);
@@ -34,6 +38,8 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setQualityWarning(null);
+    setBlocked(false);
     setTranslated("");
     setSameLang(false);
     setDetected(null);
@@ -80,7 +86,27 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
         const same = langsEquivalent(result.detected_source_lang, langs.send_target_lang);
         setSameLang(same);
         setDetected(result.detected_source_lang);
-        setTranslated(same ? text : result.translated_text);
+        if (same) {
+          setTranslated(text);
+          setLoading(false);
+          return;
+        }
+
+        const gated = await gateTranslatedText({
+          translatedText: result.translated_text,
+          targetLang: langs.send_target_lang,
+          sourceLang: langs.source_lang,
+          originalCharCount: text.length,
+          direction: "outbound_preview",
+          provider: "google"
+        });
+        if (cancelled) return;
+        setTranslated(gated.restoredText || result.translated_text);
+        setBlocked(gated.blocked || !gated.canAutoInsert);
+        setQualityWarning(gated.displayResult.warningMessage);
+        if (gated.blocked) {
+          setError(gated.displayResult.warningMessage || "翻译结果含有黑名单词，不可插入输入框");
+        }
       } catch (e) {
         if (cancelled) return;
         const msg = e instanceof Error ? e.message : String(e);
@@ -100,6 +126,10 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
   }, [open, original, accountEnvId, langs.source_lang, langs.send_target_lang]);
 
   async function handleConfirm() {
+    if (blocked) {
+      setError(qualityWarning || "翻译结果含有黑名单词，不可插入输入框");
+      return;
+    }
     const payload = (translated || original).trim();
     if (!payload || error) return;
     setSending(true);
@@ -131,8 +161,12 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           <Button variant="ghost" onClick={onCancel} disabled={sending}>
             取消
           </Button>
-          <Button variant="primary" onClick={() => void handleConfirm()} disabled={loading || sending || !!error || !translated.trim()}>
-            {sending ? "发送中…" : sameLang ? "直接发送原文" : "确认发送"}
+          <Button
+            variant="primary"
+            onClick={() => void handleConfirm()}
+            disabled={loading || sending || blocked || !!error || !translated.trim()}
+          >
+            {sending ? "发送中…" : sameLang ? "直接发送原文" : blocked ? "含黑名单不可发送" : "确认发送"}
           </Button>
         </>
       }
@@ -142,8 +176,10 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           <span className="hx-lang-pill">发送目标：{displayLang(langs.send_target_lang)}</span>
           {detected ? <span className="hx-lang-pill">检测源语：{displayLang(detected)}</span> : null}
           {sameLang ? <span className="hx-lang-pill">同源跳过翻译</span> : null}
+          {blocked ? <span className="hx-lang-pill">黑名单命中 · 低质量</span> : null}
         </div>
         {error && <Alert tone="danger">{error}</Alert>}
+        {!error && qualityWarning && <Alert tone="warning">{qualityWarning}</Alert>}
         <div>
           <div className="hx-field-label">原文</div>
           <div style={{ background: "var(--hx-bg-space-700)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-2) var(--hx-space-3)", whiteSpace: "pre-wrap" }}>
@@ -157,7 +193,7 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
               background: "var(--hx-bg-space-700)",
               borderRadius: "var(--hx-radius-md)",
               padding: "var(--hx-space-2) var(--hx-space-3)",
-              color: sameLang ? "var(--hx-text-secondary)" : "var(--hx-accent-green-400)",
+              color: blocked ? "var(--hx-danger, #f87171)" : sameLang ? "var(--hx-text-secondary)" : "var(--hx-accent-green-400)",
               whiteSpace: "pre-wrap",
               minHeight: 40
             }}
@@ -165,7 +201,9 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
             {loading ? "翻译中…" : translated.trim() || "—"}
           </div>
         </div>
-        <SafetyNotice>确认前不会发送。敏感内容会被拦截；同源语言不会调用翻译以节约用量。</SafetyNotice>
+        <SafetyNotice>
+          确认前不会发送。敏感内容会被拦截；黑名单词命中不会插入输入框；同源语言不会调用翻译以节约用量。
+        </SafetyNotice>
       </div>
     </Modal>
   );

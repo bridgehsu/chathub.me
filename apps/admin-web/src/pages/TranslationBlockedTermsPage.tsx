@@ -5,7 +5,13 @@ import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { getBlockedTerms, createBlockedTerm, updateBlockedTerm, disableBlockedTerm } from "../api/translationQualityApi";
+import {
+  getBlockedTerms,
+  createBlockedTerm,
+  updateBlockedTerm,
+  disableBlockedTerm,
+  deleteBlockedTerm
+} from "../api/translationQualityApi";
 import { ApiError } from "../api/errors";
 import type { BlockedTermRow } from "../api/types";
 
@@ -103,6 +109,20 @@ export function TranslationBlockedTermsPage() {
     }
   }
 
+  async function handleDelete(row: BlockedTermRow) {
+    if (!window.confirm(`确认删除该黑名单词？\nHash：${row.term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再匹配该词。`)) return;
+    setActionError(null);
+    setBusyId(row.id);
+    try {
+      await deleteBlockedTerm(row.id);
+      reload();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "删除失败");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const cols: TableColumn<BlockedTermRow>[] = [
     { key: "match_type", header: "匹配类型", render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type },
     {
@@ -120,7 +140,7 @@ export function TranslationBlockedTermsPage() {
       <div className="hx-page-header">
         <h2 className="hx-page-title">黑名单词管理</h2>
         <span className="hx-page-sub">
-          不允许出现在翻译结果中的词。命中后标记低质量，不自动插入输入框。词条加密存储，不显示明文。词文创建后不可修改，可改严重等级或启停。
+          不允许出现在翻译结果中的词。命中后标记低质量，不自动插入输入框，并记入翻译质量统计。词条加密存储，列表不显示明文。词文创建后不可修改，可改严重等级或启停，也可删除。
         </span>
       </div>
 
@@ -163,6 +183,9 @@ export function TranslationBlockedTermsPage() {
                           </Button>
                           <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleToggle(r)}>
                             {r.enabled ? "禁用" : "启用"}
+                          </Button>
+                          <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleDelete(r)}>
+                            删除
                           </Button>
                         </div>
                       )
@@ -214,7 +237,7 @@ export function TranslationBlockedTermsPage() {
         <Modal open title="编辑黑名单词" onClose={() => setEditing(null)}>
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-2)" }}>
             {formError && <Alert tone="danger">{formError}</Alert>}
-            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后禁用旧词。</Alert>
+            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后删除或禁用旧词。</Alert>
             <div className="hx-page-sub">
               Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
             </div>
