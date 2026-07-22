@@ -1,0 +1,63 @@
+/*
+ * 桌面端会话环境分组 / 环境 API（对接 /session-env/*）。
+ */
+import { apiClient } from "./apiClient.js";
+import type { ApiClient } from "./apiClient.js";
+
+export interface SessionEnvGroupDto {
+  id: string;
+  name: string;
+  is_default: boolean;
+  sort_order: number;
+}
+
+export interface SessionEnvironmentDto {
+  id: string;
+  group_id: string | null;
+  name: string;
+  platform: string;
+  status: string;
+  owner_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionEnvBootstrap {
+  groups: SessionEnvGroupDto[];
+  environments: SessionEnvironmentDto[];
+}
+
+export function fetchSessionEnvBootstrap(client: ApiClient = apiClient): Promise<SessionEnvBootstrap> {
+  return client.get<SessionEnvBootstrap>("/session-env/bootstrap");
+}
+
+export function createSessionEnvGroup(name: string, client: ApiClient = apiClient): Promise<SessionEnvGroupDto> {
+  return client.post<SessionEnvGroupDto>("/session-env/groups", { name });
+}
+
+export function renameSessionEnvGroup(
+  id: string,
+  name: string,
+  client: ApiClient = apiClient
+): Promise<SessionEnvGroupDto> {
+  return client.patch<SessionEnvGroupDto>(`/session-env/groups/${encodeURIComponent(id)}`, { name });
+}
+
+export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient): Promise<{ deleted: boolean }> {
+  return client.del<{ deleted: boolean }>(`/session-env/groups/${encodeURIComponent(id)}`);
+}
+
+export function createSessionEnvironment(
+  input: { id?: string; name: string; group_id?: string; platform?: "whatsapp" | "telegram" },
+  client: ApiClient = apiClient
+): Promise<SessionEnvironmentDto> {
+  return client.post<SessionEnvironmentDto>("/session-env/environments", input);
+}
+
+export function patchSessionEnvironment(
+  id: string,
+  input: { name?: string; group_id?: string },
+  client: ApiClient = apiClient
+): Promise<SessionEnvironmentDto> {
+  return client.patch<SessionEnvironmentDto>(`/session-env/environments/${encodeURIComponent(id)}`, input);
+}

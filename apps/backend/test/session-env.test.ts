@@ -1,0 +1,128 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { resetSqliteDatabase } from "./helpers/sqlite-migrate.js";
+
+process.env.HX_MASTER_KEY = Buffer.alloc(32, 11).toString("base64");
+process.env.HX_LOOKUP_KEY = Buffer.alloc(32, 13).toString("base64");
+process.env.HX_JWT_SECRET = "session-env-test-secret-session-env-123456";
+process.env.DATABASE_URL = "file:./test-session-env.db";
+process.env.NODE_ENV = "test";
+
+const PW = "TestPass123!";
+
+let app: FastifyInstance;
+let prisma: import("@prisma/client").PrismaClient;
+let token: string;
+let userId: string;
+
+beforeAll(async () => {
+  resetSqliteDatabase("test-session-env.db");
+  const { PrismaClient } = await import("@prisma/client");
+  prisma = new PrismaClient();
+  const { hashPassword } = await import("../src/auth/password.js");
+  const tenant = await prisma.tenant.create({ data: { name: "t-session-env", status: "active" } });
+  const user = await prisma.user.create({
+    data: {
+      tenantId: tenant.id,
+      username: "agent",
+      nickname: "Agent",
+      passwordHash: await hashPassword(PW),
+      role: "Agent",
+      status: "active"
+    }
+  });
+  userId = user.id;
+
+  const { buildServer } = await import("../src/server.js");
+  const { loadConfig } = await import("../src/config.js");
+  app = await buildServer(loadConfig());
+  await app.ready();
+
+  token = (
+    await app.inject({ method: "POST", url: "/auth/login", payload: { username: "agent", password: PW } })
+  ).json().data.access as string;
+});
+
+afterAll(async () => {
+  await app?.close();
+  await prisma?.$disconnect();
+});
+
+const auth = () => ({ authorization: `Bearer ${token}` });
+
+describe("session-env groups & environments", () => {
+  it("bootstrap creates default group", async () => {
+    const r = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    expect(r.statusCode).toBe(200);
+    const data = r.json().data;
+    expect(data.groups.length).toBeGreaterThanOrEqual(1);
+    expect(data.groups.some((g: { is_default: boolean }) => g.is_default)).toBe(true);
+    expect(Array.isArray(data.environments)).toBe(true);
+  });
+
+  it("create / rename group and create / rename / move environment", async () => {
+    const boot = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    const defaultId = boot.json().data.groups.find((g: { is_default: boolean }) => g.is_default).id as string;
+
+    const cg = await app.inject({
+      method: "POST",
+      url: "/session-env/groups",
+      headers: auth(),
+      payload: { name: "VIP 客户" }
+    });
+    expect(cg.statusCode).toBe(201);
+    const vipId = cg.json().data.id as string;
+
+    const rg = await app.inject({
+      method: "PATCH",
+      url: `/session-env/groups/${vipId}`,
+      headers: auth(),
+      payload: { name: "重点客户" }
+    });
+    expect(rg.statusCode).toBe(200);
+    expect(rg.json().data.name).toBe("重点客户");
+
+    const ce = await app.inject({
+      method: "POST",
+      url: "/session-env/environments",
+      headers: auth(),
+      payload: { id: "env-local-test-001", name: "环境A · WA", group_id: defaultId }
+    });
+    expect(ce.statusCode).toBe(201);
+    expect(ce.json().data.id).toBe("env-local-test-001");
+    expect(ce.json().data.group_id).toBe(defaultId);
+
+    const re = await app.inject({
+      method: "PATCH",
+      url: "/session-env/environments/env-local-test-001",
+      headers: auth(),
+      payload: { name: "环境A · 改名" }
+    });
+    expect(re.statusCode).toBe(200);
+    expect(re.json().data.name).toBe("环境A · 改名");
+
+    const mv = await app.inject({
+      method: "PATCH",
+      url: "/session-env/environments/env-local-test-001",
+      headers: auth(),
+      payload: { group_id: vipId }
+    });
+    expect(mv.statusCode).toBe(200);
+    expect(mv.json().data.group_id).toBe(vipId);
+
+    const row = await prisma.accountEnv.findUnique({ where: { id: "env-local-test-001" } });
+    expect(row?.ownerUserId).toBe(userId);
+    expect(row?.groupId).toBe(vipId);
+  });
+
+  it("cannot delete default group", async () => {
+    const boot = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    const defaultId = boot.json().data.groups.find((g: { is_default: boolean }) => g.is_default).id as string;
+    const r = await app.inject({
+      method: "DELETE",
+      url: `/session-env/groups/${defaultId}`,
+      headers: auth()
+    });
+    expect(r.statusCode).toBe(400);
+  });
+});

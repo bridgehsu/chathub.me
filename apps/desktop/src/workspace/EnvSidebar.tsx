@@ -1,30 +1,104 @@
+import { useEffect, useRef, useState } from "react";
 import { Button, StatusDot, Badge, SidebarItem } from "@hx/ui";
-import { groups } from "@hx/mock-data";
 import type { DotStatus } from "@hx/ui";
-import type { SessionEnv } from "@hx/shared-types";
+import type { Group, SessionEnv } from "@hx/shared-types";
 
 const loginDot = (s: SessionEnv["loginStatus"]): DotStatus =>
   s === "online" ? "online" : s === "logged_out" ? "error" : "offline";
 
 export interface EnvSidebarProps {
   sessionEnvs: SessionEnv[];
+  groups: Group[];
   selectedEnvId: string;
   onSelectEnv: (id: string) => void;
   onNewSession: () => void;
+  onNewGroup: () => void;
+  onRenameGroup: (groupId: string, name: string) => void;
+  onRenameEnv: (envId: string, name: string) => void;
+  onMoveEnv: (envId: string, groupId: string) => void;
+  collapsedGroupIds: Set<string>;
+  onToggleGroupCollapsed: (groupId: string) => void;
   /** 整栏向左收起（通知外壳改 grid 列宽） */
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
 }
 
+type CtxMenu =
+  | { kind: "env"; x: number; y: number; envId: string }
+  | null;
+
 export function EnvSidebar({
   sessionEnvs,
+  groups,
   selectedEnvId,
   onSelectEnv,
   onNewSession,
+  onNewGroup,
+  onRenameGroup,
+  onRenameEnv,
+  onMoveEnv,
+  collapsedGroupIds,
+  onToggleGroupCollapsed,
   collapsed,
   onCollapsedChange
 }: EnvSidebarProps) {
   const selected = sessionEnvs.find((e) => e.id === selectedEnvId);
+  const [ctx, setCtx] = useState<CtxMenu>(null);
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+  const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!ctx) return;
+    const onDoc = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setCtx(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtx(null);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [ctx]);
+
+  useEffect(() => {
+    if (renamingGroupId || renamingEnvId) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingGroupId, renamingEnvId]);
+
+  const commitRename = () => {
+    const name = renameDraft.trim();
+    if (renamingGroupId) {
+      if (name) onRenameGroup(renamingGroupId, name);
+      setRenamingGroupId(null);
+    }
+    if (renamingEnvId) {
+      if (name) onRenameEnv(renamingEnvId, name);
+      setRenamingEnvId(null);
+    }
+    setRenameDraft("");
+  };
+
+  const startRenameGroup = (g: Group) => {
+    setCtx(null);
+    setRenamingEnvId(null);
+    setRenamingGroupId(g.id);
+    setRenameDraft(g.name);
+  };
+
+  const startRenameEnv = (env: SessionEnv) => {
+    setCtx(null);
+    setRenamingGroupId(null);
+    setRenamingEnvId(env.id);
+    setRenameDraft(env.name);
+  };
 
   if (collapsed) {
     return (
@@ -46,6 +120,8 @@ export function EnvSidebar({
     );
   }
 
+  const ctxEnv = ctx?.kind === "env" ? sessionEnvs.find((e) => e.id === ctx.envId) : null;
+
   return (
     <div className="hx-env">
       <div className="hx-env__head">
@@ -63,7 +139,7 @@ export function EnvSidebar({
         </button>
       </div>
       <div className="hx-env__actions">
-        <Button variant="secondary" onClick={() => undefined}>
+        <Button variant="secondary" onClick={onNewGroup}>
           + 新增分组
         </Button>
         <Button variant="primary" onClick={onNewSession}>
@@ -74,38 +150,142 @@ export function EnvSidebar({
         <SidebarItem label="聚合会话" icon="✦" />
       </div>
       <div className="hx-col-scroll">
-        {groups.map((g) => (
-          <div key={g.id}>
-            <div className="hx-env__group-title">
-              <span>▾ {g.name}</span>
-              {g.isDefault && <Badge tone="neutral">默认</Badge>}
-            </div>
-            {sessionEnvs
-              .filter((e) => e.groupId === g.id)
-              .map((e) => (
+        {groups.map((g) => {
+          const isCollapsed = collapsedGroupIds.has(g.id);
+          const envs = sessionEnvs.filter((e) => e.groupId === g.id);
+          return (
+            <div key={g.id} className="hx-env__group">
+              <div className="hx-env__group-title">
                 <button
-                  key={e.id}
-                  className={["hx-env__item", e.id === selectedEnvId ? "hx-env__item--selected" : ""].filter(Boolean).join(" ")}
-                  onClick={() => onSelectEnv(e.id)}
+                  type="button"
+                  className="hx-env__group-toggle"
+                  title={isCollapsed ? "展开分组" : "收起分组"}
+                  aria-expanded={!isCollapsed}
+                  onClick={() => onToggleGroupCollapsed(g.id)}
                 >
-                  <span className="hx-env__item-name">
-                    <StatusDot status={loginDot(e.loginStatus)} label={e.loginStatus} />
-                    {e.name}
-                  </span>
-                  <span className="hx-env__item-meta">
-                    <Badge tone="info">WhatsApp</Badge>
-                    {/* 代理功能开发中：UI 固定展示 off */}
-                    <Badge tone="neutral">代理 off</Badge>
-                    <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
-                  </span>
-                  <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-                    最近同步 {e.lastSyncAt || "—"}
+                  <span className="hx-env__group-chevron" aria-hidden>
+                    {isCollapsed ? "▸" : "▾"}
                   </span>
                 </button>
-              ))}
-          </div>
-        ))}
+                {renamingGroupId === g.id ? (
+                  <input
+                    ref={renameInputRef}
+                    className="hx-env__rename-input"
+                    value={renameDraft}
+                    maxLength={64}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitRename();
+                      if (e.key === "Escape") {
+                        setRenamingGroupId(null);
+                        setRenameDraft("");
+                      }
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="hx-env__group-name"
+                    title="双击改名"
+                    onDoubleClick={() => startRenameGroup(g)}
+                  >
+                    {g.name}
+                  </button>
+                )}
+                {g.isDefault ? <Badge tone="neutral">默认</Badge> : null}
+                <button
+                  type="button"
+                  className="hx-env__group-edit"
+                  title="重命名分组"
+                  onClick={() => startRenameGroup(g)}
+                >
+                  ✎
+                </button>
+              </div>
+              {!isCollapsed
+                ? envs.map((e) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      className={["hx-env__item", e.id === selectedEnvId ? "hx-env__item--selected" : ""]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={() => onSelectEnv(e.id)}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        setCtx({ kind: "env", x: ev.clientX, y: ev.clientY, envId: e.id });
+                      }}
+                    >
+                      {renamingEnvId === e.id ? (
+                        <input
+                          ref={renameInputRef}
+                          className="hx-env__rename-input"
+                          value={renameDraft}
+                          maxLength={64}
+                          onClick={(ev) => ev.stopPropagation()}
+                          onChange={(ev) => setRenameDraft(ev.target.value)}
+                          onBlur={commitRename}
+                          onKeyDown={(ev) => {
+                            if (ev.key === "Enter") commitRename();
+                            if (ev.key === "Escape") {
+                              setRenamingEnvId(null);
+                              setRenameDraft("");
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span className="hx-env__item-name">
+                          <StatusDot status={loginDot(e.loginStatus)} label={e.loginStatus} />
+                          {e.name}
+                        </span>
+                      )}
+                      <span className="hx-env__item-meta">
+                        <Badge tone="info">WhatsApp</Badge>
+                        <Badge tone="neutral">代理 off</Badge>
+                        <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
+                      </span>
+                      <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
+                        最近同步 {e.lastSyncAt || "—"}
+                      </span>
+                    </button>
+                  ))
+                : null}
+            </div>
+          );
+        })}
       </div>
+
+      {ctx && ctxEnv ? (
+        <div
+          ref={menuRef}
+          className="hx-env__ctx"
+          style={{ left: ctx.x, top: ctx.y }}
+          role="menu"
+        >
+          <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
+            重命名环境
+          </button>
+          <div className="hx-env__ctx-sep" />
+          <div className="hx-env__ctx-label">迁移到分组</div>
+          {groups.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className="hx-env__ctx-item"
+              role="menuitem"
+              disabled={g.id === ctxEnv.groupId}
+              onClick={() => {
+                onMoveEnv(ctxEnv.id, g.id);
+                setCtx(null);
+              }}
+            >
+              {g.name}
+              {g.id === ctxEnv.groupId ? " · 当前" : ""}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

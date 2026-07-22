@@ -34,8 +34,23 @@ import {
   resolveDesktopTranslationPolicy
 } from "../api/translationPolicy";
 import { useUpdateGate } from "../app/UpdateProvider";
-import { createLocalSessionEnvironment, loadSessionEnvironments, saveLocalSessionEnvironments, applyEnvSyncTimes } from "./sessionEnvironments";
+import {
+  createEnvironmentRemote,
+  createGroupRemote,
+  loadCachedGroups,
+  loadCollapsedGroupIds,
+  loadSessionEnvironments,
+  moveEnvironmentRemote,
+  renameEnvironmentRemote,
+  renameGroupRemote,
+  saveCachedGroups,
+  saveCollapsedGroupIds,
+  saveLocalSessionEnvironments,
+  applyEnvSyncTimes,
+  syncSessionEnvironmentsFromServer
+} from "./sessionEnvironments";
 import { defaultTranslationSettings } from "@hx/mock-data";
+import type { Group } from "@hx/shared-types";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
   translation: "翻译设置",
@@ -64,6 +79,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     composer: open === "confirm" ? "你好，最近怎么样？" : ""
   });
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
+  const [envGroups, setEnvGroups] = useState<Group[]>(() => loadCachedGroups(user));
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState(() => loadCollapsedGroupIds(user));
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
@@ -73,8 +90,28 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   useEffect(() => {
     const next = loadSessionEnvironments(user);
     setSessionEnvs(next);
-    if (!next.some((e) => e.id === ws.selectedEnvId)) ws.setSelectedEnvId(next[0]?.id ?? "env1");
+    setEnvGroups(loadCachedGroups(user));
+    setCollapsedGroupIds(loadCollapsedGroupIds(user));
+    if (!next.some((e) => e.id === ws.selectedEnvId)) ws.setSelectedEnvId(next[0]?.id ?? "");
   }, [user.tenant_id, user.user_id, user.nickname]);
+
+  useEffect(() => {
+    if (!backendOnline) return;
+    let cancelled = false;
+    void (async () => {
+      const local = loadSessionEnvironments(user);
+      const synced = await syncSessionEnvironmentsFromServer(user, local);
+      if (cancelled || !synced) return;
+      setEnvGroups(synced.groups);
+      setSessionEnvs(synced.envs);
+      if (!synced.envs.some((e) => e.id === ws.selectedEnvId)) {
+        ws.setSelectedEnvId(synced.envs[0]?.id ?? "");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user.tenant_id, user.user_id, backendOnline]);
 
   // 常连 realtime：接管状态变更立刻刷新遮罩（不依赖 5s 轮询）
   useEffect(() => {
@@ -104,12 +141,84 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
   const envLoggedOut = env?.loginStatus === "logged_out";
   const launchNewSession = () => {
-    const nextEnv = createLocalSessionEnvironment(user, sessionEnvs);
-    const next = [...sessionEnvs, nextEnv];
-    setSessionEnvs(next);
-    saveLocalSessionEnvironments(user, next);
-    ws.setSelectedEnvId(nextEnv.id);
-    ws.closeSessionConfig();
+    void (async () => {
+      const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+      const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId);
+      const next = [...sessionEnvs, nextEnv];
+      setSessionEnvs(next);
+      saveLocalSessionEnvironments(user, next);
+      ws.setSelectedEnvId(nextEnv.id);
+      ws.closeSessionConfig();
+    })();
+  };
+
+  const handleNewGroup = () => {
+    const name = window.prompt("请输入分组名称", "新分组");
+    if (!name?.trim()) return;
+    void (async () => {
+      try {
+        const group = await createGroupRemote(user, name.trim());
+        const next = [...envGroups.filter((g) => g.id !== group.id), group];
+        setEnvGroups(next);
+        saveCachedGroups(user, next);
+      } catch {
+        const id =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? `g-local-${crypto.randomUUID()}`
+            : `g-local-${Date.now()}`;
+        const group: Group = { id, name: name.trim() };
+        const next = [...envGroups, group];
+        setEnvGroups(next);
+        saveCachedGroups(user, next);
+      }
+    })();
+  };
+
+  const handleRenameGroup = (groupId: string, name: string) => {
+    void (async () => {
+      try {
+        const group = await renameGroupRemote(user, groupId, name);
+        const next = envGroups.map((g) => (g.id === groupId ? group : g));
+        setEnvGroups(next);
+        saveCachedGroups(user, next);
+      } catch {
+        const next = envGroups.map((g) => (g.id === groupId ? { ...g, name } : g));
+        setEnvGroups(next);
+        saveCachedGroups(user, next);
+      }
+    })();
+  };
+
+  const handleRenameEnv = (envId: string, name: string) => {
+    const target = sessionEnvs.find((e) => e.id === envId);
+    if (!target) return;
+    void (async () => {
+      const updated = await renameEnvironmentRemote(user, target, name);
+      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+      setSessionEnvs(next);
+      saveLocalSessionEnvironments(user, next);
+    })();
+  };
+
+  const handleMoveEnv = (envId: string, groupId: string) => {
+    const target = sessionEnvs.find((e) => e.id === envId);
+    if (!target) return;
+    void (async () => {
+      const updated = await moveEnvironmentRemote(user, target, groupId);
+      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+      setSessionEnvs(next);
+      saveLocalSessionEnvironments(user, next);
+    })();
+  };
+
+  const handleToggleGroupCollapsed = (groupId: string) => {
+    setCollapsedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      saveCollapsedGroupIds(user, next);
+      return next;
+    });
   };
 
   // MVP 2：Electron 桥存在则进入 WhatsApp 容器模式；纯浏览器或 ?mock 时回退 MVP 1 mock 聊天区。
@@ -437,9 +546,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={sessionEnvs}
+            groups={envGroups}
             selectedEnvId={ws.selectedEnvId}
             onSelectEnv={ws.setSelectedEnvId}
             onNewSession={ws.openSessionConfig}
+            onNewGroup={handleNewGroup}
+            onRenameGroup={handleRenameGroup}
+            onRenameEnv={handleRenameEnv}
+            onMoveEnv={handleMoveEnv}
+            collapsedGroupIds={collapsedGroupIds}
+            onToggleGroupCollapsed={handleToggleGroupCollapsed}
             collapsed={envSidebarCollapsed}
             onCollapsedChange={setEnvSidebarCollapsed}
           />

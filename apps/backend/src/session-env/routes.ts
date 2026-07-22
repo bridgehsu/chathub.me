@@ -1,0 +1,111 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { getPrisma } from "../db.js";
+import { requireAuth } from "../auth/middleware.js";
+import {
+  bootstrapSessionEnv,
+  createEnvironment,
+  createGroup,
+  deleteGroup,
+  patchEnvironment,
+  renameGroup
+} from "./service.js";
+
+const nameSchema = z.string().trim().min(1).max(64);
+const idSchema = z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/);
+
+const createGroupBody = z.object({ name: nameSchema }).strict();
+const patchGroupBody = z.object({ name: nameSchema }).strict();
+const createEnvBody = z
+  .object({
+    id: idSchema.optional(),
+    name: nameSchema,
+    group_id: z.string().trim().min(1).max(128).optional(),
+    platform: z.enum(["whatsapp", "telegram"]).optional()
+  })
+  .strict();
+const patchEnvBody = z
+  .object({
+    name: nameSchema.optional(),
+    group_id: z.string().trim().min(1).max(128).optional()
+  })
+  .strict()
+  .refine((v) => v.name !== undefined || v.group_id !== undefined, {
+    message: "name_or_group_id_required"
+  });
+
+/** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
+export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
+  const prisma = getPrisma();
+
+  app.get("/session-env/bootstrap", { preHandler: [requireAuth] }, async (req, reply) => {
+    const u = req.user!;
+    const data = await bootstrapSessionEnv(prisma, u.tenant_id, u.sub);
+    return reply.send({ ok: true, data });
+  });
+
+  app.post("/session-env/groups", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = createGroupBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const group = await createGroup(prisma, u.tenant_id, u.sub, parsed.data.name);
+    return reply.status(201).send({ ok: true, data: group });
+  });
+
+  app.patch("/session-env/groups/:id", { preHandler: [requireAuth] }, async (req, reply) => {
+    const id = z.string().min(1).max(128).safeParse((req.params as { id?: string }).id);
+    const parsed = patchGroupBody.safeParse(req.body);
+    if (!id.success || !parsed.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const group = await renameGroup(prisma, u.tenant_id, u.sub, id.data, parsed.data.name);
+    if (!group) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    return reply.send({ ok: true, data: group });
+  });
+
+  app.delete("/session-env/groups/:id", { preHandler: [requireAuth] }, async (req, reply) => {
+    const id = z.string().min(1).max(128).safeParse((req.params as { id?: string }).id);
+    if (!id.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const result = await deleteGroup(prisma, u.tenant_id, u.sub, id.data);
+    if (result === "not_found") return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (result === "default_forbidden") {
+      return reply.status(400).send({ ok: false, error: "default_group_forbidden", message: "默认分组不可删除", reqId: req.id });
+    }
+    return reply.send({ ok: true, data: { deleted: true } });
+  });
+
+  app.post("/session-env/environments", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = createEnvBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const result = await createEnvironment(prisma, u.tenant_id, u.sub, parsed.data);
+    if (!result.ok) {
+      const status = result.error === "id_conflict" ? 409 : 404;
+      return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
+    }
+    return reply.status(201).send({ ok: true, data: result.env });
+  });
+
+  app.patch("/session-env/environments/:id", { preHandler: [requireAuth] }, async (req, reply) => {
+    const id = z.string().min(1).max(128).safeParse((req.params as { id?: string }).id);
+    const parsed = patchEnvBody.safeParse(req.body);
+    if (!id.success || !parsed.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const result = await patchEnvironment(prisma, u.tenant_id, u.sub, id.data, parsed.data);
+    if (!result.ok) {
+      const status = result.error === "not_found" ? 404 : 404;
+      return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
+    }
+    return reply.send({ ok: true, data: result.env });
+  });
+}

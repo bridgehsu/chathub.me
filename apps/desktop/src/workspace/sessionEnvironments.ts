@@ -1,12 +1,29 @@
 import { sessionEnvs as defaultSessionEnvs } from "@hx/mock-data";
-import type { SessionEnv } from "@hx/shared-types";
+import type { Group, SessionEnv } from "@hx/shared-types";
 import type { AuthUser } from "../api/types";
+import type { SessionEnvBootstrap, SessionEnvGroupDto, SessionEnvironmentDto } from "../api/sessionEnvApi";
+import {
+  createSessionEnvironment,
+  createSessionEnvGroup,
+  fetchSessionEnvBootstrap,
+  patchSessionEnvironment,
+  renameSessionEnvGroup
+} from "../api/sessionEnvApi";
+import { ApiError } from "../api/errors";
 
 const KEY_PREFIX = "hx_desktop_session_envs";
+const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
+const COLLAPSED_KEY_PREFIX = "hx_desktop_group_collapsed";
 const NICKNAME_MAX = 8;
 
 function storageKey(user: AuthUser): string {
   return `${KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
+}
+function groupsStorageKey(user: AuthUser): string {
+  return `${GROUPS_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
+}
+function collapsedStorageKey(user: AuthUser): string {
+  return `${COLLAPSED_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
 }
 
 /** 侧栏 @ 展示：优先账号昵称，否则用户名前 8 字。 */
@@ -28,14 +45,14 @@ function safeSessionEnv(value: unknown, fallbackNickname: string): SessionEnv | 
   const id = typeof v.id === "string" ? v.id : "";
   const name = typeof v.name === "string" ? v.name : "";
   const groupId = typeof v.groupId === "string" ? v.groupId : "g-default";
-  if (!id || !name || !id.startsWith("env-local-")) return null;
+  if (!id || !name) return null;
   const owner = typeof v.owner === "string" ? v.owner : "local";
   const nicknameRaw = typeof v.nickname === "string" ? v.nickname.trim() : "";
   return {
     id,
     groupId,
     name,
-    platform: "whatsapp",
+    platform: v.platform === "telegram" ? "telegram" : "whatsapp",
     owner,
     nickname: (nicknameRaw || fallbackNickname).slice(0, NICKNAME_MAX),
     loginStatus: v.loginStatus === "online" || v.loginStatus === "logged_out" ? v.loginStatus : "offline",
@@ -53,6 +70,78 @@ function withAccountNickname(envs: SessionEnv[], nickname: string): SessionEnv[]
   }));
 }
 
+function groupFromDto(g: SessionEnvGroupDto): Group {
+  return { id: g.id, name: g.name, isDefault: g.is_default };
+}
+
+function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv | null): SessionEnv {
+  const nickname = resolveAccountNickname(user);
+  return {
+    id: e.id,
+    groupId: e.group_id || "g-default",
+    name: e.name,
+    platform: e.platform === "telegram" ? "telegram" : "whatsapp",
+    owner: user.username,
+    nickname,
+    loginStatus: prev?.loginStatus ?? "offline",
+    proxyOn: false,
+    fingerprintOn: prev?.fingerprintOn ?? true,
+    lastSyncAt: prev?.lastSyncAt ?? "—"
+  };
+}
+
+export function loadCachedGroups(user: AuthUser): Group[] {
+  if (typeof localStorage === "undefined") {
+    return [
+      { id: "g-default", name: "默认分组", isDefault: true },
+      { id: "g-vip", name: "VIP 客户" }
+    ];
+  }
+  try {
+    const raw = localStorage.getItem(groupsStorageKey(user));
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return [
+        { id: "g-default", name: "默认分组", isDefault: true },
+        { id: "g-vip", name: "VIP 客户" }
+      ];
+    }
+    return (parsed as unknown[])
+      .map((g: unknown): Group | null => {
+        if (!g || typeof g !== "object") return null;
+        const v = g as Record<string, unknown>;
+        const id = typeof v.id === "string" ? v.id : "";
+        const name = typeof v.name === "string" ? v.name : "";
+        if (!id || !name) return null;
+        return { id, name, isDefault: v.isDefault === true };
+      })
+      .filter((g): g is Group => g !== null);
+  } catch {
+    return [{ id: "g-default", name: "默认分组", isDefault: true }];
+  }
+}
+
+export function saveCachedGroups(user: AuthUser, groups: Group[]): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(groupsStorageKey(user), JSON.stringify(groups));
+}
+
+export function loadCollapsedGroupIds(user: AuthUser): Set<string> {
+  if (typeof localStorage === "undefined") return new Set();
+  try {
+    const raw = localStorage.getItem(collapsedStorageKey(user));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveCollapsedGroupIds(user: AuthUser, ids: Set<string>): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(collapsedStorageKey(user), JSON.stringify([...ids]));
+}
+
 export function loadSessionEnvironments(user: AuthUser): SessionEnv[] {
   const nickname = resolveAccountNickname(user);
   if (typeof localStorage === "undefined") return withAccountNickname(defaultSessionEnvs, nickname);
@@ -62,21 +151,33 @@ export function loadSessionEnvironments(user: AuthUser): SessionEnv[] {
     const local = Array.isArray(parsed)
       ? parsed.map((x) => safeSessionEnv(x, nickname)).filter((x): x is SessionEnv => !!x)
       : [];
-    const seen = new Set(defaultSessionEnvs.map((e) => e.id));
-    return withAccountNickname([...defaultSessionEnvs, ...local.filter((e) => !seen.has(e.id))], nickname);
+    if (local.length > 0) return withAccountNickname(local, nickname);
+    // 无缓存时不再强制塞 mock 环境（避免与后端真实环境混杂）；保留 mock 仅作浏览器 ?mock 兜底
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    if (params?.has("mock")) return withAccountNickname(defaultSessionEnvs, nickname);
+    return [];
   } catch {
-    return withAccountNickname(defaultSessionEnvs, nickname);
+    return [];
   }
 }
 
-export function createLocalSessionEnvironment(user: AuthUser, existing: SessionEnv[]): SessionEnv {
+export function createLocalSessionEnvironment(
+  user: AuthUser,
+  existing: SessionEnv[],
+  groupId?: string
+): SessionEnv {
   const randomId =
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const defaultGroupId =
+    groupId ||
+    loadCachedGroups(user).find((g) => g.isDefault)?.id ||
+    loadCachedGroups(user)[0]?.id ||
+    "g-default";
   return {
     id: `env-local-${randomId}`,
-    groupId: "g-default",
+    groupId: defaultGroupId,
     name: `环境${existing.length + 1} · WA-NEW`,
     platform: "whatsapp",
     owner: user.username,
@@ -90,8 +191,7 @@ export function createLocalSessionEnvironment(user: AuthUser, existing: SessionE
 
 export function saveLocalSessionEnvironments(user: AuthUser, envs: SessionEnv[]): void {
   if (typeof localStorage === "undefined") return;
-  const localOnly = envs.filter((e) => e.id.startsWith("env-local-"));
-  localStorage.setItem(storageKey(user), JSON.stringify(localOnly));
+  localStorage.setItem(storageKey(user), JSON.stringify(envs));
 }
 
 /** 按环境更新最近同步时间（presence 心跳成功后）。 */
@@ -109,4 +209,171 @@ export function applyEnvSyncTimes(
     return { ...e, lastSyncAt: at, proxyOn: false };
   });
   return changed ? next : envs;
+}
+
+function mergeLoginState(serverEnvs: SessionEnv[], previous: SessionEnv[]): SessionEnv[] {
+  const prevMap = new Map(previous.map((e) => [e.id, e]));
+  return serverEnvs.map((e) => {
+    const p = prevMap.get(e.id);
+    if (!p) return e;
+    return {
+      ...e,
+      loginStatus: p.loginStatus,
+      fingerprintOn: p.fingerprintOn,
+      lastSyncAt: p.lastSyncAt !== "—" ? p.lastSyncAt : e.lastSyncAt
+    };
+  });
+}
+
+function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: SessionEnv[]): {
+  groups: Group[];
+  envs: SessionEnv[];
+} {
+  const prevMap = new Map(previous.map((e) => [e.id, e]));
+  const groups = data.groups.map(groupFromDto);
+  const envs = data.environments.map((e) => envFromDto(e, user, prevMap.get(e.id) ?? null));
+  return { groups, envs: mergeLoginState(envs, previous) };
+}
+
+/**
+ * 从后端拉取分组+环境；把仅存在于本地的分组/环境补传到后端（环境保留原 id，避免 WA partition 丢失）。
+ */
+export async function syncSessionEnvironmentsFromServer(
+  user: AuthUser,
+  previous: SessionEnv[]
+): Promise<{ groups: Group[]; envs: SessionEnv[] } | null> {
+  try {
+    let data = await fetchSessionEnvBootstrap();
+    const localGroups = loadCachedGroups(user);
+    const serverGroupIds = new Set(data.groups.map((g) => g.id));
+    const groupIdRemap = new Map<string, string>();
+
+    // 本地离线新建的分组：按名称补传到后端，并记录 id 映射
+    for (const lg of localGroups) {
+      if (serverGroupIds.has(lg.id)) {
+        groupIdRemap.set(lg.id, lg.id);
+        continue;
+      }
+      if (lg.isDefault) {
+        const def = data.groups.find((g) => g.is_default);
+        if (def) groupIdRemap.set(lg.id, def.id);
+        continue;
+      }
+      try {
+        const created = await createSessionEnvGroup(lg.name);
+        groupIdRemap.set(lg.id, created.id);
+        serverGroupIds.add(created.id);
+        data.groups.push(created);
+      } catch {
+        /* skip */
+      }
+    }
+
+    const serverIds = new Set(data.environments.map((e) => e.id));
+    const defaultGroupId =
+      data.groups.find((g) => g.is_default)?.id || data.groups[0]?.id || null;
+
+    for (const local of previous) {
+      if (serverIds.has(local.id)) continue;
+      if (!defaultGroupId) continue;
+      const mappedGroup =
+        groupIdRemap.get(local.groupId) ||
+        (data.groups.some((g) => g.id === local.groupId) ? local.groupId : defaultGroupId);
+      try {
+        await createSessionEnvironment({
+          id: local.id,
+          name: local.name,
+          group_id: mappedGroup,
+          platform: local.platform === "telegram" ? "telegram" : "whatsapp"
+        });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === "conflict")) {
+          /* skip this local env */
+        }
+      }
+    }
+
+    // 已在服务端的环境：若本地改过分组且映射后不同，尝试 PATCH
+    for (const local of previous) {
+      if (!serverIds.has(local.id)) continue;
+      const mapped = groupIdRemap.get(local.groupId) || local.groupId;
+      const serverEnv = data.environments.find((e) => e.id === local.id);
+      if (!serverEnv || !mapped || serverEnv.group_id === mapped) continue;
+      if (!data.groups.some((g) => g.id === mapped)) continue;
+      try {
+        await patchSessionEnvironment(local.id, { group_id: mapped });
+      } catch {
+        /* ignore */
+      }
+    }
+
+    data = await fetchSessionEnvBootstrap();
+    const merged = fromBootstrap(data, user, previous);
+    saveCachedGroups(user, merged.groups);
+    saveLocalSessionEnvironments(user, merged.envs);
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+export async function createGroupRemote(user: AuthUser, name: string): Promise<Group> {
+  const dto = await createSessionEnvGroup(name.trim());
+  const group = groupFromDto(dto);
+  const groups = [...loadCachedGroups(user).filter((g) => g.id !== group.id), group];
+  saveCachedGroups(user, groups);
+  return group;
+}
+
+export async function renameGroupRemote(user: AuthUser, groupId: string, name: string): Promise<Group> {
+  const dto = await renameSessionEnvGroup(groupId, name.trim());
+  const group = groupFromDto(dto);
+  const groups = loadCachedGroups(user).map((g) => (g.id === group.id ? group : g));
+  saveCachedGroups(user, groups);
+  return group;
+}
+
+export async function createEnvironmentRemote(
+  user: AuthUser,
+  existing: SessionEnv[],
+  groupId?: string
+): Promise<SessionEnv> {
+  const draft = createLocalSessionEnvironment(user, existing, groupId);
+  try {
+    const dto = await createSessionEnvironment({
+      id: draft.id,
+      name: draft.name,
+      group_id: draft.groupId,
+      platform: "whatsapp"
+    });
+    return envFromDto(dto, user, draft);
+  } catch {
+    return draft;
+  }
+}
+
+export async function renameEnvironmentRemote(
+  user: AuthUser,
+  env: SessionEnv,
+  name: string
+): Promise<SessionEnv> {
+  try {
+    const dto = await patchSessionEnvironment(env.id, { name: name.trim() });
+    return envFromDto(dto, user, { ...env, name: name.trim() });
+  } catch {
+    return { ...env, name: name.trim() };
+  }
+}
+
+export async function moveEnvironmentRemote(
+  user: AuthUser,
+  env: SessionEnv,
+  groupId: string
+): Promise<SessionEnv> {
+  try {
+    const dto = await patchSessionEnvironment(env.id, { group_id: groupId });
+    return envFromDto(dto, user, { ...env, groupId });
+  } catch {
+    return { ...env, groupId };
+  }
 }

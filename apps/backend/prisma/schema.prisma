@@ -20,6 +20,7 @@ model Tenant {
 
   users      User[]
   accounts   AccountEnv[]
+  sessionEnvGroups SessionEnvGroup[]
   auditLogs  AuditLog[]
   settings   SystemSetting[]
   translationSettings TranslationSetting[]
@@ -48,6 +49,7 @@ model User {
   refreshTokens RefreshToken[]
   ownedEnvs     AccountEnv[]   @relation("OwnerEnvs")
   assignedEnvs  AccountEnv[]   @relation("AssignedEnvs")
+  sessionEnvGroups SessionEnvGroup[]
   auditLogs     AuditLog[]
   translationUsage TranslationUsage[]
 
@@ -82,11 +84,31 @@ model Permission {
   @@map("permissions")
 }
 
+// 桌面端会话环境分组（按用户隔离）
+model SessionEnvGroup {
+  id        String   @id @default(cuid())
+  tenantId  String   @map("tenant_id")
+  userId    String   @map("user_id")
+  name      String
+  isDefault Boolean  @default(false) @map("is_default")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant       @relation(fields: [tenantId], references: [id])
+  user   User         @relation(fields: [userId], references: [id])
+  envs   AccountEnv[]
+
+  @@index([tenantId, userId], map: "ix_session_env_group_user")
+  @@map("session_env_groups")
+}
+
 model AccountEnv {
   id                String   @id @default(cuid())
   tenantId          String   @map("tenant_id")
   platform          String   @default("whatsapp")
   name              String
+  groupId           String?  @map("group_id")
   ownerUserId       String?  @map("owner_user_id")
   assignedUserId    String?  @map("assigned_user_id")
   status            String   @default("active")
@@ -94,11 +116,13 @@ model AccountEnv {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  tenant   Tenant @relation(fields: [tenantId], references: [id])
-  owner    User?  @relation("OwnerEnvs", fields: [ownerUserId], references: [id])
-  assignee User?  @relation("AssignedEnvs", fields: [assignedUserId], references: [id])
+  tenant   Tenant           @relation(fields: [tenantId], references: [id])
+  group    SessionEnvGroup? @relation(fields: [groupId], references: [id])
+  owner    User?            @relation("OwnerEnvs", fields: [ownerUserId], references: [id])
+  assignee User?            @relation("AssignedEnvs", fields: [assignedUserId], references: [id])
 
   @@index([tenantId], map: "ix_env_tenant")
+  @@index([groupId], map: "ix_env_group")
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
   @@map("account_envs")

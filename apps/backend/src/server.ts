@@ -31,6 +31,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
 import { mediaRoutes } from "./media/routes.js";
 import { monitorRoutes } from "./monitor/routes.js";
+import { sessionEnvRoutes } from "./session-env/routes.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
@@ -139,6 +140,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(ttsClientRoutes);
   void app.register(mediaRoutes);
   void app.register(monitorRoutes);
+  void app.register(sessionEnvRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());
