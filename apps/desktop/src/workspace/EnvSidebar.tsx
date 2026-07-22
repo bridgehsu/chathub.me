@@ -1,10 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button, StatusDot, Badge, SidebarItem } from "@hx/ui";
 import type { DotStatus } from "@hx/ui";
 import type { Group, SessionEnv } from "@hx/shared-types";
 
 const loginDot = (s: SessionEnv["loginStatus"]): DotStatus =>
   s === "online" ? "online" : s === "logged_out" ? "error" : "offline";
+
+/** 右键菜单优先出现在鼠标左侧，并尽量限制在会话环境栏内，避免被原生 WhatsApp 层遮挡。 */
+function placeCtxMenu(
+  anchorX: number,
+  anchorY: number,
+  width: number,
+  height: number,
+  sidebarRight?: number
+): { left: number; top: number } {
+  const pad = 8;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxRight = Math.min(vw - pad, sidebarRight != null ? sidebarRight - pad : vw - pad);
+  // 默认：菜单右边缘贴着点击点（整体在左侧）
+  let left = anchorX - width;
+  if (left < pad) left = pad;
+  if (left + width > maxRight) left = Math.max(pad, maxRight - width);
+  let top = anchorY;
+  if (top + height > vh - pad) top = Math.max(pad, vh - height - pad);
+  if (top < pad) top = pad;
+  return { left, top };
+}
 
 export interface EnvSidebarProps {
   sessionEnvs: SessionEnv[];
@@ -24,7 +47,7 @@ export interface EnvSidebarProps {
 }
 
 type CtxMenu =
-  | { kind: "env"; x: number; y: number; envId: string }
+  | { kind: "env"; x: number; y: number; left: number; top: number; envId: string }
   | null;
 
 export function EnvSidebar({
@@ -48,7 +71,10 @@ export function EnvSidebar({
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+
+  const sidebarRight = () => rootRef.current?.getBoundingClientRect().right;
 
   useEffect(() => {
     if (!ctx) return;
@@ -64,6 +90,16 @@ export function EnvSidebar({
       document.removeEventListener("mousedown", onDoc);
       document.removeEventListener("keydown", onKey);
     };
+  }, [ctx]);
+
+  // 按实际尺寸把菜单钳到侧栏/视口内，并保持在点击点左侧（不被 WA 原生层盖住）
+  useLayoutEffect(() => {
+    if (!ctx || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const next = placeCtxMenu(ctx.x, ctx.y, rect.width || 180, rect.height || 160, sidebarRight());
+    if (next.left !== ctx.left || next.top !== ctx.top) {
+      setCtx({ ...ctx, left: next.left, top: next.top });
+    }
   }, [ctx]);
 
   useEffect(() => {
@@ -123,7 +159,7 @@ export function EnvSidebar({
   const ctxEnv = ctx?.kind === "env" ? sessionEnvs.find((e) => e.id === ctx.envId) : null;
 
   return (
-    <div className="hx-env">
+    <div className="hx-env" ref={rootRef}>
       <div className="hx-env__head">
         <button
           type="button"
@@ -214,7 +250,15 @@ export function EnvSidebar({
                       onClick={() => onSelectEnv(e.id)}
                       onContextMenu={(ev) => {
                         ev.preventDefault();
-                        setCtx({ kind: "env", x: ev.clientX, y: ev.clientY, envId: e.id });
+                        const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 160, sidebarRight());
+                        setCtx({
+                          kind: "env",
+                          x: ev.clientX,
+                          y: ev.clientY,
+                          left: pos.left,
+                          top: pos.top,
+                          envId: e.id
+                        });
                       }}
                     >
                       {renamingEnvId === e.id ? (
@@ -256,36 +300,39 @@ export function EnvSidebar({
         })}
       </div>
 
-      {ctx && ctxEnv ? (
-        <div
-          ref={menuRef}
-          className="hx-env__ctx"
-          style={{ left: ctx.x, top: ctx.y }}
-          role="menu"
-        >
-          <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
-            重命名环境
-          </button>
-          <div className="hx-env__ctx-sep" />
-          <div className="hx-env__ctx-label">迁移到分组</div>
-          {groups.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              className="hx-env__ctx-item"
-              role="menuitem"
-              disabled={g.id === ctxEnv.groupId}
-              onClick={() => {
-                onMoveEnv(ctxEnv.id, g.id);
-                setCtx(null);
-              }}
+      {ctx && ctxEnv && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className="hx-env__ctx"
+              style={{ left: ctx.left, top: ctx.top }}
+              role="menu"
             >
-              {g.name}
-              {g.id === ctxEnv.groupId ? " · 当前" : ""}
-            </button>
-          ))}
-        </div>
-      ) : null}
+              <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
+                重命名环境
+              </button>
+              <div className="hx-env__ctx-sep" />
+              <div className="hx-env__ctx-label">迁移到分组</div>
+              {groups.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className="hx-env__ctx-item"
+                  role="menuitem"
+                  disabled={g.id === ctxEnv.groupId}
+                  onClick={() => {
+                    onMoveEnv(ctxEnv.id, g.id);
+                    setCtx(null);
+                  }}
+                >
+                  {g.name}
+                  {g.id === ctxEnv.groupId ? " · 当前" : ""}
+                </button>
+              ))}
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

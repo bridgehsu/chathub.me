@@ -303,14 +303,23 @@ html, body, #root { height: 100%; margin: 0; }
   background: transparent;
   color: inherit;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 2px 4px;
   line-height: 1;
   font: inherit;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.hx-env__group-toggle:hover {
+  background: color-mix(in srgb, var(--hx-bg-space-700) 70%, transparent);
 }
 .hx-env__group-chevron {
-  display: inline-block;
-  width: 1em;
-  color: var(--hx-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25em;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--hx-text-secondary);
 }
 .hx-env__group-name {
   border: none;
@@ -372,9 +381,10 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-env__item-meta { display: flex; flex-wrap: wrap; gap: 4px; }
 .hx-env__ctx {
   position: fixed;
-  z-index: 1000;
+  /* 高于 React 层叠；仍须落在侧栏区域内，否则会被 Electron WA WebContentsView 盖住 */
+  z-index: 10000;
   min-width: 160px;
-  max-width: 240px;
+  max-width: 220px;
   padding: 4px 0;
   background: var(--hx-bg-space-800, #1a1f2e);
   border: 1px solid var(--hx-border-subtle);

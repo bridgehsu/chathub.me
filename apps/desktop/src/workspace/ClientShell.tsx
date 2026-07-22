@@ -5,7 +5,7 @@ import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./WhatsAppHost";
-import { Drawer } from "@hx/ui";
+import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
 import { ProfilePanel } from "./panels/ProfilePanel";
@@ -81,6 +81,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
   const [envGroups, setEnvGroups] = useState<Group[]>(() => loadCachedGroups(user));
   const [collapsedGroupIds, setCollapsedGroupIds] = useState(() => loadCollapsedGroupIds(user));
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("新分组");
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
@@ -153,11 +155,17 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const handleNewGroup = () => {
-    const name = window.prompt("请输入分组名称", "新分组");
-    if (!name?.trim()) return;
+    setNewGroupName("新分组");
+    setNewGroupOpen(true);
+  };
+
+  const submitNewGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    setNewGroupOpen(false);
     void (async () => {
       try {
-        const group = await createGroupRemote(user, name.trim());
+        const group = await createGroupRemote(user, name);
         const next = [...envGroups.filter((g) => g.id !== group.id), group];
         setEnvGroups(next);
         saveCachedGroups(user, next);
@@ -166,7 +174,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           typeof crypto !== "undefined" && "randomUUID" in crypto
             ? `g-local-${crypto.randomUUID()}`
             : `g-local-${Date.now()}`;
-        const group: Group = { id, name: name.trim() };
+        const group: Group = { id, name };
         const next = [...envGroups, group];
         setEnvGroups(next);
         saveCachedGroups(user, next);
@@ -229,6 +237,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。
   const overlayOpen =
     imOpen ||
+    newGroupOpen ||
     ws.activePanel !== null ||
     ws.sessionConfigOpen ||
     ws.translateConfirmOpen ||
@@ -613,6 +622,33 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         onClose={ws.closeSessionConfig}
         onLaunch={launchNewSession}
       />
+
+      <Modal
+        open={newGroupOpen}
+        title="新增分组"
+        onClose={() => setNewGroupOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNewGroupOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!newGroupName.trim()} onClick={submitNewGroup}>
+              创建
+            </Button>
+          </>
+        }
+      >
+        <Input
+          label="分组名称"
+          value={newGroupName}
+          maxLength={64}
+          autoFocus
+          onChange={(e) => setNewGroupName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && newGroupName.trim()) submitNewGroup();
+          }}
+        />
+      </Modal>
 
       <TranslateConfirmModal
         open={Boolean(outboundPreview) || ws.translateConfirmOpen}
