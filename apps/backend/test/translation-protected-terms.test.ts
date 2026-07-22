@@ -137,4 +137,40 @@ describe("MVP5.6 Protected Terms CRUD", () => {
     });
     expect(r.statusCode).toBe(400);
   });
+
+  it("10. PATCH 可改分类/启停；DELETE 物理删除", async () => {
+    const created = await app.inject({
+      method: "POST", url: "/translation/protected-terms",
+      headers: adminAuth(),
+      payload: { term: "HX-Keep", match_type: "exact", category: "brand" }
+    });
+    const id = created.json().data.id as string;
+
+    const patched = await app.inject({
+      method: "PATCH", url: `/translation/protected-terms/${id}`,
+      headers: adminAuth(),
+      payload: { category: "product", enabled: false }
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().data.category).toBe("product");
+    expect(patched.json().data.enabled).toBe(false);
+    expect(patched.json().data.term).toBeUndefined();
+
+    const rejectTermPatch = await app.inject({
+      method: "PATCH", url: `/translation/protected-terms/${id}`,
+      headers: adminAuth(),
+      payload: { term: "changed" }
+    });
+    expect(rejectTermPatch.statusCode).toBe(400);
+
+    const del = await app.inject({
+      method: "DELETE", url: `/translation/protected-terms/${id}`,
+      headers: adminAuth()
+    });
+    expect(del.statusCode).toBe(200);
+    expect(del.json().data.deleted).toBe(true);
+    expect(await prisma.translationProtectedTerm.findFirst({ where: { id } })).toBeNull();
+    const audit = await prisma.auditLog.findFirst({ where: { actionType: "TRANSLATION_PROTECTED_TERM_DELETED" } });
+    expect(audit).not.toBeNull();
+  });
 });

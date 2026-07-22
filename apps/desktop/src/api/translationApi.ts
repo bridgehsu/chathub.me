@@ -1,6 +1,9 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
 import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
+import { gateTranslatedText, prepareForTranslate } from "../translation/qualityGate.js";
+import { fetchGlossaryRules, getRulesFingerprint, invalidateRulesCache } from "../translation/glossaryRules.js";
+import type { PlaceholderMap } from "@hx/translation-core";
 
 export interface TranslateReceivedInput {
   redacted_text: string;
@@ -167,12 +170,13 @@ function stableHash(input: string): string {
   return ("00000000" + h.toString(16)).slice(-8);
 }
 
-function cacheKey(target: TranslationRuntimeTarget, provider = "google"): string {
+function cacheKey(target: TranslationRuntimeTarget, provider = "google", rulesFp = "norules"): string {
   return [
     "translation-cache",
     provider,
     target.target_lang,
     target.source_lang ?? "auto",
+    rulesFp,
     stableHash(target.redacted_text)
   ].join(":");
 }
@@ -192,6 +196,43 @@ export function clearLocalTranslationCache(): { cleared: number; no_raw_text_sto
 export function cancelVisibleRetranslateQueue(): { cancelled: number; no_raw_text_stored: true } {
   visibleRetranslateGeneration += 1;
   return { cancelled: 1, no_raw_text_stored: true };
+}
+
+async function applyQualityGate(
+  translatedText: string,
+  target: TranslationRuntimeTarget,
+  opts: { provider: "google" | "mock"; direction: "inbound" | "outbound_preview" },
+  client: ApiClient,
+  prep?: { placeholders: PlaceholderMap; expectedProtectedTerms: string[] }
+): Promise<{ text: string; blocked: boolean; warning: string | null }> {
+  try {
+    const gated = await gateTranslatedText(
+      {
+        translatedText,
+        targetLang: target.target_lang,
+        sourceLang: target.source_lang,
+        originalCharCount: target.redacted_char_count || translatedText.length,
+        direction: opts.direction,
+        provider: opts.provider,
+        messageFingerprintHash: target.message_fingerprint_hash,
+        conversationFingerprintHash: target.conversation_fingerprint_hash,
+        placeholders: prep?.placeholders,
+        expectedProtectedTerms: prep?.expectedProtectedTerms
+      },
+      client
+    );
+    // 黑名单命中：译文不允许出现在结果中（入站不展示、出站不插入输入框）
+    if (gated.blocked) {
+      return {
+        text: "",
+        blocked: true,
+        warning: gated.displayResult.warningMessage || "翻译结果含有黑名单词，已拦截"
+      };
+    }
+    return { text: gated.restoredText || translatedText, blocked: false, warning: gated.displayResult.warningMessage };
+  } catch {
+    return { text: translatedText, blocked: false, warning: null };
+  }
 }
 
 async function worker(
@@ -232,7 +273,20 @@ async function worker(
       });
       continue;
     }
-    const key = cacheKey(target, opts.provider);
+    let prep: { placeholders: PlaceholderMap; expectedProtectedTerms: string[]; textToTranslate: string };
+    try {
+      prep = await prepareForTranslate(
+        {
+          redactedText: target.redacted_text,
+          targetLang: target.target_lang,
+          sourceLang: target.source_lang
+        },
+        client
+      );
+    } catch {
+      prep = { placeholders: {}, expectedProtectedTerms: [], textToTranslate: target.redacted_text };
+    }
+    const key = cacheKey(target, opts.provider, getRulesFingerprint());
     const cached = localTranslationCache.get(key);
     if (cached) {
       reliabilityStats.cache_hit_count += 1;
@@ -250,11 +304,23 @@ async function worker(
         });
         continue;
       }
+      const gated = await applyQualityGate(cached.translated_text, target, opts, client, prep);
+      if (gated.blocked) {
+        stats.failed += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: false,
+          error_code: "BLOCKED_TERM_DETECTED",
+          error_safe_message: gated.warning || "翻译结果含有黑名单词，已拦截展示",
+          retry_count: cached.retry_count ?? 0
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
         ok: true,
-        translated_text: cached.translated_text,
+        translated_text: gated.text,
         provider: opts.provider,
         retry_count: cached.retry_count ?? 0,
         fallback_used: cached.fallback_used,
@@ -267,7 +333,7 @@ async function worker(
     reliabilityStats.cache_miss_count += 1;
     try {
       const translated = await translateReceived({
-        redacted_text: target.redacted_text,
+        redacted_text: prep.textToTranslate,
         target_lang: target.target_lang,
         source_lang: target.source_lang,
         fallback_provider: opts.fallbackProvider,
@@ -300,11 +366,23 @@ async function worker(
         });
         continue;
       }
+      const gatedMiss = await applyQualityGate(translated.translated_text, target, opts, client, prep);
+      if (gatedMiss.blocked) {
+        stats.failed += 1;
+        out.push({
+          trace_id: target.trace_id,
+          ok: false,
+          error_code: "BLOCKED_TERM_DETECTED",
+          error_safe_message: gatedMiss.warning || "翻译结果含有黑名单词，已拦截展示",
+          retry_count: translated.retry_count ?? 0
+        });
+        continue;
+      }
       stats.success += 1;
       out.push({
         trace_id: target.trace_id,
         ok: true,
-        translated_text: translated.translated_text,
+        translated_text: gatedMiss.text,
         provider: opts.provider,
         retry_count: translated.retry_count ?? 0,
         fallback_used: translated.fallback_used,
@@ -340,6 +418,13 @@ export async function retranslateVisibleTargets(
   reliabilityStats.retry_count_limit = Math.max(0, Math.min(2, opts.retryCountLimit ?? 2));
   reliabilityStats.retry_enabled = reliabilityStats.retry_count_limit > 0;
   reliabilityStats.fallback_provider = opts.fallbackProvider ?? "mock";
+  // 每次重翻强制刷新黑名单/保护词，避免管理端刚加的词因 5 分钟缓存未生效。
+  invalidateRulesCache();
+  try {
+    await fetchGlossaryRules(client);
+  } catch {
+    /* 规则不可用时仍继续翻译，闸门内会降级为空规则 */
+  }
   await Promise.all(Array.from({ length: Math.min(maxConcurrency, queue.length || 1) }, () => worker(queue, results, stats, {
     accountEnvId: opts.accountEnvId,
     provider: opts.provider ?? "google",

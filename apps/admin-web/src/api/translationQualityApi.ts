@@ -65,8 +65,12 @@ export function updateProtectedTerm(
   return client.patch<ProtectedTermRow>(`/translation/protected-terms/${encodeURIComponent(id)}`, input);
 }
 
-export function disableProtectedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; disabled: boolean }> {
-  return client.del<{ id: string; disabled: boolean }>(`/translation/protected-terms/${encodeURIComponent(id)}`);
+export function disableProtectedTerm(id: string, client: ApiClient = apiClient): Promise<ProtectedTermRow> {
+  return updateProtectedTerm(id, { enabled: false }, client);
+}
+
+export function deleteProtectedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/translation/protected-terms/${encodeURIComponent(id)}`);
 }
 
 // ── Blocked Terms ──
@@ -99,8 +103,12 @@ export function updateBlockedTerm(
   return client.patch<BlockedTermRow>(`/translation/blocked-terms/${encodeURIComponent(id)}`, input);
 }
 
-export function disableBlockedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; disabled: boolean }> {
-  return client.del<{ id: string; disabled: boolean }>(`/translation/blocked-terms/${encodeURIComponent(id)}`);
+export function disableBlockedTerm(id: string, client: ApiClient = apiClient): Promise<BlockedTermRow> {
+  return updateBlockedTerm(id, { enabled: false }, client);
+}
+
+export function deleteBlockedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/translation/blocked-terms/${encodeURIComponent(id)}`);
 }
 
 // ── Quality Stats ──

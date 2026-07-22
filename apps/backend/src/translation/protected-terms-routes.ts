@@ -175,6 +175,7 @@ export async function protectedTermsRoutes(app: FastifyInstance): Promise<void> 
     return reply.send({ ok: true, data: safeRow(updated) });
   });
 
+  // 物理删除：启停请走 PATCH enabled。DELETE 与「禁用」分离，满足运营删除词条需求。
   app.delete("/translation/protected-terms/:id", {
     preHandler: [requireAuth, requirePermission("TRANSLATION_TERMS_WRITE")]
   }, async (req, reply) => {
@@ -182,21 +183,22 @@ export async function protectedTermsRoutes(app: FastifyInstance): Promise<void> 
     const id = (req.params as { id?: string }).id ?? "";
     const existing = await prisma.translationProtectedTerm.findFirst({ where: { id, tenantId: u.tenant_id } });
     if (!existing) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-    await prisma.translationProtectedTerm.update({ where: { id }, data: { enabled: false, updatedBy: u.sub } });
+    await prisma.translationProtectedTerm.delete({ where: { id } });
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role,
-      actionType: "TRANSLATION_PROTECTED_TERM_DISABLED",
+      actionType: "TRANSLATION_PROTECTED_TERM_DELETED",
       resourceType: "translation_protected_term", resourceIdHash: hashForLookup(id),
       metadata: {
         success: true,
         term_hash: existing.termHash,
         term_category: existing.category,
+        match_type: existing.matchType,
         no_text_logged: true,
         no_chat_text_logged: true
       },
       ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
-    return reply.send({ ok: true, data: { id, disabled: true } });
+    return reply.send({ ok: true, data: { id, deleted: true } });
   });
 
   // Desktop client: fetch enabled protected terms (decrypted for local use)

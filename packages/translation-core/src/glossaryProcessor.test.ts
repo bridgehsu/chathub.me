@@ -29,6 +29,27 @@ describe("applyProtectedTerms / restoreProtectedTerms", () => {
     expect(restored).toBe(text);
   });
 
+  it("1b. 翻译引擎剥掉包装符后仍能还原（避免 UI 泄露 HXPT0）", () => {
+    const text = "Use MI today";
+    const miRule: ProtectedTermRule = { id: "mi", term: "MI", matchType: "exact", category: "brand" };
+    const { placeholders } = applyProtectedTerms(text, [miRule], noSensitive);
+    const mangledByProvider = "使用 HXPT0。";
+    const restored = restoreProtectedTerms(mangledByProvider, placeholders, noSensitive);
+    expect(restored).toContain("MI");
+    expect(restored).not.toContain("HXPT0");
+  });
+
+  it("1c. 忽略大小写匹配 XiaoMi / Xiaomi", () => {
+    const rule: ProtectedTermRule = { id: "xm", term: "XiaoMi", matchType: "exact", category: "brand" };
+    const text = "Using a Xiaomi phone";
+    const { text: placeholded, placeholders } = applyProtectedTerms(text, [rule], noSensitive);
+    expect(placeholded).not.toMatch(/Xiaomi/i);
+    const fakeTranslated = `使用 ${Object.keys(placeholders)[0]} 手机`;
+    const restored = restoreProtectedTerms(fakeTranslated, placeholders, noSensitive);
+    expect(restored).toContain("XiaoMi");
+    expect(restored).not.toContain("小米");
+  });
+
   it("2. sensitive value 不能作为 protected term 使用 (DLP 优先)", () => {
     const sensitiveRule: ProtectedTermRule = { id: "p3", term: "+8613900139000", matchType: "exact", category: "brand" };
     const text = "contact +8613900139000 now";
@@ -39,8 +60,8 @@ describe("applyProtectedTerms / restoreProtectedTerms", () => {
   });
 
   it("3. restore 时再次检查 sensitive (double check)", () => {
-    const placeholders: Record<string, string> = { "\x00HXPT0\x00": "+8613900139000" };
-    const restored = restoreProtectedTerms("hello \x00HXPT0\x00 world", placeholders, phoneDetector);
+    const placeholders: Record<string, string> = { "⟦HXPT0⟧": "+8613900139000" };
+    const restored = restoreProtectedTerms("hello ⟦HXPT0⟧ world", placeholders, phoneDetector);
     // should NOT restore the sensitive value
     expect(restored).not.toContain("+8613900139000");
   });

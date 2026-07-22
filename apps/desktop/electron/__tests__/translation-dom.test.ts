@@ -269,6 +269,25 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(document.querySelector("[data-hx-copy-toast]")?.textContent).toBe("已复制译文");
   });
 
+  it("reserves right padding so translation controls do not cover bubble timestamp", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: collected.targets[0].trace_id,
+      ok: true,
+      translated_text: "安全译文占位",
+      provider: "google",
+      retry_count: 0,
+      fallback_used: false
+    }]));
+    const controls = document.querySelector("[data-hx-translation-controls]") as HTMLElement;
+    const translated = document.querySelector("[data-hx-translated]") as HTMLElement;
+    expect(controls).toBeTruthy();
+    expect(controls.style.display).toBe("flex");
+    expect(controls.style.paddingRight).toBe("88px");
+    expect(controls.style.width).toBe("100%");
+    expect(translated.style.paddingRight).toBe("88px");
+  });
+
   it("recollects a manually requested translated bubble once without duplicate blocks", () => {
     const firstBatch = run<{ targets: TranslationTarget[]; requested: number }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 1)
