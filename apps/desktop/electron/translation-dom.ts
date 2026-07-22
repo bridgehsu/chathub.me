@@ -35,6 +35,27 @@ function stableHash(input: string): string {
   return ("00000000" + h.toString(16)).slice(-8);
 }
 
+/** WhatsApp 气泡右下角时间/已读勾为 absolute，末行需预留右侧空间，避免「复制译文」等操作文案遮挡时间 */
+const WA_BUBBLE_META_CLEARANCE_PX = "88px";
+
+function styleTranslationControlsRow(controls: HTMLElement): void {
+  controls.style.display = "flex";
+  controls.style.flexWrap = "wrap";
+  controls.style.alignItems = "center";
+  controls.style.gap = "6px";
+  controls.style.boxSizing = "border-box";
+  controls.style.width = "100%";
+  controls.style.marginTop = "6px";
+  controls.style.paddingRight = WA_BUBBLE_META_CLEARANCE_PX;
+  controls.style.position = "relative";
+  controls.style.zIndex = "0";
+}
+
+function styleBubbleMetaClearance(el: HTMLElement): void {
+  el.style.boxSizing = "border-box";
+  el.style.paddingRight = WA_BUBBLE_META_CLEARANCE_PX;
+}
+
 function isEmojiOnlyText(value: string): boolean {
   const compact = value.replace(/\s+/g, "");
   if (!compact) return false;
@@ -405,13 +426,15 @@ function applyDriver(results: TranslationApplyResult[]) {
       if (result.low_confidence_language && !isQuoteSegment) {
         container.appendChild(mk("data-hx-language-low-confidence", "语言检测不确定，已使用 auto；可手动选择源语言", { color: "#eab308" }));
       }
-      container.appendChild(mk("data-hx-translated", result.translated_text, {
+      const translatedNode = mk("data-hx-translated", result.translated_text, {
         color: "#1fd18e",
         clear: isQuoteSegment ? "both" : "",
         marginTop: isQuoteSegment ? "5px" : "",
         whiteSpace: "pre-wrap",
         overflowWrap: "anywhere"
-      }));
+      });
+      if (!isQuoteSegment) styleBubbleMetaClearance(translatedNode);
+      container.appendChild(translatedNode);
       bubble.setAttribute("data-hx-translation-state", "translated");
       bubble.setAttribute("data-hx-provider-status", result.fallback_used ? "fallback" : "ok");
       out.applied++;
@@ -423,13 +446,17 @@ function applyDriver(results: TranslationApplyResult[]) {
       }));
       bubble.setAttribute("data-hx-translation-state", isBlocked ? "blocked_term" : "failed");
       bubble.setAttribute("data-hx-provider-status", isBlocked ? "blocked" : "failed");
+      const failNode = mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, { color: "#f59e0b" });
+      if (!isQuoteSegment) styleBubbleMetaClearance(failNode);
+      container.appendChild(failNode);
+      bubble.setAttribute("data-hx-translation-state", "failed");
+      bubble.setAttribute("data-hx-provider-status", "failed");
       out.failed++;
     }
     if (isQuoteSegment) continue;
     const controls = document.createElement("span");
     controls.setAttribute("data-hx-translation-controls", "");
-    controls.style.display = "inline-flex";
-    controls.style.gap = "6px";
+    styleTranslationControlsRow(controls);
     const retry = document.createElement("button");
     retry.type = "button";
     retry.setAttribute("data-hx-retranslate-button", "");
@@ -1060,7 +1087,7 @@ function applyMediaTranslationDriver(results: MediaTranslationApplyPayload[]) {
     panel.appendChild(tr);
 
     const controls = document.createElement("div");
-    controls.style.display = "inline-flex";
+    styleTranslationControlsRow(controls);
     controls.style.gap = "8px";
     controls.style.marginTop = "8px";
     const retry = document.createElement("button");
@@ -1124,7 +1151,7 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
   "(function(){var redactText=" + redactText.toString() + ";var stableHash=" + stableHash.toString() + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString() + ";var mediaKindForBubble=" + mediaKindForBubble.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";var ensureMediaTranslationButton=" + ensureMediaTranslationButton.toString() + ";return (" + targetDriver.toString() + ")(" + JSON.stringify({ targetLang, sourceLang, limit }) + ",redactText);})()";
 
 export const buildApplyTranslationResultsInjection = (results: TranslationApplyResult[]): string =>
-  "(function(){var removeExistingTranslation=" + removeExistingTranslation.toString() + ";var appendTranslationDivider=" + appendTranslationDivider.toString() + ";var isUserReadingHistory=" + isUserReadingHistory.toString() + ";var scrollMainToLatestMessage=" + scrollMainToLatestMessage.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";return (" + applyDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
+  "(function(){var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX) + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString() + ";var styleBubbleMetaClearance=" + styleBubbleMetaClearance.toString() + ";var removeExistingTranslation=" + removeExistingTranslation.toString() + ";var appendTranslationDivider=" + appendTranslationDivider.toString() + ";var isUserReadingHistory=" + isUserReadingHistory.toString() + ";var scrollMainToLatestMessage=" + scrollMainToLatestMessage.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";return (" + applyDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
 
 export const buildRestoreTranslationInjection = (): string =>
   "(function(){var removeExistingTranslation=" + removeExistingTranslation.toString() + ";return (" + restoreDriver.toString() + ")();})()";
@@ -1175,7 +1202,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
   })()`;
 
 export const buildApplyMediaTranslationInjection = (results: MediaTranslationApplyPayload[]): string =>
-  "(function(){var showCopyToast=" + showCopyToast.toString() + ";return (" + applyMediaTranslationDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
+  "(function(){var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX) + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString() + ";var showCopyToast=" + showCopyToast.toString() + ";return (" + applyMediaTranslationDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
 
 export const buildSetMediaButtonBusyInjection = (messageId: string, kind: "image" | "audio", busy: boolean): string =>
   "(" + setMediaButtonBusyDriver.toString() + ")(" + JSON.stringify(messageId) + "," + JSON.stringify(kind) + "," + JSON.stringify(busy) + ")";
