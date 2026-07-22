@@ -73,3 +73,17 @@ export function invalidateRulesCache(): void {
 export function getCachedRules(): RulesCache | null {
   return rulesCache;
 }
+
+/** 用于翻译本地缓存失效：规则变更后旧译文不得继续命中。 */
+export function getRulesFingerprint(rules: RulesCache | null = rulesCache): string {
+  if (!rules) return "norules";
+  const parts = [
+    ...rules.protectedTerms.map((r) => `p:${r.id}:${r.term}:${r.matchType}`),
+    ...rules.blockedTerms.map((r) => `b:${r.id}:${r.termHash}`),
+    ...rules.glossary.map((r) => `g:${r.id}:${r.sourceTerm}:${r.targetTerm}`)
+  ];
+  let h = 5381;
+  const raw = parts.sort().join("|");
+  for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
+  return ("00000000" + h.toString(16)).slice(-8);
+}

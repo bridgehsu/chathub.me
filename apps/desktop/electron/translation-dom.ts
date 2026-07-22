@@ -417,9 +417,12 @@ function applyDriver(results: TranslationApplyResult[]) {
       out.applied++;
     } else {
       const safe = result.error_safe_message || "翻译失败，可重试";
-      container.appendChild(mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, { color: "#f59e0b" }));
-      bubble.setAttribute("data-hx-translation-state", "failed");
-      bubble.setAttribute("data-hx-provider-status", "failed");
+      const isBlocked = result.error_code === "BLOCKED_TERM_DETECTED";
+      container.appendChild(mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, {
+        color: isBlocked ? "#ef4444" : "#f59e0b"
+      }));
+      bubble.setAttribute("data-hx-translation-state", isBlocked ? "blocked_term" : "failed");
+      bubble.setAttribute("data-hx-provider-status", isBlocked ? "blocked" : "failed");
       out.failed++;
     }
     if (isQuoteSegment) continue;

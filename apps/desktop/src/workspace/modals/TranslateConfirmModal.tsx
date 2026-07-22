@@ -6,6 +6,7 @@ import { readGlobalLanguageSettings } from "../../api/translationSettings";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
 import { apiClient } from "../../api/apiClient";
 import { gateTranslatedText, prepareForTranslate } from "../../translation/qualityGate";
+import { invalidateRulesCache } from "../../translation/glossaryRules";
 
 export interface TranslateConfirmModalProps {
   open: boolean;
@@ -72,6 +73,7 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           return;
         }
 
+        invalidateRulesCache();
         const prep = await prepareForTranslate({
           redactedText: text,
           targetLang: langs.send_target_lang,

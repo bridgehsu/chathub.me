@@ -39,6 +39,7 @@ describe("qualityGate — protected + blocked terms", () => {
       client
     );
     expect(prep.textToTranslate).not.toContain("HX-Brand");
+    expect(prep.textToTranslate).toMatch(/⟦HXPT\d+⟧/);
     expect(prep.expectedProtectedTerms).toContain("HX-Brand");
 
     const placeholder = Object.keys(prep.placeholders)[0] ?? "";
@@ -122,5 +123,37 @@ describe("qualityGate — protected + blocked terms", () => {
     expect(out.blocked).toBe(false);
     expect(out.canAutoInsert).toBe(true);
     expect(posted).toHaveLength(0);
+  });
+
+  it("中文黑名单「货币」命中译文 currency→货币", async () => {
+    const posted: unknown[] = [];
+    const client = makeClient((url, init) => {
+      if (url.includes("blocked-terms/rules")) {
+        return [{ id: "b2", term: "货币", match_type: "contains", severity: "medium", term_hash: "hash_huobi" }];
+      }
+      if (url.includes("glossary/rules") || url.includes("protected-terms/rules")) return [];
+      if (url.includes("quality-events") && init?.method === "POST") {
+        posted.push(JSON.parse(String(init.body)));
+        return { id: "qe2" };
+      }
+      return [];
+    });
+
+    const out = await gateTranslatedText(
+      {
+        translatedText: "货币",
+        targetLang: "zh-cn",
+        originalCharCount: 8,
+        direction: "inbound",
+        provider: "google"
+      },
+      client
+    );
+
+    expect(out.blocked).toBe(true);
+    expect(out.canAutoInsert).toBe(false);
+    expect(out.displayResult.status).toBe("blocked_term_detected");
+    expect(posted).toHaveLength(1);
+    expect((posted[0] as { quality_flags: string[] }).quality_flags).toContain("BLOCKED_TERM_DETECTED");
   });
 });

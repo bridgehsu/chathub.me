@@ -2,7 +2,7 @@ import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
 import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
 import { gateTranslatedText, prepareForTranslate } from "../translation/qualityGate.js";
-import { fetchGlossaryRules } from "../translation/glossaryRules.js";
+import { fetchGlossaryRules, getRulesFingerprint, invalidateRulesCache } from "../translation/glossaryRules.js";
 import type { PlaceholderMap } from "@hx/translation-core";
 
 export interface TranslateReceivedInput {
@@ -170,12 +170,13 @@ function stableHash(input: string): string {
   return ("00000000" + h.toString(16)).slice(-8);
 }
 
-function cacheKey(target: TranslationRuntimeTarget, provider = "google"): string {
+function cacheKey(target: TranslationRuntimeTarget, provider = "google", rulesFp = "norules"): string {
   return [
     "translation-cache",
     provider,
     target.target_lang,
     target.source_lang ?? "auto",
+    rulesFp,
     stableHash(target.redacted_text)
   ].join(":");
 }
@@ -220,11 +221,15 @@ async function applyQualityGate(
       },
       client
     );
-    // 出站：黑名单命中绝不自动插入输入框；入站气泡仍可展示但已上报低质量统计。
-    if (gated.blocked && opts.direction === "outbound_preview") {
-      return { text: "", blocked: true, warning: gated.displayResult.warningMessage };
+    // 黑名单命中：译文不允许出现在结果中（入站不展示、出站不插入输入框）
+    if (gated.blocked) {
+      return {
+        text: "",
+        blocked: true,
+        warning: gated.displayResult.warningMessage || "翻译结果含有黑名单词，已拦截"
+      };
     }
-    return { text: gated.restoredText || translatedText, blocked: gated.blocked, warning: gated.displayResult.warningMessage };
+    return { text: gated.restoredText || translatedText, blocked: false, warning: gated.displayResult.warningMessage };
   } catch {
     return { text: translatedText, blocked: false, warning: null };
   }
@@ -268,7 +273,6 @@ async function worker(
       });
       continue;
     }
-    const key = cacheKey(target, opts.provider);
     let prep: { placeholders: PlaceholderMap; expectedProtectedTerms: string[]; textToTranslate: string };
     try {
       prep = await prepareForTranslate(
@@ -282,6 +286,7 @@ async function worker(
     } catch {
       prep = { placeholders: {}, expectedProtectedTerms: [], textToTranslate: target.redacted_text };
     }
+    const key = cacheKey(target, opts.provider, getRulesFingerprint());
     const cached = localTranslationCache.get(key);
     if (cached) {
       reliabilityStats.cache_hit_count += 1;
@@ -300,13 +305,13 @@ async function worker(
         continue;
       }
       const gated = await applyQualityGate(cached.translated_text, target, opts, client, prep);
-      if (gated.blocked && opts.direction === "outbound_preview") {
+      if (gated.blocked) {
         stats.failed += 1;
         out.push({
           trace_id: target.trace_id,
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
-          error_safe_message: gated.warning || "翻译结果含有黑名单词，不可自动插入",
+          error_safe_message: gated.warning || "翻译结果含有黑名单词，已拦截展示",
           retry_count: cached.retry_count ?? 0
         });
         continue;
@@ -361,14 +366,14 @@ async function worker(
         });
         continue;
       }
-      const gated = await applyQualityGate(translated.translated_text, target, opts, client, prep);
-      if (gated.blocked && opts.direction === "outbound_preview") {
+      const gatedMiss = await applyQualityGate(translated.translated_text, target, opts, client, prep);
+      if (gatedMiss.blocked) {
         stats.failed += 1;
         out.push({
           trace_id: target.trace_id,
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
-          error_safe_message: gated.warning || "翻译结果含有黑名单词，不可自动插入",
+          error_safe_message: gatedMiss.warning || "翻译结果含有黑名单词，已拦截展示",
           retry_count: translated.retry_count ?? 0
         });
         continue;
@@ -377,7 +382,7 @@ async function worker(
       out.push({
         trace_id: target.trace_id,
         ok: true,
-        translated_text: gated.text,
+        translated_text: gatedMiss.text,
         provider: opts.provider,
         retry_count: translated.retry_count ?? 0,
         fallback_used: translated.fallback_used,
@@ -413,7 +418,8 @@ export async function retranslateVisibleTargets(
   reliabilityStats.retry_count_limit = Math.max(0, Math.min(2, opts.retryCountLimit ?? 2));
   reliabilityStats.retry_enabled = reliabilityStats.retry_count_limit > 0;
   reliabilityStats.fallback_provider = opts.fallbackProvider ?? "mock";
-  // 预热黑名单/保护词规则缓存，避免首条译文漏检或并发重复拉取。
+  // 每次重翻强制刷新黑名单/保护词，避免管理端刚加的词因 5 分钟缓存未生效。
+  invalidateRulesCache();
   try {
     await fetchGlossaryRules(client);
   } catch {
