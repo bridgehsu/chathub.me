@@ -162,6 +162,7 @@ export async function glossaryRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: safeTermRow(updated) });
   });
 
+  // 物理删除：启停请走 PATCH enabled。DELETE 与「禁用」分离。
   app.delete("/translation/glossary/:id", {
     preHandler: [requireAuth, requirePermission("TRANSLATION_GLOSSARY_WRITE")]
   }, async (req, reply) => {
@@ -169,21 +170,23 @@ export async function glossaryRoutes(app: FastifyInstance): Promise<void> {
     const id = (req.params as { id?: string }).id ?? "";
     const existing = await prisma.translationGlossaryTerm.findFirst({ where: { id, tenantId: u.tenant_id } });
     if (!existing) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-    await prisma.translationGlossaryTerm.update({ where: { id }, data: { enabled: false, updatedBy: u.sub } });
+    await prisma.translationGlossaryTerm.delete({ where: { id } });
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role,
-      actionType: "TRANSLATION_GLOSSARY_DISABLED",
+      actionType: "TRANSLATION_GLOSSARY_DELETED",
       resourceType: "translation_glossary_term", resourceIdHash: hashForLookup(id),
       metadata: {
         success: true,
         term_hash: existing.sourceTermHash,
         term_category: existing.category,
+        source_lang: existing.sourceLang,
+        target_lang: existing.targetLang,
         no_text_logged: true,
         no_chat_text_logged: true
       },
       ip: req.ip, userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
-    return reply.send({ ok: true, data: { id, disabled: true } });
+    return reply.send({ ok: true, data: { id, deleted: true } });
   });
 
   // Desktop client: fetch enabled glossary terms (decrypted for local use)

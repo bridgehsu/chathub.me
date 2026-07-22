@@ -10,10 +10,17 @@ import type {
 // ── Glossary ──
 
 export function getGlossaryTerms(
-  query: { source_lang?: string; target_lang?: string; page?: number } = {},
+  query: { source_lang?: string; target_lang?: string; enabled?: boolean; page?: number } = {},
   client: ApiClient = apiClient
 ): Promise<ApiEnvelope<GlossaryTermRow[]>> {
-  return client.getEnvelope<GlossaryTermRow[]>("/translation/glossary", { query });
+  return client.getEnvelope<GlossaryTermRow[]>("/translation/glossary", {
+    query: {
+      ...(query.source_lang ? { source_lang: query.source_lang } : {}),
+      ...(query.target_lang ? { target_lang: query.target_lang } : {}),
+      ...(query.enabled !== undefined ? { enabled: query.enabled ? "true" : "false" } : {}),
+      ...(query.page !== undefined ? { page: query.page } : {})
+    }
+  });
 }
 
 export function createGlossaryTerm(
@@ -31,8 +38,12 @@ export function updateGlossaryTerm(
   return client.patch<GlossaryTermRow>(`/translation/glossary/${encodeURIComponent(id)}`, input);
 }
 
-export function disableGlossaryTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; disabled: boolean }> {
-  return client.del<{ id: string; disabled: boolean }>(`/translation/glossary/${encodeURIComponent(id)}`);
+export function disableGlossaryTerm(id: string, client: ApiClient = apiClient): Promise<GlossaryTermRow> {
+  return updateGlossaryTerm(id, { enabled: false }, client);
+}
+
+export function deleteGlossaryTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/translation/glossary/${encodeURIComponent(id)}`);
 }
 
 // ── Protected Terms ──

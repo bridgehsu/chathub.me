@@ -57,7 +57,10 @@ function glossaryPaths(): Record<string, Op> {
       }),
       delete: authed("删除术语", ["Glossary · 术语表"], {
         operationId: "glossaryDelete",
-        description: "物理删除术语条目。",
+        description: [
+          "物理删除术语条目（不可恢复）。",
+          "启停请使用 PATCH `enabled`。"
+        ].join("\n"),
         parameters: [p("id", "术语 ID")],
         ...ok200()
       })

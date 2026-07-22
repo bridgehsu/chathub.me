@@ -134,6 +134,35 @@ describe("MVP5.6 Glossary CRUD", () => {
     expect(audit).not.toBeNull();
   });
 
+  it("7b. PATCH 可重新启用；DELETE 物理删除", async () => {
+    const cr = await app.inject({
+      method: "POST", url: "/translation/glossary",
+      headers: adminAuth(),
+      payload: { source_term: "ToggleTerm", target_term: "启停词", source_lang: "en", target_lang: "zh-cn" }
+    });
+    const id = cr.json().data.id as string;
+    await app.inject({
+      method: "PATCH", url: `/translation/glossary/${id}`,
+      headers: adminAuth(), payload: { enabled: false }
+    });
+    const enabled = await app.inject({
+      method: "PATCH", url: `/translation/glossary/${id}`,
+      headers: adminAuth(), payload: { enabled: true }
+    });
+    expect(enabled.statusCode).toBe(200);
+    expect(enabled.json().data.enabled).toBe(true);
+
+    const del = await app.inject({
+      method: "DELETE", url: `/translation/glossary/${id}`,
+      headers: adminAuth()
+    });
+    expect(del.statusCode).toBe(200);
+    expect(del.json().data.deleted).toBe(true);
+    expect(await prisma.translationGlossaryTerm.findFirst({ where: { id } })).toBeNull();
+    const audit = await prisma.auditLog.findFirst({ where: { actionType: "TRANSLATION_GLOSSARY_DELETED" } });
+    expect(audit).not.toBeNull();
+  });
+
   it("8. /rules 端点返回解密后词条（供 desktop）", async () => {
     await app.inject({
       method: "POST", url: "/translation/glossary",
