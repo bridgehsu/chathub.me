@@ -5,7 +5,13 @@ import { useAuth } from "../auth/AuthContext";
 import { can } from "../auth/rbac";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { getProtectedTerms, createProtectedTerm, updateProtectedTerm, disableProtectedTerm } from "../api/translationQualityApi";
+import {
+  getProtectedTerms,
+  createProtectedTerm,
+  updateProtectedTerm,
+  disableProtectedTerm,
+  deleteProtectedTerm
+} from "../api/translationQualityApi";
 import { ApiError } from "../api/errors";
 import type { ProtectedTermRow } from "../api/types";
 
@@ -98,6 +104,26 @@ export function TranslationProtectedTermsPage() {
     }
   }
 
+  async function handleDelete(row: ProtectedTermRow) {
+    if (
+      !window.confirm(
+        `确认删除该保护词？\nHash：${row.term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再原样保留该词。`
+      )
+    ) {
+      return;
+    }
+    setActionError(null);
+    setBusyId(row.id);
+    try {
+      await deleteProtectedTerm(row.id);
+      reload();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "删除失败");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const cols: TableColumn<ProtectedTermRow>[] = [
     { key: "match_type", header: "匹配类型", render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type },
     { key: "category", header: "分类", render: (r) => CATEGORY_OPTS.find((o) => o.value === r.category)?.label ?? r.category },
@@ -110,7 +136,9 @@ export function TranslationProtectedTermsPage() {
     <div className="hx-page">
       <div className="hx-page-header">
         <h2 className="hx-page-title">保护词管理</h2>
-        <span className="hx-page-sub">品牌名、产品名、专有词 — 翻译时原样保留。词条加密存储，列表不显示明文与聊天内容。词文本身创建后不可修改，可改分类或启停。</span>
+        <span className="hx-page-sub">
+          品牌名、产品名、专有词 — 翻译时原样保留。词条加密存储，列表不显示明文与聊天内容。词文本身创建后不可修改，可改分类或启停，也可删除。
+        </span>
         <div style={{ marginTop: "var(--hx-space-2)" }}>
           <Alert tone="info">手机号、邮箱、银行卡等敏感信息不得设为保护词，系统会自动拒绝。</Alert>
         </div>
@@ -155,6 +183,9 @@ export function TranslationProtectedTermsPage() {
                           </Button>
                           <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleToggle(r)}>
                             {r.enabled ? "禁用" : "启用"}
+                          </Button>
+                          <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleDelete(r)}>
+                            删除
                           </Button>
                         </div>
                       )
@@ -201,7 +232,7 @@ export function TranslationProtectedTermsPage() {
         <Modal open title="编辑保护词" onClose={() => setEditing(null)}>
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-2)" }}>
             {formError && <Alert tone="danger">{formError}</Alert>}
-            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后禁用旧词。</Alert>
+            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后删除或禁用旧词。</Alert>
             <div className="hx-page-sub">
               Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
             </div>

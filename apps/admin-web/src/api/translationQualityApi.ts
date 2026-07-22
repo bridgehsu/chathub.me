@@ -65,8 +65,12 @@ export function updateProtectedTerm(
   return client.patch<ProtectedTermRow>(`/translation/protected-terms/${encodeURIComponent(id)}`, input);
 }
 
-export function disableProtectedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; disabled: boolean }> {
-  return client.del<{ id: string; disabled: boolean }>(`/translation/protected-terms/${encodeURIComponent(id)}`);
+export function disableProtectedTerm(id: string, client: ApiClient = apiClient): Promise<ProtectedTermRow> {
+  return updateProtectedTerm(id, { enabled: false }, client);
+}
+
+export function deleteProtectedTerm(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(`/translation/protected-terms/${encodeURIComponent(id)}`);
 }
 
 // ── Blocked Terms ──

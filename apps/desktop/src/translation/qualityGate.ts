@@ -1,12 +1,29 @@
 /*
- * 翻译结果质量闸门：黑名单命中 → 不自动插入 + 上报质量事件。
- * 仅处理已脱敏译文，绝不记录原文。
+ * 翻译质量闸门：保护词占位保留 + 黑名单命中拦截 + 质量事件上报。
+ * 仅处理已脱敏文本，绝不记录聊天原文。
  */
-import { processTranslationResult, type QualityDisplayResult } from "./qualityDisplay.js";
+import {
+  prepareTextForTranslation,
+  processTranslationResult,
+  type QualityDisplayResult
+} from "./qualityDisplay.js";
 import { fetchGlossaryRules } from "./glossaryRules.js";
 import { reportTranslationQualityEvent } from "../api/qualityEventsApi.js";
 import type { ApiClient } from "../api/apiClient.js";
 import { apiClient } from "../api/apiClient.js";
+import type { PlaceholderMap } from "@hx/translation-core";
+
+export interface PrepareForTranslateInput {
+  redactedText: string;
+  targetLang: string;
+  sourceLang?: string;
+}
+
+export interface PrepareForTranslateOutput {
+  textToTranslate: string;
+  placeholders: PlaceholderMap;
+  expectedProtectedTerms: string[];
+}
 
 export interface GateTranslationInput {
   translatedText: string;
@@ -17,6 +34,8 @@ export interface GateTranslationInput {
   provider?: string;
   messageFingerprintHash?: string;
   conversationFingerprintHash?: string;
+  placeholders?: PlaceholderMap;
+  expectedProtectedTerms?: string[];
   /** 入站消息指纹等，仅用于统计关联 */
   report?: boolean;
 }
@@ -26,6 +45,36 @@ export interface GateTranslationOutput {
   displayResult: QualityDisplayResult;
   blocked: boolean;
   canAutoInsert: boolean;
+}
+
+/** 翻译前：保护词占位 + 术语表提示，保证品牌/产品/专有词原样保留。 */
+export async function prepareForTranslate(
+  input: PrepareForTranslateInput,
+  client: ApiClient = apiClient
+): Promise<PrepareForTranslateOutput> {
+  let protectedTerms: Awaited<ReturnType<typeof fetchGlossaryRules>>["protectedTerms"] = [];
+  let glossary: Awaited<ReturnType<typeof fetchGlossaryRules>>["glossary"] = [];
+  try {
+    const rules = await fetchGlossaryRules(client);
+    protectedTerms = rules.protectedTerms;
+    glossary = rules.glossary;
+  } catch {
+    // 规则不可用时降级为原文直译
+  }
+
+  const prepared = prepareTextForTranslation({
+    redactedText: input.redactedText,
+    targetLang: input.targetLang,
+    sourceLang: input.sourceLang,
+    protectedTermRules: protectedTerms,
+    glossaryTermRules: glossary
+  });
+
+  return {
+    textToTranslate: prepared.textToTranslate,
+    placeholders: prepared.placeholders,
+    expectedProtectedTerms: prepared.expectedProtectedTerms
+  };
 }
 
 export async function gateTranslatedText(
@@ -43,8 +92,8 @@ export async function gateTranslatedText(
 
   const { restoredText, displayResult } = processTranslationResult(
     input.translatedText,
-    {},
-    [],
+    input.placeholders ?? {},
+    input.expectedProtectedTerms ?? [],
     blockedTerms,
     input.targetLang,
     input.originalCharCount

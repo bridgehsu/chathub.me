@@ -1,8 +1,9 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
 import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
-import { gateTranslatedText } from "../translation/qualityGate.js";
+import { gateTranslatedText, prepareForTranslate } from "../translation/qualityGate.js";
 import { fetchGlossaryRules } from "../translation/glossaryRules.js";
+import type { PlaceholderMap } from "@hx/translation-core";
 
 export interface TranslateReceivedInput {
   redacted_text: string;
@@ -200,7 +201,8 @@ async function applyQualityGate(
   translatedText: string,
   target: TranslationRuntimeTarget,
   opts: { provider: "google" | "mock"; direction: "inbound" | "outbound_preview" },
-  client: ApiClient
+  client: ApiClient,
+  prep?: { placeholders: PlaceholderMap; expectedProtectedTerms: string[] }
 ): Promise<{ text: string; blocked: boolean; warning: string | null }> {
   try {
     const gated = await gateTranslatedText(
@@ -212,7 +214,9 @@ async function applyQualityGate(
         direction: opts.direction,
         provider: opts.provider,
         messageFingerprintHash: target.message_fingerprint_hash,
-        conversationFingerprintHash: target.conversation_fingerprint_hash
+        conversationFingerprintHash: target.conversation_fingerprint_hash,
+        placeholders: prep?.placeholders,
+        expectedProtectedTerms: prep?.expectedProtectedTerms
       },
       client
     );
@@ -265,6 +269,19 @@ async function worker(
       continue;
     }
     const key = cacheKey(target, opts.provider);
+    let prep: { placeholders: PlaceholderMap; expectedProtectedTerms: string[]; textToTranslate: string };
+    try {
+      prep = await prepareForTranslate(
+        {
+          redactedText: target.redacted_text,
+          targetLang: target.target_lang,
+          sourceLang: target.source_lang
+        },
+        client
+      );
+    } catch {
+      prep = { placeholders: {}, expectedProtectedTerms: [], textToTranslate: target.redacted_text };
+    }
     const cached = localTranslationCache.get(key);
     if (cached) {
       reliabilityStats.cache_hit_count += 1;
@@ -282,7 +299,7 @@ async function worker(
         });
         continue;
       }
-      const gated = await applyQualityGate(cached.translated_text, target, opts, client);
+      const gated = await applyQualityGate(cached.translated_text, target, opts, client, prep);
       if (gated.blocked && opts.direction === "outbound_preview") {
         stats.failed += 1;
         out.push({
@@ -311,7 +328,7 @@ async function worker(
     reliabilityStats.cache_miss_count += 1;
     try {
       const translated = await translateReceived({
-        redacted_text: target.redacted_text,
+        redacted_text: prep.textToTranslate,
         target_lang: target.target_lang,
         source_lang: target.source_lang,
         fallback_provider: opts.fallbackProvider,
@@ -344,7 +361,7 @@ async function worker(
         });
         continue;
       }
-      const gated = await applyQualityGate(translated.translated_text, target, opts, client);
+      const gated = await applyQualityGate(translated.translated_text, target, opts, client, prep);
       if (gated.blocked && opts.direction === "outbound_preview") {
         stats.failed += 1;
         out.push({

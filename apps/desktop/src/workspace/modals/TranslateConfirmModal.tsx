@@ -5,7 +5,7 @@ import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api
 import { readGlobalLanguageSettings } from "../../api/translationSettings";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
 import { apiClient } from "../../api/apiClient";
-import { gateTranslatedText } from "../../translation/qualityGate";
+import { gateTranslatedText, prepareForTranslate } from "../../translation/qualityGate";
 
 export interface TranslateConfirmModalProps {
   open: boolean;
@@ -72,8 +72,13 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           return;
         }
 
+        const prep = await prepareForTranslate({
+          redactedText: text,
+          targetLang: langs.send_target_lang,
+          sourceLang: langs.source_lang
+        });
         const result = await translateReceived({
-          redacted_text: text,
+          redacted_text: prep.textToTranslate,
           target_lang: langs.send_target_lang,
           source_lang: langs.source_lang,
           fallback_provider: policy.fallback_provider,
@@ -98,7 +103,9 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           sourceLang: langs.source_lang,
           originalCharCount: text.length,
           direction: "outbound_preview",
-          provider: "google"
+          provider: "google",
+          placeholders: prep.placeholders,
+          expectedProtectedTerms: prep.expectedProtectedTerms
         });
         if (cancelled) return;
         setTranslated(gated.restoredText || result.translated_text);
