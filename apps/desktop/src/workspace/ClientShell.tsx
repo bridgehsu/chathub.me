@@ -480,7 +480,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         if (/translate_failed/i.test(blob)) return "已识别但翻译失败，请稍后重试";
         if (/NO_TEXT_DETECTED|no_text/i.test(blob)) return "未识别到文字内容";
         if (/media_too_large|413/i.test(blob)) return "媒体文件过大，请压缩后重试";
-        if (/media_extract/i.test(blob)) return "无法读取媒体，请打开大图或播放语音后再试";
+        if (/media_extract/i.test(blob)) return "无法读取图片/语音内容，请确保预览已显示后再试";
         if (e.code === "network") return "无法连接后端，请确认服务已启动";
         // 后端若返回了安全 message，优先展示（避免笼统「服务异常」）
         if (e.message && e.message !== "服务异常，请稍后重试。" && e.message !== "请求参数不合法。") {
@@ -523,7 +523,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           }
           if (drained?.error) {
             await bridge.resetStuckMedia?.();
-            toast("读取媒体失败，请打开大图后重试", "danger", 3600);
+            toast("读取媒体失败，请稍后重试", "danger", 3600);
             return;
           }
           const mediaReqs = drained?.requests ?? [];
@@ -545,9 +545,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               error_code: err.error,
               error_safe_message:
                 err.error === "media_extract_timeout"
-                  ? "读取媒体超时，请打开大图/播放后再试"
+                  ? "读取媒体超时，请确保预览已显示后再试"
+                  : err.error === "viewer_image_not_ready"
+                    ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
                   : err.error === "media_extract_failed"
-                    ? "无法读取媒体内容，请打开大图/播放后再试"
+                    ? "无法读取图片内容，请点开大图加载完成后再试"
                     : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);
@@ -584,6 +586,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             try {
               toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              // 语音：抽媒体+转 WAV+上传+Speech（40s 音频常需 40–90s），桌面墙钟须大于后端 STT 超时
+              const recognizeBudgetMs = req.kind === "audio" ? 150_000 : 60_000;
               const recognized = await withTimeout(
                 recognizeAndTranslateMedia({
                   kind: req.kind,
@@ -597,7 +601,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   account_env_id: ws.selectedEnvId,
                   fallback_provider: policy.fallback_provider
                 }),
-                60000,
+                recognizeBudgetMs,
                 "media_recognize_timeout"
               );
               const applyOut = await bridge.applyMediaResults?.([{

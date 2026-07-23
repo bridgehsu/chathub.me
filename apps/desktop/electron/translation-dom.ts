@@ -63,16 +63,347 @@ function isEmojiOnlyText(value: string): boolean {
   return withoutEmoji.length === 0;
 }
 
+function isNonMediaImage(el: Element): boolean {
+  // 气泡内真实图片区：缩略图经常很扁（宽 >> 高），绝不能按短边当头像剔除
+  if (el.closest('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]')) {
+    if (el.classList?.contains("emoji") || el.getAttribute("data-plain-text")) return true;
+    return false;
+  }
+  if (el.closest(
+    '[data-testid="author"],[data-testid="message-author"],[data-testid="contact-photo"],[data-testid="avatar"],[data-testid="default-user"],header,footer,#pane-side,[data-testid="conversation-info-header"],[data-testid="msg-meta"],[data-icon]'
+  )) return true;
+  if (el.classList?.contains("emoji") || el.getAttribute("data-plain-text")) return true;
+  const img = el as HTMLImageElement;
+  const w = img.naturalWidth || img.width || Number(img.getAttribute("width")) || 0;
+  const h = img.naturalHeight || img.height || Number(img.getAttribute("height")) || 0;
+  const dispW = img.offsetWidth || img.clientWidth || 0;
+  const dispH = img.offsetHeight || img.clientHeight || 0;
+  const maxEdge = Math.max(w, h, dispW, dispH);
+  // 头像 / 小图标：最长边过小
+  if (maxEdge > 0 && maxEdge < 72) return true;
+  const alt = (img.getAttribute("alt") || "").toLowerCase();
+  if (/avatar|profile|sticker|emoji|reaction/.test(alt)) return true;
+  return false;
+}
+
+function findBubbleImageElement(bubble: HTMLElement): HTMLImageElement | null {
+  const preferred = bubble.querySelector(
+    '[data-testid="image-thumb"] img, [data-testid="media-canvas"] img, [data-testid="media-content"] img'
+  ) as HTMLImageElement | null;
+  if (preferred && !isNonMediaImage(preferred)) return preferred;
+  const mediaRoot = bubble.querySelector('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]');
+  if (!mediaRoot) return null;
+  const imgs = Array.from(mediaRoot.querySelectorAll("img")) as HTMLImageElement[];
+  for (const img of imgs) {
+    if (isNonMediaImage(img)) continue;
+    const src = img.currentSrc || img.src || "";
+    if (!src) continue;
+    if (src.startsWith("blob:") || src.startsWith("data:") || /\.(jpe?g|png|webp|gif)(\?|$)/i.test(src)) {
+      return img;
+    }
+  }
+  // 部分 WA 缩略图 img 暂无 src，但仍在 media 容器内：返回第一张供后续 decode/capture
+  if (preferred) return preferred;
+  return imgs[0] || null;
+}
+
 function mediaKindForBubble(bubble: HTMLElement): "image" | "audio" | null {
-  if (bubble.querySelector('[data-testid="image-thumb"], img[src^="blob:"], [data-testid="media-content"]')) return "image";
+  // 必须是真实图片缩略图/媒体区；禁止把群聊头像、emoji img 误判成「翻译图片」
+  if (bubble.querySelector('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]')) {
+    return "image";
+  }
   if (bubble.querySelector('audio, [data-testid="audio-player"], [data-testid="ptt"], [data-icon="audio-play"], [data-icon="ptt-out-blue"], [data-icon="ptt-in-blue"], [aria-label*="Voice"], [aria-label*="语音"], [aria-label*="PTT"]')) return "audio";
   return null;
+}
+
+function resolveBubbleMessageId(bubble: HTMLElement): string {
+  const candidates = [
+    bubble.getAttribute("data-id") || "",
+    bubble.querySelector("[data-id]")?.getAttribute("data-id") || "",
+    bubble.closest("[data-id]")?.getAttribute("data-id") || "",
+    bubble.getAttribute("data-hx-media-msg-id") || ""
+  ];
+  for (const c of candidates) {
+    if (c && !c.startsWith("hxmedia_")) return c;
+  }
+  const stamped = bubble.getAttribute("data-hx-media-msg-id") || "";
+  if (stamped) return stamped;
+  return (
+    "hxmedia_" +
+    Date.now().toString(36) +
+    "_" +
+    Math.random().toString(36).slice(2, 10)
+  );
+}
+
+/** 记录用户点开的图片消息，供大图页翻译后回写原气泡 */
+function installImageOpenTracker(): void {
+  const w = window as Window & { __hxImageOpenTrackerInstalled?: boolean };
+  if (w.__hxImageOpenTrackerInstalled) return;
+  w.__hxImageOpenTrackerInstalled = true;
+  document.addEventListener(
+    "click",
+    (ev) => {
+      const t = ev.target as Element | null;
+      if (!t || typeof t.closest !== "function") return;
+      const thumb = t.closest(
+        '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]'
+      );
+      if (!thumb) return;
+      if (thumb.closest("[data-hx-media-viewer-root], [data-hx-media-viewer-translate]")) return;
+      const bubble = thumb.closest('[data-testid="msg-container"]') as HTMLElement | null;
+      if (!bubble || !bubble.closest("#main")) return;
+      const msgId = resolveBubbleMessageId(bubble);
+      bubble.setAttribute("data-hx-media-msg-id", msgId);
+      document.documentElement.setAttribute("data-hx-open-image-msg-id", msgId);
+    },
+    true
+  );
+}
+
+type OpenMediaViewerHit = {
+  root: HTMLElement;
+  img: HTMLImageElement | null;
+  canvas: HTMLCanvasElement | null;
+};
+
+function findOpenMediaViewer(): OpenMediaViewerHit | null {
+  const inChatBubble = (el: Element) => !!el.closest('#main [data-testid="msg-container"]');
+  const inChrome = (el: Element) => !!el.closest("#pane-side, header, footer, [data-hx-media-viewer-translate]");
+
+  type Cand = { root: HTMLElement; img: HTMLImageElement | null; canvas: HTMLCanvasElement | null; area: number; nat: number };
+  const state: { best: Cand | null } = { best: null };
+  const consider = (root: HTMLElement, img: HTMLImageElement | null, canvas: HTMLCanvasElement | null) => {
+    if (img) {
+      const r = img.getBoundingClientRect();
+      const area = Math.max(0, r.width) * Math.max(0, r.height);
+      const nat = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+      // 大图页通常占大半屏；过小的一律当缩略
+      if (area < 220 * 140 && nat < 320) return;
+      const score = Math.max(area, nat * 40);
+      const cur = state.best;
+      if (!cur || score > Math.max(cur.area, cur.nat * 40)) {
+        state.best = { root, img, canvas: null, area, nat };
+      }
+      return;
+    }
+    if (canvas) {
+      const r = canvas.getBoundingClientRect();
+      const area = Math.max(0, r.width) * Math.max(0, r.height);
+      const nat = Math.max(canvas.width || 0, canvas.height || 0);
+      if (area < 220 * 140 && nat < 320) return;
+      const score = Math.max(area, nat * 40);
+      const cur = state.best;
+      if (!cur || score > Math.max(cur.area, cur.nat * 40)) {
+        state.best = { root, img: null, canvas, area, nat };
+      }
+    }
+  };
+
+  const scanRoot = (root: HTMLElement) => {
+    const imgs = Array.from(root.querySelectorAll("img")) as HTMLImageElement[];
+    for (const img of imgs) {
+      if (inChatBubble(img) || inChrome(img)) continue;
+      const src = img.currentSrc || img.src || "";
+      if (!src && !(img.naturalWidth > 0)) continue;
+      consider(root, img, null);
+    }
+    const canvases = Array.from(root.querySelectorAll("canvas")) as HTMLCanvasElement[];
+    for (const canvas of canvases) {
+      if (inChatBubble(canvas) || inChrome(canvas)) continue;
+      if ((canvas.width || 0) < 160 || (canvas.height || 0) < 100) continue;
+      consider(root, null, canvas);
+    }
+  };
+
+  // 勿把气泡里的 media-canvas 当成大图页（querySelector 会先命中缩略）
+  const explicit = document.querySelector(
+    '[data-testid="media-viewer"], [data-testid="media-viewer-modal"], [data-testid="image-viewer"], [data-testid="interactive-image"]'
+  ) as HTMLElement | null;
+  if (explicit && !inChatBubble(explicit)) scanRoot(explicit);
+
+  document.querySelectorAll('[role="dialog"], [aria-modal="true"]').forEach((node) => {
+    const host = node as HTMLElement;
+    if (inChatBubble(host)) return;
+    scanRoot(host);
+  });
+
+  // 全页兜底：不在气泡内的大图 / 大 canvas
+  document.querySelectorAll("img, canvas").forEach((node) => {
+    if (inChatBubble(node) || inChrome(node)) return;
+    if (node instanceof HTMLImageElement) {
+      const root = (node.closest('[role="dialog"], [aria-modal="true"], [data-testid="media-viewer"]') as HTMLElement | null)
+        || (node.parentElement as HTMLElement | null)
+        || node;
+      consider(root, node, null);
+    } else if (node instanceof HTMLCanvasElement) {
+      const root = (node.closest('[role="dialog"], [aria-modal="true"], [data-testid="media-viewer"]') as HTMLElement | null)
+        || (node.parentElement as HTMLElement | null)
+        || node;
+      consider(root, null, node);
+    }
+  });
+
+  const best = state.best;
+  if (!best) return null;
+  return { root: best.root, img: best.img, canvas: best.canvas };
+}
+
+async function extractImageFromOpenViewer(): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const viewer = findOpenMediaViewer();
+  if (!viewer) return null;
+  const candidates: Array<{ base64: string; mime: string; bytes: number } | null> = [];
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const pushUrl = async (url: string) => {
+    const u = String(url || "").trim();
+    if (!u || u.startsWith("data:image/svg")) return;
+    try {
+      const fromUrl = await withTimeout(fetchUrlAsBase64(u), 9000, "viewer_fetch_timeout");
+      if (fromUrl && fromUrl.bytes >= 1200) candidates.push(fromUrl);
+    } catch { /* ignore */ }
+  };
+
+  // 等大图从 LQIP 升级到高清（naturalWidth 稳定）
+  if (viewer.img) {
+    const img = viewer.img;
+    let last = 0;
+    for (let i = 0; i < 12; i++) {
+      const nw = img.naturalWidth || 0;
+      if (nw >= 400 && nw === last && img.complete) break;
+      last = nw;
+      try {
+        if (typeof img.decode === "function") await withTimeout(img.decode(), 2500, "viewer_decode_timeout");
+      } catch { /* ignore */ }
+      await sleep(220);
+    }
+    await pushUrl(img.currentSrc || img.src || "");
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    if (nw >= 120 && nh >= 60) {
+      candidates.push(canvasImageToJpegBase64(img, nw, nh));
+    }
+  }
+
+  // 扫大图容器内所有 img / 背景图，取最大原文件
+  const urlSet = new Set<string>();
+  viewer.root.querySelectorAll("img").forEach((node) => {
+    const img = node as HTMLImageElement;
+    if (img.closest("#pane-side, [data-hx-media-viewer-translate]")) return;
+    const src = img.currentSrc || img.src || "";
+    if (src) urlSet.add(src);
+  });
+  viewer.root.querySelectorAll("[style*='blob:'], [style*='http']").forEach((el) => {
+    const bg = getComputedStyle(el as Element).backgroundImage || "";
+    const m = bg.match(/url\(["']?(blob:[^"')]+|https?:[^"')]+)["']?\)/i);
+    if (m?.[1]) urlSet.add(m[1]);
+  });
+  for (const u of urlSet) await pushUrl(u);
+
+  if (viewer.canvas) {
+    const c = viewer.canvas;
+    if (c.width >= 160 && c.height >= 100) {
+      candidates.push(canvasImageToJpegBase64(c, c.width, c.height));
+    }
+  }
+
+  const ok = candidates.filter((x): x is { base64: string; mime: string; bytes: number } =>
+    Boolean(x && x.base64 && x.bytes >= 1200)
+  );
+  ok.sort((a, b) => b.bytes - a.bytes);
+  return ok[0] || null;
+}
+
+/** 大图页注入「翻译图片」；结果回写到原气泡（data-hx-open-image-msg-id） */
+function ensureMediaViewerTranslateUi(): boolean {
+  installImageOpenTracker();
+  const viewer = findOpenMediaViewer();
+  if (!viewer) {
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    return false;
+  }
+  const { root } = viewer;
+  root.setAttribute("data-hx-media-viewer-root", "1");
+  let btn = root.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+  if (!btn) {
+    btn = document.querySelector("body > [data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+  }
+  if (btn && btn.isConnected) {
+    return true;
+  }
+  btn = document.createElement("button");
+  btn.type = "button";
+  btn.setAttribute("data-hx-media-viewer-translate", "image");
+  btn.textContent = "翻译图片";
+  Object.assign(btn.style, {
+    position: "fixed",
+    right: "24px",
+    bottom: "96px",
+    zIndex: "2147483646",
+    padding: "12px 18px",
+    border: "0",
+    borderRadius: "8px",
+    background: "#2563eb",
+    color: "#fff",
+    font: "600 15px/1.2 system-ui, -apple-system, sans-serif",
+    boxShadow: "0 8px 24px rgba(0,0,0,.28)",
+    cursor: "pointer"
+  } as CSSStyleDeclaration);
+  btn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+    if (btn!.disabled) return;
+    const main = document.querySelector("#main");
+    const msgId =
+      document.documentElement.getAttribute("data-hx-open-image-msg-id") ||
+      "";
+    if (!main || !msgId) {
+      showCopyToast("请从聊天里的图片点开大图后再翻译", 2800, "danger");
+      return;
+    }
+    const bubble = findBubbleByMessageId(main, msgId);
+    if (!bubble) {
+      showCopyToast("找不到原消息，请关闭大图后重新点开图片", 2800, "danger");
+      return;
+    }
+    bubble.setAttribute("data-hx-media-msg-id", msgId);
+    bubble.setAttribute("data-hx-media-awaiting-id", msgId);
+    bubble.setAttribute("data-hx-media-prefer-viewer", "1");
+    bubble.setAttribute("data-hx-media-translation-requested", "image");
+    btn!.disabled = true;
+    btn!.textContent = "识别翻译中…";
+    showCopyToast("已开始识别大图文字…", 1800);
+  });
+  document.body.appendChild(btn);
+  return true;
 }
 
 function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
   const kind = mediaKindForBubble(bubble);
   if (!kind) return false;
   tryFlushPendingMediaResult(bubble);
+  installImageOpenTracker();
+
+  // 图片：气泡内不再放「点击翻译图片」（缩略图常裁切）；提示用户点开大图
+  if (kind === "image") {
+    bubble.querySelectorAll('[data-hx-media-translate-button="image"]').forEach((n) => n.remove());
+    let hint = bubble.querySelector("[data-hx-media-image-hint]") as HTMLElement | null;
+    if (!hint) {
+      hint = document.createElement("div");
+      hint.setAttribute("data-hx-media-image-hint", "1");
+      hint.style.marginTop = "6px";
+      hint.style.font = "12px/1.4 system-ui,-apple-system,sans-serif";
+      hint.style.color = "#64748b";
+      hint.textContent = "点开大图后可翻译";
+      const mount = bubble.querySelector(".copyable-text")
+        || bubble.querySelector('[data-testid="image-thumb"]')?.parentElement
+        || bubble;
+      mount.appendChild(hint);
+    }
+    ensureMediaViewerTranslateUi();
+    return true;
+  }
+
   const existing = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
   if (existing?.getAttribute("data-hx-media-ux") === "v2") return true;
   existing?.remove();
@@ -91,34 +422,24 @@ function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
   button.style.background = "#2563eb";
   button.style.color = "#fff";
   button.style.font = "600 14px/1.2 system-ui,-apple-system,sans-serif";
-  button.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
+  button.textContent = "点击翻译语音";
   button.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
     if (button.disabled || bubble.getAttribute("data-hx-media-translation-state") === "pending") {
       showCopyToast("正在处理中，请稍候…", 1600);
       return;
     }
-    // 必须保证每条媒体请求有稳定唯一 ID：无 data-id 时生成 hxmedia_*，避免落到重复的 msg_0
-    let msgId =
-      bubble.getAttribute("data-id") ||
-      bubble.getAttribute("data-hx-media-msg-id") ||
-      "";
-    if (!msgId) {
-      msgId =
-        "hxmedia_" +
-        Date.now().toString(36) +
-        "_" +
-        Math.random().toString(36).slice(2, 10);
-    }
+    const msgId = resolveBubbleMessageId(bubble);
     bubble.setAttribute("data-hx-media-msg-id", msgId);
     bubble.setAttribute("data-hx-media-awaiting-id", msgId);
     bubble.setAttribute("data-hx-media-translation-requested", kind);
     button.disabled = true;
-    button.textContent = kind === "image" ? "识别翻译中…" : "转写翻译中…";
-    showCopyToast(kind === "image" ? "已开始识别图片文字…" : "已开始识别语音文字…", 1800);
+    button.textContent = "转写翻译中…";
+    showCopyToast("已开始识别语音文字…", 1800);
   });
-  const mount = bubble.querySelector(".copyable-text") || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement || bubble;
+  const mount = bubble.querySelector(".copyable-text") || bubble.querySelector('[data-testid="audio-player"]')?.parentElement || bubble;
   mount.appendChild(button);
   return true;
 }
@@ -623,78 +944,507 @@ function canvasImageToJpegBase64(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  maxEdge = 1600,
-  quality = 0.85
+  maxEdge = 2400,
+  quality = 0.92
 ): { base64: string; mime: string; bytes: number } | null {
   if (!(srcW > 0 && srcH > 0)) return null;
+  // 过小预览图（模糊占位）不适合 OCR——按最长边判断，避免扁长截图被误杀
+  if (Math.max(srcW, srcH) < 48) return null;
   try {
-    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    // 小图放大再送 OCR，提升截图缩略图识别率
+    const minEdgeTarget = 720;
+    const upscale = Math.max(srcW, srcH) < minEdgeTarget
+      ? Math.min(3, minEdgeTarget / Math.max(srcW, srcH))
+      : 1;
+    const scale = Math.min(upscale, maxEdge / Math.max(srcW, srcH));
     const w = Math.max(1, Math.round(srcW * scale));
     const h = Math.max(1, Math.round(srcH * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
+    // 白底，避免透明 PNG 被压成近黑图导致 OCR 失败
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, w, h);
+    // 仅拒绝「未解码白画布 / 纯黑空帧」；低对比度真实截图仍放行
+    try {
+      const sample = ctx.getImageData(0, 0, w, h).data;
+      const step = Math.max(1, Math.floor((w * h) / 400));
+      let n = 0;
+      let sum = 0;
+      let sumSq = 0;
+      for (let i = 0; i < sample.length; i += 4 * step) {
+        const y = 0.299 * sample[i]! + 0.587 * sample[i + 1]! + 0.114 * sample[i + 2]!;
+        sum += y;
+        sumSq += y * y;
+        n += 1;
+      }
+      if (n >= 8) {
+        const mean = sum / n;
+        const variance = sumSq / n - mean * mean;
+        if (variance < 12 && mean > 248) return null;
+        if (variance < 8 && mean < 6) return null;
+      }
+    } catch {
+      // getImageData 在污染画布上会抛错，交给上层改走 fetch
+      return null;
+    }
     const dataUrl = canvas.toDataURL("image/jpeg", quality);
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, "");
-    if (!base64) return null;
+    if (!base64 || base64.length < 800) return null;
     return { base64, mime: "image/jpeg", bytes: Math.floor((base64.length * 3) / 4) };
   } catch {
     return null;
   }
 }
 
-async function extractImagePayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
-  const img = bubble.querySelector(
-    'img[src^="blob:"], img[src^="data:"], [data-testid="image-thumb"] img, [data-testid="media-canvas"] img, img'
-  ) as HTMLImageElement | null;
-  if (img) {
-    // 优先 canvas（blob 跨域/挂起时 fetch 可能永不返回）
-    const w = img.naturalWidth || img.width || 0;
-    const h = img.naturalHeight || img.height || 0;
-    if (w > 0 && h > 0) {
-      const fromCanvas = canvasImageToJpegBase64(img, w, h);
-      if (fromCanvas) return fromCanvas;
-    }
-    if (img.src) {
-      try {
-        const fromUrl = await withTimeout(fetchUrlAsBase64(img.src), 9000, "image_fetch_timeout");
-        if (fromUrl) {
-          // 再压一轮，防止原图过大
-          if (fromUrl.bytes > 1_200_000 && fromUrl.mime.startsWith("image/")) {
-            const rebuilt = new Image();
-            const loaded = await withTimeout(
-              new Promise<HTMLImageElement>((resolve, reject) => {
-                rebuilt.onload = () => resolve(rebuilt);
-                rebuilt.onerror = () => reject(new Error("image_reload_failed"));
-                rebuilt.src = `data:${fromUrl.mime};base64,${fromUrl.base64}`;
-              }),
-              8000,
-              "image_reload_timeout"
-            );
-            const compressed = canvasImageToJpegBase64(
-              loaded,
-              loaded.naturalWidth || loaded.width,
-              loaded.naturalHeight || loaded.height
-            );
-            if (compressed) return compressed;
+async function waitImageDecoded(img: HTMLImageElement, timeoutMs = 5000): Promise<boolean> {
+  const ready = () => Math.max(img.naturalWidth, img.naturalHeight) >= 48;
+  if (img.complete && ready()) return true;
+  try {
+    if (typeof img.decode === "function") {
+      await withTimeout(img.decode(), timeoutMs, "image_decode_timeout");
+    } else {
+      await withTimeout(
+        new Promise<void>((resolve, reject) => {
+          if (img.complete && img.naturalWidth > 0) {
+            resolve();
+            return;
           }
-          return fromUrl;
+          const onLoad = () => {
+            cleanup();
+            resolve();
+          };
+          const onErr = () => {
+            cleanup();
+            reject(new Error("image_load_failed"));
+          };
+          const cleanup = () => {
+            img.removeEventListener("load", onLoad);
+            img.removeEventListener("error", onErr);
+          };
+          img.addEventListener("load", onLoad);
+          img.addEventListener("error", onErr);
+        }),
+        timeoutMs,
+        "image_load_timeout"
+      );
+    }
+  } catch {
+    return false;
+  }
+  return ready();
+}
+
+/** 从 WA Store 拉取完整原图（与语音路径一致；DOM 缩略图常被裁切/模糊） */
+async function extractImageFromWaStore(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const messageId =
+    bubble.getAttribute("data-id") ||
+    (() => {
+      const parent = bubble.closest("[data-id]");
+      return parent?.getAttribute("data-id") || "";
+    })() ||
+    (() => {
+      const stamped = bubble.getAttribute("data-hx-media-msg-id") || "";
+      return stamped.startsWith("hxmedia_") ? "" : stamped;
+    })();
+  if (!messageId || messageId.startsWith("hxmedia_")) return null;
+  const w = window as Window & {
+    Store?: { Msg?: { get?: (key: unknown) => unknown; models?: unknown[]; _models?: unknown[]; find?: (key: unknown) => unknown }; DownloadManager?: Record<string, unknown> };
+    require?: (name: string) => unknown;
+  };
+  const serialized = (value: unknown): string => {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    if (typeof value === "object") {
+      const o = value as { _serialized?: string; id?: unknown };
+      if (typeof o._serialized === "string") return o._serialized;
+      if (o.id != null && o.id !== value) return serialized(o.id);
+    }
+    return String(value);
+  };
+  const getMsgCollection = () => {
+    if (w.Store?.Msg) return w.Store.Msg;
+    try {
+      if (typeof w.require === "function") {
+        const cols = w.require("WAWebCollections") as { Msg?: NonNullable<typeof w.Store>["Msg"] };
+        if (cols?.Msg) return cols.Msg;
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+  const Msg = getMsgCollection();
+  if (!Msg) return null;
+  const tryGet = (key: unknown) => {
+    if (key == null) return null;
+    try {
+      if (typeof Msg.get === "function") {
+        const hit = Msg.get(key) as Record<string, unknown> | undefined;
+        if (hit) return hit;
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof Msg.find === "function") {
+        const hit = Msg.find(key) as Record<string, unknown> | undefined;
+        if (hit) return hit;
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+  let msg = tryGet(messageId) as Record<string, unknown> | null;
+  if (!msg) {
+    try {
+      if (typeof w.require === "function") {
+        const MsgKeyMod = w.require("WAWebMsgKey") as unknown;
+        if (typeof (MsgKeyMod as { fromString?: (s: string) => unknown }).fromString === "function") {
+          msg = tryGet((MsgKeyMod as { fromString: (s: string) => unknown }).fromString(messageId));
         }
-      } catch {
-        /* timeout / fetch fail */
+        if (!msg) {
+          const m = messageId.match(/^(true|false)_(.+)_([^_]+)$/);
+          if (m && typeof MsgKeyMod === "function") {
+            let remote: unknown = m[2];
+            try {
+              const WidFactory = w.require("WAWebWidFactory") as { createWid?: (s: string) => unknown };
+              if (typeof WidFactory?.createWid === "function") remote = WidFactory.createWid(m[2]!);
+            } catch { /* ignore */ }
+            const key = new (MsgKeyMod as new (opts: Record<string, unknown>) => unknown)({
+              fromMe: m[1] === "true",
+              remote,
+              id: m[3]
+            });
+            msg = tryGet(key);
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  if (!msg) {
+    const models = (Msg._models || Msg.models || []) as Array<Record<string, unknown>>;
+    const tail = messageId.includes("_") ? messageId.slice(messageId.lastIndexOf("_") + 1) : messageId;
+    for (const candidate of models) {
+      const sid = serialized(candidate.id) || serialized(candidate.__x_id);
+      if (!sid) continue;
+      if (sid === messageId || sid.endsWith("_" + tail) || messageId.endsWith(sid)) {
+        const type = String(candidate.type || candidate.__x_type || "").toLowerCase();
+        if (type === "image" || type === "sticker" || !type) {
+          msg = candidate;
+          break;
+        }
       }
     }
   }
-  // 部分气泡只有 canvas 预览
-  const canvasEl = bubble.querySelector("canvas") as HTMLCanvasElement | null;
-  if (canvasEl && canvasEl.width > 0 && canvasEl.height > 0) {
-    const fromCanvasEl = canvasImageToJpegBase64(canvasEl, canvasEl.width, canvasEl.height);
-    if (fromCanvasEl) return fromCanvasEl;
+  if (!msg) return null;
+
+  const md = (msg.mediaData || msg.__x_mediaData || {}) as Record<string, unknown>;
+  const mime = String(md.mimetype || msg.mimetype || "image/jpeg").split(";")[0].trim() || "image/jpeg";
+  const readBlobLike = async (blob: unknown): Promise<{ base64: string; mime: string; bytes: number } | null> => {
+    if (!blob) return null;
+    try {
+      if (typeof (blob as Blob).arrayBuffer === "function") {
+        const buf = await (blob as Blob).arrayBuffer();
+        if (buf.byteLength >= 400) {
+          return {
+            base64: arrayBufferToBase64(buf),
+            mime: ((blob as Blob).type || mime).split(";")[0].trim() || mime,
+            bytes: buf.byteLength
+          };
+        }
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof (blob as { url?: () => string }).url === "function") {
+        const u = (blob as { url: () => string }).url();
+        if (u) return await fetchUrlAsBase64(u);
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+
+  try {
+    if (typeof md.download === "function") await (md.download as () => Promise<unknown>)();
+    else if (typeof (msg as { downloadMedia?: () => Promise<unknown> }).downloadMedia === "function") {
+      await (msg as { downloadMedia: () => Promise<unknown> }).downloadMedia();
+    }
+  } catch { /* ignore */ }
+
+  const renderable = String(md.renderableUrl || msg.renderableUrl || "");
+  if (renderable) {
+    const got = await fetchUrlAsBase64(renderable);
+    if (got && got.bytes >= 400) {
+      got.mime = got.mime.startsWith("image/") ? got.mime : mime;
+      return got;
+    }
+  }
+  const fromBlob = await readBlobLike(md.mediaBlob || msg.mediaBlob);
+  if (fromBlob) return fromBlob;
+
+  try {
+    const downloadMedia = msg.downloadMedia;
+    if (typeof downloadMedia === "function") {
+      const decrypted = await (downloadMedia as (opts?: Record<string, unknown>) => Promise<unknown>).call(msg, {
+        downloadEvenIfExpensive: true,
+        rmrReason: 1
+      });
+      const fromDl = await readBlobLike(decrypted);
+      if (fromDl) return fromDl;
+      if (decrypted instanceof ArrayBuffer && decrypted.byteLength >= 400) {
+        return { base64: arrayBufferToBase64(decrypted), mime, bytes: decrypted.byteLength };
+      }
+    }
+  } catch { /* ignore */ }
+
+  let DM = w.Store?.DownloadManager;
+  if (!DM && typeof w.require === "function") {
+    try { DM = w.require("WAWebDownloadManager") as Record<string, unknown>; } catch { /* ignore */ }
+  }
+  const download = DM && (DM.downloadAndMaybeDecrypt || DM.downloadAndDecrypt);
+  if (typeof download === "function" && (msg.mediaKey || md.mediaKey || msg.directPath || md.directPath)) {
+    try {
+      const decrypted = await (download as (this: unknown, opts: Record<string, unknown>) => Promise<unknown>).call(DM, {
+        directPath: msg.directPath || md.directPath,
+        encFilehash: msg.encFilehash || md.encFilehash,
+        filehash: msg.filehash || md.filehash,
+        mediaKey: msg.mediaKey || md.mediaKey,
+        mediaKeyTimestamp: msg.mediaKeyTimestamp || md.mediaKeyTimestamp,
+        mimetype: mime,
+        type: msg.type || md.type || "image"
+      });
+      if (decrypted instanceof ArrayBuffer && decrypted.byteLength >= 400) {
+        return { base64: arrayBufferToBase64(decrypted), mime, bytes: decrypted.byteLength };
+      }
+      const fromDec = await readBlobLike(decrypted);
+      if (fromDec) return fromDec;
+    } catch { /* ignore */ }
   }
   return null;
+}
+
+async function extractImagePayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
+  const pickBest = (
+    items: Array<{ base64: string; mime: string; bytes: number } | null | undefined>
+  ): { base64: string; mime: string; bytes: number } | null => {
+    const ok = items.filter((x): x is { base64: string; mime: string; bytes: number } =>
+      Boolean(x && x.base64 && x.bytes >= 400)
+    );
+    if (!ok.length) return null;
+    ok.sort((a, b) => b.bytes - a.bytes);
+    return ok[0] || null;
+  };
+
+  const candidates: Array<{ base64: string; mime: string; bytes: number } | null> = [];
+  const preferViewer = bubble.getAttribute("data-hx-media-prefer-viewer") === "1";
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // 大图翻译模式：只允许大图/Store 原图，禁止回退到气泡缩略（否则必裁切/NO_TEXT）
+  if (preferViewer) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const fromViewer = await withTimeout(extractImageFromOpenViewer(), 10000, "viewer_extract_timeout");
+        if (fromViewer && fromViewer.bytes >= 2500) return fromViewer;
+      } catch { /* retry */ }
+      try {
+        const fromStore = await withTimeout(extractImageFromWaStore(bubble), 12000, "image_store_timeout");
+        if (fromStore && fromStore.bytes >= 2500) return fromStore;
+      } catch { /* retry */ }
+      await sleep(280);
+    }
+    return null;
+  }
+
+  // 0a) 大图页打开时优先抽大图
+  try {
+    const openId = document.documentElement.getAttribute("data-hx-open-image-msg-id") || "";
+    const bubbleId = bubble.getAttribute("data-id") || bubble.getAttribute("data-hx-media-msg-id") || "";
+    if (openId && bubbleId && openId === bubbleId && findOpenMediaViewer()) {
+      const fromViewer = await withTimeout(extractImageFromOpenViewer(), 12000, "viewer_extract_timeout");
+      if (fromViewer && fromViewer.bytes >= 2500) candidates.push(fromViewer);
+    }
+  } catch {
+    /* ignore */
+  }
+
+  // 0b) WA Store 完整原图（优先于 DOM 缩略）
+  try {
+    const fromStore = await withTimeout(extractImageFromWaStore(bubble), 15000, "image_store_timeout");
+    if (fromStore && fromStore.bytes >= 400) candidates.push(fromStore);
+  } catch {
+    /* Store 未就绪 */
+  }
+
+  const mediaRoot = (bubble.querySelector(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]'
+  ) as HTMLElement | null) || null;
+  const img = findBubbleImageElement(bubble);
+
+  const tryFetchUrl = async (url: string) => {
+    if (!url) return;
+    try {
+      const fromUrl = await withTimeout(fetchUrlAsBase64(url), 9000, "image_fetch_timeout");
+      if (!(fromUrl && fromUrl.bytes >= 600)) return;
+      if (fromUrl.bytes > 1_200_000 && fromUrl.mime.startsWith("image/")) {
+        const rebuilt = new Image();
+        try {
+          const loaded = await withTimeout(
+            new Promise<HTMLImageElement>((resolve, reject) => {
+              rebuilt.onload = () => resolve(rebuilt);
+              rebuilt.onerror = () => reject(new Error("image_reload_failed"));
+              rebuilt.src = `data:${fromUrl.mime};base64,${fromUrl.base64}`;
+            }),
+            8000,
+            "image_reload_timeout"
+          );
+          const compressed = canvasImageToJpegBase64(
+            loaded,
+            loaded.naturalWidth || loaded.width,
+            loaded.naturalHeight || loaded.height
+          );
+          candidates.push(compressed || fromUrl);
+        } catch {
+          candidates.push(fromUrl);
+        }
+        return;
+      }
+      if (fromUrl.mime.startsWith("image/") || fromUrl.mime === "application/octet-stream") {
+        // 小图优先保留原始 blob（完整像素）；再附带放大版供 OCR。勿因体积小改用屏幕裁切预览。
+        candidates.push(fromUrl);
+        const rebuilt = new Image();
+        try {
+          const loaded = await withTimeout(
+            new Promise<HTMLImageElement>((resolve, reject) => {
+              rebuilt.onload = () => resolve(rebuilt);
+              rebuilt.onerror = () => reject(new Error("image_reload_failed"));
+              rebuilt.src = `data:${fromUrl.mime === "application/octet-stream" ? "image/jpeg" : fromUrl.mime};base64,${fromUrl.base64}`;
+            }),
+            8000,
+            "image_reload_timeout"
+          );
+          const nw = loaded.naturalWidth || 0;
+          const nh = loaded.naturalHeight || 0;
+          if (nw >= 48 && nh >= 24) {
+            const prepared = canvasImageToJpegBase64(loaded, nw, nh);
+            if (prepared) candidates.push(prepared);
+          }
+        } catch {
+          /* keep fromUrl only */
+        }
+        return;
+      }
+      candidates.push(fromUrl);
+    } catch {
+      /* timeout / fetch fail */
+    }
+  };
+
+  // 1) 优先 fetch 原始 blob/data
+  if (img?.src) await tryFetchUrl(img.src);
+  if (img?.currentSrc && img.currentSrc !== img.src) await tryFetchUrl(img.currentSrc);
+
+  // CSS background-image（部分缩略图不用 <img src>）
+  if (mediaRoot) {
+    const nodes = [mediaRoot, ...Array.from(mediaRoot.querySelectorAll("*"))].slice(0, 40);
+    for (const node of nodes) {
+      try {
+        const bg = getComputedStyle(node as Element).backgroundImage || "";
+        const m = bg.match(/url\(\s*["']?(blob:[^"')]+|data:image[^"')]+)["']?\s*\)/i);
+        if (m?.[1]) await tryFetchUrl(m[1]);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // 2) 仅在真实解码完成后才 canvas 抓取
+  if (img && await waitImageDecoded(img)) {
+    candidates.push(canvasImageToJpegBase64(img, img.naturalWidth, img.naturalHeight));
+  }
+
+  // 3) 媒体区内 canvas 预览
+  const canvasRoot = mediaRoot || bubble;
+  const canvasCandidates = Array.from(canvasRoot.querySelectorAll("canvas")) as HTMLCanvasElement[];
+  for (const canvasEl of canvasCandidates) {
+    if (Math.max(canvasEl.width, canvasEl.height) < 48) continue;
+    candidates.push(canvasImageToJpegBase64(canvasEl, canvasEl.width, canvasEl.height));
+  }
+
+  return pickBest(candidates);
+}
+
+function mediaCaptureRectForBubble(bubble: HTMLElement): { x: number; y: number; width: number; height: number } | null {
+  const el = (bubble.querySelector(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]'
+  ) as HTMLElement | null) || bubble;
+  const r = el.getBoundingClientRect();
+  if (!(r.width >= 40 && r.height >= 24)) return null;
+  return {
+    x: Math.max(0, Math.floor(r.x)),
+    y: Math.max(0, Math.floor(r.y)),
+    width: Math.floor(r.width),
+    height: Math.floor(r.height)
+  };
+}
+
+/** 截图前隐藏本扩展控件，避免把按钮/译文面板截进去；并滚入可视区 */
+function prepareMediaImageCapture(bubble: HTMLElement): { x: number; y: number; width: number; height: number } | null {
+  bubble.querySelectorAll(
+    "[data-hx-media-translate-button], [data-hx-media-translation-panel], [data-hx-translation-controls], [data-hx-translation-text], [data-hx-translation-root], [data-hx-media-image-hint]"
+  ).forEach((el) => {
+    const node = el as HTMLElement;
+    node.setAttribute("data-hx-capture-hide", "1");
+    node.style.setProperty("visibility", "hidden", "important");
+  });
+  document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((el) => {
+    const node = el as HTMLElement;
+    node.setAttribute("data-hx-capture-hide", "1");
+    node.style.setProperty("visibility", "hidden", "important");
+  });
+
+  // 大图模式：截大图区域，绝不用气泡缩略 rect
+  if (bubble.getAttribute("data-hx-media-prefer-viewer") === "1") {
+    const viewer = findOpenMediaViewer();
+    const mediaEl = viewer?.img || viewer?.canvas || null;
+    if (mediaEl) {
+      try {
+        mediaEl.scrollIntoView({ block: "center", inline: "nearest" });
+      } catch { /* ignore */ }
+      const r = mediaEl.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 24) {
+        return {
+          x: Math.max(0, Math.floor(r.x)),
+          y: Math.max(0, Math.floor(r.y)),
+          width: Math.floor(r.width),
+          height: Math.floor(r.height)
+        };
+      }
+    }
+    return null;
+  }
+
+  const media = (bubble.querySelector(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]'
+  ) as HTMLElement | null) || bubble;
+  try {
+    media.scrollIntoView({ block: "center", inline: "nearest" });
+  } catch {
+    /* ignore */
+  }
+  return mediaCaptureRectForBubble(bubble);
+}
+
+function restoreMediaImageCapture(bubble: HTMLElement): void {
+  bubble.querySelectorAll("[data-hx-capture-hide]").forEach((el) => {
+    const node = el as HTMLElement;
+    node.removeAttribute("data-hx-capture-hide");
+    node.style.removeProperty("visibility");
+  });
+  document.querySelectorAll("[data-hx-capture-hide]").forEach((el) => {
+    const node = el as HTMLElement;
+    node.removeAttribute("data-hx-capture-hide");
+    node.style.removeProperty("visibility");
+  });
 }
 
 async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: string; mime: string; bytes: number } | null> {
@@ -1241,9 +1991,11 @@ function takeStashedMediaResult(bubble: HTMLElement): MediaTranslationApplyPaylo
 function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslationApplyPayload): boolean {
   bubble.removeAttribute("data-hx-media-translation-requested");
   bubble.removeAttribute("data-hx-media-awaiting-id");
+  bubble.removeAttribute("data-hx-media-prefer-viewer");
   bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach((n) => n.remove());
   const mount =
     bubble.querySelector("[data-hx-media-translate-button]")?.parentElement
+    || bubble.querySelector("[data-hx-media-image-hint]")?.parentElement
     || bubble.querySelector(".copyable-text")
     || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement
     || bubble;
@@ -1260,6 +2012,11 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   if (btn) {
     btn.disabled = false;
     btn.textContent = result.kind === "image" ? "点击翻译图片" : "点击翻译语音";
+  }
+  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+  if (viewerBtn && result.kind === "image") {
+    viewerBtn.disabled = false;
+    viewerBtn.textContent = "翻译图片";
   }
 
   if (!result.ok) {
@@ -1317,6 +2074,14 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
     if (msgId) {
       bubble.setAttribute("data-hx-media-msg-id", msgId);
       bubble.setAttribute("data-hx-media-awaiting-id", msgId);
+      document.documentElement.setAttribute("data-hx-open-image-msg-id", msgId);
+    }
+    if (result.kind === "image") {
+      bubble.setAttribute("data-hx-media-prefer-viewer", "1");
+      if (!findOpenMediaViewer()) {
+        showCopyToast("请先点开大图，再点重新识别", 2800, "danger");
+        return;
+      }
     }
     bubble.setAttribute("data-hx-media-translation-requested", result.kind);
     panel.remove();
@@ -1405,7 +2170,13 @@ function resetMediaButtonDriver(bubble: HTMLElement, kind: "image" | "audio") {
     btn.disabled = false;
     btn.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
   }
+  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+  if (viewerBtn) {
+    viewerBtn.disabled = false;
+    viewerBtn.textContent = "翻译图片";
+  }
   bubble.removeAttribute("data-hx-media-translation-requested");
+  bubble.removeAttribute("data-hx-media-prefer-viewer");
   if (bubble.getAttribute("data-hx-media-translation-state") === "pending") {
     bubble.removeAttribute("data-hx-media-translation-state");
   }
@@ -1423,6 +2194,11 @@ function setMediaButtonBusyDriver(messageId: string, kind: "image" | "audio", bu
       ? (kind === "image" ? "识别翻译中…" : "转写翻译中…")
       : (kind === "image" ? "点击翻译图片" : "点击翻译语音");
   }
+  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+  if (viewerBtn && kind === "image") {
+    viewerBtn.disabled = busy;
+    viewerBtn.textContent = busy ? "识别翻译中…" : "翻译图片";
+  }
   if (busy) {
     bubble.setAttribute("data-hx-media-translation-state", "pending");
     bubble.setAttribute("data-hx-media-awaiting-id", messageId);
@@ -1437,7 +2213,13 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
   "(function(){var redactText=" + redactText.toString()
   + ";var stableHash=" + stableHash.toString()
   + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString()
+  + ";var isNonMediaImage=" + isNonMediaImage.toString()
+  + ";var findBubbleImageElement=" + findBubbleImageElement.toString()
   + ";var mediaKindForBubble=" + mediaKindForBubble.toString()
+  + ";var resolveBubbleMessageId=" + resolveBubbleMessageId.toString()
+  + ";var installImageOpenTracker=" + installImageOpenTracker.toString()
+  + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
+  + ";var ensureMediaViewerTranslateUi=" + ensureMediaViewerTranslateUi.toString()
   + ";var showCopyToast=" + showCopyToast.toString()
   + ";var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX)
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
@@ -1466,19 +2248,39 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     var arrayBufferToBase64=${arrayBufferToBase64.toString()};
     var withTimeout=${withTimeout.toString()};
     var fetchUrlAsBase64=${fetchUrlAsBase64.toString()};
+    var isNonMediaImage=${isNonMediaImage.toString()};
+    var findBubbleImageElement=${findBubbleImageElement.toString()};
     var canvasImageToJpegBase64=${canvasImageToJpegBase64.toString()};
+    var waitImageDecoded=${waitImageDecoded.toString()};
+    var findOpenMediaViewer=${findOpenMediaViewer.toString()};
+    var extractImageFromOpenViewer=${extractImageFromOpenViewer.toString()};
+    var extractImageFromWaStore=${extractImageFromWaStore.toString()};
     var extractImagePayload=${extractImagePayload.toString()};
     var extractAudioPayload=${extractAudioPayload.toString()};
+    var mediaCaptureRectForBubble=${mediaCaptureRectForBubble.toString()};
     var resetMediaButtonDriver=${resetMediaButtonDriver.toString()};
+    var resolveBubbleMessageId=${resolveBubbleMessageId.toString()};
+    var installImageOpenTracker=${installImageOpenTracker.toString()};
+    var findBubbleByMessageId=${findBubbleByMessageId.toString()};
+    var mediaMessageIdKeys=${mediaMessageIdKeys.toString()};
+    var bubbleMatchesMessageId=${bubbleMatchesMessageId.toString()};
+    var showCopyToast=${showCopyToast.toString()};
+    var ensureMediaViewerTranslateUi=${ensureMediaViewerTranslateUi.toString()};
     var stableHash=${stableHash.toString()};
+    try { ensureMediaViewerTranslateUi(); } catch (e) {}
     var main=document.querySelector("#main");
-    var out={requests:[],errors:[]};
+    var out={requests:[],errors:[],capture_fallbacks:[]};
     if(!main) return out;
     var nodes=Array.from(main.querySelectorAll("[data-hx-media-translation-requested]"));
+    // 图片：抽取（含大图页）+ 屏幕截取，主进程按清晰度择优
     for (var i=0;i<nodes.length;i++){
       var bubble=nodes[i];
       var kind=bubble.getAttribute("data-hx-media-translation-requested");
-      var messageId=bubble.getAttribute("data-hx-media-awaiting-id")||bubble.getAttribute("data-hx-media-msg-id")||bubble.getAttribute("data-id")||("hxmedia_drain_"+i+"_"+Date.now().toString(36));
+      var messageId=bubble.getAttribute("data-id")||bubble.getAttribute("data-hx-media-awaiting-id")||bubble.getAttribute("data-hx-media-msg-id")||("hxmedia_drain_"+i+"_"+Date.now().toString(36));
+      if(!messageId || messageId.indexOf("hxmedia_")==0){
+        var parentId=(bubble.closest("[data-id]")&&bubble.closest("[data-id]").getAttribute("data-id"))||"";
+        if(parentId && parentId.indexOf("hxmedia_")!==0) messageId=parentId;
+      }
       if(kind!=="image"&&kind!=="audio"){
         resetMediaButtonDriver(bubble,"image");
         out.errors.push({message_id:messageId,kind:String(kind||""),error:"unsupported_kind"});
@@ -1487,8 +2289,48 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
       if(bubble.getAttribute("data-hx-media-translation-state")==="pending") continue;
       try {
         var payload=kind==="image"
-          ? await withTimeout(extractImagePayload(bubble), 12000, "media_extract_timeout")
+          ? await withTimeout(extractImagePayload(bubble), 20000, "media_extract_timeout")
           : await withTimeout(extractAudioPayload(bubble), 20000, "media_extract_timeout");
+        if(kind==="image"){
+          var preferViewer=bubble.getAttribute("data-hx-media-prefer-viewer")==="1";
+          var rect=null;
+          var viewer=findOpenMediaViewer();
+          if(preferViewer && viewer){
+            var mediaEl=viewer.img||viewer.canvas;
+            if(mediaEl){
+              var vr=mediaEl.getBoundingClientRect();
+              if(vr.width>=40&&vr.height>=24){
+                rect={x:Math.max(0,Math.floor(vr.x)),y:Math.max(0,Math.floor(vr.y)),width:Math.floor(vr.width),height:Math.floor(vr.height)};
+              }
+            }
+          }
+          if(!rect && !preferViewer) rect=mediaCaptureRectForBubble(bubble);
+          // 大图模式：丢掉过小的缩略抽取，避免 2KB 糊图送去 OCR
+          var altBase64=null, altMime=null, altBytes=0;
+          if(payload&&payload.base64&&payload.bytes>=(preferViewer?2500:400)){
+            altBase64=payload.base64;
+            altMime=payload.mime;
+            altBytes=payload.bytes;
+          }
+          if(altBase64 || rect){
+            bubble.setAttribute("data-hx-media-msg-id", messageId);
+            bubble.setAttribute("data-hx-media-awaiting-id", messageId);
+            bubble.removeAttribute("data-hx-media-translation-requested");
+            out.capture_fallbacks.push({
+              message_id:messageId,
+              kind:"image",
+              rect:rect,
+              prefer_viewer:preferViewer,
+              alt_base64: altBase64,
+              alt_mime: altMime,
+              alt_bytes: altBytes
+            });
+            continue;
+          }
+          resetMediaButtonDriver(bubble,kind);
+          out.errors.push({message_id:messageId,kind:kind,error: preferViewer ? "viewer_image_not_ready" : "media_extract_failed"});
+          continue;
+        }
         if(!payload||!payload.base64){
           resetMediaButtonDriver(bubble,kind);
           out.errors.push({message_id:messageId,kind:kind,error:"media_extract_failed"});
@@ -1508,6 +2350,22 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
         bubble.setAttribute("data-hx-media-awaiting-id", messageId);
         bubble.removeAttribute("data-hx-media-translation-requested");
       } catch (e) {
+        if(kind==="image"){
+          var preferViewer2=bubble.getAttribute("data-hx-media-prefer-viewer")==="1";
+          if(preferViewer2){
+            resetMediaButtonDriver(bubble,"image");
+            out.errors.push({message_id:messageId,kind:kind,error:"viewer_image_not_ready"});
+            continue;
+          }
+          var rect2=mediaCaptureRectForBubble(bubble);
+          if(rect2){
+            bubble.setAttribute("data-hx-media-msg-id", messageId);
+            bubble.setAttribute("data-hx-media-awaiting-id", messageId);
+            bubble.removeAttribute("data-hx-media-translation-requested");
+            out.capture_fallbacks.push({message_id:messageId,kind:"image",rect:rect2,prefer_viewer:false,alt_base64:null,alt_mime:null,alt_bytes:0});
+            continue;
+          }
+        }
         resetMediaButtonDriver(bubble, kind === "audio" ? "audio" : "image");
         out.errors.push({
           message_id:messageId,
@@ -1519,10 +2377,40 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     return out;
   })()`;
 
+export const buildPrepareMediaImageCaptureInjection = (messageId: string): string =>
+  "(function(){var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
+  + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
+  + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
+  + ";var isNonMediaImage=" + isNonMediaImage.toString()
+  + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
+  + ";var mediaCaptureRectForBubble=" + mediaCaptureRectForBubble.toString()
+  + ";var prepareMediaImageCapture=" + prepareMediaImageCapture.toString()
+  + ";var main=document.querySelector(\"#main\");"
+  + "if(!main) return {ok:false};"
+  + "var bubble=findBubbleByMessageId(main," + JSON.stringify(messageId) + ");"
+  + "if(!bubble) return {ok:false};"
+  + "var rect=prepareMediaImageCapture(bubble);"
+  + "if(!rect) return {ok:false};"
+  + "return {ok:true,rect:rect};})()";
+
+export const buildRestoreMediaImageCaptureInjection = (messageId: string): string =>
+  "(function(){var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
+  + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
+  + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
+  + ";var restoreMediaImageCapture=" + restoreMediaImageCapture.toString()
+  + ";var main=document.querySelector(\"#main\");"
+  + "if(!main) return {ok:false};"
+  + "var bubble=findBubbleByMessageId(main," + JSON.stringify(messageId) + ");"
+  + "if(!bubble) return {ok:false};"
+  + "restoreMediaImageCapture(bubble);"
+  + "return {ok:true};})()";
+
 export const buildApplyMediaTranslationInjection = (results: MediaTranslationApplyPayload[]): string =>
   "(function(){var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX)
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
   + ";var showCopyToast=" + showCopyToast.toString()
+  + ";var isNonMediaImage=" + isNonMediaImage.toString()
+  + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
   + ";var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()

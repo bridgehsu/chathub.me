@@ -1,5 +1,5 @@
 import "./runtime-env";
-import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, nativeImage, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -46,6 +46,8 @@ import {
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
   buildResetStuckMediaButtonsInjection,
+  buildPrepareMediaImageCaptureInjection,
+  buildRestoreMediaImageCaptureInjection,
   type TranslationApplyResult,
   type MediaTranslationApplyPayload
 } from "./translation-dom";
@@ -1874,10 +1876,171 @@ function registerIpc(): void {
         content_base64?: string;
         byte_length?: number;
         message_id?: string;
+        media_fingerprint_hash?: string;
+        message_fingerprint_hash?: string;
       }>;
-      errors?: unknown[];
+      errors?: Array<{ message_id?: string; kind?: string; error?: string }>;
+      capture_fallbacks?: Array<{
+        message_id?: string;
+        kind?: string;
+        rect?: { x?: number; y?: number; width?: number; height?: number };
+        prefer_viewer?: boolean;
+        alt_base64?: string | null;
+        alt_mime?: string | null;
+        alt_bytes?: number;
+      }>;
     }) : null;
-    if (out?.requests?.length) {
+    if (!out) return result;
+
+    // 抽取 + 屏幕截取按清晰度打分择优（完整原图优先于裁切预览 / 糊缩略图）
+    if (out.capture_fallbacks?.length && waView && !waView.webContents.isDestroyed()) {
+      if (!Array.isArray(out.requests)) out.requests = [];
+      if (!Array.isArray(out.errors)) out.errors = [];
+      const scoreImageBuffer = (buf: Buffer): { score: number; width: number; height: number; variance: number } => {
+        try {
+          const img = nativeImage.createFromBuffer(buf);
+          const size = img.getSize();
+          const width = size.width || 0;
+          const height = size.height || 0;
+          if (width < 40 || height < 20) return { score: -1, width, height, variance: 0 };
+          const bgra = img.toBitmap();
+          let n = 0;
+          let sum = 0;
+          let sumSq = 0;
+          const step = Math.max(16, Math.floor(bgra.length / 500) & ~3);
+          for (let i = 0; i + 2 < bgra.length; i += step) {
+            const y = 0.299 * bgra[i + 2]! + 0.587 * bgra[i + 1]! + 0.114 * bgra[i]!;
+            sum += y;
+            sumSq += y * y;
+            n += 1;
+          }
+          if (n < 8) return { score: -1, width, height, variance: 0 };
+          const mean = sum / n;
+          const variance = Math.max(0, sumSq / n - mean * mean);
+          if (variance < 18) return { score: -1, width, height, variance };
+          const area = width * height;
+          let score = area * Math.log10(variance + 1);
+          if (Math.max(width, height) < 160) score *= 0.25;
+          else if (Math.max(width, height) < 320) score *= 0.55;
+          else if (Math.max(width, height) >= 640) score *= 1.35;
+          if (width / Math.max(height, 1) > 4 && area < 80_000) score *= 0.6;
+          return { score, width, height, variance };
+        } catch {
+          return { score: -1, width: 0, height: 0, variance: 0 };
+        }
+      };
+      for (const fb of out.capture_fallbacks) {
+        const messageId = typeof fb.message_id === "string" ? fb.message_id : "";
+        const preferViewer = fb.prefer_viewer === true;
+        const minBytes = preferViewer ? 2500 : 800;
+        const altBytes = Math.max(0, Math.floor(Number(fb.alt_bytes) || 0));
+        const altBase64 = typeof fb.alt_base64 === "string" && fb.alt_base64 ? fb.alt_base64 : null;
+        const altMime = typeof fb.alt_mime === "string" && fb.alt_mime ? fb.alt_mime : "image/jpeg";
+        if (!messageId) {
+          out.errors.push({ message_id: messageId, kind: "image", error: "media_extract_failed" });
+          continue;
+        }
+        type Cand = { base64: string; mime: string; bytes: number; source: string; score: number };
+        const cands: Cand[] = [];
+        if (altBase64 && altBytes >= minBytes) {
+          try {
+            const buf = Buffer.from(altBase64, "base64");
+            const meta = scoreImageBuffer(buf);
+            if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 200)) {
+              // 大图模式：原文件/blob 抽取优先于屏幕截图（截图像素常被 CSS 缩放/压缩）
+              const extractBonus = preferViewer ? meta.score * 2.5 : 0;
+              cands.push({
+                base64: altBase64,
+                mime: altMime,
+                bytes: altBytes,
+                source: "extract",
+                score: meta.score + extractBonus + Math.min(altBytes / 50, 80_000)
+              });
+            }
+          } catch { /* ignore */ }
+        }
+        try {
+          const prepared = await execWA(buildPrepareMediaImageCaptureInjection(messageId)) as {
+            ok?: boolean;
+            rect?: { x?: number; y?: number; width?: number; height?: number };
+          } | null;
+          // 大图模式优先用 drain 提供的 viewer rect；prepare 也应返回 viewer rect
+          const rect = (preferViewer && fb.rect)
+            ? fb.rect
+            : (prepared?.ok && prepared.rect ? prepared.rect : fb.rect);
+          const x = Math.max(0, Math.floor(Number(rect?.x) || 0));
+          const y = Math.max(0, Math.floor(Number(rect?.y) || 0));
+          const width = Math.floor(Number(rect?.width) || 0);
+          const height = Math.floor(Number(rect?.height) || 0);
+          if (width >= 40 && height >= 24) {
+            await new Promise((r) => setTimeout(r, preferViewer ? 350 : 120));
+            const shot = await waView.webContents.capturePage({ x, y, width, height });
+            const jpeg = shot.toJPEG(95);
+            if (jpeg && jpeg.length >= minBytes) {
+              const meta = scoreImageBuffer(jpeg);
+              if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 240)) {
+                cands.push({
+                  base64: jpeg.toString("base64"),
+                  mime: "image/jpeg",
+                  bytes: jpeg.length,
+                  source: "capture",
+                  score: meta.score
+                });
+              }
+            }
+          }
+        } catch (e) {
+          diagLog("translation_media_image_capture_failed", {
+            message_id: messageId,
+            error: e instanceof Error ? e.message : String(e),
+            prefer_viewer: preferViewer,
+            no_chat_text_logged: true
+          });
+        } finally {
+          await execWA(buildRestoreMediaImageCaptureInjection(messageId));
+        }
+
+        cands.sort((a, b) => b.score - a.score);
+        let chosen: Cand | null = cands[0] ?? null;
+        // 大图模式：拒绝过小图（典型缩略 1–3KB）
+        if (chosen && preferViewer && chosen.bytes < minBytes) chosen = null;
+        if (!chosen) {
+          out.errors.push({
+            message_id: messageId,
+            kind: "image",
+            error: preferViewer ? "viewer_image_not_ready" : "media_extract_failed"
+          });
+          await execWA(buildSetMediaButtonBusyInjection(messageId, "image", false));
+          await execWA(buildResetStuckMediaButtonsInjection());
+          continue;
+        }
+
+        const fpSeed = `${messageId}:image:${chosen.source}:${chosen.bytes}`;
+        let h = 5381;
+        for (let i = 0; i < fpSeed.length; i++) h = ((h << 5) + h + fpSeed.charCodeAt(i)) >>> 0;
+        out.requests.push({
+          message_id: messageId,
+          kind: "image",
+          mime_type: chosen.mime,
+          content_base64: chosen.base64,
+          media_fingerprint_hash: `media_hash_${h.toString(16)}`,
+          message_fingerprint_hash: `msg_hash_${h.toString(16)}`,
+          byte_length: chosen.bytes
+        });
+        diagLog("translation_media_image_capture_fallback", {
+          message_id: messageId,
+          bytes: chosen.bytes,
+          source: chosen.source,
+          score: Math.round(chosen.score),
+          candidates: cands.length,
+          prefer_viewer: preferViewer,
+          no_chat_text_logged: true
+        });
+      }
+      out.capture_fallbacks = [];
+    }
+
+    if (out.requests?.length) {
       for (const req of out.requests) {
         if (req.kind !== "audio" || typeof req.content_base64 !== "string" || !req.content_base64) continue;
         try {
@@ -1909,7 +2072,7 @@ function registerIpc(): void {
         }
       }
     }
-    return result;
+    return out;
   });
   ipcMain.handle("hx:wa:translation-media-busy", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
