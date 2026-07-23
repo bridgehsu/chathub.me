@@ -83,6 +83,31 @@ function runFfmpeg(command: string, args: string[]): Promise<void> {
   });
 }
 
+/** Convert arbitrary audio bytes to LINEAR16 WAV (mono 16kHz) for Google Speech-to-Text. */
+export async function convertAnyAudioToLinear16Wav(audioBuffer: Buffer, hintExt = "ogg"): Promise<Buffer> {
+  const safeExt = /^[a-z0-9]{1,8}$/i.test(hintExt) ? hintExt.toLowerCase() : "ogg";
+  const dir = await mkdtemp(join(tmpdir(), "hx-stt-wav-"));
+  const inPath = join(dir, `input.${safeExt}`);
+  const outPath = join(dir, "speech.wav");
+  try {
+    await writeFile(inPath, audioBuffer);
+    const ffmpeg = await resolveFfmpegBin();
+    await runFfmpeg(ffmpeg, [
+      "-y",
+      "-i", inPath,
+      "-vn",
+      "-ac", "1",
+      "-ar", "16000",
+      "-c:a", "pcm_s16le",
+      "-f", "wav",
+      outPath
+    ]);
+    return await readFile(outPath);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** Convert MP3 to WhatsApp voice-note compatible OGG/Opus (mono 16kHz, no metadata). */
 export async function convertMp3ToWhatsAppVoiceOgg(mp3Buffer: Buffer): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), "hx-tts-voice-"));

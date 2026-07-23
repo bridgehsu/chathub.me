@@ -83,7 +83,7 @@ import {
   resolveMaterialPath,
   setMaterialsDir
 } from "./materials-store.js";
-import { convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
+import { convertAnyAudioToLinear16Wav, convertMp3ToWhatsAppVoiceOgg } from "./audio-convert.js";
 import { buildSendMediaInjection } from "./wa-material-send.js";
 import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "./wa-file-send.js";
 import { buildSendTextInjection } from "./wa-text-send.js";
@@ -126,6 +126,8 @@ let win: BrowserWindow | null = null;
 let waView: WebContentsView | null = null;
 /** TTS 发送期间强制显示 WA 视图，避免被 React overlay 隐藏导致只能「附加需手动点发送」。 */
 let ttsSendForceVisible = false;
+/** 渲染进程期望的 WA 可见性；抽屉/弹窗打开时为 false。set-bounds 在隐藏态下不得把视图「撑」出来。 */
+let waViewDesiredVisible = false;
 let currentWaPartition: string | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
@@ -1216,6 +1218,28 @@ function hideCachedWaView(entry: CachedWaView): void {
   try { entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 }); } catch { /* ignore */ }
 }
 
+/** 抽屉/弹层打开时：隐藏全部缓存 WA 视图，避免非当前 view 残留可见。 */
+function hideAllWhatsAppViewsForOverlay(): void {
+  for (const entry of cachedWaViews.values()) hideCachedWaView(entry);
+}
+
+function applyWaViewVisibility(visible: boolean): void {
+  waViewDesiredVisible = visible === true;
+  if (ttsSendForceVisible) {
+    if (waView) {
+      try { waView.setVisible(true); } catch { /* ignore */ }
+    }
+    return;
+  }
+  if (!waViewDesiredVisible) {
+    hideAllWhatsAppViewsForOverlay();
+    return;
+  }
+  if (waView) {
+    try { waView.setVisible(true); } catch { /* ignore */ }
+  }
+}
+
 function destroyCachedWaView(entry: CachedWaView): void {
   hideCachedWaView(entry);
   try { win?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
@@ -1485,8 +1509,10 @@ function activateWhatsAppView(entry: CachedWaView): void {
   if (previous && previous.environmentHash !== entry.environmentHash) hideCachedWaView(previous);
   entry.lastActivatedAt = Date.now();
   setCurrentWaView(entry);
-  // 可见性由渲染进程 hx:wa:set-visible 控制（抽屉/内聊打开时必须隐藏）。
-  // 这里强制 show 会与 overlay 竞态，把 WebContentsView 盖在 React 之上。
+  // 激活时默认保持隐藏；可见性完全由渲染进程 hx:wa:set-visible 决定（抽屉打开时必须为 false）。
+  if (!waViewDesiredVisible && !ttsSendForceVisible) {
+    hideCachedWaView(entry);
+  }
   const wc = entry.view.webContents;
   if (!wc.isDestroyed()) {
     sendStatus(resolveWaViewState(entry, wc));
@@ -1631,6 +1657,8 @@ function registerIpc(): void {
 
   ipcMain.on("hx:wa:set-bounds", (_e, r: unknown) => {
     if (!waView) return;
+    // 隐藏态（抽屉/弹窗）忽略 bounds，防止布局抖动把 WebContentsView 再次露出
+    if (!waViewDesiredVisible && !ttsSendForceVisible) return;
     const rect = r as Record<string, unknown>;
     if (rect && isNum(rect.x) && isNum(rect.y) && isNum(rect.width) && isNum(rect.height)) {
       waView.setBounds({
@@ -1643,12 +1671,7 @@ function registerIpc(): void {
   });
 
   ipcMain.on("hx:wa:set-visible", (_e, visible: unknown) => {
-    if (!waView) return;
-    if (ttsSendForceVisible) {
-      waView.setVisible(true);
-      return;
-    }
-    waView.setVisible(visible === true);
+    applyWaViewVisibility(visible === true);
   });
 
   ipcMain.on("hx:wa:reload", () => {
@@ -1842,6 +1865,49 @@ function registerIpc(): void {
     if (result && typeof result === "object" && "error" in (result as object) && !("requests" in (result as object))) {
       diagLog("translation_media_drain_failed", { reason: "exec_error", no_chat_text_logged: true });
       return { requests: [], errors: [], error: String((result as { error: string }).error || "drain_failed") };
+    }
+    // WA 语音多为 Ogg/Opus，且 MIME 常不准；转成 16kHz WAV 再交给 Google STT，避免 UNSUPPORTED_AUDIO
+    const out = result && typeof result === "object" ? (result as {
+      requests?: Array<{
+        kind?: string;
+        mime_type?: string;
+        content_base64?: string;
+        byte_length?: number;
+        message_id?: string;
+      }>;
+      errors?: unknown[];
+    }) : null;
+    if (out?.requests?.length) {
+      for (const req of out.requests) {
+        if (req.kind !== "audio" || typeof req.content_base64 !== "string" || !req.content_base64) continue;
+        try {
+          const raw = Buffer.from(req.content_base64, "base64");
+          if (raw.length < 64) continue;
+          const mime = String(req.mime_type || "").toLowerCase();
+          const ext =
+            mime.includes("webm") ? "webm"
+            : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
+            : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
+            : mime.includes("wav") ? "wav"
+            : "ogg";
+          const wav = await convertAnyAudioToLinear16Wav(raw, ext);
+          req.content_base64 = wav.toString("base64");
+          req.mime_type = "audio/wav";
+          req.byte_length = wav.length;
+          diagLog("translation_media_audio_normalized", {
+            message_id: req.message_id || "",
+            in_bytes: raw.length,
+            out_bytes: wav.length,
+            no_chat_text_logged: true
+          });
+        } catch (e) {
+          diagLog("translation_media_audio_normalize_failed", {
+            message_id: req.message_id || "",
+            error: e instanceof Error ? e.message : String(e),
+            no_chat_text_logged: true
+          });
+        }
+      }
     }
     return result;
   });
@@ -2658,6 +2724,8 @@ function registerIpc(): void {
       return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
     } finally {
       ttsSendForceVisible = false;
+      // 恢复抽屉/弹层期望的可见性（强制显示期间可能盖住了 overlay）
+      applyWaViewVisibility(waViewDesiredVisible);
     }
   });
 }

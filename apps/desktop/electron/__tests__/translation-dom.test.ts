@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, afterAll } from "vitest";
 import {
   buildApplyTranslationResultsInjection,
+  buildApplyMediaTranslationInjection,
   buildCollectTranslationTargetsInjection,
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
@@ -173,6 +174,87 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     voiceButton?.click();
     expect(document.querySelector('[data-id="true_test@c.us_MSG2"]')?.getAttribute("data-hx-media-translation-requested")).toBe("image");
     expect(document.querySelector('[data-id="true_test@c.us_MSG7"]')?.getAttribute("data-hx-media-translation-requested")).toBe("audio");
+  });
+
+  it("applies each image translation result to its own bubble (no cross-overwrite)", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const firstBtn = document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-translate-button="image"]') as HTMLButtonElement;
+    const secondBtn = document.querySelector('[data-id="true_test@c.us_MSG2B"] [data-hx-media-translate-button="image"]') as HTMLButtonElement;
+    expect(firstBtn).toBeTruthy();
+    expect(secondBtn).toBeTruthy();
+    firstBtn.click();
+    secondBtn.click();
+
+    const firstId = "true_test@c.us_MSG2";
+    const secondId = "true_test@c.us_MSG2B";
+    document.querySelector(`[data-id="${firstId}"]`)?.setAttribute("data-hx-media-awaiting-id", firstId);
+    document.querySelector(`[data-id="${firstId}"]`)?.setAttribute("data-hx-media-msg-id", firstId);
+    document.querySelector(`[data-id="${firstId}"]`)?.setAttribute("data-hx-media-translation-state", "pending");
+    document.querySelector(`[data-id="${secondId}"]`)?.setAttribute("data-hx-media-awaiting-id", secondId);
+    document.querySelector(`[data-id="${secondId}"]`)?.setAttribute("data-hx-media-msg-id", secondId);
+    document.querySelector(`[data-id="${secondId}"]`)?.setAttribute("data-hx-media-translation-state", "pending");
+
+    const firstApply = run<{ applied: number; skipped: number }>(buildApplyMediaTranslationInjection([{
+      message_id: firstId,
+      kind: "image",
+      ok: true,
+      recognized_text: "要不要换",
+      translated_text: "要不要换",
+      skipped_same_language: true
+    }]));
+    expect(firstApply.applied).toBe(1);
+
+    const secondApply = run<{ applied: number; skipped: number }>(buildApplyMediaTranslationInjection([{
+      message_id: secondId,
+      kind: "image",
+      ok: true,
+      recognized_text: "Hello, how are you?",
+      translated_text: "你好吗？"
+    }]));
+    expect(secondApply.applied).toBe(1);
+
+    const firstPanel = document.querySelector(`[data-id="${firstId}"] [data-hx-media-translation-panel]`);
+    const secondPanel = document.querySelector(`[data-id="${secondId}"] [data-hx-media-translation-panel]`);
+    expect(firstPanel).toBeTruthy();
+    expect(secondPanel).toBeTruthy();
+    expect(firstPanel?.textContent).toContain("要不要换");
+    expect(firstPanel?.textContent).not.toContain("Hello, how are you?");
+    expect(secondPanel?.textContent).toContain("Hello, how are you?");
+    expect(secondPanel?.textContent).toContain("你好吗？");
+    expect(secondPanel?.textContent).not.toContain("要不要换");
+  });
+
+  it("does not overwrite a completed image bubble when applying another media id", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const firstId = "true_test@c.us_MSG2";
+    const secondId = "true_test@c.us_MSG2B";
+    // 模拟：第一张已完成但仍残留 msg-id；第二张 pending
+    const first = document.querySelector(`[data-id="${firstId}"]`) as HTMLElement;
+    const second = document.querySelector(`[data-id="${secondId}"]`) as HTMLElement;
+    first.setAttribute("data-hx-media-msg-id", firstId);
+    first.setAttribute("data-hx-media-translation-state", "done");
+    second.setAttribute("data-hx-media-msg-id", secondId);
+    second.setAttribute("data-hx-media-awaiting-id", secondId);
+    second.setAttribute("data-hx-media-translation-state", "pending");
+
+    run(buildApplyMediaTranslationInjection([{
+      message_id: firstId,
+      kind: "image",
+      ok: true,
+      recognized_text: "要不要换",
+      translated_text: "要不要换",
+      skipped_same_language: true
+    }]));
+    run(buildApplyMediaTranslationInjection([{
+      message_id: secondId,
+      kind: "image",
+      ok: true,
+      recognized_text: "Hello, how are you?",
+      translated_text: "你好吗？"
+    }]));
+
+    expect(first.querySelector("[data-hx-media-recognized]")?.textContent).toBe("要不要换");
+    expect(second.querySelector("[data-hx-media-recognized]")?.textContent).toBe("Hello, how are you?");
   });
 
   it("does not recollect already translated bubbles during automatic scans", () => {

@@ -8,7 +8,7 @@ import { writeAudit } from "../audit/write.js";
 import { containsForbiddenTranslationField, detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
 import { getEffectiveGoogleTranslateApiKey } from "../settings/integrations.js";
 import { getOutboundProxyDispatcher } from "../http/proxy.js";
-import { ocrWithGoogleVision, sttWithGoogleSpeech, GoogleMediaError } from "./media-google.js";
+import { ocrWithGoogleVision, sttWithGoogleSpeech, GoogleMediaError, sniffAudioFormat } from "./media-google.js";
 import { translateWithGoogle } from "./google.js";
 import {
   translateWithFallback,
@@ -416,7 +416,9 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
       return reply.status(413).send({ ok: false, error: "media_too_large", max_bytes: maxBytes, reqId: req.id });
     }
 
-    const mime = normalizeMediaMime(body.mime_type, body.kind);
+    const mime = body.kind === "audio"
+      ? (sniffAudioFormat(body.content_base64)?.mime || normalizeMediaMime(body.mime_type, body.kind))
+      : normalizeMediaMime(body.mime_type, body.kind);
     const dispatcher = getOutboundProxyDispatcher();
     let recognized = "";
     try {

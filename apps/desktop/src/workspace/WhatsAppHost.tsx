@@ -118,6 +118,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
   // 否则抽屉/内聊开关会反复 activate（主进程强制 setVisible(true)），盖住 React，也干扰「重新加载」。
   const visibleRef = useRef(active && !showDiag);
   visibleRef.current = active && !showDiag;
+  // 用稳定摘要作依赖，避免 fingerprint 对象引用变化反复 openEnvironment / 重建视图
+  const fingerprintKey = fingerprint
+    ? [
+        fingerprint.enabled === false ? "0" : "1",
+        fingerprint.os || "",
+        fingerprint.user_agent || "",
+        fingerprint.bluetooth || "",
+        fingerprint.webrtc || ""
+      ].join("|")
+    : "";
 
   useEffect(() => {
     if (!wa) return;
@@ -141,6 +151,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
         syncNativeBounds();
         requestAnimationFrame(syncNativeBounds);
         window.setTimeout(syncNativeBounds, 100);
+      } else {
+        wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       }
       setStatus(await wa.getStatus());
       const accessToken = apiClient.tokens.getAccess();
@@ -197,7 +209,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
       window.clearInterval(tokenPoll);
       offStale?.();
     };
-  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprint, syncNativeBounds]);
+    // fingerprint 仅通过 fingerprintKey 触发；同内容不同引用不重复 openEnvironment
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprintKey, syncNativeBounds]);
 
   const refreshGuard = async () => {
     if (!wa) return;
@@ -258,12 +271,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
     await refreshGuard();
   };
 
-  // 容器位置/可见性同步：显示诊断时隐藏原生容器，让 React 诊断面板可见。
+  // 容器位置/可见性同步：显示诊断或抽屉时隐藏原生容器，让 React 面板可见。
   useEffect(() => {
     if (!wa) return;
     const nativeVisible = active && !showDiag;
     wa.setVisible(nativeVisible);
-    if (!nativeVisible) return;
+    if (!nativeVisible) {
+      // 同步塌缩 bounds，避免仅 setVisible 时 Electron 仍按旧矩形合成
+      wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      return;
+    }
     syncNativeBounds();
     const ro = new ResizeObserver(syncNativeBounds);
     if (regionRef.current) ro.observe(regionRef.current);

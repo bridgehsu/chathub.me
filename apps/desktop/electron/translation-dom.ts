@@ -99,11 +99,20 @@ function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
       showCopyToast("正在处理中，请稍候…", 1600);
       return;
     }
-    const msgId = bubble.getAttribute("data-id") || "";
-    if (msgId) {
-      bubble.setAttribute("data-hx-media-msg-id", msgId);
-      bubble.setAttribute("data-hx-media-awaiting-id", msgId);
+    // 必须保证每条媒体请求有稳定唯一 ID：无 data-id 时生成 hxmedia_*，避免落到重复的 msg_0
+    let msgId =
+      bubble.getAttribute("data-id") ||
+      bubble.getAttribute("data-hx-media-msg-id") ||
+      "";
+    if (!msgId) {
+      msgId =
+        "hxmedia_" +
+        Date.now().toString(36) +
+        "_" +
+        Math.random().toString(36).slice(2, 10);
     }
+    bubble.setAttribute("data-hx-media-msg-id", msgId);
+    bubble.setAttribute("data-hx-media-awaiting-id", msgId);
     bubble.setAttribute("data-hx-media-translation-requested", kind);
     button.disabled = true;
     button.textContent = kind === "image" ? "识别翻译中…" : "转写翻译中…";
@@ -695,6 +704,31 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
     if (!u || list.includes(u)) return;
     list.push(u);
   };
+  const sniffMimeFromBytes = (buf: ArrayBuffer | Uint8Array): string | null => {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (u8.length < 12) return null;
+    if (u8[0] === 0x4f && u8[1] === 0x67 && u8[2] === 0x67 && u8[3] === 0x53) return "audio/ogg";
+    if (u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46) return "audio/wav";
+    if ((u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) || (u8[0] === 0xff && (u8[1] & 0xe0) === 0xe0)) return "audio/mpeg";
+    if (u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) return "audio/webm";
+    if (u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) return "audio/mp4";
+    return null;
+  };
+  const finalizeAudio = (got: { base64: string; mime: string; bytes: number } | null) => {
+    if (!got || got.bytes < 64) return null;
+    try {
+      const bin = atob(got.base64.slice(0, 160));
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const sniffed = sniffMimeFromBytes(u8);
+      if (sniffed) got.mime = sniffed;
+    } catch { /* ignore */ }
+    if (!got.mime.startsWith("audio/") && got.mime !== "application/ogg") {
+      got.mime = "audio/ogg";
+    }
+    if (got.mime === "application/ogg") got.mime = "audio/ogg";
+    return got;
+  };
   const normalizeAudioMime = (mime: string, url: string) => {
     if (mime.startsWith("audio/") || mime.includes("ogg") || mime.includes("mpeg") || mime.includes("opus")) {
       return mime.split(";")[0].trim() || "audio/ogg";
@@ -728,7 +762,8 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
       const got = await fetchUrlAsBase64(url);
       if (!got) continue;
       got.mime = normalizeAudioMime(got.mime, url);
-      return got;
+      const finalized = finalizeAudio(got);
+      if (finalized) return finalized;
     }
     return null;
   };
@@ -908,7 +943,7 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
   };
 
   // 1) 已有 DOM audio/blob
-  const first = await tryFetchCandidates(collectDomAudioUrls(bubble));
+  const first = finalizeAudio(await tryFetchCandidates(collectDomAudioUrls(bubble)));
   if (first) return first;
 
   // 2) WA Store / DownloadManager（语音气泡常无 <audio src>，必须走内部解密）
@@ -916,7 +951,7 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
     const messageId = bubble.getAttribute("data-id") || "";
     const msg = findStoreMessage(messageId);
     if (msg) {
-      const fromStore = await extractFromStoreMessage(msg);
+      const fromStore = finalizeAudio(await extractFromStoreMessage(msg));
       if (fromStore) return fromStore;
     }
   } catch {
@@ -1046,11 +1081,12 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
     try { playBtn.click(); } catch { /* ignore */ }
   }
 
-  const deadline = Date.now() + 6000;
+  const deadline = Date.now() + 9000;
   try {
+    let clickedAgain = false;
     while (Date.now() < deadline) {
-      await sleep(150);
-      const fromBlob = await readHookedBlobs();
+      await sleep(200);
+      const fromBlob = finalizeAudio(await readHookedBlobs());
       if (fromBlob) return fromBlob;
       const fromHook = await tryFetchCandidates(hookedUrls.slice());
       if (fromHook) return fromHook;
@@ -1064,12 +1100,17 @@ async function extractAudioPayload(bubble: HTMLElement): Promise<{ base64: strin
         const messageId = bubble.getAttribute("data-id") || "";
         const msg = findStoreMessage(messageId);
         if (msg) {
-          const again = await extractFromStoreMessage(msg);
+          const again = finalizeAudio(await extractFromStoreMessage(msg));
           if (again) return again;
         }
       } catch { /* ignore */ }
+      // 约 1.5s 仍无数据：再点一次播放（部分气泡首次点击只展开控件）
+      if (!clickedAgain && Date.now() > deadline - 7500) {
+        clickedAgain = true;
+        try { playBtn?.click(); } catch { /* ignore */ }
+      }
     }
-    const lateBlob = await readHookedBlobs();
+    const lateBlob = finalizeAudio(await readHookedBlobs());
     if (lateBlob) return lateBlob;
     return tryFetchCandidates([...hookedUrls, ...collectPlayingAudioUrls(), ...collectPageAudioUrls()]);
   } finally {
@@ -1096,41 +1137,79 @@ function mediaMessageIdKeys(messageId: string): string[] {
   const id = String(messageId || "").trim();
   if (!id) return [];
   const keys = [id];
+  // 仅用足够长的尾段做辅助索引，避免短后缀碰撞（如 MSG1/MSG2 被当成不同消息却共享误匹配）
   const tail = id.includes("_") ? id.slice(id.lastIndexOf("_") + 1) : "";
-  if (tail && tail.length >= 6 && tail !== id) keys.push(tail);
+  if (tail && tail.length >= 10 && tail !== id) keys.push(tail);
   return keys;
 }
 
+/** 严格匹配：优先精确相等；模糊只允许「完整 id 以 _尾段 结尾」且尾段足够长。禁止 endsWith 整串互包含。 */
 function bubbleMatchesMessageId(bubbleId: string, messageId: string): boolean {
   const id = String(bubbleId || "").trim();
   const mid = String(messageId || "").trim();
   if (!id || !mid) return false;
   if (id === mid) return true;
-  if (id.endsWith(mid) || mid.endsWith(id)) return true;
   const idKeys = mediaMessageIdKeys(id);
   const midKeys = mediaMessageIdKeys(mid);
-  return midKeys.some((k) => idKeys.includes(k) || id.endsWith("_" + k));
+  for (const k of midKeys) {
+    if (k === id) return true;
+    if (k.length >= 10 && (idKeys.includes(k) || id.endsWith("_" + k))) return true;
+  }
+  for (const k of idKeys) {
+    if (k === mid) return true;
+    if (k.length >= 10 && mid.endsWith("_" + k)) return true;
+  }
+  return false;
 }
 
 function findBubbleByMessageId(main: Element, messageId: string): HTMLElement | undefined {
+  const mid = String(messageId || "").trim();
+  if (!mid) return undefined;
   const nodes = Array.from(main.querySelectorAll('[data-testid="msg-container"]')) as HTMLElement[];
-  const byStamp = nodes.find((n) => {
-    const stamp =
-      n.getAttribute("data-hx-media-awaiting-id") ||
-      n.getAttribute("data-hx-media-msg-id") ||
-      "";
-    return stamp ? bubbleMatchesMessageId(stamp, messageId) : false;
+
+  // 1) 精确 awaiting：当前进行中的请求目标（避免命中已完成气泡的残留 msg-id）
+  const byAwaitingExact = nodes.find((n) => n.getAttribute("data-hx-media-awaiting-id") === mid);
+  if (byAwaitingExact) return byAwaitingExact;
+
+  // 2) 精确 data-id
+  const byDataIdExact = nodes.find((n) => n.getAttribute("data-id") === mid);
+  if (byDataIdExact) return byDataIdExact;
+
+  // 3) 精确 msg-id：优先 pending，其次非 done
+  const byMsgExact = nodes.filter((n) => n.getAttribute("data-hx-media-msg-id") === mid);
+  const pendingExact = byMsgExact.find((n) => n.getAttribute("data-hx-media-translation-state") === "pending");
+  if (pendingExact) return pendingExact;
+  const notDoneExact = byMsgExact.find((n) => n.getAttribute("data-hx-media-translation-state") !== "done");
+  if (notDoneExact) return notDoneExact;
+  if (byMsgExact.length === 1) return byMsgExact[0];
+
+  // 4) 模糊：仅对 awaiting / pending；绝不把结果挂到已 done 的其它气泡上
+  const fuzzyCandidates = nodes.filter((n) => {
+    const state = n.getAttribute("data-hx-media-translation-state");
+    if (state === "done") return false;
+    const awaiting = n.getAttribute("data-hx-media-awaiting-id") || "";
+    const msgStamp = n.getAttribute("data-hx-media-msg-id") || "";
+    const dataId = n.getAttribute("data-id") || "";
+    if (awaiting && bubbleMatchesMessageId(awaiting, mid)) return true;
+    if (state === "pending" && msgStamp && bubbleMatchesMessageId(msgStamp, mid)) return true;
+    if (dataId && bubbleMatchesMessageId(dataId, mid)) return true;
+    return false;
   });
-  if (byStamp) return byStamp;
-  return nodes.find((n) => bubbleMatchesMessageId(n.getAttribute("data-id") || "", messageId));
+  if (fuzzyCandidates.length === 1) return fuzzyCandidates[0];
+  const awaitingFuzzy = fuzzyCandidates.find((n) => {
+    const awaiting = n.getAttribute("data-hx-media-awaiting-id") || "";
+    return awaiting && bubbleMatchesMessageId(awaiting, mid);
+  });
+  return awaitingFuzzy || fuzzyCandidates[0];
 }
 
 function stashMediaResult(result: MediaTranslationApplyPayload): void {
   const w = window as HxMediaResultsWindow;
   if (!w.__hxMediaResults) w.__hxMediaResults = {};
-  for (const k of mediaMessageIdKeys(result.message_id)) {
-    w.__hxMediaResults[k] = result;
-  }
+  // 只按完整 message_id 暂存，避免短尾缀键把结果串到其它气泡
+  const id = String(result.message_id || "").trim();
+  if (!id) return;
+  w.__hxMediaResults[id] = result;
 }
 
 function takeStashedMediaResult(bubble: HTMLElement): MediaTranslationApplyPayload | null {
@@ -1138,15 +1217,21 @@ function takeStashedMediaResult(bubble: HTMLElement): MediaTranslationApplyPaylo
   const map = w.__hxMediaResults;
   if (!map) return null;
   const candidates = [
-    bubble.getAttribute("data-id") || "",
     bubble.getAttribute("data-hx-media-awaiting-id") || "",
-    bubble.getAttribute("data-hx-media-msg-id") || ""
+    bubble.getAttribute("data-hx-media-msg-id") || "",
+    bubble.getAttribute("data-id") || ""
   ].filter(Boolean);
   for (const cand of candidates) {
-    for (const k of mediaMessageIdKeys(cand)) {
-      const hit = map[k];
-      if (!hit) continue;
-      for (const kk of mediaMessageIdKeys(hit.message_id)) delete map[kk];
+    const hitExact = map[cand];
+    if (hitExact) {
+      delete map[cand];
+      return hitExact;
+    }
+  }
+  for (const cand of candidates) {
+    for (const [key, hit] of Object.entries(map)) {
+      if (!bubbleMatchesMessageId(cand, key) && !bubbleMatchesMessageId(cand, hit.message_id)) continue;
+      delete map[key];
       return hit;
     }
   }
@@ -1268,6 +1353,19 @@ function tryFlushPendingMediaResult(bubble: HTMLElement): boolean {
   if (bubble.querySelector("[data-hx-media-translation-panel]")) return false;
   const stashed = takeStashedMediaResult(bubble);
   if (!stashed) return false;
+  const ownership = [
+    bubble.getAttribute("data-hx-media-awaiting-id") || "",
+    bubble.getAttribute("data-hx-media-msg-id") || "",
+    bubble.getAttribute("data-id") || ""
+  ].filter(Boolean);
+  const owned = ownership.some(
+    (id) => id === stashed.message_id || bubbleMatchesMessageId(id, stashed.message_id)
+  );
+  if (!owned) {
+    // 误取到其它气泡的暂存：放回，避免串台
+    stashMediaResult(stashed);
+    return false;
+  }
   return mountMediaTranslationResult(bubble, stashed);
 }
 
@@ -1380,7 +1478,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     for (var i=0;i<nodes.length;i++){
       var bubble=nodes[i];
       var kind=bubble.getAttribute("data-hx-media-translation-requested");
-      var messageId=bubble.getAttribute("data-id")||bubble.getAttribute("data-hx-media-msg-id")||("msg_"+i);
+      var messageId=bubble.getAttribute("data-hx-media-awaiting-id")||bubble.getAttribute("data-hx-media-msg-id")||bubble.getAttribute("data-id")||("hxmedia_drain_"+i+"_"+Date.now().toString(36));
       if(kind!=="image"&&kind!=="audio"){
         resetMediaButtonDriver(bubble,"image");
         out.errors.push({message_id:messageId,kind:String(kind||""),error:"unsupported_kind"});
