@@ -24,7 +24,7 @@ import type { ToolPanel } from "../state/useWorkspace";
 import type { AuthUser } from "../api/types";
 import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
-import { recordDesktopAudit } from "../api/auditApi";
+import { recordDesktopAudit, desktopAuditMetadataForUser } from "../api/auditApi";
 import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
 import { ApiError } from "../api/errors";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
@@ -49,11 +49,14 @@ import {
   applyEnvSyncTimes,
   loadFingerprintConfigs,
   saveFingerprintConfig,
+  markFingerprintDirty,
+  clearFingerprintDirty,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import type { FingerprintConfig } from "../api/sessionEnvApi";
+import { patchSessionEnvironment } from "../api/sessionEnvApi";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
   translation: "翻译设置",
@@ -89,6 +92,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
+  const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
+  const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
@@ -151,12 +156,80 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     void (async () => {
       const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
       const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId, fingerprint);
-      const next = [...sessionEnvs, nextEnv];
+      const withFp = { ...nextEnv, fingerprintOn: fingerprint.enabled !== false };
+      const next = [...sessionEnvs, withFp];
       setSessionEnvs(next);
       saveLocalSessionEnvironments(user, next);
       saveFingerprintConfig(user, nextEnv.id, fingerprint);
       setFingerprintConfigs(loadFingerprintConfigs(user));
       ws.setSelectedEnvId(nextEnv.id);
+      setSessionConfigMode("create");
+      setEditingEnvId(null);
+      ws.closeSessionConfig();
+    })();
+  };
+
+  const openEditFingerprint = (envId: string) => {
+    setSessionConfigMode("edit");
+    setEditingEnvId(envId);
+    ws.openSessionConfig();
+  };
+
+  const saveExistingFingerprint = (fingerprint: FingerprintConfig) => {
+    const envId = editingEnvId;
+    if (!envId) return;
+    void (async () => {
+      saveFingerprintConfig(user, envId, fingerprint);
+      setFingerprintConfigs(loadFingerprintConfigs(user));
+      const nextEnvs = sessionEnvs.map((e) =>
+        e.id === envId ? { ...e, fingerprintOn: fingerprint.enabled !== false } : e
+      );
+      setSessionEnvs(nextEnvs);
+      saveLocalSessionEnvironments(user, nextEnvs);
+
+      let patchedOnline = false;
+      try {
+        await patchSessionEnvironment(envId, { fingerprint });
+        clearFingerprintDirty(user, envId);
+        patchedOnline = true;
+      } catch {
+        markFingerprintDirty(user, envId);
+      }
+
+      const wa = window.hx?.wa;
+      if (wa && ws.selectedEnvId === envId) {
+        const rebuilt = await wa.rebuildEnvironment({
+          tenant_id: user.tenant_id,
+          user_id: user.user_id,
+          role: user.role,
+          account_env_id: envId,
+          fingerprint
+        });
+        if (rebuilt.rebuilt) {
+          await recordDesktopAudit({
+            action_type: "SESSION_ENV_FINGERPRINT_APPLIED",
+            reason_code: "SESSION_ENV_FINGERPRINT_APPLIED",
+            metadata: {
+              ...desktopAuditMetadataForUser(user),
+              account_env_id: envId,
+              status: "applied",
+              enabled: fingerprint.enabled !== false,
+              os: fingerprint.os,
+              bluetooth: fingerprint.bluetooth,
+              webrtc: fingerprint.webrtc,
+              ...(rebuilt.fingerprint_runtime?.config_digest
+                ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
+                : {}),
+              ua_len: fingerprint.user_agent?.length ?? 0,
+              backend_synced: patchedOnline,
+              no_chat_text_logged: true
+            }
+          });
+        }
+      }
+
+      setSessionConfigMode("create");
+      setEditingEnvId(null);
       ws.closeSessionConfig();
     })();
   };
@@ -417,8 +490,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       }
       const msg = e instanceof Error ? e.message : String(e);
       if (/not_configured|provider|api.?key/i.test(msg)) return "未启用图片/语音翻译，或 Google API Key 未配置";
+      if (/timeout|Timeout/i.test(msg)) return "识别超时，请稍后重试";
       return msg || "识别翻译失败";
     };
+    const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> =>
+      new Promise((resolve, reject) => {
+        const t = window.setTimeout(() => reject(new Error(label)), ms);
+        p.then(
+          (v) => {
+            window.clearTimeout(t);
+            resolve(v);
+          },
+          (e) => {
+            window.clearTimeout(t);
+            reject(e);
+          }
+        );
+      });
     const tick = () => {
       if (mediaTranslationRunningRef.current) return;
       mediaTranslationRunningRef.current = true;
@@ -428,6 +516,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           if (!bridge?.drainMediaRequests) return;
           const drained = await bridge.drainMediaRequests();
           if (cancelled) return;
+          if (drained?.deferred_login) {
+            await bridge.resetStuckMedia?.();
+            toast("WhatsApp 未就绪，请完成登录后再试识别翻译", "danger", 3600);
+            return;
+          }
+          if (drained?.error) {
+            await bridge.resetStuckMedia?.();
+            toast("读取媒体失败，请打开大图后重试", "danger", 3600);
+            return;
+          }
           const mediaReqs = drained?.requests ?? [];
           const mediaErrors = drained?.errors ?? [];
           if (!mediaReqs.length && !mediaErrors.length) return;
@@ -446,11 +544,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               ok: false as const,
               error_code: err.error,
               error_safe_message:
-                err.error === "media_extract_failed"
-                  ? "无法读取媒体内容，请打开大图/播放后再试"
-                  : "媒体翻译请求无效"
+                err.error === "media_extract_timeout"
+                  ? "读取媒体超时，请打开大图/播放后再试"
+                  : err.error === "media_extract_failed"
+                    ? "无法读取媒体内容，请打开大图/播放后再试"
+                    : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);
+            // 提取失败时按钮已在页面侧重置；仍 toast 提示
             toast(mapped[0]?.error_safe_message || "媒体翻译失败", "danger", 3200);
           }
 
@@ -483,19 +584,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             try {
               toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
-              const recognized = await recognizeAndTranslateMedia({
-                kind: req.kind,
-                mime_type: req.mime_type,
-                content_base64: req.content_base64,
-                media_fingerprint_hash: req.media_fingerprint_hash,
-                message_fingerprint_hash: req.message_fingerprint_hash,
-                target_lang: policy.target_lang,
-                source_lang: "auto",
-                platform: "whatsapp",
-                account_env_id: ws.selectedEnvId,
-                fallback_provider: policy.fallback_provider
-              });
-              await bridge.applyMediaResults?.([{
+              const recognized = await withTimeout(
+                recognizeAndTranslateMedia({
+                  kind: req.kind,
+                  mime_type: req.mime_type,
+                  content_base64: req.content_base64,
+                  media_fingerprint_hash: req.media_fingerprint_hash,
+                  message_fingerprint_hash: req.message_fingerprint_hash,
+                  target_lang: policy.target_lang,
+                  source_lang: "auto",
+                  platform: "whatsapp",
+                  account_env_id: ws.selectedEnvId,
+                  fallback_provider: policy.fallback_provider
+                }),
+                60000,
+                "media_recognize_timeout"
+              );
+              const applyOut = await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
                 kind: req.kind,
                 ok: true,
@@ -503,19 +608,36 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 translated_text: recognized.translated_text,
                 skipped_same_language: recognized.skipped_same_language
               }]);
+              const stashed = Number((applyOut as { stashed?: number } | undefined)?.stashed || 0);
+              const skipped = Number((applyOut as { skipped?: number } | undefined)?.skipped || 0);
+              if (stashed > 0) {
+                // 已暂存：滚回历史消息时会自动挂上，无需再点
+                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+              } else if (applyOut && typeof applyOut === "object" && skipped > 0) {
+                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+                toast("识别完成，但未找到对应气泡，请滚回该消息查看", "danger", 3600);
+              }
             } catch (e) {
               const msg = mediaErrorMessage(e);
-              await bridge.applyMediaResults?.([{
+              const applyOut = await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
                 kind: req.kind,
                 ok: false,
                 error_code: e instanceof ApiError ? (e.reasonCode || e.code) : "MEDIA_RECOGNIZE_FAILED",
                 error_safe_message: msg
               }]);
+              if (applyOut && typeof applyOut === "object" && Number((applyOut as { skipped?: number }).skipped || 0) > 0) {
+                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+              }
               toast(msg, "danger", 3600);
             }
           }
         } catch (e) {
+          try {
+            await window.hx?.wa?.translation?.resetStuckMedia?.();
+          } catch {
+            /* ignore */
+          }
           toast(mediaErrorMessage(e), "danger", 3200);
         } finally {
           mediaTranslationRunningRef.current = false;
@@ -565,11 +687,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             groups={envGroups}
             selectedEnvId={ws.selectedEnvId}
             onSelectEnv={ws.setSelectedEnvId}
-            onNewSession={ws.openSessionConfig}
+            onNewSession={() => {
+              setSessionConfigMode("create");
+              setEditingEnvId(null);
+              ws.openSessionConfig();
+            }}
             onNewGroup={handleNewGroup}
             onRenameGroup={handleRenameGroup}
             onRenameEnv={handleRenameEnv}
             onMoveEnv={handleMoveEnv}
+            onEditFingerprint={openEditFingerprint}
             collapsedGroupIds={collapsedGroupIds}
             onToggleGroupCollapsed={handleToggleGroupCollapsed}
             collapsed={envSidebarCollapsed}
@@ -627,8 +754,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <SessionConfigModal
         open={ws.sessionConfigOpen}
-        onClose={ws.closeSessionConfig}
+        onClose={() => {
+          setSessionConfigMode("create");
+          setEditingEnvId(null);
+          ws.closeSessionConfig();
+        }}
+        mode={sessionConfigMode}
+        initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
         onLaunch={launchNewSession}
+        onSaveEdit={saveExistingFingerprint}
       />
 
       <Modal

@@ -13,6 +13,20 @@ type WaStatus = {
   errorCode?: number;
   errorDesc?: string;
   proxyConfigured?: boolean;
+  fingerprint_runtime?: FingerprintRuntimeStatus | null;
+};
+
+type FingerprintRuntimeStatus = {
+  applied_at: string;
+  partition_hash: string;
+  config_digest: string;
+  enabled: boolean;
+  ua_applied: string;
+  bluetooth_policy: "block" | "allow";
+  webrtc_policy: "disable" | "replace" | "passthrough";
+  permission_handler: true;
+  rebuild_required: boolean;
+  last_error?: string;
 };
 type ArchiveTraceStatus = {
   enabled?: boolean;
@@ -24,6 +38,24 @@ type ArchiveTraceStatus = {
   synced_group_count?: number;
   failed_sync_count?: number;
 };
+
+const WEBRTC_LABEL: Record<string, string> = {
+  disable: "WebRTC 禁用",
+  replace: "WebRTC 替换",
+  passthrough: "WebRTC 真实"
+};
+
+function formatAppliedAt(iso?: string): string {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return "—";
+  }
+}
 
 const STATE_LABEL: Record<string, string> = {
   disabled: "未启用",
@@ -289,7 +321,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
         tenant_id: user.tenant_id,
         user_id: user.user_id,
         role: user.role,
-        account_env_id: accountEnvId
+        account_env_id: accountEnvId,
+        fingerprint
       });
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
@@ -309,9 +342,30 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
       <div className="hx-wa__bar">
         <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
         <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
+        {status.fingerprint_runtime ? (
+          <>
+            <Badge tone={status.fingerprint_runtime.enabled ? "success" : "neutral"}>
+              指纹 {status.fingerprint_runtime.enabled ? "开" : "关"}
+            </Badge>
+            <Badge tone={status.fingerprint_runtime.webrtc_policy === "passthrough" ? "neutral" : "info"}>
+              {WEBRTC_LABEL[status.fingerprint_runtime.webrtc_policy] ?? status.fingerprint_runtime.webrtc_policy}
+            </Badge>
+            <Badge tone={status.fingerprint_runtime.bluetooth_policy === "block" ? "info" : "neutral"}>
+              蓝牙 {status.fingerprint_runtime.bluetooth_policy === "block" ? "隐私" : "允许"}
+            </Badge>
+            <Badge tone={status.fingerprint_runtime.last_error ? "danger" : "neutral"}>
+              应用 {formatAppliedAt(status.fingerprint_runtime.applied_at)}
+            </Badge>
+          </>
+        ) : null}
         <div className="hx-wa__meta">
           <span>URL <b>{status.urlHost || "—"}</b></span>
           <span>标题 <b>{status.title || "—"}</b></span>
+          {status.fingerprint_runtime?.last_error ? (
+            <span style={{ color: "var(--hx-danger, #c0392b)" }}>
+              指纹错误 <b>{status.fingerprint_runtime.last_error}</b>
+            </span>
+          ) : null}
         </div>
         <div className="hx-wa__spacer" />
         <Button

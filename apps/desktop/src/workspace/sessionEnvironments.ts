@@ -15,6 +15,7 @@ const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
 const COLLAPSED_KEY_PREFIX = "hx_desktop_group_collapsed";
 const FINGERPRINT_KEY_PREFIX = "hx_desktop_fingerprints";
+const FINGERPRINT_DIRTY_KEY_PREFIX = "hx_desktop_fingerprints_dirty";
 const NICKNAME_MAX = 8;
 
 function storageKey(user: AuthUser): string {
@@ -27,12 +28,36 @@ function collapsedStorageKey(user: AuthUser): string {
   return `${COLLAPSED_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
 }
 function fingerprintStorageKey(user: AuthUser): string { return `${FINGERPRINT_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`; }
+function fingerprintDirtyStorageKey(user: AuthUser): string {
+  return `${FINGERPRINT_DIRTY_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
+}
 export function loadFingerprintConfigs(user: AuthUser): Record<string, FingerprintConfig> {
   try { return JSON.parse(localStorage.getItem(fingerprintStorageKey(user)) || "{}") as Record<string, FingerprintConfig>; } catch { return {}; }
 }
 export function saveFingerprintConfig(user: AuthUser, envId: string, fingerprint: FingerprintConfig): void {
   if (typeof localStorage === "undefined") return;
   localStorage.setItem(fingerprintStorageKey(user), JSON.stringify({ ...loadFingerprintConfigs(user), [envId]: fingerprint }));
+}
+
+function loadFingerprintDirtyIds(user: AuthUser): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(fingerprintDirtyStorageKey(user)) || "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markFingerprintDirty(user: AuthUser, envId: string): void {
+  if (typeof localStorage === "undefined") return;
+  const next = Array.from(new Set([...loadFingerprintDirtyIds(user), envId]));
+  localStorage.setItem(fingerprintDirtyStorageKey(user), JSON.stringify(next));
+}
+
+export function clearFingerprintDirty(user: AuthUser, envId: string): void {
+  if (typeof localStorage === "undefined") return;
+  const next = loadFingerprintDirtyIds(user).filter((id) => id !== envId);
+  localStorage.setItem(fingerprintDirtyStorageKey(user), JSON.stringify(next));
 }
 
 /** 侧栏 @ 展示：优先账号昵称，否则用户名前 8 字。 */
@@ -85,6 +110,10 @@ function groupFromDto(g: SessionEnvGroupDto): Group {
 
 function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv | null): SessionEnv {
   const nickname = resolveAccountNickname(user);
+  const fingerprintOn =
+    e.fingerprint != null
+      ? e.fingerprint.enabled !== false
+      : prev?.fingerprintOn ?? true;
   return {
     id: e.id,
     groupId: e.group_id || "g-default",
@@ -94,7 +123,7 @@ function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv 
     nickname,
     loginStatus: prev?.loginStatus ?? "offline",
     proxyOn: false,
-    fingerprintOn: prev?.fingerprintOn ?? true,
+    fingerprintOn,
     lastSyncAt: prev?.lastSyncAt ?? "—"
   };
 }
@@ -316,6 +345,19 @@ export async function syncSessionEnvironmentsFromServer(
         await patchSessionEnvironment(local.id, { group_id: mapped });
       } catch {
         /* ignore */
+      }
+    }
+
+    // 离线编辑过的指纹：补传 PATCH，避免回到在线后丢配置
+    const fps = loadFingerprintConfigs(user);
+    for (const envId of loadFingerprintDirtyIds(user)) {
+      const fp = fps[envId];
+      if (!fp || !serverIds.has(envId)) continue;
+      try {
+        await patchSessionEnvironment(envId, { fingerprint: fp });
+        clearFingerprintDirty(user, envId);
+      } catch {
+        /* keep dirty for next sync */
       }
     }
 

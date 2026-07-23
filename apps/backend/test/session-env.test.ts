@@ -125,6 +125,84 @@ describe("session-env groups & environments", () => {
     expect(row?.metadataEncrypted).toBeTruthy();
   });
 
+  it("PATCH fingerprint updates DTO and writes audit row", async () => {
+    const boot = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    const defaultId = boot.json().data.groups.find((g: { is_default: boolean }) => g.is_default).id as string;
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/session-env/environments",
+      headers: auth(),
+      payload: {
+        id: "env-fp-audit-001",
+        name: "指纹审计环境",
+        group_id: defaultId,
+        fingerprint: {
+          enabled: true,
+          browser: "Chrome Smart Match",
+          os: "macOS",
+          user_agent: "UA-BEFORE",
+          cpu_cores: "真实",
+          memory: "真实",
+          webgl_metadata: "真实",
+          webgpu: "基于 WebGL",
+          webgl_image: "噪音",
+          speech_voices: "隐私",
+          bluetooth: "隐私",
+          battery: "隐私",
+          do_not_track: "开启",
+          client_rects: "替换",
+          webrtc: "真实",
+          port_scan_protection: "开启",
+          allowed_port_range: "1024-65535"
+        }
+      }
+    });
+    expect(created.statusCode).toBe(201);
+
+    const patched = await app.inject({
+      method: "PATCH",
+      url: "/session-env/environments/env-fp-audit-001",
+      headers: auth(),
+      payload: {
+        fingerprint: {
+          enabled: true,
+          browser: "Chrome Smart Match",
+          os: "Windows",
+          user_agent: "UA-AFTER-LONG-STRING",
+          cpu_cores: "真实",
+          memory: "真实",
+          webgl_metadata: "真实",
+          webgpu: "基于 WebGL",
+          webgl_image: "噪音",
+          speech_voices: "隐私",
+          bluetooth: "隐私",
+          battery: "隐私",
+          do_not_track: "开启",
+          client_rects: "替换",
+          webrtc: "禁用",
+          port_scan_protection: "开启",
+          allowed_port_range: "1024-65535"
+        }
+      }
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().data.fingerprint.os).toBe("Windows");
+    expect(patched.json().data.fingerprint.webrtc).toBe("禁用");
+    expect(patched.json().data.fingerprint.user_agent).toBe("UA-AFTER-LONG-STRING");
+
+    const audits = await prisma.auditLog.findMany({
+      where: {
+        actionType: { in: ["SESSION_ENV_FINGERPRINT_CREATED", "SESSION_ENV_FINGERPRINT_UPDATED"] },
+        userId
+      },
+      orderBy: { createdAt: "asc" }
+    });
+    expect(audits.length).toBeGreaterThanOrEqual(2);
+    expect(audits.some((a) => a.actionType === "SESSION_ENV_FINGERPRINT_CREATED")).toBe(true);
+    expect(audits.some((a) => a.actionType === "SESSION_ENV_FINGERPRINT_UPDATED")).toBe(true);
+  });
+
   it("cannot delete default group", async () => {
     const boot = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
     const defaultId = boot.json().data.groups.find((g: { is_default: boolean }) => g.is_default).id as string;

@@ -56,7 +56,10 @@ export type DesktopAuditAction =
   | "TTS_VOICE_CLONE_FAILED"
   | "TTS_AUDIO_SENT"
   | "TTS_AUDIO_ATTACH"
-  | "TTS_SEND_FAILED";
+  | "TTS_SEND_FAILED"
+  | "SESSION_ENV_FINGERPRINT_CREATED"
+  | "SESSION_ENV_FINGERPRINT_UPDATED"
+  | "SESSION_ENV_FINGERPRINT_APPLIED";
 
 export interface DesktopAuditEvent {
   action_type: DesktopAuditAction;
@@ -154,7 +157,14 @@ const ALLOWED_KEYS = new Set([
   "safe_payload_confirmed",
   "template_id",
   "duration",
-  "file_size"
+  "file_size",
+  "enabled",
+  "os",
+  "bluetooth",
+  "webrtc",
+  "config_digest",
+  "ua_len",
+  "ua_hash"
 ]);
 
 const FORBIDDEN_KEYS = [

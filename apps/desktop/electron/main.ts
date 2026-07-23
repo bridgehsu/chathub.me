@@ -29,6 +29,14 @@ import {
 } from "./wa-phone-link-diag.js";
 import { buildReplaceInjection, buildRestoreInjection, buildNoOverlayScanInjection, buildBeforeStructureInjection, buildPreservationScanInjection, buildVisibleSensitiveScanInjection, buildStatusInjection, buildClearMarksInjection, buildScrollInjection } from "./m3Replace";
 import {
+  applySessionPermissionPolicy,
+  buildFingerprintRuntime,
+  buildWebRtcPolicyInjection,
+  environmentUserAgent,
+  fingerprintConfigDigest,
+  type FingerprintRuntime
+} from "./wa-fingerprint-policy.js";
+import {
   buildApplyTranslationResultsInjection,
   buildCollectTranslationTargetsInjection,
   buildRestoreTranslationInjection,
@@ -37,6 +45,7 @@ import {
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
+  buildResetStuckMediaButtonsInjection,
   type TranslationApplyResult,
   type MediaTranslationApplyPayload
 } from "./translation-dom";
@@ -129,6 +138,8 @@ interface CachedWaView {
   lastActivatedAt: number;
   /** 主框架最近一次导航失败；成功加载 WhatsApp 文档后清空。 */
   lastLoadError: { code: number; desc: string } | null;
+  fingerprintDigest: string;
+  fingerprintRuntime: FingerprintRuntime | null;
 }
 const cachedWaViews = new Map<string, CachedWaView>();
 let sendGuardDesired = false;
@@ -466,7 +477,9 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
         accountEnvId: cfg.accountEnvId,
         createdAt: 0,
         lastActivatedAt: 0,
-        lastLoadError: null
+        lastLoadError: null,
+        fingerprintDigest: "",
+        fingerprintRuntime: null
       });
     }
     const wa_accounts: Array<{
@@ -1027,7 +1040,8 @@ function sendStatus(state: string): void {
     title,
     errorCode: err?.code,
     errorDesc: err?.desc,
-    proxyConfigured: waProxyConfigured()
+    proxyConfigured: waProxyConfigured(),
+    fingerprint_runtime: entry?.fingerprintRuntime ?? null
   });
 }
 
@@ -1230,24 +1244,18 @@ function closeAllWhatsAppViews(reason: string): void {
   sendStatus("disabled");
 }
 
-// 用干净的现代 Chrome 桌面 UA 呈现（本容器即 Chromium，仅做 UA 规范化以被 WhatsApp Web 识别为受支持引擎；非风控绕过）。
-const CHROME_MAJOR = (process.versions.chrome || "130").split(".")[0];
-const WA_USER_AGENT = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
-
-function environmentUserAgent(fingerprint?: Record<string, unknown>): string {
-  const custom = typeof fingerprint?.user_agent === "string" ? fingerprint.user_agent.trim() : "";
-  if (custom) return custom;
-  const os = fingerprint?.os === "Windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7";
-  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
-}
-
 async function createWhatsAppView(partition: string, environmentHash: string, accountEnvId: string, fingerprint?: Record<string, unknown>): Promise<CachedWaView | null> {
   if (!WA_ENABLED) return null;
   const ses = session.fromPartition(partition);
-  ses.setUserAgent(fingerprint?.enabled === false ? WA_USER_AGENT : environmentUserAgent(fingerprint));
-  ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    const blockBluetooth = fingerprint?.bluetooth === "隐私";
-    callback(!(blockBluetooth && (permission as string) === "bluetooth"));
+  const ua = environmentUserAgent(fingerprint ?? null);
+  ses.setUserAgent(ua);
+  applySessionPermissionPolicy(ses, fingerprint);
+  const digest = fingerprintConfigDigest(fingerprint);
+  const runtime = buildFingerprintRuntime({
+    partitionHash: environmentHash,
+    fingerprint,
+    uaApplied: ua,
+    rebuildRequired: false
   });
   await applyWaSessionProxy(ses);
   const view = new WebContentsView({
@@ -1267,7 +1275,9 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
     accountEnvId,
     createdAt: Date.now(),
     lastActivatedAt: 0,
-    lastLoadError: null
+    lastLoadError: null,
+    fingerprintDigest: digest,
+    fingerprintRuntime: runtime
   };
   cachedWaViews.set(environmentHash, entry);
   win!.contentView.addChildView(view);
@@ -1275,6 +1285,26 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
   view.setVisible(false);
 
   const wc = view.webContents;
+  const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
+  const injectWebrtcPolicy = (): void => {
+    if (wc.isDestroyed()) return;
+    void wc.executeJavaScript(webrtcInjection, true).catch((e: unknown) => {
+      diagLog("fingerprint_webrtc_inject_error", { error: String(e), no_chat_text_logged: true });
+      if (entry.fingerprintRuntime) {
+        entry.fingerprintRuntime = {
+          ...entry.fingerprintRuntime,
+          last_error: "webrtc_inject_failed"
+        };
+        if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
+      }
+    });
+  };
+  wc.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
+    if (isMainFrame) injectWebrtcPolicy();
+  });
+  wc.on("dom-ready", () => {
+    injectWebrtcPolicy();
+  });
   const sendCurrentStatus = (state: string): void => {
     if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
   };
@@ -1437,9 +1467,16 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
     sendStatus(resolveWaViewState(entry, wc));
   });
 
-  wc.setUserAgent(WA_USER_AGENT);
+  wc.setUserAgent(ua);
   void wc.loadURL(WA_URL);
-  diagLog("wa_view_created", { environment_hash: environmentHash, diagnosticVersion: DIAGNOSTIC_VERSION });
+  diagLog("wa_view_created", {
+    environment_hash: environmentHash,
+    fingerprint_digest: digest,
+    webrtc_policy: runtime.webrtc_policy,
+    bluetooth_policy: runtime.bluetooth_policy,
+    diagnosticVersion: DIAGNOSTIC_VERSION,
+    no_chat_text_logged: true
+  });
   return entry;
 }
 
@@ -1521,7 +1558,19 @@ function registerIpc(): void {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
     const env = normalizeEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment" };
-    const cached = cachedWaViews.get(env.environmentHash);
+    const nextDigest = fingerprintConfigDigest(env.fingerprint);
+    let cached = cachedWaViews.get(env.environmentHash);
+    if (cached && cached.fingerprintDigest !== nextDigest) {
+      diagLog("wa_environment_fingerprint_changed_rebuild", {
+        environment_hash: env.environmentHash,
+        prev_digest: cached.fingerprintDigest,
+        next_digest: nextDigest,
+        no_chat_text_logged: true
+      });
+      destroyCachedWaView(cached);
+      if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
+      cached = undefined;
+    }
     if (cached) {
       const samePartition = currentWaPartition === env.partition;
       await applyWaSessionProxy(session.fromPartition(cached.partition));
@@ -1530,12 +1579,47 @@ function registerIpc(): void {
         environment_hash: env.environmentHash,
         no_chat_text_logged: true
       });
-      return { opened: true, reused: true, environment_hash: env.environmentHash };
+      return {
+        opened: true,
+        reused: true,
+        environment_hash: env.environmentHash,
+        fingerprint_runtime: cached.fingerprintRuntime
+      };
     }
     const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId, env.fingerprint);
     if (!created) return { opened: false, error: "wa_disabled" };
     activateWhatsAppView(created);
-    return { opened: true, reused: false, environment_hash: env.environmentHash };
+    return {
+      opened: true,
+      reused: false,
+      environment_hash: env.environmentHash,
+      fingerprint_runtime: created.fingerprintRuntime
+    };
+  });
+
+  ipcMain.handle("hx:wa:rebuild-environment", async (_e, payload: unknown) => {
+    if (!WA_ENABLED) return { rebuilt: false, error: "wa_disabled" };
+    const env = normalizeEnvironmentPayload(payload);
+    if (!env) return { rebuilt: false, error: "invalid_environment" };
+    const cached = cachedWaViews.get(env.environmentHash);
+    if (cached) {
+      destroyCachedWaView(cached);
+      if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
+      stopWaPresenceHeartbeatAndFlush("fingerprint_rebuild", { flush: true }).catch(() => undefined);
+    }
+    const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId, env.fingerprint);
+    if (!created) return { rebuilt: false, error: "wa_disabled" };
+    activateWhatsAppView(created);
+    diagLog("wa_environment_rebuilt", {
+      environment_hash: env.environmentHash,
+      fingerprint_digest: created.fingerprintDigest,
+      no_chat_text_logged: true
+    });
+    return {
+      rebuilt: true,
+      environment_hash: env.environmentHash,
+      fingerprint_runtime: created.fingerprintRuntime
+    };
   });
 
   ipcMain.handle("hx:wa:close-environment", async (_e, payload: unknown) => {
@@ -1578,11 +1662,19 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:wa:get-status", () => {
-    if (!WA_ENABLED) return { state: "disabled", urlHost: "", title: "", proxyConfigured: waProxyConfigured() };
+    if (!WA_ENABLED) {
+      return { state: "disabled", urlHost: "", title: "", proxyConfigured: waProxyConfigured(), fingerprint_runtime: null };
+    }
     const wc = waView?.webContents;
     const entry = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
     if (!wc || wc.isDestroyed()) {
-      return { state: "disabled", urlHost: "", title: "", proxyConfigured: waProxyConfigured() };
+      return {
+        state: "disabled",
+        urlHost: "",
+        title: "",
+        proxyConfigured: waProxyConfigured(),
+        fingerprint_runtime: entry?.fingerprintRuntime ?? null
+      };
     }
     let urlHost = "";
     try {
@@ -1597,7 +1689,8 @@ function registerIpc(): void {
       title: wc.getTitle(),
       errorCode: err?.code,
       errorDesc: err?.desc,
-      proxyConfigured: waProxyConfigured()
+      proxyConfigured: waProxyConfigured(),
+      fingerprint_runtime: entry?.fingerprintRuntime ?? null
     };
   });
 
@@ -1745,7 +1838,12 @@ function registerIpc(): void {
       return { requests: [], errors: [], deferred_login: true };
     }
     diagLog("translation_media_drain", { no_chat_text_logged: true });
-    return execWA(buildDrainMediaTranslationRequestsInjection());
+    const result = await execWA(buildDrainMediaTranslationRequestsInjection());
+    if (result && typeof result === "object" && "error" in (result as object) && !("requests" in (result as object))) {
+      diagLog("translation_media_drain_failed", { reason: "exec_error", no_chat_text_logged: true });
+      return { requests: [], errors: [], error: String((result as { error: string }).error || "drain_failed") };
+    }
+    return result;
   });
   ipcMain.handle("hx:wa:translation-media-busy", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -1760,6 +1858,10 @@ function registerIpc(): void {
     const results = Array.isArray(p.results) ? (p.results as MediaTranslationApplyPayload[]) : [];
     diagLog("translation_media_apply", { result_count: results.length, no_chat_text_logged: true });
     return execWA(buildApplyMediaTranslationInjection(results));
+  });
+  ipcMain.handle("hx:wa:translation-media-reset-stuck", async () => {
+    diagLog("translation_media_reset_stuck", { no_chat_text_logged: true });
+    return execWA(buildResetStuckMediaButtonsInjection());
   });
   ipcMain.handle("hx:wa:translation-toast", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;

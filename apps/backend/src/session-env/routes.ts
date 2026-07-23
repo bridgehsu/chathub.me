@@ -2,11 +2,13 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
+import { writeAudit } from "../audit/write.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
   createGroup,
   deleteGroup,
+  fingerprintAuditMetadata,
   patchEnvironment,
   renameGroup
 } from "./service.js";
@@ -114,6 +116,23 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       const status = result.error === "id_conflict" ? 409 : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
+    if (parsed.data.fingerprint) {
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "SESSION_ENV_FINGERPRINT_CREATED",
+        reasonCode: "SESSION_ENV_FINGERPRINT_CREATED",
+        resourceType: "account_env",
+        resourceId: result.env.id,
+        metadata: {
+          ...fingerprintAuditMetadata(parsed.data.fingerprint),
+          account_env_id: result.env.id
+        },
+        ip: req.ip,
+        userAgent: String(req.headers["user-agent"] ?? "")
+      });
+    }
     return reply.status(201).send({ ok: true, data: result.env });
   });
 
@@ -128,6 +147,23 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     if (!result.ok) {
       const status = result.error === "not_found" ? 404 : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
+    }
+    if (parsed.data.fingerprint) {
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "SESSION_ENV_FINGERPRINT_UPDATED",
+        reasonCode: "SESSION_ENV_FINGERPRINT_UPDATED",
+        resourceType: "account_env",
+        resourceId: result.env.id,
+        metadata: {
+          ...fingerprintAuditMetadata(parsed.data.fingerprint),
+          account_env_id: result.env.id
+        },
+        ip: req.ip,
+        userAgent: String(req.headers["user-agent"] ?? "")
+      });
     }
     return reply.send({ ok: true, data: result.env });
   });

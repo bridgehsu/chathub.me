@@ -174,6 +174,9 @@ export const AUDIT_ACTION_TYPES = [
   "TAKEOVER_STOPPED"
   ,"MONITOR_COMMAND_CREATED"
   ,"MONITOR_DEVICE_DELETED"
+  ,"SESSION_ENV_FINGERPRINT_CREATED"
+  ,"SESSION_ENV_FINGERPRINT_UPDATED"
+  ,"SESSION_ENV_FINGERPRINT_APPLIED"
 ] as const;
 
 export type AuditActionType = (typeof AUDIT_ACTION_TYPES)[number];
@@ -315,7 +318,14 @@ const ALLOWED_META_KEYS = new Set([
   // TTS
   "template_id",
   "duration",
-  "file_size"
+  "file_size",
+  // Session env fingerprint (摘要，不含完整 UA)
+  "os",
+  "bluetooth",
+  "webrtc",
+  "config_digest",
+  "ua_len",
+  "ua_hash"
 ]);
 
 const SUMMARY_KEYS = new Set([

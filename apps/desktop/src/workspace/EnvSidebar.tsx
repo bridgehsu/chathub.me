@@ -39,6 +39,7 @@ export interface EnvSidebarProps {
   onRenameGroup: (groupId: string, name: string) => void;
   onRenameEnv: (envId: string, name: string) => void;
   onMoveEnv: (envId: string, groupId: string) => void;
+  onEditFingerprint?: (envId: string) => void;
   collapsedGroupIds: Set<string>;
   onToggleGroupCollapsed: (groupId: string) => void;
   /** 整栏向左收起（通知外壳改 grid 列宽） */
@@ -60,6 +61,7 @@ export function EnvSidebar({
   onRenameGroup,
   onRenameEnv,
   onMoveEnv,
+  onEditFingerprint,
   collapsedGroupIds,
   onToggleGroupCollapsed,
   collapsed,
@@ -250,7 +252,7 @@ export function EnvSidebar({
                       onClick={() => onSelectEnv(e.id)}
                       onContextMenu={(ev) => {
                         ev.preventDefault();
-                        const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 160, sidebarRight());
+                        const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 200, sidebarRight());
                         setCtx({
                           kind: "env",
                           x: ev.clientX,
@@ -287,6 +289,9 @@ export function EnvSidebar({
                       <span className="hx-env__item-meta">
                         <Badge tone="info">WhatsApp</Badge>
                         <Badge tone="neutral">代理 off</Badge>
+                        <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
+                          指纹 {e.fingerprintOn ? "on" : "off"}
+                        </Badge>
                         <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
                       </span>
                       <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
@@ -311,6 +316,19 @@ export function EnvSidebar({
               <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
                 重命名环境
               </button>
+              {onEditFingerprint ? (
+                <button
+                  type="button"
+                  className="hx-env__ctx-item"
+                  role="menuitem"
+                  onClick={() => {
+                    onEditFingerprint(ctxEnv.id);
+                    setCtx(null);
+                  }}
+                >
+                  编辑指纹
+                </button>
+              ) : null}
               <div className="hx-env__ctx-sep" />
               <div className="hx-env__ctx-label">迁移到分组</div>
               {groups.map((g) => (

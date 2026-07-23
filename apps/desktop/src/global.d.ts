@@ -1,7 +1,32 @@
 export {};
 
+type FingerprintRuntimeStatus = {
+  applied_at: string;
+  partition_hash: string;
+  config_digest: string;
+  enabled: boolean;
+  ua_applied: string;
+  bluetooth_policy: "block" | "allow";
+  webrtc_policy: "disable" | "replace" | "passthrough";
+  permission_handler: true;
+  rebuild_required: boolean;
+  last_error?: string;
+};
+
 interface HxWaBridge {
-  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{ opened: boolean; reused?: boolean; environment_hash?: string; error?: string }>;
+  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{
+    opened: boolean;
+    reused?: boolean;
+    environment_hash?: string;
+    error?: string;
+    fingerprint_runtime?: FingerprintRuntimeStatus | null;
+  }>;
+  rebuildEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{
+    rebuilt: boolean;
+    environment_hash?: string;
+    error?: string;
+    fingerprint_runtime?: FingerprintRuntimeStatus | null;
+  }>;
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
   setBounds(r: { x: number; y: number; width: number; height: number }): void;
   setVisible(v: boolean): void;
@@ -15,6 +40,7 @@ interface HxWaBridge {
     errorCode?: number;
     errorDesc?: string;
     proxyConfigured?: boolean;
+    fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
   runDiagnostic(): Promise<unknown>;
   bubble: {
@@ -82,6 +108,7 @@ interface HxWaBridge {
       error_safe_message?: string;
       error_code?: string;
     }>): Promise<Record<string, unknown> | { error: string }>;
+    resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
     showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
     configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
   };

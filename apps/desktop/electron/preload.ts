@@ -12,11 +12,24 @@ type WaStatus = {
   errorCode?: number;
   errorDesc?: string;
   proxyConfigured?: boolean;
+  fingerprint_runtime?: {
+    applied_at: string;
+    partition_hash: string;
+    config_digest: string;
+    enabled: boolean;
+    ua_applied: string;
+    bluetooth_policy: "block" | "allow";
+    webrtc_policy: "disable" | "replace" | "passthrough";
+    permission_handler: true;
+    rebuild_required: boolean;
+    last_error?: string;
+  } | null;
 };
 type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean } };
 
 const wa = {
   openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:open-environment", env),
+  rebuildEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:rebuild-environment", env),
   closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
@@ -40,6 +53,7 @@ const wa = {
     drainMediaRequests: () => ipcRenderer.invoke("hx:wa:translation-media-drain"),
     setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) => ipcRenderer.invoke("hx:wa:translation-media-busy", input),
     applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-media-apply", { results }),
+    resetStuckMedia: () => ipcRenderer.invoke("hx:wa:translation-media-reset-stuck"),
     showToast: (input: { message: string; ms?: number; tone?: "info" | "danger" }) => ipcRenderer.invoke("hx:wa:translation-toast", input),
     configureOutbound: (input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) => ipcRenderer.invoke("hx:wa:translation-configure-outbound", input)
   },

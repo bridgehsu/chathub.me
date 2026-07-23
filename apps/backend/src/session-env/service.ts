@@ -1,4 +1,5 @@
 import type { PrismaClient, SessionEnvGroup, AccountEnv } from "@prisma/client";
+import { createHash } from "node:crypto";
 import { decryptJson, encryptJson } from "../crypto/encryption.js";
 
 const DEFAULT_GROUP_NAME = "默认分组";
@@ -72,6 +73,30 @@ function metadataWithFingerprint(existing: string | null, fingerprint: Fingerpri
     }
   }
   return encryptJson({ ...metadata, fingerprint });
+}
+
+/** 审计用指纹摘要：不含完整 UA 明文。 */
+export function fingerprintAuditMetadata(fingerprint: FingerprintConfig): Record<string, unknown> {
+  const ua = typeof fingerprint.user_agent === "string" ? fingerprint.user_agent : "";
+  const digestPayload = [
+    fingerprint.enabled === false ? "0" : "1",
+    String(fingerprint.os ?? ""),
+    ua.trim(),
+    String(fingerprint.bluetooth ?? ""),
+    String(fingerprint.webrtc ?? "")
+  ].join("|");
+  return {
+    success: true,
+    enabled: fingerprint.enabled !== false,
+    os: String(fingerprint.os ?? ""),
+    bluetooth: String(fingerprint.bluetooth ?? ""),
+    webrtc: String(fingerprint.webrtc ?? ""),
+    config_digest: createHash("sha256").update(digestPayload).digest("hex").slice(0, 16),
+    ua_len: ua.length,
+    ua_hash: ua ? createHash("sha256").update(ua).digest("hex").slice(0, 12) : null,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  };
 }
 
 /** 确保当前用户至少有一个默认分组；返回全部用户分组（按 sort_order、created_at）。 */
