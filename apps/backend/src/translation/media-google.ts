@@ -97,48 +97,75 @@ function isUnsupportedAudioMessage(msg: string): boolean {
   );
 }
 
-/** Google Cloud Vision TEXT_DETECTION（复用租户 Google API Key） */
+/** Google Cloud Vision OCR（复用租户 Google API Key） */
 export async function ocrWithGoogleVision(input: GoogleOcrInput): Promise<string> {
   const fetchImpl = input.fetchFn ?? fetch;
   const url = new URL("https://vision.googleapis.com/v1/images:annotate");
   url.searchParams.set("key", input.apiKey);
-  const init: FetchInitWithDispatcher = {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      requests: [
-        {
-          image: { content: stripDataUrl(input.imageBase64) },
-          features: [{ type: "TEXT_DETECTION", maxResults: 1 }]
-        }
-      ]
-    })
-  };
-  if (input.timeoutMs && input.timeoutMs > 0) init.signal = AbortSignal.timeout(input.timeoutMs);
-  if (input.dispatcher) init.dispatcher = input.dispatcher;
-  const res = await fetchImpl(url.toString(), init as RequestInit);
-  const json = (await res.json().catch(() => null)) as {
-    responses?: Array<{
-      fullTextAnnotation?: { text?: string };
-      textAnnotations?: Array<{ description?: string }>;
-      error?: { message?: string; status?: string };
-    }>;
-    error?: { message?: string };
-  } | null;
-  if (!res.ok) throw mapHttpError(res.status, "vision_request_failed");
-  const first = json?.responses?.[0];
-  if (first?.error?.message) {
-    const msg = first.error.message;
-    if (/API has not been used|PERMISSION_DENIED|not been enabled|API_KEY_SERVICE_BLOCKED/i.test(msg)) {
-      throw new GoogleMediaError(msg, "PROVIDER_AUTH_FAILED", res.status);
+  // 同请求带两种特征；失败再拆开重试。languageHints 对中英 UI 截图更稳
+  const featureSets: Array<Array<{ type: string; maxResults: number }>> = [
+    [
+      { type: "DOCUMENT_TEXT_DETECTION", maxResults: 1 },
+      { type: "TEXT_DETECTION", maxResults: 1 }
+    ],
+    [{ type: "DOCUMENT_TEXT_DETECTION", maxResults: 1 }],
+    [{ type: "TEXT_DETECTION", maxResults: 1 }]
+  ];
+  let lastError: GoogleMediaError | null = null;
+  for (const features of featureSets) {
+    const init: FetchInitWithDispatcher = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requests: [
+          {
+            image: { content: stripDataUrl(input.imageBase64) },
+            features,
+            imageContext: {
+              languageHints: ["zh", "zh-CN", "en", "ja", "id", "ms"]
+            }
+          }
+        ]
+      })
+    };
+    if (input.timeoutMs && input.timeoutMs > 0) init.signal = AbortSignal.timeout(input.timeoutMs);
+    if (input.dispatcher) init.dispatcher = input.dispatcher;
+    let res: Response;
+    try {
+      res = await fetchImpl(url.toString(), init as RequestInit);
+    } catch {
+      lastError = new GoogleMediaError("vision_network_error", "PROVIDER_NETWORK_ERROR");
+      continue;
     }
-    throw new GoogleMediaError(msg, "PROVIDER_NETWORK_ERROR", res.status);
+    const json = (await res.json().catch(() => null)) as {
+      responses?: Array<{
+        fullTextAnnotation?: { text?: string };
+        textAnnotations?: Array<{ description?: string }>;
+        error?: { message?: string; status?: string };
+      }>;
+      error?: { message?: string };
+    } | null;
+    if (!res.ok) {
+      lastError = mapHttpError(res.status, "vision_request_failed");
+      continue;
+    }
+    const first = json?.responses?.[0];
+    if (first?.error?.message) {
+      const msg = first.error.message;
+      if (/API has not been used|PERMISSION_DENIED|not been enabled|API_KEY_SERVICE_BLOCKED/i.test(msg)) {
+        throw new GoogleMediaError(msg, "PROVIDER_AUTH_FAILED", res.status);
+      }
+      lastError = new GoogleMediaError(msg, "PROVIDER_NETWORK_ERROR", res.status);
+      continue;
+    }
+    const text =
+      first?.fullTextAnnotation?.text?.trim()
+      || first?.textAnnotations?.[0]?.description?.trim()
+      || "";
+    if (text) return text;
   }
-  const text =
-    first?.fullTextAnnotation?.text?.trim()
-    || first?.textAnnotations?.[0]?.description?.trim()
-    || "";
-  return text;
+  if (lastError) throw lastError;
+  return "";
 }
 
 function speechLanguageCode(hint?: string): { languageCode: string; alternativeLanguageCodes: string[] } {
@@ -159,6 +186,20 @@ function speechLanguageCode(hint?: string): { languageCode: string; alternativeL
   return { languageCode: "zh-CN", alternativeLanguageCodes: ["en-US", "ms-MY", "id-ID", "ja-JP"] };
 }
 
+/**
+ * 同步 Speech recognize 超时：按预估时长放大。
+ * 桌面端常把语音转成 16kHz mono LINEAR16 WAV（约 32KB/s）。
+ */
+export function speechRecognizeTimeoutMs(byteLength: number, settingTimeoutMs = 8000): number {
+  const bytes = Math.max(0, Math.floor(byteLength));
+  // WAV/PCM 粗估；压缩格式会偏大估（更宽松）
+  const durationSec = Math.max(1, Math.ceil(bytes / 32_000));
+  // 经验：Google 处理常接近「时长本身」，再加网络余量
+  const scaled = 20_000 + durationSec * 1_500;
+  const floor = Math.max(settingTimeoutMs, 45_000);
+  return Math.min(120_000, Math.max(floor, scaled));
+}
+
 /** Google Cloud Speech-to-Text recognize（复用租户 Google API Key） */
 export async function sttWithGoogleSpeech(input: GoogleSttInput): Promise<string> {
   const fetchImpl = input.fetchFn ?? fetch;
@@ -169,20 +210,31 @@ export async function sttWithGoogleSpeech(input: GoogleSttInput): Promise<string
   const primary = sniffed
     ? { encoding: sniffed.encoding, sampleRateHertz: sniffed.sampleRateHertz }
     : speechEncodingForMime(input.mimeType);
+  const mimeLower = String(input.mimeType || sniffed?.mime || "").toLowerCase();
+  const likelyWav =
+    primary.encoding === "LINEAR16"
+    || mimeLower.includes("wav")
+    || mimeLower.includes("wave")
+    || mimeLower.includes("linear16");
 
-  // WA 语音偶发 mime 不准：按探测结果 + 常见编码/采样率组合重试
+  // WA 语音偶发 mime 不准：按探测结果 + 常见编码/采样率组合重试。
+  // 已是 WAV/LINEAR16 时不要连环试 OGG（每次超时会把总耗时拖垮）。
   const encodings: Array<{ encoding: string; sampleRateHertz?: number }> = [primary];
   const pushEnc = (enc: { encoding: string; sampleRateHertz?: number }) => {
     if (!encodings.some((e) => e.encoding === enc.encoding && e.sampleRateHertz === enc.sampleRateHertz)) {
       encodings.push(enc);
     }
   };
-  pushEnc({ encoding: "LINEAR16", sampleRateHertz: 16000 });
-  pushEnc({ encoding: "OGG_OPUS" });
-  pushEnc({ encoding: "OGG_OPUS", sampleRateHertz: 16000 });
-  pushEnc({ encoding: "OGG_OPUS", sampleRateHertz: 48000 });
-  pushEnc({ encoding: "WEBM_OPUS" });
-  pushEnc({ encoding: "MP3" });
+  if (likelyWav) {
+    pushEnc({ encoding: "LINEAR16", sampleRateHertz: 16000 });
+  } else {
+    pushEnc({ encoding: "LINEAR16", sampleRateHertz: 16000 });
+    pushEnc({ encoding: "OGG_OPUS" });
+    pushEnc({ encoding: "OGG_OPUS", sampleRateHertz: 16000 });
+    pushEnc({ encoding: "OGG_OPUS", sampleRateHertz: 48000 });
+    pushEnc({ encoding: "WEBM_OPUS" });
+    pushEnc({ encoding: "MP3" });
+  }
 
   let lastError: GoogleMediaError | null = null;
   for (const enc of encodings) {
