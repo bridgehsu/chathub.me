@@ -35,7 +35,6 @@ import {
 } from "../api/translationPolicy";
 import { useUpdateGate } from "../app/UpdateProvider";
 import {
-  createEnvironmentRemote,
   createGroupRemote,
   loadCachedGroups,
   loadCollapsedGroupIds,
@@ -53,6 +52,7 @@ import {
   clearFingerprintDirty,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
+import { launchSession } from "./launchSession";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import type { FingerprintConfig } from "../api/sessionEnvApi";
@@ -155,14 +155,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const launchNewSession = (fingerprint: FingerprintConfig) => {
     void (async () => {
       const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-      const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId, fingerprint);
-      const withFp = { ...nextEnv, fingerprintOn: fingerprint.enabled !== false };
-      const next = [...sessionEnvs, withFp];
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-      saveFingerprintConfig(user, nextEnv.id, fingerprint);
-      setFingerprintConfigs(loadFingerprintConfigs(user));
-      ws.setSelectedEnvId(nextEnv.id);
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId,
+        fingerprint
+      });
+      setSessionEnvs(result.nextEnvs);
+      setFingerprintConfigs(result.fingerprintConfigs);
+      ws.setSelectedEnvId(result.nextEnv.id);
       setSessionConfigMode("create");
       setEditingEnvId(null);
       ws.closeSessionConfig();
