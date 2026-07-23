@@ -1164,7 +1164,7 @@ function stableEnvironmentHash(parts: string[]): string {
   return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
 }
 
-function normalizeEnvironmentPayload(payload: unknown): { partition: string; environmentHash: string; accountEnvId: string } | null {
+function normalizeEnvironmentPayload(payload: unknown): { partition: string; environmentHash: string; accountEnvId: string; fingerprint?: Record<string, unknown> } | null {
   if (!payload || typeof payload !== "object") return null;
   const p = payload as Record<string, unknown>;
   const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
@@ -1175,7 +1175,8 @@ function normalizeEnvironmentPayload(payload: unknown): { partition: string; env
   return {
     partition: WA_PARTITION_PREFIX + environmentHash,
     environmentHash,
-    accountEnvId
+    accountEnvId,
+    fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? p.fingerprint as Record<string, unknown> : undefined
   };
 }
 
@@ -1233,10 +1234,21 @@ function closeAllWhatsAppViews(reason: string): void {
 const CHROME_MAJOR = (process.versions.chrome || "130").split(".")[0];
 const WA_USER_AGENT = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
 
-async function createWhatsAppView(partition: string, environmentHash: string, accountEnvId: string): Promise<CachedWaView | null> {
+function environmentUserAgent(fingerprint?: Record<string, unknown>): string {
+  const custom = typeof fingerprint?.user_agent === "string" ? fingerprint.user_agent.trim() : "";
+  if (custom) return custom;
+  const os = fingerprint?.os === "Windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7";
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
+}
+
+async function createWhatsAppView(partition: string, environmentHash: string, accountEnvId: string, fingerprint?: Record<string, unknown>): Promise<CachedWaView | null> {
   if (!WA_ENABLED) return null;
   const ses = session.fromPartition(partition);
-  ses.setUserAgent(WA_USER_AGENT);
+  ses.setUserAgent(fingerprint?.enabled === false ? WA_USER_AGENT : environmentUserAgent(fingerprint));
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    const blockBluetooth = fingerprint?.bluetooth === "隐私";
+    callback(!(blockBluetooth && (permission as string) === "bluetooth"));
+  });
   await applyWaSessionProxy(ses);
   const view = new WebContentsView({
     webPreferences: {
@@ -1520,7 +1532,7 @@ function registerIpc(): void {
       });
       return { opened: true, reused: true, environment_hash: env.environmentHash };
     }
-    const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId);
+    const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId, env.fingerprint);
     if (!created) return { opened: false, error: "wa_disabled" };
     activateWhatsAppView(created);
     return { opened: true, reused: false, environment_hash: env.environmentHash };

@@ -47,10 +47,13 @@ import {
   saveCollapsedGroupIds,
   saveLocalSessionEnvironments,
   applyEnvSyncTimes,
+  loadFingerprintConfigs,
+  saveFingerprintConfig,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
+import type { FingerprintConfig } from "../api/sessionEnvApi";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
   translation: "翻译设置",
@@ -85,6 +88,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [newGroupName, setNewGroupName] = useState("新分组");
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
+  const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
@@ -106,6 +110,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       if (cancelled || !synced) return;
       setEnvGroups(synced.groups);
       setSessionEnvs(synced.envs);
+      setFingerprintConfigs(loadFingerprintConfigs(user));
       if (!synced.envs.some((e) => e.id === ws.selectedEnvId)) {
         ws.setSelectedEnvId(synced.envs[0]?.id ?? "");
       }
@@ -142,13 +147,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
   const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
   const envLoggedOut = env?.loginStatus === "logged_out";
-  const launchNewSession = () => {
+  const launchNewSession = (fingerprint: FingerprintConfig) => {
     void (async () => {
       const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-      const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId);
+      const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId, fingerprint);
       const next = [...sessionEnvs, nextEnv];
       setSessionEnvs(next);
       saveLocalSessionEnvironments(user, next);
+      saveFingerprintConfig(user, nextEnv.id, fingerprint);
+      setFingerprintConfigs(loadFingerprintConfigs(user));
       ws.setSelectedEnvId(nextEnv.id);
       ws.closeSessionConfig();
     })();
@@ -576,6 +583,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               role={user.role}
               user={user}
               accountEnvId={ws.selectedEnvId}
+              fingerprint={fingerprintConfigs[ws.selectedEnvId]}
               backendOnline={backendOnline}
               onOpenTts={ws.openTtsGenerate}
               onOpenVoiceSample={ws.openTtsVoiceSample}

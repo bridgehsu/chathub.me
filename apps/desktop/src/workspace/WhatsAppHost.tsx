@@ -3,6 +3,7 @@ import { Button, Badge, Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
+import type { FingerprintConfig } from "../api/sessionEnvApi";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
 type WaStatus = {
@@ -49,6 +50,7 @@ export interface WhatsAppHostProps {
   role: Role;
   user: AuthUser;
   accountEnvId: string;
+  fingerprint?: FingerprintConfig;
   backendOnline: boolean;
   onOpenTts: () => void;
   onOpenVoiceSample?: () => void;
@@ -57,7 +59,7 @@ export interface WhatsAppHostProps {
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -93,7 +95,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
       tenant_id: user.tenant_id,
       user_id: user.user_id,
       role: user.role,
-      account_env_id: accountEnvId
+      account_env_id: accountEnvId,
+      fingerprint
     }).then(async (res) => {
       if (cancelled) return;
       if (!res.opened) {
@@ -162,7 +165,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, backendOnline, 
       window.clearInterval(tokenPoll);
       offStale?.();
     };
-  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, syncNativeBounds]);
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprint, syncNativeBounds]);
 
   const refreshGuard = async () => {
     if (!wa) return;

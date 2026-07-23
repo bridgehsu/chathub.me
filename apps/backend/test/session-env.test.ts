@@ -86,11 +86,20 @@ describe("session-env groups & environments", () => {
       method: "POST",
       url: "/session-env/environments",
       headers: auth(),
-      payload: { id: "env-local-test-001", name: "环境A · WA", group_id: defaultId }
+      payload: {
+        id: "env-local-test-001", name: "环境A · WA", group_id: defaultId,
+        fingerprint: {
+          enabled: true, browser: "Chrome Smart Match", os: "Windows", user_agent: "",
+          cpu_cores: "真实", memory: "真实", webgl_metadata: "真实", webgpu: "基于 WebGL", webgl_image: "噪音",
+          speech_voices: "隐私", bluetooth: "隐私", battery: "隐私", do_not_track: "开启", client_rects: "替换",
+          webrtc: "替换", port_scan_protection: "开启", allowed_port_range: "1024-65535"
+        }
+      }
     });
     expect(ce.statusCode).toBe(201);
     expect(ce.json().data.id).toBe("env-local-test-001");
     expect(ce.json().data.group_id).toBe(defaultId);
+    expect(ce.json().data.fingerprint.os).toBe("Windows");
 
     const re = await app.inject({
       method: "PATCH",
@@ -113,6 +122,7 @@ describe("session-env groups & environments", () => {
     const row = await prisma.accountEnv.findUnique({ where: { id: "env-local-test-001" } });
     expect(row?.ownerUserId).toBe(userId);
     expect(row?.groupId).toBe(vipId);
+    expect(row?.metadataEncrypted).toBeTruthy();
   });
 
   it("cannot delete default group", async () => {

@@ -1,7 +1,7 @@
 import { sessionEnvs as defaultSessionEnvs } from "@hx/mock-data";
 import type { Group, SessionEnv } from "@hx/shared-types";
 import type { AuthUser } from "../api/types";
-import type { SessionEnvBootstrap, SessionEnvGroupDto, SessionEnvironmentDto } from "../api/sessionEnvApi";
+import type { FingerprintConfig, SessionEnvBootstrap, SessionEnvGroupDto, SessionEnvironmentDto } from "../api/sessionEnvApi";
 import {
   createSessionEnvironment,
   createSessionEnvGroup,
@@ -14,6 +14,7 @@ import { ApiError } from "../api/errors";
 const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
 const COLLAPSED_KEY_PREFIX = "hx_desktop_group_collapsed";
+const FINGERPRINT_KEY_PREFIX = "hx_desktop_fingerprints";
 const NICKNAME_MAX = 8;
 
 function storageKey(user: AuthUser): string {
@@ -24,6 +25,14 @@ function groupsStorageKey(user: AuthUser): string {
 }
 function collapsedStorageKey(user: AuthUser): string {
   return `${COLLAPSED_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
+}
+function fingerprintStorageKey(user: AuthUser): string { return `${FINGERPRINT_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`; }
+export function loadFingerprintConfigs(user: AuthUser): Record<string, FingerprintConfig> {
+  try { return JSON.parse(localStorage.getItem(fingerprintStorageKey(user)) || "{}") as Record<string, FingerprintConfig>; } catch { return {}; }
+}
+export function saveFingerprintConfig(user: AuthUser, envId: string, fingerprint: FingerprintConfig): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(fingerprintStorageKey(user), JSON.stringify({ ...loadFingerprintConfigs(user), [envId]: fingerprint }));
 }
 
 /** 侧栏 @ 展示：优先账号昵称，否则用户名前 8 字。 */
@@ -231,7 +240,10 @@ function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: Sess
 } {
   const prevMap = new Map(previous.map((e) => [e.id, e]));
   const groups = data.groups.map(groupFromDto);
-  const envs = data.environments.map((e) => envFromDto(e, user, prevMap.get(e.id) ?? null));
+  const envs = data.environments.map((e) => {
+    if (e.fingerprint) saveFingerprintConfig(user, e.id, e.fingerprint);
+    return envFromDto(e, user, prevMap.get(e.id) ?? null);
+  });
   return { groups, envs: mergeLoginState(envs, previous) };
 }
 
@@ -336,7 +348,8 @@ export async function renameGroupRemote(user: AuthUser, groupId: string, name: s
 export async function createEnvironmentRemote(
   user: AuthUser,
   existing: SessionEnv[],
-  groupId?: string
+  groupId?: string,
+  fingerprint?: FingerprintConfig
 ): Promise<SessionEnv> {
   const draft = createLocalSessionEnvironment(user, existing, groupId);
   try {
@@ -344,7 +357,8 @@ export async function createEnvironmentRemote(
       id: draft.id,
       name: draft.name,
       group_id: draft.groupId,
-      platform: "whatsapp"
+      platform: "whatsapp",
+      fingerprint
     });
     return envFromDto(dto, user, draft);
   } catch {

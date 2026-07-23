@@ -20,6 +20,15 @@ export interface SessionEnvironmentDto {
   owner_user_id: string | null;
   created_at: string;
   updated_at: string;
+  fingerprint?: FingerprintConfig;
+}
+
+export interface FingerprintConfig {
+  enabled: boolean;
+  browser: string; os: string; user_agent: string; cpu_cores: string; memory: string;
+  webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
+  battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
+  allowed_port_range: string;
 }
 
 export interface SessionEnvBootstrap {
@@ -48,7 +57,7 @@ export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient)
 }
 
 export function createSessionEnvironment(
-  input: { id?: string; name: string; group_id?: string; platform?: "whatsapp" | "telegram" },
+  input: { id?: string; name: string; group_id?: string; platform?: "whatsapp" | "telegram"; fingerprint?: FingerprintConfig },
   client: ApiClient = apiClient
 ): Promise<SessionEnvironmentDto> {
   return client.post<SessionEnvironmentDto>("/session-env/environments", input);
@@ -56,7 +65,7 @@ export function createSessionEnvironment(
 
 export function patchSessionEnvironment(
   id: string,
-  input: { name?: string; group_id?: string },
+  input: { name?: string; group_id?: string; fingerprint?: FingerprintConfig },
   client: ApiClient = apiClient
 ): Promise<SessionEnvironmentDto> {
   return client.patch<SessionEnvironmentDto>(`/session-env/environments/${encodeURIComponent(id)}`, input);

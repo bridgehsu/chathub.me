@@ -13,7 +13,7 @@ type WaStatus = {
   errorDesc?: string;
   proxyConfigured?: boolean;
 };
-type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string };
+type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean } };
 
 const wa = {
   openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:open-environment", env),

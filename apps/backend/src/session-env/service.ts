@@ -1,4 +1,5 @@
 import type { PrismaClient, SessionEnvGroup, AccountEnv } from "@prisma/client";
+import { decryptJson, encryptJson } from "../crypto/encryption.js";
 
 const DEFAULT_GROUP_NAME = "默认分组";
 
@@ -18,6 +19,14 @@ export type EnvironmentDto = {
   owner_user_id: string | null;
   created_at: string;
   updated_at: string;
+  fingerprint?: FingerprintConfig;
+};
+
+export type FingerprintConfig = {
+  enabled: boolean; browser: string; os: string; user_agent: string; cpu_cores: string; memory: string;
+  webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
+  battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
+  allowed_port_range: string;
 };
 
 function groupDto(g: SessionEnvGroup): GroupDto {
@@ -30,6 +39,15 @@ function groupDto(g: SessionEnvGroup): GroupDto {
 }
 
 function envDto(e: AccountEnv): EnvironmentDto {
+  let fingerprint: FingerprintConfig | undefined;
+  if (e.metadataEncrypted) {
+    try {
+      const metadata = decryptJson<{ fingerprint?: FingerprintConfig }>(e.metadataEncrypted);
+      fingerprint = metadata.fingerprint;
+    } catch {
+      // Old or invalid metadata must not make the environment list unavailable.
+    }
+  }
   return {
     id: e.id,
     group_id: e.groupId,
@@ -38,8 +56,22 @@ function envDto(e: AccountEnv): EnvironmentDto {
     status: e.status,
     owner_user_id: e.ownerUserId,
     created_at: e.createdAt.toISOString(),
-    updated_at: e.updatedAt.toISOString()
+    updated_at: e.updatedAt.toISOString(),
+    ...(fingerprint ? { fingerprint } : {})
   };
+}
+
+/** 保留元数据中已有的代理等配置，只更新指纹配置。 */
+function metadataWithFingerprint(existing: string | null, fingerprint: FingerprintConfig): string {
+  let metadata: Record<string, unknown> = {};
+  if (existing) {
+    try {
+      metadata = decryptJson<Record<string, unknown>>(existing);
+    } catch {
+      // Corrupt legacy metadata is replaced by a valid encrypted fingerprint payload.
+    }
+  }
+  return encryptJson({ ...metadata, fingerprint });
 }
 
 /** 确保当前用户至少有一个默认分组；返回全部用户分组（按 sort_order、created_at）。 */
@@ -222,7 +254,7 @@ export async function createEnvironment(
   prisma: PrismaClient,
   tenantId: string,
   userId: string,
-  input: { id?: string; name: string; group_id?: string; platform?: string }
+  input: { id?: string; name: string; group_id?: string; platform?: string; fingerprint?: FingerprintConfig }
 ): Promise<{ ok: true; env: EnvironmentDto } | { ok: false; error: "group_not_found" | "id_conflict" }> {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
   let groupId = input.group_id ?? defaultGroup.id;
@@ -246,7 +278,8 @@ export async function createEnvironment(
       groupId,
       ownerUserId: userId,
       assignedUserId: userId,
-      status: "active"
+      status: "active",
+      ...(input.fingerprint ? { metadataEncrypted: metadataWithFingerprint(null, input.fingerprint) } : {})
     }
   });
   return { ok: true, env: envDto(row) };
@@ -257,7 +290,7 @@ export async function patchEnvironment(
   tenantId: string,
   userId: string,
   envId: string,
-  input: { name?: string; group_id?: string }
+  input: { name?: string; group_id?: string; fingerprint?: FingerprintConfig }
 ): Promise<
   | { ok: true; env: EnvironmentDto }
   | { ok: false; error: "not_found" | "group_not_found" }
@@ -276,7 +309,10 @@ export async function patchEnvironment(
     where: { id: existing.id },
     data: {
       ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.group_id !== undefined ? { groupId } : {})
+      ...(input.group_id !== undefined ? { groupId } : {}),
+      ...(input.fingerprint !== undefined
+        ? { metadataEncrypted: metadataWithFingerprint(existing.metadataEncrypted, input.fingerprint) }
+        : {})
     }
   });
   return { ok: true, env: envDto(updated) };

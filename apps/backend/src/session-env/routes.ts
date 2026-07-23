@@ -13,6 +13,27 @@ import {
 
 const nameSchema = z.string().trim().min(1).max(64);
 const idSchema = z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/);
+const fingerprintSchema = z
+  .object({
+    enabled: z.boolean(),
+    browser: z.string().max(64),
+    os: z.string().max(32),
+    user_agent: z.string().max(512),
+    cpu_cores: z.string().max(32),
+    memory: z.string().max(32),
+    webgl_metadata: z.string().max(64),
+    webgpu: z.string().max(64),
+    webgl_image: z.string().max(64),
+    speech_voices: z.string().max(32),
+    bluetooth: z.string().max(32),
+    battery: z.string().max(32),
+    do_not_track: z.string().max(32),
+    client_rects: z.string().max(32),
+    webrtc: z.string().max(32),
+    port_scan_protection: z.string().max(32),
+    allowed_port_range: z.string().max(64)
+  })
+  .strict();
 
 const createGroupBody = z.object({ name: nameSchema }).strict();
 const patchGroupBody = z.object({ name: nameSchema }).strict();
@@ -21,16 +42,18 @@ const createEnvBody = z
     id: idSchema.optional(),
     name: nameSchema,
     group_id: z.string().trim().min(1).max(128).optional(),
-    platform: z.enum(["whatsapp", "telegram"]).optional()
+    platform: z.enum(["whatsapp", "telegram"]).optional(),
+    fingerprint: fingerprintSchema.optional()
   })
   .strict();
 const patchEnvBody = z
   .object({
     name: nameSchema.optional(),
-    group_id: z.string().trim().min(1).max(128).optional()
+    group_id: z.string().trim().min(1).max(128).optional(),
+    fingerprint: fingerprintSchema.optional()
   })
   .strict()
-  .refine((v) => v.name !== undefined || v.group_id !== undefined, {
+  .refine((v) => v.name !== undefined || v.group_id !== undefined || v.fingerprint !== undefined, {
     message: "name_or_group_id_required"
   });
 

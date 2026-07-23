@@ -1,7 +1,7 @@
 export {};
 
 interface HxWaBridge {
-  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string }): Promise<{ opened: boolean; reused?: boolean; environment_hash?: string; error?: string }>;
+  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{ opened: boolean; reused?: boolean; environment_hash?: string; error?: string }>;
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
   setBounds(r: { x: number; y: number; width: number; height: number }): void;
   setVisible(v: boolean): void;
