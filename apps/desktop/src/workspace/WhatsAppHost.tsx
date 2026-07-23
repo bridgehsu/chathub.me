@@ -1,11 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Badge, Alert } from "@hx/ui";
+import { Button, Badge, Alert, Modal } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
-import type { FingerprintConfig } from "../api/sessionEnvApi";
+import type { FingerprintConfig, ProxyConfig } from "../api/sessionEnvApi";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
+type FingerprintProbe = {
+  ok: boolean;
+  probed_at?: string;
+  user_agent?: string;
+  platform?: string;
+  language?: string;
+  languages?: string[];
+  hardware_concurrency?: number | null;
+  device_memory?: number | null;
+  do_not_track?: string | null;
+  webgl_vendor?: string | null;
+  webgl_renderer?: string | null;
+  webgpu?: string;
+  speech_voices_count?: number | null;
+  battery?: { charging: boolean | null; level: number | null } | null;
+  screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
+  timezone?: string;
+  hx_webrtc_marker?: string | null;
+  hx_privacy_marker?: string | null;
+  client_rect_sample?: { width: number; height: number } | null;
+  error?: string;
+};
 type WaStatus = {
   state: string;
   urlHost: string;
@@ -24,6 +46,7 @@ type FingerprintRuntimeStatus = {
   ua_applied: string;
   bluetooth_policy: "block" | "allow";
   webrtc_policy: "disable" | "replace" | "passthrough";
+  privacy_injection?: boolean;
   permission_handler: true;
   rebuild_required: boolean;
   last_error?: string;
@@ -83,6 +106,7 @@ export interface WhatsAppHostProps {
   user: AuthUser;
   accountEnvId: string;
   fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
   backendOnline: boolean;
   onOpenTts: () => void;
   onOpenVoiceSample?: () => void;
@@ -91,7 +115,7 @@ export interface WhatsAppHostProps {
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, proxy, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -102,6 +126,9 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
   );
   /** 工具条手风琴：默认收起，给 WhatsApp 更大可视区域 */
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [probeOpen, setProbeOpen] = useState(false);
+  const [probeLoading, setProbeLoading] = useState(false);
+  const [probe, setProbe] = useState<FingerprintProbe | null>(null);
   const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
 
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
@@ -125,8 +152,22 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
         fingerprint.os || "",
         fingerprint.user_agent || "",
         fingerprint.bluetooth || "",
-        fingerprint.webrtc || ""
+        fingerprint.webrtc || "",
+        fingerprint.cpu_cores || "",
+        fingerprint.memory || "",
+        fingerprint.webgl_metadata || "",
+        fingerprint.webgpu || "",
+        fingerprint.webgl_image || "",
+        fingerprint.speech_voices || "",
+        fingerprint.battery || "",
+        fingerprint.do_not_track || "",
+        fingerprint.client_rects || "",
+        fingerprint.port_scan_protection || "",
+        fingerprint.allowed_port_range || ""
       ].join("|")
+    : "";
+  const proxyKey = proxy
+    ? [proxy.enabled ? "1" : "0", proxy.type || "", proxy.host || "", proxy.port || "", proxy.username || ""].join("|")
     : "";
 
   useEffect(() => {
@@ -138,7 +179,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
       user_id: user.user_id,
       role: user.role,
       account_env_id: accountEnvId,
-      fingerprint
+      fingerprint,
+      proxy
     }).then(async (res) => {
       if (cancelled) return;
       if (!res.opened) {
@@ -210,7 +252,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
       offStale?.();
     };
     // fingerprint 仅通过 fingerprintKey 触发；同内容不同引用不重复 openEnvironment
-  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprintKey, syncNativeBounds]);
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprintKey, proxyKey, syncNativeBounds]);
 
   const refreshGuard = async () => {
     if (!wa) return;
@@ -327,6 +369,21 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
     setDiag(await wa.runDiagnostic());
   };
 
+  const runFingerprintProbe = async () => {
+    if (!wa?.probeFingerprint) return;
+    setProbeOpen(true);
+    setProbeLoading(true);
+    setProbe(null);
+    try {
+      const result = await wa.probeFingerprint();
+      setProbe(result);
+    } catch (e) {
+      setProbe({ ok: false, error: String(e) });
+    } finally {
+      setProbeLoading(false);
+    }
+  };
+
   const clearSession = async () => {
     if (!wa) return;
     if (!window.confirm("确认清除 WhatsApp 登录会话？清除后需重新扫码登录。")) return;
@@ -339,7 +396,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
         user_id: user.user_id,
         role: user.role,
         account_env_id: accountEnvId,
-        fingerprint
+        fingerprint,
+        proxy
       });
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
@@ -397,6 +455,9 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
           }}
         >
           重新加载
+        </Button>
+        <Button variant="secondary" onClick={() => void runFingerprintProbe()} disabled={!wa || status.state === "loading"}>
+          指纹检测
         </Button>
         <Button variant={showDiag ? "primary" : "ghost"} onClick={showDiag ? () => setShowDiag(false) : runDiagnostic}>
           {showDiag ? "关闭诊断" : "运行诊断"}
@@ -575,6 +636,80 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, ba
           </div>
         )}
       </div>
+
+      <Modal
+        open={probeOpen}
+        title="指纹检测"
+        onClose={() => setProbeOpen(false)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => void runFingerprintProbe()} disabled={probeLoading}>
+              {probeLoading ? "检测中…" : "重新检测"}
+            </Button>
+            <Button variant="primary" onClick={() => setProbeOpen(false)}>
+              关闭
+            </Button>
+          </>
+        }
+      >
+        <Alert tone="info">读取当前 WA 页面实际看到的浏览器身份字段，用于验证指纹策略是否生效。不采集聊天正文。</Alert>
+        {probeLoading ? (
+          <div style={{ marginTop: "var(--hx-space-3)" }}>检测中…</div>
+        ) : probe?.ok === false ? (
+          <div style={{ marginTop: "var(--hx-space-3)" }}>
+            <Alert tone="danger">检测失败：{probe.error || "unknown"}</Alert>
+          </div>
+        ) : probe ? (
+          <div className="hx-fp-probe" style={{ marginTop: "var(--hx-space-3)" }}>
+            <table className="hx-fp-probe__table">
+              <tbody>
+                {(
+                  [
+                    ["检测时间", probe.probed_at],
+                    ["User Agent", probe.user_agent],
+                    ["Platform", probe.platform],
+                    ["Language", probe.language],
+                    ["Languages", (probe.languages || []).join(", ")],
+                    ["CPU 内核", probe.hardware_concurrency],
+                    ["内存 GB", probe.device_memory],
+                    ["Do Not Track", probe.do_not_track],
+                    ["WebGL Vendor", probe.webgl_vendor],
+                    ["WebGL Renderer", probe.webgl_renderer],
+                    ["WebGPU", probe.webgpu],
+                    ["SpeechVoices 数量", probe.speech_voices_count],
+                    [
+                      "电池",
+                      probe.battery
+                        ? `charging=${String(probe.battery.charging)} level=${String(probe.battery.level)}`
+                        : "—"
+                    ],
+                    [
+                      "屏幕",
+                      probe.screen
+                        ? `${probe.screen.width}x${probe.screen.height} @${probe.screen.device_pixel_ratio} dpr`
+                        : "—"
+                    ],
+                    ["时区", probe.timezone],
+                    ["HX WebRTC 标记", probe.hx_webrtc_marker],
+                    ["HX Privacy 标记", probe.hx_privacy_marker],
+                    [
+                      "ClientRect 样例",
+                      probe.client_rect_sample
+                        ? `${probe.client_rect_sample.width}x${probe.client_rect_sample.height}`
+                        : "—"
+                    ]
+                  ] as Array<[string, unknown]>
+                ).map(([label, value]) => (
+                  <tr key={label}>
+                    <th>{label}</th>
+                    <td>{value == null || value === "" ? "—" : String(value)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

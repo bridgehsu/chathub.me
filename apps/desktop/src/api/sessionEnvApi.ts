@@ -21,6 +21,8 @@ export interface SessionEnvironmentDto {
   created_at: string;
   updated_at: string;
   fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
+  protocol?: ProtocolConfig;
 }
 
 export interface FingerprintConfig {
@@ -29,6 +31,22 @@ export interface FingerprintConfig {
   webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
   battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
   allowed_port_range: string;
+}
+
+export interface ProxyConfig {
+  enabled: boolean;
+  type: "http" | "https" | "socks5";
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+}
+
+export interface ProtocolConfig {
+  enabled: boolean;
+  account_label: string;
+  phone_e164: string;
+  note: string;
 }
 
 export interface SessionEnvBootstrap {
@@ -57,7 +75,15 @@ export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient)
 }
 
 export function createSessionEnvironment(
-  input: { id?: string; name: string; group_id?: string; platform?: "whatsapp" | "telegram"; fingerprint?: FingerprintConfig },
+  input: {
+    id?: string;
+    name: string;
+    group_id?: string;
+    platform?: "whatsapp" | "telegram";
+    fingerprint?: FingerprintConfig;
+    proxy?: ProxyConfig;
+    protocol?: ProtocolConfig;
+  },
   client: ApiClient = apiClient
 ): Promise<SessionEnvironmentDto> {
   return client.post<SessionEnvironmentDto>("/session-env/environments", input);
@@ -65,7 +91,13 @@ export function createSessionEnvironment(
 
 export function patchSessionEnvironment(
   id: string,
-  input: { name?: string; group_id?: string; fingerprint?: FingerprintConfig },
+  input: {
+    name?: string;
+    group_id?: string;
+    fingerprint?: FingerprintConfig;
+    proxy?: ProxyConfig;
+    protocol?: ProtocolConfig;
+  },
   client: ApiClient = apiClient
 ): Promise<SessionEnvironmentDto> {
   return client.patch<SessionEnvironmentDto>(`/session-env/environments/${encodeURIComponent(id)}`, input);

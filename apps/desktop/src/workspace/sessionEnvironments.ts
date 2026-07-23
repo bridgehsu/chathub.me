@@ -10,6 +10,7 @@ import {
   renameSessionEnvGroup
 } from "../api/sessionEnvApi";
 import { ApiError } from "../api/errors";
+import { saveProxyConfig, saveProtocolConfig } from "./launchSession";
 
 const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
@@ -122,7 +123,7 @@ function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv 
     owner: user.username,
     nickname,
     loginStatus: prev?.loginStatus ?? "offline",
-    proxyOn: false,
+    proxyOn: e.proxy?.enabled === true || prev?.proxyOn === true,
     fingerprintOn,
     lastSyncAt: prev?.lastSyncAt ?? "—"
   };
@@ -271,6 +272,8 @@ function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: Sess
   const groups = data.groups.map(groupFromDto);
   const envs = data.environments.map((e) => {
     if (e.fingerprint) saveFingerprintConfig(user, e.id, e.fingerprint);
+    if (e.proxy) saveProxyConfig(user, e.id, e.proxy);
+    if (e.protocol) saveProtocolConfig(user, e.id, e.protocol);
     return envFromDto(e, user, prevMap.get(e.id) ?? null);
   });
   return { groups, envs: mergeLoginState(envs, previous) };

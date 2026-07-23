@@ -37,6 +37,26 @@ const fingerprintSchema = z
   })
   .strict();
 
+const proxySchema = z
+  .object({
+    enabled: z.boolean(),
+    type: z.enum(["http", "https", "socks5"]),
+    host: z.string().max(253),
+    port: z.string().max(5),
+    username: z.string().max(128),
+    password: z.string().max(128)
+  })
+  .strict();
+
+const protocolSchema = z
+  .object({
+    enabled: z.boolean(),
+    account_label: z.string().max(64),
+    phone_e164: z.string().max(20),
+    note: z.string().max(200)
+  })
+  .strict();
+
 const createGroupBody = z.object({ name: nameSchema }).strict();
 const patchGroupBody = z.object({ name: nameSchema }).strict();
 const createEnvBody = z
@@ -45,19 +65,29 @@ const createEnvBody = z
     name: nameSchema,
     group_id: z.string().trim().min(1).max(128).optional(),
     platform: z.enum(["whatsapp", "telegram"]).optional(),
-    fingerprint: fingerprintSchema.optional()
+    fingerprint: fingerprintSchema.optional(),
+    proxy: proxySchema.optional(),
+    protocol: protocolSchema.optional()
   })
   .strict();
 const patchEnvBody = z
   .object({
     name: nameSchema.optional(),
     group_id: z.string().trim().min(1).max(128).optional(),
-    fingerprint: fingerprintSchema.optional()
+    fingerprint: fingerprintSchema.optional(),
+    proxy: proxySchema.optional(),
+    protocol: protocolSchema.optional()
   })
   .strict()
-  .refine((v) => v.name !== undefined || v.group_id !== undefined || v.fingerprint !== undefined, {
-    message: "name_or_group_id_required"
-  });
+  .refine(
+    (v) =>
+      v.name !== undefined ||
+      v.group_id !== undefined ||
+      v.fingerprint !== undefined ||
+      v.proxy !== undefined ||
+      v.protocol !== undefined,
+    { message: "name_or_group_id_required" }
+  );
 
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
 export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {

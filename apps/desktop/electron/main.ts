@@ -1,5 +1,5 @@
 import "./runtime-env";
-import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, net, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -30,7 +30,10 @@ import {
 import { buildReplaceInjection, buildRestoreInjection, buildNoOverlayScanInjection, buildBeforeStructureInjection, buildPreservationScanInjection, buildVisibleSensitiveScanInjection, buildStatusInjection, buildClearMarksInjection, buildScrollInjection } from "./m3Replace";
 import {
   applySessionPermissionPolicy,
+  applySessionPortScanProtection,
+  buildFingerprintProbeInjection,
   buildFingerprintRuntime,
+  buildPrivacyApiInjection,
   buildWebRtcPolicyInjection,
   environmentUserAgent,
   fingerprintConfigDigest,
@@ -142,6 +145,7 @@ interface CachedWaView {
   lastLoadError: { code: number; desc: string } | null;
   fingerprintDigest: string;
   fingerprintRuntime: FingerprintRuntime | null;
+  proxyConfigured: boolean;
 }
 const cachedWaViews = new Map<string, CachedWaView>();
 let sendGuardDesired = false;
@@ -481,7 +485,8 @@ async function tickWaPresenceHeartbeat(): Promise<void> {
         lastActivatedAt: 0,
         lastLoadError: null,
         fingerprintDigest: "",
-        fingerprintRuntime: null
+        fingerprintRuntime: null,
+        proxyConfigured: false
       });
     }
     const wa_accounts: Array<{
@@ -934,13 +939,40 @@ function isWhatsAppDocumentUrl(url: string): boolean {
   }
 }
 
-function waProxyRulesRaw(): string {
+type EnvProxyConfig = {
+  enabled: boolean;
+  type?: string;
+  host?: string;
+  port?: string;
+  username?: string;
+  password?: string;
+};
+
+function envProxyToRaw(proxy?: EnvProxyConfig | null): string {
+  if (!proxy || proxy.enabled !== true) return "";
+  const host = String(proxy.host || "").trim();
+  const port = String(proxy.port || "").trim();
+  if (!host || !port) return "";
+  const type = String(proxy.type || "http").toLowerCase();
+  const scheme = type === "socks5" || type === "socks" ? "socks5" : type === "https" ? "https" : "http";
+  const user = String(proxy.username || "").trim();
+  const pass = String(proxy.password || "");
+  const auth =
+    user
+      ? `${encodeURIComponent(user)}${pass ? `:${encodeURIComponent(pass)}` : ""}@`
+      : "";
+  return `${scheme}://${auth}${host}:${port}`;
+}
+
+function waProxyRulesRaw(envProxy?: EnvProxyConfig | null): string {
+  const fromEnv = envProxyToRaw(envProxy);
+  if (fromEnv) return fromEnv;
   return (process.env.HX_WA_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
 }
 
 /** 是否配置了代理（用于状态展示）。 */
-function waProxyConfigured(): boolean {
-  return Boolean(waProxyRulesRaw());
+function waProxyConfigured(envProxy?: EnvProxyConfig | null): boolean {
+  return Boolean(waProxyRulesRaw(envProxy));
 }
 
 /**
@@ -967,12 +999,12 @@ function normalizeElectronProxyRules(raw: string): string {
   }
 }
 
-async function applyWaSessionProxy(ses: Session): Promise<void> {
-  const raw = waProxyRulesRaw();
+async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | null): Promise<boolean> {
+  const raw = waProxyRulesRaw(envProxy);
   if (!raw) {
     await ses.setProxy({ mode: "system" });
     diagLog("wa_proxy_mode", { mode: "system" });
-    return;
+    return false;
   }
   const rules = normalizeElectronProxyRules(raw);
   let host = "127.0.0.1";
@@ -1004,6 +1036,7 @@ async function applyWaSessionProxy(ses: Session): Promise<void> {
     scheme: "http",
     host,
     port,
+    source: envProxyToRaw(envProxy) ? "env_proxy" : "process_env",
     raw_scheme: (() => {
       try {
         return new URL(raw.includes("://") ? raw : `http://${raw}`).protocol.replace(":", "");
@@ -1012,6 +1045,7 @@ async function applyWaSessionProxy(ses: Session): Promise<void> {
       }
     })()
   });
+  return true;
 }
 
 function resolveWaViewState(entry: CachedWaView | null | undefined, wc: WebContents | null | undefined): string {
@@ -1042,7 +1076,7 @@ function sendStatus(state: string): void {
     title,
     errorCode: err?.code,
     errorDesc: err?.desc,
-    proxyConfigured: waProxyConfigured(),
+    proxyConfigured: entry?.proxyConfigured ?? waProxyConfigured(),
     fingerprint_runtime: entry?.fingerprintRuntime ?? null
   });
 }
@@ -1180,7 +1214,13 @@ function stableEnvironmentHash(parts: string[]): string {
   return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
 }
 
-function normalizeEnvironmentPayload(payload: unknown): { partition: string; environmentHash: string; accountEnvId: string; fingerprint?: Record<string, unknown> } | null {
+function normalizeEnvironmentPayload(payload: unknown): {
+  partition: string;
+  environmentHash: string;
+  accountEnvId: string;
+  fingerprint?: Record<string, unknown>;
+  proxy?: EnvProxyConfig;
+} | null {
   if (!payload || typeof payload !== "object") return null;
   const p = payload as Record<string, unknown>;
   const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
@@ -1188,11 +1228,23 @@ function normalizeEnvironmentPayload(payload: unknown): { partition: string; env
   const accountEnvId = typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
   if (!tenantId || !userId) return null;
   const environmentHash = stableEnvironmentHash([tenantId, userId, accountEnvId]);
+  const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
+  const proxy: EnvProxyConfig | undefined = proxyRaw
+    ? {
+        enabled: proxyRaw.enabled === true,
+        type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
+        host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
+        port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
+        username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
+        password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
+      }
+    : undefined;
   return {
     partition: WA_PARTITION_PREFIX + environmentHash,
     environmentHash,
     accountEnvId,
-    fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? p.fingerprint as Record<string, unknown> : undefined
+    fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
+    proxy
   };
 }
 
@@ -1268,12 +1320,19 @@ function closeAllWhatsAppViews(reason: string): void {
   sendStatus("disabled");
 }
 
-async function createWhatsAppView(partition: string, environmentHash: string, accountEnvId: string, fingerprint?: Record<string, unknown>): Promise<CachedWaView | null> {
+async function createWhatsAppView(
+  partition: string,
+  environmentHash: string,
+  accountEnvId: string,
+  fingerprint?: Record<string, unknown>,
+  proxy?: EnvProxyConfig
+): Promise<CachedWaView | null> {
   if (!WA_ENABLED) return null;
   const ses = session.fromPartition(partition);
   const ua = environmentUserAgent(fingerprint ?? null);
   ses.setUserAgent(ua);
   applySessionPermissionPolicy(ses, fingerprint);
+  applySessionPortScanProtection(ses, fingerprint);
   const digest = fingerprintConfigDigest(fingerprint);
   const runtime = buildFingerprintRuntime({
     partitionHash: environmentHash,
@@ -1281,7 +1340,7 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
     uaApplied: ua,
     rebuildRequired: false
   });
-  await applyWaSessionProxy(ses);
+  const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
   const view = new WebContentsView({
     webPreferences: {
       session: ses,
@@ -1301,7 +1360,8 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
     lastActivatedAt: 0,
     lastLoadError: null,
     fingerprintDigest: digest,
-    fingerprintRuntime: runtime
+    fingerprintRuntime: runtime,
+    proxyConfigured
   };
   cachedWaViews.set(environmentHash, entry);
   win!.contentView.addChildView(view);
@@ -1310,7 +1370,8 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
 
   const wc = view.webContents;
   const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
-  const injectWebrtcPolicy = (): void => {
+  const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
+  const injectFingerprintPolicies = (): void => {
     if (wc.isDestroyed()) return;
     void wc.executeJavaScript(webrtcInjection, true).catch((e: unknown) => {
       diagLog("fingerprint_webrtc_inject_error", { error: String(e), no_chat_text_logged: true });
@@ -1322,12 +1383,22 @@ async function createWhatsAppView(partition: string, environmentHash: string, ac
         if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
       }
     });
+    void wc.executeJavaScript(privacyInjection, true).catch((e: unknown) => {
+      diagLog("fingerprint_privacy_inject_error", { error: String(e), no_chat_text_logged: true });
+      if (entry.fingerprintRuntime) {
+        entry.fingerprintRuntime = {
+          ...entry.fingerprintRuntime,
+          last_error: "privacy_inject_failed"
+        };
+        if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
+      }
+    });
   };
   wc.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
-    if (isMainFrame) injectWebrtcPolicy();
+    if (isMainFrame) injectFingerprintPolicies();
   });
   wc.on("dom-ready", () => {
-    injectWebrtcPolicy();
+    injectFingerprintPolicies();
   });
   const sendCurrentStatus = (state: string): void => {
     if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
@@ -1580,11 +1651,78 @@ function registerIpc(): void {
     return { ok: true, will_quit: true };
   });
 
+  ipcMain.handle("hx:wa:test-proxy", async (_e, payload: unknown) => {
+    const proxy =
+      payload && typeof payload === "object"
+        ? ({
+            enabled: (payload as EnvProxyConfig).enabled === true,
+            type: typeof (payload as EnvProxyConfig).type === "string" ? (payload as EnvProxyConfig).type : "http",
+            host: typeof (payload as EnvProxyConfig).host === "string" ? (payload as EnvProxyConfig).host : "",
+            port: typeof (payload as EnvProxyConfig).port === "string" ? (payload as EnvProxyConfig).port : "",
+            username: typeof (payload as EnvProxyConfig).username === "string" ? (payload as EnvProxyConfig).username : "",
+            password: typeof (payload as EnvProxyConfig).password === "string" ? (payload as EnvProxyConfig).password : ""
+          } satisfies EnvProxyConfig)
+        : null;
+    if (!proxy?.enabled || !proxy.host || !proxy.port) {
+      return { ok: false, error: "proxy_not_configured" };
+    }
+    const partition = `persist:hx-proxy-test-${Date.now()}`;
+    const ses = session.fromPartition(partition);
+    const started = Date.now();
+    try {
+      await applyWaSessionProxy(ses, proxy);
+      const res = await net.fetch("https://www.gstatic.com/generate_204", {
+        method: "GET",
+        session: ses
+      } as RequestInit & { session: Session });
+      const ms = Date.now() - started;
+      const ok = res.status === 204 || res.ok;
+      return { ok, ms, status: res.status };
+    } catch (e) {
+      return { ok: false, ms: Date.now() - started, error: String(e).slice(0, 200) };
+    } finally {
+      try {
+        await ses.clearStorageData();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  ipcMain.handle("hx:wa:probe-fingerprint", async () => {
+    if (!WA_ENABLED) return { ok: false, error: "wa_disabled" };
+    const wc = waView?.webContents;
+    if (!wc || wc.isDestroyed()) return { ok: false, error: "wa_not_open" };
+    try {
+      const result = await wc.executeJavaScript(buildFingerprintProbeInjection(), true);
+      if (!result || typeof result !== "object") {
+        return { ok: false, error: "probe_invalid_result" };
+      }
+      const ua =
+        typeof (result as { user_agent?: unknown }).user_agent === "string"
+          ? (result as { user_agent: string }).user_agent
+          : "";
+      diagLog("fingerprint_probe_ok", {
+        environment_hash: currentWaEnvironmentHash ?? "none",
+        ua_len: ua.length,
+        no_chat_text_logged: true
+      });
+      return result;
+    } catch (e) {
+      diagLog("fingerprint_probe_error", { error: String(e), no_chat_text_logged: true });
+      return { ok: false, error: String(e).slice(0, 200) };
+    }
+  });
+
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
     const env = normalizeEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment" };
     const nextDigest = fingerprintConfigDigest(env.fingerprint);
+    const nextProxyDigest = createHash("sha256")
+      .update(envProxyToRaw(env.proxy) || "off")
+      .digest("hex")
+      .slice(0, 12);
     let cached = cachedWaViews.get(env.environmentHash);
     if (cached && cached.fingerprintDigest !== nextDigest) {
       diagLog("wa_environment_fingerprint_changed_rebuild", {
@@ -1599,10 +1737,11 @@ function registerIpc(): void {
     }
     if (cached) {
       const samePartition = currentWaPartition === env.partition;
-      await applyWaSessionProxy(session.fromPartition(cached.partition));
+      cached.proxyConfigured = await applyWaSessionProxy(session.fromPartition(cached.partition), env.proxy ?? null);
       activateWhatsAppView(cached);
       diagLog(samePartition ? "wa_environment_reused" : "wa_environment_reactivated", {
         environment_hash: env.environmentHash,
+        proxy_digest: nextProxyDigest,
         no_chat_text_logged: true
       });
       return {
@@ -1612,7 +1751,13 @@ function registerIpc(): void {
         fingerprint_runtime: cached.fingerprintRuntime
       };
     }
-    const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId, env.fingerprint);
+    const created = await createWhatsAppView(
+      env.partition,
+      env.environmentHash,
+      env.accountEnvId,
+      env.fingerprint,
+      env.proxy
+    );
     if (!created) return { opened: false, error: "wa_disabled" };
     activateWhatsAppView(created);
     return {
@@ -1633,7 +1778,13 @@ function registerIpc(): void {
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       stopWaPresenceHeartbeatAndFlush("fingerprint_rebuild", { flush: true }).catch(() => undefined);
     }
-    const created = await createWhatsAppView(env.partition, env.environmentHash, env.accountEnvId, env.fingerprint);
+    const created = await createWhatsAppView(
+      env.partition,
+      env.environmentHash,
+      env.accountEnvId,
+      env.fingerprint,
+      env.proxy
+    );
     if (!created) return { rebuilt: false, error: "wa_disabled" };
     activateWhatsAppView(created);
     diagLog("wa_environment_rebuilt", {
@@ -1695,7 +1846,7 @@ function registerIpc(): void {
         state: "disabled",
         urlHost: "",
         title: "",
-        proxyConfigured: waProxyConfigured(),
+        proxyConfigured: entry?.proxyConfigured ?? waProxyConfigured(),
         fingerprint_runtime: entry?.fingerprintRuntime ?? null
       };
     }
@@ -1712,7 +1863,7 @@ function registerIpc(): void {
       title: wc.getTitle(),
       errorCode: err?.code,
       errorDesc: err?.desc,
-      proxyConfigured: waProxyConfigured(),
+      proxyConfigured: entry?.proxyConfigured ?? waProxyConfigured(),
       fingerprint_runtime: entry?.fingerprintRuntime ?? null
     };
   });

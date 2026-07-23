@@ -996,6 +996,29 @@ html, body, #root { height: 100%; margin: 0; }
   white-space: pre-wrap; word-break: break-word;
 }
 
+.hx-fp-probe__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--hx-fs-12);
+}
+.hx-fp-probe__table th,
+.hx-fp-probe__table td {
+  text-align: left;
+  vertical-align: top;
+  padding: var(--hx-space-2) var(--hx-space-3);
+  border-bottom: 1px solid var(--hx-border-subtle);
+  word-break: break-word;
+}
+.hx-fp-probe__table th {
+  width: 140px;
+  color: var(--hx-text-muted);
+  font-weight: var(--hx-fw-regular);
+}
+.hx-fp-probe__table td {
+  color: var(--hx-text-secondary);
+  font-family: var(--hx-font-num);
+}
+
 /* ── 内部 IM 独立页（#7 / MVP15）── */
 .hx-im {
   position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;

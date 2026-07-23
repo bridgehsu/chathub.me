@@ -1,19 +1,25 @@
 import { useEffect, useState } from "react";
 import { Modal, Tabs, Button } from "@hx/ui";
 import { FingerprintTab, createFingerprintConfig, type FingerprintConfig } from "./tabs/FingerprintTab";
-import { ProxyTab } from "./tabs/ProxyTab";
-import { ProtocolLoginTab } from "./tabs/ProtocolLoginTab";
+import { ProxyTab, createProxyConfig, type ProxyConfig } from "./tabs/ProxyTab";
+import { ProtocolLoginTab, createProtocolConfig, type ProtocolConfig } from "./tabs/ProtocolLoginTab";
+
+export type SessionLaunchPayload = {
+  fingerprint: FingerprintConfig;
+  proxy: ProxyConfig;
+  protocol: ProtocolConfig;
+};
 
 export interface SessionConfigModalProps {
   open: boolean;
   onClose: () => void;
   mode?: "create" | "edit";
-  /** 编辑模式下用于初始化表单的指纹配置。 */
   initialFingerprint?: FingerprintConfig | null;
-  /** 创建隔离会话，并把指纹配置一并保存到环境。 */
-  onLaunch: (fingerprint: FingerprintConfig) => void;
-  /** 编辑已有环境：保存指纹并重建 WebView。 */
-  onSaveEdit?: (fingerprint: FingerprintConfig) => void;
+  initialProxy?: ProxyConfig | null;
+  initialProtocol?: ProtocolConfig | null;
+  onLaunch: (payload: SessionLaunchPayload) => void;
+  onSaveEdit?: (payload: SessionLaunchPayload) => void;
+  onTestProxy?: (proxy: ProxyConfig) => Promise<{ ok: boolean; ms?: number; error?: string }>;
 }
 
 export function SessionConfigModal({
@@ -21,18 +27,27 @@ export function SessionConfigModal({
   onClose,
   mode = "create",
   initialFingerprint = null,
+  initialProxy = null,
+  initialProtocol = null,
   onLaunch,
-  onSaveEdit
+  onSaveEdit,
+  onTestProxy
 }: SessionConfigModalProps) {
   const [tab, setTab] = useState("fingerprint");
   const [fingerprint, setFingerprint] = useState<FingerprintConfig>(createFingerprintConfig);
+  const [proxy, setProxy] = useState<ProxyConfig>(createProxyConfig);
+  const [protocol, setProtocol] = useState<ProtocolConfig>(createProtocolConfig);
   const isEdit = mode === "edit";
 
   useEffect(() => {
     if (!open) return;
     setTab("fingerprint");
     setFingerprint(isEdit && initialFingerprint ? initialFingerprint : createFingerprintConfig());
-  }, [open, isEdit, initialFingerprint]);
+    setProxy(isEdit && initialProxy ? initialProxy : createProxyConfig());
+    setProtocol(isEdit && initialProtocol ? initialProtocol : createProtocolConfig());
+  }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol]);
+
+  const payload = (): SessionLaunchPayload => ({ fingerprint, proxy, protocol });
 
   return (
     <Modal
@@ -41,23 +56,25 @@ export function SessionConfigModal({
       onClose={onClose}
       footer={
         <>
-          <Button variant="secondary" onClick={() => setFingerprint(createFingerprintConfig())}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setFingerprint(createFingerprintConfig());
+              setProxy(createProxyConfig());
+              setProtocol(createProtocolConfig());
+            }}
+          >
             生成新指纹
           </Button>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
           {isEdit ? (
-            <Button
-              variant="primary"
-              onClick={() => {
-                onSaveEdit?.(fingerprint);
-              }}
-            >
+            <Button variant="primary" onClick={() => onSaveEdit?.(payload())}>
               保存并重建环境
             </Button>
           ) : (
-            <Button variant="primary" onClick={() => onLaunch(fingerprint)}>
+            <Button variant="primary" onClick={() => onLaunch(payload())}>
               直接启动
             </Button>
           )}
@@ -75,8 +92,8 @@ export function SessionConfigModal({
       >
         <div style={{ paddingTop: "var(--hx-space-3)" }}>
           {tab === "fingerprint" && <FingerprintTab value={fingerprint} onChange={setFingerprint} />}
-          {tab === "proxy" && <ProxyTab />}
-          {tab === "protocol" && <ProtocolLoginTab />}
+          {tab === "proxy" && <ProxyTab value={proxy} onChange={setProxy} onTest={onTestProxy} />}
+          {tab === "protocol" && <ProtocolLoginTab value={protocol} onChange={setProtocol} />}
         </div>
       </Tabs>
     </Modal>
