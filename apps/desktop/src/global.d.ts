@@ -156,6 +156,9 @@ interface HxWaBridge {
     resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
     showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
     configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
+    configureBlockedTerms(input: {
+      terms: Array<{ term: string; match_type?: string; term_hash?: string }>;
+    }): Promise<Record<string, unknown> | { error: string }>;
   };
   sendGuard: {
     enable(): Promise<SendGuardStatus | { error: string }>;

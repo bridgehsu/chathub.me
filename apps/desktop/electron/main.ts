@@ -49,6 +49,7 @@ import {
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
   buildResetStuckMediaButtonsInjection,
+  buildConfigureBlockedTermsInjection,
   buildPrepareMediaImageCaptureInjection,
   buildRestoreMediaImageCaptureInjection,
   type TranslationApplyResult,
@@ -2271,6 +2272,29 @@ function registerIpc(): void {
       return { ok: true, deferred_login: true };
     }
     return execWA(buildOutboundTranslationConfigInjection({ enabled, target_lang: targetLang, source_lang: sourceLang }));
+  });
+
+  ipcMain.handle("hx:wa:translation-configure-blocked-terms", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const raw = Array.isArray(p.terms) ? p.terms : [];
+    const terms: Array<{ term: string; match_type?: string; term_hash?: string }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const term = typeof row.term === "string" ? row.term.trim() : "";
+      if (!term || term.length > 500) continue;
+      terms.push({
+        term,
+        match_type: typeof row.match_type === "string" ? row.match_type : "contains",
+        term_hash: typeof row.term_hash === "string" ? row.term_hash : undefined
+      });
+      if (terms.length >= 1000) break;
+    }
+    diagLog("translation_configure_blocked_terms", { count: terms.length, no_chat_text_logged: true });
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { ok: true, deferred_login: true, count: 0 };
+    }
+    return execWA(buildConfigureBlockedTermsInjection(terms));
   });
 
   // ── M3.9 Outbound Send Guard（敏感 → 占位符替换 + 占位符自动发送；仅测试会话，手动启用）──

@@ -45,6 +45,8 @@ export interface GateTranslationOutput {
   displayResult: QualityDisplayResult;
   blocked: boolean;
   canAutoInsert: boolean;
+  /** 命中的黑名单明文（仅桌面端 UI 提示用，不上报审计） */
+  matchedBlockedTerms: string[];
 }
 
 /** 翻译前：保护词占位 + 术语表提示，保证品牌/产品/专有词原样保留。 */
@@ -100,6 +102,10 @@ export async function gateTranslatedText(
   );
 
   const blocked = displayResult.status === "blocked_term_detected";
+  const matchedBlockedTerms = blockedTerms
+    .filter((p) => displayResult.qualityResult.blockedTermsDetected.includes(p.termHash))
+    .map((p) => p.term)
+    .filter(Boolean);
   // 仅上报有质量问题的结果，避免把全量译文刷进统计。
   const shouldReport =
     input.report !== false &&
@@ -136,6 +142,7 @@ export async function gateTranslatedText(
     restoredText,
     displayResult,
     blocked,
-    canAutoInsert: displayResult.canAutoInsert
+    canAutoInsert: displayResult.canAutoInsert,
+    matchedBlockedTerms
   };
 }
