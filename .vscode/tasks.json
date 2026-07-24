@@ -190,6 +190,38 @@
         "clear": true,
         "focus": true
       }
+    },
+    {
+      "label": "打包: Desktop (macOS ARM DMG)",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run dist:mac-arm-dmg",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "打包: Desktop (macOS Intel DMG)",
+      "type": "shell",
+      "command": "bash apps/desktop/bin/build.sh mac-intel-dmg",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
     }
   ]
 }
