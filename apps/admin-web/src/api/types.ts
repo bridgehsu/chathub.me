@@ -311,6 +311,7 @@ export interface GlossaryTermRow {
 
 export interface ProtectedTermRow {
   id: string;
+  term: string;
   match_type: "exact" | "contains" | "regex";
   category: string;
   enabled: boolean;
@@ -323,6 +324,7 @@ export interface ProtectedTermRow {
 
 export interface BlockedTermRow {
   id: string;
+  term: string;
   match_type: "exact" | "contains" | "regex";
   severity: "low" | "medium" | "high";
   enabled: boolean;

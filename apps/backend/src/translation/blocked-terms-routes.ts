@@ -38,11 +38,19 @@ const listQuerySchema = z.object({
 
 function safeRow(row: {
   id: string; matchType: string; severity: string; enabled: boolean;
-  termHash: string; createdBy: string | null; updatedBy: string | null;
+  termHash: string; termEncrypted: string;
+  createdBy: string | null; updatedBy: string | null;
   createdAt: Date; updatedAt: Date;
 }) {
+  let term = "";
+  try {
+    term = decryptJson<string>(row.termEncrypted);
+  } catch {
+    term = "";
+  }
   return {
     id: row.id,
+    term,
     match_type: row.matchType,
     severity: row.severity,
     enabled: row.enabled,

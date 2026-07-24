@@ -85,7 +85,7 @@ function protectedTermPaths(): Record<string, Op> {
       get: authed("保护词列表", ["Protected Terms · 保护词"], {
         operationId: "protectedTermsList",
         description: [
-          "分页查询保护词（品牌词等）；列表不含明文，仅 term_hash。",
+          "分页查询保护词（品牌词等）；管理列表返回词文便于核对，库内仍加密；不含聊天内容。",
           rbac("TRANSLATION_TERMS_READ", "Admin / Manager")
         ].join("\n"),
         parameters: [
@@ -143,7 +143,7 @@ function blockedTermPaths(): Record<string, Op> {
       get: authed("黑名单词列表", ["Blocked Terms · 黑名单词"], {
         operationId: "blockedTermsList",
         description: [
-          "分页查询翻译结果禁止出现的词条。",
+          "分页查询翻译结果禁止出现的词条；管理列表返回词文便于核对，库内仍加密；不含聊天内容。",
           rbac("TRANSLATION_TERMS_READ", "Admin / Manager")
         ].join("\n"),
         parameters: [

@@ -107,7 +107,7 @@ export function TranslationProtectedTermsPage() {
   async function handleDelete(row: ProtectedTermRow) {
     if (
       !window.confirm(
-        `确认删除该保护词？\nHash：${row.term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再原样保留该词。`
+        `确认删除该保护词？\n词条：${row.term || row.term_hash.slice(0, 16) + "…"}\n删除后不可恢复，桌面端将不再原样保留该词。`
       )
     ) {
       return;
@@ -125,6 +125,11 @@ export function TranslationProtectedTermsPage() {
   }
 
   const cols: TableColumn<ProtectedTermRow>[] = [
+    {
+      key: "term",
+      header: "词条",
+      render: (r) => <span style={{ wordBreak: "break-word" }}>{r.term || "—"}</span>
+    },
     { key: "match_type", header: "匹配类型", render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type },
     { key: "category", header: "分类", render: (r) => CATEGORY_OPTS.find((o) => o.value === r.category)?.label ?? r.category },
     { key: "enabled", header: "状态", render: (r) => <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "禁用"}</Badge> },
@@ -137,7 +142,7 @@ export function TranslationProtectedTermsPage() {
       <div className="hx-page-header">
         <h2 className="hx-page-title">保护词管理</h2>
         <span className="hx-page-sub">
-          品牌名、产品名、专有词 — 翻译时原样保留。词条加密存储，列表不显示明文与聊天内容。词文本身创建后不可修改，可改分类或启停，也可删除。
+          品牌名、产品名、专有词 — 翻译时原样保留。词条加密落库；管理列表可查看词文（不含聊天内容）。词文本身创建后不可修改，可改分类或启停，也可删除。
         </span>
         <div style={{ marginTop: "var(--hx-space-2)" }}>
           <Alert tone="info">手机号、邮箱、银行卡等敏感信息不得设为保护词，系统会自动拒绝。</Alert>
@@ -232,9 +237,9 @@ export function TranslationProtectedTermsPage() {
         <Modal open title="编辑保护词" onClose={() => setEditing(null)}>
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-2)" }}>
             {formError && <Alert tone="danger">{formError}</Alert>}
-            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后删除或禁用旧词。</Alert>
+            <Alert tone="info">词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。</Alert>
             <div className="hx-page-sub">
-              Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
+              词条：{editing.term || "—"} · Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
             </div>
             <Select label="分类" value={editCategory} options={CATEGORY_OPTS} onChange={(e) => setEditCategory(e.target.value)} />
             <div style={{ display: "flex", gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>

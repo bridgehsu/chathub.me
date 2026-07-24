@@ -78,8 +78,7 @@ describe("MVP5.6 Protected Terms CRUD", () => {
     expect(r.statusCode).toBe(201);
     expect(r.json().ok).toBe(true);
     expect(r.json().data.category).toBe("brand");
-    // 不返回明文词条
-    expect(r.json().data.term).toBeUndefined();
+    expect(r.json().data.term).toBe("HX品牌");
   });
 
   it("4. protected term 加密存储", async () => {
@@ -105,7 +104,7 @@ describe("MVP5.6 Protected Terms CRUD", () => {
     expect(r.json().reason_code).toBe("REGEX_INVALID");
   });
 
-  it("6. API 不返回明文词条（GET list）", async () => {
+  it("6. 管理列表返回词文；库内仍加密", async () => {
     await app.inject({
       method: "POST", url: "/translation/protected-terms",
       headers: adminAuth(),
@@ -113,7 +112,12 @@ describe("MVP5.6 Protected Terms CRUD", () => {
     });
     const r = await app.inject({ method: "GET", url: "/translation/protected-terms", headers: adminAuth() });
     expect(r.statusCode).toBe(200);
-    expect(JSON.stringify(r.json())).not.toContain("BrandSecretValue");
+    const rows = r.json().data as Array<{ term?: string }>;
+    expect(rows.some((row) => row.term === "BrandSecretValue")).toBe(true);
+    const db = await prisma.translationProtectedTerm.findMany();
+    for (const row of db) {
+      expect(row.termEncrypted).not.toContain("BrandSecretValue");
+    }
   });
 
   it("7. Manager 只读 (GET 200, POST 403)", async () => {
@@ -154,7 +158,7 @@ describe("MVP5.6 Protected Terms CRUD", () => {
     expect(patched.statusCode).toBe(200);
     expect(patched.json().data.category).toBe("product");
     expect(patched.json().data.enabled).toBe(false);
-    expect(patched.json().data.term).toBeUndefined();
+    expect(patched.json().data.term).toBe("HX-Keep");
 
     const rejectTermPatch = await app.inject({
       method: "PATCH", url: `/translation/protected-terms/${id}`,

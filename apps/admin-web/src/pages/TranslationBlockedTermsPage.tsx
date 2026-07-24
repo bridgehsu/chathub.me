@@ -110,7 +110,7 @@ export function TranslationBlockedTermsPage() {
   }
 
   async function handleDelete(row: BlockedTermRow) {
-    if (!window.confirm(`确认删除该黑名单词？\nHash：${row.term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再匹配该词。`)) return;
+    if (!window.confirm(`确认删除该黑名单词？\n词条：${row.term || row.term_hash.slice(0, 16) + "…"}\n删除后不可恢复，桌面端将不再匹配该词。`)) return;
     setActionError(null);
     setBusyId(row.id);
     try {
@@ -124,6 +124,11 @@ export function TranslationBlockedTermsPage() {
   }
 
   const cols: TableColumn<BlockedTermRow>[] = [
+    {
+      key: "term",
+      header: "词条",
+      render: (r) => <span style={{ wordBreak: "break-word" }}>{r.term || "—"}</span>
+    },
     { key: "match_type", header: "匹配类型", render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type },
     {
       key: "severity",
@@ -140,7 +145,8 @@ export function TranslationBlockedTermsPage() {
       <div className="hx-page-header">
         <h2 className="hx-page-title">黑名单词管理</h2>
         <span className="hx-page-sub">
-					不允许出现在翻译结果中的词。命中后标记低质量，不自动插入输入框，并记入翻译质量统计。词条加密存储，列表不显示明文。词文创建后不可修改，可改严重等级或启停，也可删除。
+          不允许出现在翻译结果（译文）中的词。例如目标语为中文时，应添加「货币」而非英文「currency」。
+          命中后标记低质量、拦截展示/不插入输入框，并记入翻译质量统计。词条加密落库；管理列表可查看词文。词文创建后不可修改，可改严重等级或启停，也可删除。
         </span>
       </div>
 
@@ -237,9 +243,9 @@ export function TranslationBlockedTermsPage() {
         <Modal open title="编辑黑名单词" onClose={() => setEditing(null)}>
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--hx-space-2)" }}>
             {formError && <Alert tone="danger">{formError}</Alert>}
-            <Alert tone="info">词条明文加密存储且创建后不可修改。如需换词，请新建后删除或禁用旧词。</Alert>
+            <Alert tone="info">词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。</Alert>
             <div className="hx-page-sub">
-              Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
+              词条：{editing.term || "—"} · Hash：<code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：{editing.match_type}
             </div>
             <Select
               label="严重等级"

@@ -56,7 +56,7 @@ describe("MVP5.6 Blocked Terms CRUD", () => {
     expect(r.statusCode).toBe(201);
     expect(r.json().ok).toBe(true);
     expect(r.json().data.severity).toBe("high");
-    expect(r.json().data.term).toBeUndefined();
+    expect(r.json().data.term).toBe("scam");
   });
 
   it("2. blocked term 加密存储", async () => {
@@ -92,7 +92,7 @@ describe("MVP5.6 Blocked Terms CRUD", () => {
     expect(r.json().reason_code).toBe("REGEX_INVALID");
   });
 
-  it("5. API 不返回明文 (GET list)", async () => {
+  it("5. 管理列表返回词文；库内仍加密", async () => {
     await app.inject({
       method: "POST", url: "/translation/blocked-terms",
       headers: adminAuth(),
@@ -100,7 +100,12 @@ describe("MVP5.6 Blocked Terms CRUD", () => {
     });
     const r = await app.inject({ method: "GET", url: "/translation/blocked-terms", headers: adminAuth() });
     expect(r.statusCode).toBe(200);
-    expect(JSON.stringify(r.json())).not.toContain("BlockedSecretWord");
+    const rows = r.json().data as Array<{ term?: string }>;
+    expect(rows.some((row) => row.term === "BlockedSecretWord")).toBe(true);
+    const db = await prisma.translationBlockedTerm.findMany();
+    for (const row of db) {
+      expect(row.termEncrypted).not.toContain("BlockedSecretWord");
+    }
   });
 
   it("6. Manager 只读", async () => {

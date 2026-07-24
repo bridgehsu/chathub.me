@@ -101,14 +101,13 @@ describe("MVP5.6 Admin Web API — glossary", () => {
       status: 200,
       body: {
         ok: true,
-        data: [{ id: "p1", match_type: "exact", category: "brand", enabled: true, term_hash: "ph123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
+        data: [{ id: "p1", term: "Acme", match_type: "exact", category: "brand", enabled: true, term_hash: "ph123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
         pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 }
       }
     }));
     const result = await getProtectedTerms({}, client);
     expect(result.data).toHaveLength(1);
-    // 不返回明文词条
-    expect((result.data![0] as { term?: string }).term).toBeUndefined();
+    expect(result.data![0].term).toBe("Acme");
   });
 
   it("9. getBlockedTerms 加载成功", async () => {
@@ -116,14 +115,13 @@ describe("MVP5.6 Admin Web API — glossary", () => {
       status: 200,
       body: {
         ok: true,
-        data: [{ id: "b1", match_type: "exact", severity: "high", enabled: true, term_hash: "bh123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
+        data: [{ id: "b1", term: "scam", match_type: "exact", severity: "high", enabled: true, term_hash: "bh123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
         pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 }
       }
     }));
     const result = await getBlockedTerms({}, client);
     expect(result.data).toHaveLength(1);
-    // 不返回明文词条
-    expect((result.data![0] as { term?: string }).term).toBeUndefined();
+    expect(result.data![0].term).toBe("scam");
   });
 
   it("10. getQualityStats 加载成功 (no chat text)", async () => {
