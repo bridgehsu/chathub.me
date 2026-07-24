@@ -309,6 +309,13 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
   const dntValue = dnt === "enabled" ? "1" : "0";
   const patchRects = rects === "replace";
   const patchPortScan = portScan === "restrict_local_probing";
+  const os = typeof fingerprint.os === "string" ? fingerprint.os : "";
+  const platformValue = os === "Windows" ? "Win32" : "MacIntel";
+  const patchPlatform = os === "Windows" || os === "macOS";
+  // 用户配置的 WebGL vendor/renderer，非空时注入覆盖系统值
+  const configWebglVendor = typeof fingerprint.webgl_vendor === "string" ? fingerprint.webgl_vendor.trim() : "";
+  const configWebglRenderer = typeof fingerprint.webgl_renderer === "string" ? fingerprint.webgl_renderer.trim() : "";
+  const patchWebglCustom = (configWebglVendor !== "" || configWebglRenderer !== "") && !softWebgl;
 
   return `(function(){
     try {
@@ -327,6 +334,17 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
 
       ${patchCpu ? `def(Navigator.prototype, 'hardwareConcurrency', function(){ return ${cpuVal}; });` : ""}
       ${patchMem ? `def(Navigator.prototype, 'deviceMemory', function(){ return ${memVal}; });` : ""}
+
+      ${
+        patchPlatform
+          ? `var __hxPlatform = ${JSON.stringify(platformValue)};
+      def(Navigator.prototype, 'platform', function(){ return __hxPlatform; });
+      try {
+        var __hxUad = navigator.userAgentData;
+        if (__hxUad) { def(Object.getPrototypeOf(__hxUad), 'platform', function(){ return __hxPlatform; }); }
+      } catch (ePf) {}`
+          : ""
+      }
 
       ${
         patchDnt
@@ -369,22 +387,22 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
       }
 
       ${
-        patchWebglMeta || patchWebglImage
+        patchWebglMeta || patchWebglImage || patchWebglCustom
           ? `(function(){
         var VENDOR = 0x1F00;
         var RENDERER = 0x1F01;
         var UNMASKED_VENDOR = 0x9245;
         var UNMASKED_RENDERER = 0x9246;
         var soft = ${softWebgl ? "true" : "false"};
-        var vendorStr = soft ? 'Google Inc.' : '';
-        var rendererStr = soft ? 'Google SwiftShader' : '';
+        var vendorStr = soft ? 'Google Inc.' : ${JSON.stringify(configWebglVendor)};
+        var rendererStr = soft ? 'Google SwiftShader' : ${JSON.stringify(configWebglRenderer)};
         var noiseOn = ${patchWebglImage ? "true" : "false"};
 
         function wrapCtx(proto) {
           if (!proto || proto.__hxFpWebgl) return;
           proto.__hxFpWebgl = true;
           var origGet = proto.getParameter;
-          if (origGet && soft) {
+          if (origGet && (soft || ${patchWebglCustom ? "true" : "false"})) {
             proto.getParameter = function(pname) {
               if (pname === UNMASKED_VENDOR || pname === VENDOR) return vendorStr || origGet.call(this, pname);
               if (pname === UNMASKED_RENDERER || pname === RENDERER) return rendererStr || origGet.call(this, pname);

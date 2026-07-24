@@ -198,12 +198,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const openEditFingerprint = (envId: string) => {
+    hideNativeViewForOverlay();
     setSessionConfigMode("edit");
     setEditingEnvId(envId);
     ws.openSessionConfig();
   };
 
   const viewFingerprintInfo = (envId: string) => {
+    hideNativeViewForOverlay();
     void (async () => {
       try {
         const data = await fetchSessionEnvBootstrap();

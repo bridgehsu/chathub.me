@@ -27,7 +27,7 @@ export type EnvironmentDto = {
 
 export type FingerprintConfig = {
   enabled: boolean; browser: string; os: string; user_agent: string; cpu_cores: "system_default" | 2 | 4 | 8 | 12; memory: "system_default" | 4 | 8 | 16 | 32;
-  webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
+  webgl_metadata: string; webgl_vendor: string; webgl_renderer: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
   battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
   allowed_port_range: string;
   snapshot: FingerprintSnapshot;

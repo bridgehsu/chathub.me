@@ -13,7 +13,7 @@
     "lint": "eslint . --max-warnings=0",
     "build": "node scripts/send-guard-scan.mjs && pnpm -r --workspace-concurrency=1 build",
     "dev:admin": "pnpm --filter @hx/admin-web dev",
-    "dev:desktop": "pnpm --filter @hx/desktop dev",
+    "dev:desktop": "pnpm --filter @hx/desktop dev:full",
     "scan:send-guard": "node scripts/send-guard-scan.mjs"
   },
   "devDependencies": {

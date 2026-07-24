@@ -37,6 +37,8 @@ const fingerprintSchema = z
     cpu_cores: cpuSettingSchema,
     memory: memorySettingSchema,
     webgl_metadata: z.enum(["system_default", "software_renderer"]),
+    webgl_vendor: z.string().max(256),
+    webgl_renderer: z.string().max(512),
     webgpu: z.enum(["system_default", "disabled"]),
     webgl_image: z.literal("system_default"),
     speech_voices: z.enum(["system_default", "restrict"]),
