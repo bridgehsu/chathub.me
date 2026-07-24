@@ -20,6 +20,8 @@ interface HxWaBridge {
     user_id: string;
     role?: string;
     account_env_id?: string;
+    access_token?: string;
+    api_base_url?: string;
     fingerprint?: object;
     proxy?: object;
   }): Promise<{

@@ -61,6 +61,58 @@ type ArchiveTraceStatus = {
   synced_group_count?: number;
   failed_sync_count?: number;
 };
+type ArchiveTraceHint = {
+  deferred?: boolean;
+  reason?: string;
+  message?: string;
+};
+
+type ArchiveTraceStartResult = {
+  ok?: boolean;
+  deferred?: boolean;
+  reason?: string;
+  error?: string;
+  missing?: string[];
+  status?: ArchiveTraceStatus;
+};
+
+function applyArchiveStartResult(
+  result: ArchiveTraceStartResult | null | undefined,
+  setArchiveTrace: (s: ArchiveTraceStatus) => void,
+  setArchiveHint: (h: ArchiveTraceHint | null) => void
+): void {
+  const next = result?.status;
+  if (next) setArchiveTrace(next);
+  const deferred = result?.deferred === true;
+  const reason = String(result?.reason || "");
+  const err = String(result?.error || "");
+  const missing = Array.isArray(result?.missing) ? result!.missing! : [];
+  if (next?.enabled && next?.installed) {
+    setArchiveHint({ message: "归档已启动并注入" });
+    return;
+  }
+  if (err === "invalid_archive_trace_config" || missing.length > 0) {
+    setArchiveHint({
+      message: `启动失败：配置不完整${missing.length ? `（缺 ${missing.join(", ")}）` : ""}，请重新登录后再试`
+    });
+    return;
+  }
+  if (deferred || reason === "waiting_whatsapp_session") {
+    setArchiveHint({
+      deferred: true,
+      reason: reason || "waiting_whatsapp_session",
+      message: "已请求启动，等待 WhatsApp 会话就绪后会自动注入（请确认已登录且左侧聊天列表已出现）"
+    });
+    return;
+  }
+  if (err) {
+    setArchiveHint({ message: `启动失败：${err}` });
+    return;
+  }
+  if (!next?.enabled) {
+    setArchiveHint({ message: "归档尚未启动，将自动重试" });
+  }
+}
 
 const WEBRTC_LABEL: Record<string, string> = {
   disable: "WebRTC 禁用",
@@ -121,6 +173,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
   const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
+  const [archiveHint, setArchiveHint] = useState<ArchiveTraceHint | null>(null);
+  const [archiveRefreshing, setArchiveRefreshing] = useState(false);
   const [showDiag, setShowDiag] = useState(
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("diag")
   );
@@ -176,17 +230,48 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     if (!wa) return;
     let cancelled = false;
     setStatus({ state: "loading", urlHost: "", title: "" });
+    setArchiveHint({ message: "正在打开环境并准备启动归档…" });
+
+    const startArchive = async (reason: string) => {
+      const accessToken = apiClient.tokens.getAccess();
+      if (!accessToken) {
+        if (!cancelled) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        return null;
+      }
+      const envId = (accountEnvId || "").trim() || "default";
+      await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
+      const traceResult = (await wa.archiveTrace.start({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        access_token: accessToken,
+        api_base_url: archiveApiBaseUrl()
+      })) as ArchiveTraceStartResult;
+      if (!cancelled) applyArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
+      return traceResult;
+    };
+
+    const accessTokenForOpen = apiClient.tokens.getAccess() || "";
+    const envIdForOpen = (accountEnvId || "").trim() || "default";
+    if (accessTokenForOpen) {
+      void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "open_environment");
+    }
+
     void wa.openEnvironment({
       tenant_id: user.tenant_id,
       user_id: user.user_id,
       role: user.role,
-      account_env_id: accountEnvId,
+      account_env_id: envIdForOpen,
+      access_token: accessTokenForOpen || undefined,
+      api_base_url: archiveApiBaseUrl(),
       fingerprint,
       proxy
     }).then(async (res) => {
       if (cancelled) return;
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
+        setArchiveHint({ message: "WhatsApp 环境打开失败，归档无法启动" });
         return;
       }
       const nativeVisible = visibleRef.current;
@@ -199,20 +284,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
         wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       }
       setStatus(await wa.getStatus());
-      const accessToken = apiClient.tokens.getAccess();
-      if (accessToken) {
-        void window.hx?.auth?.syncAccessToken?.(accessToken, "archive_trace_start");
-        const traceResult = await wa.archiveTrace.start({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: accountEnvId,
-          access_token: accessToken,
-          api_base_url: archiveApiBaseUrl()
-        });
-        const traceStatus = (traceResult as { status?: ArchiveTraceStatus }).status;
-        if (traceStatus) setArchiveTrace(traceStatus);
-      }
+      await startArchive("archive_trace_start");
     });
     // 登录 deferred / 页面 reload / 自动登录竞态后主进程会异步再 start，轮询把「已启动/已注入」刷到 UI；
     // 若仍未注入则主动再调 start（覆盖退出再登、默认环境漏注入）。
@@ -221,22 +293,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       void wa.archiveTrace.status().then(async (s) => {
         const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
         if (traceStatus) setArchiveTrace(traceStatus);
-        const installed = Boolean(traceStatus?.installed || traceStatus?.enabled);
-        if (installed) return;
-        const accessToken = apiClient.tokens.getAccess();
-        if (!accessToken) return;
-        const retry = await wa.archiveTrace.start({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: accountEnvId,
-          access_token: accessToken,
-          api_base_url: archiveApiBaseUrl()
-        });
-        const next = (retry as { status?: ArchiveTraceStatus }).status;
-        if (next) setArchiveTrace(next);
+        const installed = Boolean(traceStatus?.installed && traceStatus?.enabled);
+        if (installed) {
+          setArchiveHint({ message: "归档已启动并注入" });
+          return;
+        }
+        await startArchive("archive_trace_poll");
       });
-    }, 3000);
+    }, 2000);
     // 主进程心跳用静态 token，定时同步渲染进程当前 access，避免 401 失效
     const syncToken = () => {
       const token = apiClient.tokens.getAccess();
@@ -278,9 +342,30 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   };
   const refreshArchiveTrace = async () => {
     if (!wa) return;
-    const s = await wa.archiveTrace.status();
-    const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
-    if (traceStatus) setArchiveTrace(traceStatus);
+    setArchiveRefreshing(true);
+    try {
+      const accessToken = apiClient.tokens.getAccess();
+      if (!accessToken) {
+        const s = await wa.archiveTrace.status();
+        const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
+        if (traceStatus) setArchiveTrace(traceStatus);
+        setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        return;
+      }
+      const envId = (accountEnvId || "").trim() || "default";
+      await window.hx?.auth?.syncAccessToken?.(accessToken, "archive_trace_refresh");
+      const retry = (await wa.archiveTrace.start({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        access_token: accessToken,
+        api_base_url: archiveApiBaseUrl()
+      })) as ArchiveTraceStartResult;
+      applyArchiveStartResult(retry, setArchiveTrace, setArchiveHint);
+    } finally {
+      setArchiveRefreshing(false);
+    }
   };
   const enableDlp = async () => {
     if (!wa) return;
@@ -498,7 +583,13 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>客户/群聊留痕归档</span>
               <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>{archiveTrace?.enabled ? "已启动" : "未启动"}</Badge>
-              <Badge tone={archiveTrace?.installed ? "success" : "warning"}>{archiveTrace?.installed ? "已注入" : "等待 WhatsApp Store"}</Badge>
+              <Badge tone={archiveTrace?.installed ? "success" : "warning"}>
+                {archiveTrace?.installed
+                  ? "已注入"
+                  : archiveHint?.deferred
+                    ? "等待 WhatsApp 会话"
+                    : "等待 WhatsApp Store"}
+              </Badge>
               {/* 暂时隐藏归档计数：消息/操作/群/失败
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
                 消息 {archiveTrace?.synced_message_count ?? 0} / 操作 {archiveTrace?.synced_operation_count ?? 0} / 群 {archiveTrace?.synced_group_count ?? 0} / 失败 {archiveTrace?.failed_sync_count ?? 0}
@@ -510,8 +601,15 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                 </span>
               ) : null}
               <div className="hx-wa__spacer" />
-              <Button variant="ghost" onClick={refreshArchiveTrace}>刷新归档状态</Button>
+              <Button variant="ghost" disabled={archiveRefreshing} onClick={() => void refreshArchiveTrace()}>
+                {archiveRefreshing ? "刷新中…" : "刷新归档状态"}
+              </Button>
             </div>
+            {archiveHint?.message ? (
+              <div style={{ padding: "0 var(--hx-space-3) var(--hx-space-2)" }}>
+                <Alert tone={archiveTrace?.enabled && archiveTrace?.installed ? "success" : "warning"}>{archiveHint.message}</Alert>
+              </div>
+            ) : null}
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>Visible Privacy Redaction</span>
               <Badge tone="success">默认开启</Badge>

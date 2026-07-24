@@ -1767,19 +1767,57 @@ function isNum(v: unknown): v is number {
 
 function normalizeArchiveTraceConfig(payload: unknown): ArchiveTraceConfig | null {
   const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
-  const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
-  const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
-  const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id.trim() : "";
-  const accessToken = typeof p.access_token === "string" ? p.access_token.trim() : "";
-  if (!tenantId || !userId || !accountEnvId || !accessToken) return null;
+  const tenantId =
+    (typeof p.tenant_id === "string" ? p.tenant_id.trim() : "")
+    || (typeof p.tenantId === "string" ? p.tenantId.trim() : "");
+  const userId =
+    (typeof p.user_id === "string" ? p.user_id.trim() : "")
+    || (typeof p.userId === "string" ? p.userId.trim() : "")
+    || (typeof p.id === "string" ? p.id.trim() : "");
+  // 与 openEnvironment 对齐：空 env 回落到当前 WA 环境或 default，避免「WA 已开、归档却 invalid_config」
+  const accountEnvId =
+    (typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "")
+    || (typeof p.accountEnvId === "string" && p.accountEnvId.trim() ? p.accountEnvId.trim() : "")
+    || (currentWaAccountEnvId || "").trim()
+    || "default";
+  const accessToken =
+    (typeof p.access_token === "string" ? p.access_token.trim() : "")
+    || (typeof p.accessToken === "string" ? p.accessToken.trim() : "")
+    || (mainProcessAccessToken || "").trim()
+    || (outboundTranslationAccessToken || "").trim();
+  if (!tenantId || !userId || !accessToken) return null;
+  const baseUrlRaw =
+    (typeof p.api_base_url === "string" && p.api_base_url.trim() ? p.api_base_url.trim() : "")
+    || (typeof p.apiBaseUrl === "string" && p.apiBaseUrl.trim() ? p.apiBaseUrl.trim() : "");
   return {
     tenantId,
     userId,
     role: typeof p.role === "string" ? p.role : undefined,
     accountEnvId,
     accessToken,
-    baseUrl: typeof p.api_base_url === "string" && p.api_base_url.trim() ? p.api_base_url.trim() : backendBaseUrl()
+    baseUrl: baseUrlRaw || backendBaseUrl()
   };
+}
+
+function archiveTraceConfigMissing(payload: unknown): string[] {
+  const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  const missing: string[] = [];
+  const tenantId =
+    (typeof p.tenant_id === "string" ? p.tenant_id.trim() : "")
+    || (typeof p.tenantId === "string" ? p.tenantId.trim() : "");
+  const userId =
+    (typeof p.user_id === "string" ? p.user_id.trim() : "")
+    || (typeof p.userId === "string" ? p.userId.trim() : "")
+    || (typeof p.id === "string" ? p.id.trim() : "");
+  const accessToken =
+    (typeof p.access_token === "string" ? p.access_token.trim() : "")
+    || (typeof p.accessToken === "string" ? p.accessToken.trim() : "")
+    || (mainProcessAccessToken || "").trim()
+    || (outboundTranslationAccessToken || "").trim();
+  if (!tenantId) missing.push("tenant_id");
+  if (!userId) missing.push("user_id");
+  if (!accessToken) missing.push("access_token");
+  return missing;
 }
 
 function registerIpc(): void {
@@ -1896,6 +1934,31 @@ function registerIpc(): void {
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       cached = undefined;
     }
+    // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
+    const seedArchiveFromOpen = (): void => {
+      const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+      const tokenFromPayload = typeof p.access_token === "string" ? p.access_token.trim() : "";
+      if (tokenFromPayload) syncMainProcessAccessToken(tokenFromPayload, "open_environment");
+      const config = normalizeArchiveTraceConfig({
+        ...p,
+        account_env_id: env.accountEnvId,
+        access_token: tokenFromPayload || mainProcessAccessToken || outboundTranslationAccessToken || ""
+      });
+      if (!config) {
+        diagLog("archive_trace_seed_skipped", {
+          missing: archiveTraceConfigMissing({
+            ...p,
+            account_env_id: env.accountEnvId,
+            access_token: tokenFromPayload || mainProcessAccessToken || outboundTranslationAccessToken || ""
+          }).join(","),
+          no_chat_text_logged: true
+        });
+        return;
+      }
+      archiveTraceDesired = config;
+      archiveTracePending = config;
+      scheduleArchiveTraceDeferredRetry("open_environment");
+    };
     if (cached) {
       const samePartition = currentWaPartition === env.partition;
       cached.proxyConfigured = await applyWaSessionProxy(session.fromPartition(cached.partition), env.proxy ?? null);
@@ -1905,6 +1968,7 @@ function registerIpc(): void {
         proxy_digest: nextProxyDigest,
         no_chat_text_logged: true
       });
+      seedArchiveFromOpen();
       return {
         opened: true,
         reused: true,
@@ -1921,6 +1985,7 @@ function registerIpc(): void {
     );
     if (!created) return { opened: false, error: "wa_disabled" };
     activateWhatsAppView(created);
+    seedArchiveFromOpen();
     return {
       opened: true,
       reused: false,
@@ -2032,13 +2097,51 @@ function registerIpc(): void {
   ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload: unknown) => {
     if (!WA_ENABLED || !waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_view_not_ready" };
     const config = normalizeArchiveTraceConfig(payload);
-    if (!config) return { ok: false, error: "invalid_archive_trace_config" };
+    if (!config) {
+      const missing = archiveTraceConfigMissing(payload);
+      diagLog("archive_trace_invalid_config", {
+        missing: missing.join(","),
+        no_chat_text_logged: true
+      });
+      return {
+        ok: false,
+        error: "invalid_archive_trace_config",
+        missing,
+        status: archiveTrace.getStatus()
+      };
+    }
     archiveTraceDesired = config;
-    if (await probeWaLoginLikely(waView.webContents)) {
+    const probe = await waView.webContents
+      .executeJavaScript(WA_UI_PROBE_JS, true)
+      .catch(() => ({ loginLikely: true })) as {
+      loginLikely?: boolean;
+      sessionReady?: boolean;
+      hasMe?: boolean;
+      chatCells?: number;
+      hasQr?: boolean;
+    };
+    if (probe?.loginLikely !== false) {
       archiveTracePending = config;
       scheduleArchiveTraceDeferredRetry("ipc_deferred_login");
-      diagLog("archive_trace_deferred_login", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
-      return { ok: true, deferred: true, status: archiveTrace.getStatus() };
+      diagLog("archive_trace_deferred_login", {
+        account_env_id: config.accountEnvId,
+        has_me: !!probe?.hasMe,
+        chat_cells: typeof probe?.chatCells === "number" ? probe.chatCells : -1,
+        has_qr: !!probe?.hasQr,
+        no_chat_text_logged: true
+      });
+      return {
+        ok: true,
+        deferred: true,
+        reason: "waiting_whatsapp_session",
+        probe: {
+          session_ready: !!probe?.sessionReady,
+          has_me: !!probe?.hasMe,
+          chat_cells: typeof probe?.chatCells === "number" ? probe.chatCells : 0,
+          has_qr: !!probe?.hasQr
+        },
+        status: archiveTrace.getStatus()
+      };
     }
     try {
       archiveTracePending = null;
@@ -2050,13 +2153,13 @@ function registerIpc(): void {
       });
       stopArchiveTraceDeferredRetry("ipc_started");
       diagLog("archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
-      return { ok: true, status };
+      return { ok: true, deferred: false, status };
     } catch (error) {
       diagLog("archive_trace_start_error", { error: String(error) });
       // Store 偶发未就绪：转入 deferred 重试，避免默认环境永久漏注入
       archiveTracePending = config;
       scheduleArchiveTraceDeferredRetry("ipc_start_error");
-      return { ok: false, error: String(error), deferred: true, status: archiveTrace.getStatus() };
+      return { ok: false, error: String(error), deferred: true, reason: "start_error", status: archiveTrace.getStatus() };
     }
   });
 

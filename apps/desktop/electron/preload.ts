@@ -31,6 +31,8 @@ type WaEnvironment = {
   user_id: string;
   role?: string;
   account_env_id?: string;
+  access_token?: string;
+  api_base_url?: string;
   fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean };
   proxy?: {
     enabled: boolean;

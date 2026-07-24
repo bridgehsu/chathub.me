@@ -232,19 +232,31 @@ function linkStyle(extra?: CSSProperties): CSSProperties {
   };
 }
 
+/** 外发且发送前原文与最终正文不同 → 视为发生过替换，可查看原内容 */
+function hasReplacedPreSend(row: ArchivedMessageRow): boolean {
+  if (row.direction !== "out") return false;
+  const pre = row.pre_send_body?.trim() || "";
+  const body = (row.body ?? row.preview ?? "").trim();
+  if (!pre || !body) return false;
+  return pre !== body;
+}
+
 function BodyCell({
   row,
   mode,
-  onOpen
+  onOpen,
+  onViewOriginal
 }: {
   row: ArchivedMessageRow;
   mode: ChatArchiveMode;
   onOpen: (row: ArchivedMessageRow, media: BodyMedia) => void;
+  onViewOriginal?: (row: ArchivedMessageRow) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const raw = row.body ?? row.preview ?? "";
   const media = parseMessageBody(raw, row.type);
   const history = hasEditHistory(row);
+  const showOriginal = mode !== "im" && hasReplacedPreSend(row);
 
   return (
     <div style={{ maxWidth: 420 }}>
@@ -301,6 +313,11 @@ function BodyCell({
             </a>
           </>
         )}
+        {showOriginal ? (
+          <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onViewOriginal?.(row)}>
+            查看原内容
+          </button>
+        ) : null}
         {history ? <EditHistoryToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
       </span>
       <MessageEditHistoryLoader messageId={row.id} mode={mode} expanded={expanded} />
@@ -423,6 +440,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
   const [filters, setFilters] = useState<ArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
+  const [originalRow, setOriginalRow] = useState<ArchivedMessageRow | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
 
   const query = useMemo<ArchiveFilters>(() => {
@@ -464,24 +482,15 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
           key: "body",
           header: "消息内容",
           render: (r) => (
-            <BodyCell row={r} mode={mode} onOpen={(row, media) => setDetail({ row, media })} />
+            <BodyCell
+              row={r}
+              mode={mode}
+              onOpen={(row, media) => setDetail({ row, media })}
+              onViewOriginal={(row) => setOriginalRow(row)}
+            />
           )
         }
       );
-      if (!isIm) {
-        base.push({
-          key: "pre_send_body",
-          header: "发送前原文",
-          render: (r) => (
-            <span
-              style={{ display: "inline-block", maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-              title={r.pre_send_body || ""}
-            >
-              {r.direction === "out" ? (r.pre_send_body?.trim() || "—") : "-"}
-            </span>
-          )
-        });
-      }
       return base;
     },
     [isIm, accountLabel, mode]
@@ -496,7 +505,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
       <Alert tone="info">
         {isIm
           ? "只读 · 内部 IM 消息归档；编辑/删除为同一条，可展开查看编辑详情；媒体链接可预览/下载。"
-          : "只读 · 编辑/删除为同一条，可展开查看编辑详情；媒体链接可预览/下载；历史 Base64 仍兼容展示。"}
+          : "只读 · 消息内容为实际发出内容；若发送前被敏感词/关键词替换，可点「查看原内容」；编辑/删除为同一条，可展开查看编辑详情。"}
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
@@ -604,22 +613,57 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
               <span>消息时间</span>
               <span>{detail.row.sent_at ? new Date(detail.row.sent_at).toLocaleString() : "—"}</span>
             </div>
-            {!isIm && detail.row.direction === "out" ? (
+            <MediaDetail media={detail.media} />
+            {!isIm && hasReplacedPreSend(detail.row) ? (
               <div>
-                <div className="hx-field-label">发送前原文</div>
-                <div
-                  style={{
-                    background: "var(--hx-bg-space-700)",
-                    borderRadius: "var(--hx-radius-md)",
-                    padding: "var(--hx-space-2) var(--hx-space-3)",
-                    whiteSpace: "pre-wrap"
-                  }}
-                >
-                  {detail.row.pre_send_body?.trim() || "—"}
-                </div>
+                <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => setOriginalRow(detail.row)}>
+                  查看原内容
+                </button>
               </div>
             ) : null}
-            <MediaDetail media={detail.media} />
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={!!originalRow}
+        title="发送前原内容"
+        onClose={() => setOriginalRow(null)}
+        footer={
+          <Button variant="ghost" onClick={() => setOriginalRow(null)}>
+            关闭
+          </Button>
+        }
+      >
+        {originalRow ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="hx-page-sub">以下为敏感词/关键词替换前的内容；列表「消息内容」为实际发出内容。</div>
+            <div
+              style={{
+                background: "var(--hx-bg-space-700)",
+                borderRadius: "var(--hx-radius-md)",
+                padding: "var(--hx-space-2) var(--hx-space-3)",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word"
+              }}
+            >
+              {originalRow.pre_send_body?.trim() || "—"}
+            </div>
+            <div>
+              <div className="hx-field-label">实际发出</div>
+              <div
+                style={{
+                  background: "var(--hx-bg-space-700)",
+                  borderRadius: "var(--hx-radius-md)",
+                  padding: "var(--hx-space-2) var(--hx-space-3)",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  color: "var(--hx-text-secondary)"
+                }}
+              >
+                {(originalRow.body ?? originalRow.preview ?? "").trim() || "—"}
+              </div>
+            </div>
           </div>
         ) : null}
       </Modal>
