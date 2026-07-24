@@ -7,6 +7,7 @@ import {
   buildCollectTranslationTargetsInjection,
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
+  buildConfigureBlockedTermsInjection,
   type TranslationApplyResult,
   type TranslationTarget
 } from "../translation-dom";
@@ -429,6 +430,33 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
       provider_error_hidden: true,
       no_text_logged: true
     };
+  });
+  it("查看安全状态：命中黑名单提示包含词，未命中提示不包含", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
+    run(buildConfigureBlockedTermsInjection([{ term: "货币", match_type: "contains", term_hash: "h1" }]));
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: collected.targets[0].trace_id,
+      ok: false,
+      error_code: "BLOCKED_TERM_DETECTED",
+      error_safe_message: "翻译结果含有黑名单词，已拦截展示",
+      retry_count: 0,
+      blocked_terms: ["货币"]
+    }]));
+    const statusBtn = document.querySelector("[data-hx-translation-status-button]") as HTMLButtonElement | null;
+    expect(statusBtn).toBeTruthy();
+    statusBtn!.click();
+    const toast = document.querySelector("[data-hx-copy-toast]");
+    expect(toast?.textContent).toContain("包含黑名单词：货币");
+
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: collected.targets[0].trace_id,
+      ok: true,
+      translated_text: "你好",
+      retry_count: 0,
+      blocked_terms: []
+    }]));
+    (document.querySelector("[data-hx-translation-status-button]") as HTMLButtonElement).click();
+    expect(document.querySelector("[data-hx-copy-toast]")?.textContent).toContain("不包含黑名单词");
   });
 });
 

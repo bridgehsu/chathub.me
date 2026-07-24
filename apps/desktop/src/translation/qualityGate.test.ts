@@ -152,6 +152,7 @@ describe("qualityGate — protected + blocked terms", () => {
 
     expect(out.blocked).toBe(true);
     expect(out.canAutoInsert).toBe(false);
+    expect(out.matchedBlockedTerms).toContain("货币");
     expect(out.displayResult.status).toBe("blocked_term_detected");
     expect(posted).toHaveLength(1);
     expect((posted[0] as { quality_flags: string[] }).quality_flags).toContain("BLOCKED_TERM_DETECTED");

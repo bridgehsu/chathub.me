@@ -125,6 +125,8 @@ export interface TranslationRuntimeApplyResult {
   /** 源语已与目标语相同，未调用/未展示译文（省 token） */
   skipped_same_language?: boolean;
   detected_source_lang?: string | null;
+  /** 命中的黑名单词明文（仅气泡「查看安全状态」提示，不上报） */
+  blocked_terms?: string[];
 }
 
 export interface TranslationReliabilityStats {
@@ -203,8 +205,9 @@ async function applyQualityGate(
   target: TranslationRuntimeTarget,
   opts: { provider: "google" | "mock"; direction: "inbound" | "outbound_preview" },
   client: ApiClient,
-  prep?: { placeholders: PlaceholderMap; expectedProtectedTerms: string[] }
-): Promise<{ text: string; blocked: boolean; warning: string | null }> {
+  prep?: { placeholders: PlaceholderMap; expectedProtectedTerms: string[] },
+  report = true
+): Promise<{ text: string; blocked: boolean; warning: string | null; matchedBlockedTerms: string[] }> {
   try {
     const gated = await gateTranslatedText(
       {
@@ -217,7 +220,8 @@ async function applyQualityGate(
         messageFingerprintHash: target.message_fingerprint_hash,
         conversationFingerprintHash: target.conversation_fingerprint_hash,
         placeholders: prep?.placeholders,
-        expectedProtectedTerms: prep?.expectedProtectedTerms
+        expectedProtectedTerms: prep?.expectedProtectedTerms,
+        report
       },
       client
     );
@@ -226,12 +230,18 @@ async function applyQualityGate(
       return {
         text: "",
         blocked: true,
-        warning: gated.displayResult.warningMessage || "翻译结果含有黑名单词，已拦截"
+        warning: gated.displayResult.warningMessage || "翻译结果含有黑名单词，已拦截",
+        matchedBlockedTerms: gated.matchedBlockedTerms
       };
     }
-    return { text: gated.restoredText || translatedText, blocked: false, warning: gated.displayResult.warningMessage };
+    return {
+      text: gated.restoredText || translatedText,
+      blocked: false,
+      warning: gated.displayResult.warningMessage,
+      matchedBlockedTerms: gated.matchedBlockedTerms
+    };
   } catch {
-    return { text: translatedText, blocked: false, warning: null };
+    return { text: translatedText, blocked: false, warning: null, matchedBlockedTerms: [] };
   }
 }
 
@@ -256,11 +266,12 @@ async function worker(
       out.push({ trace_id: target.trace_id, ok: false, error_code: target.locked ? "CHAT_LOCKED" : "UNSAFE_PAYLOAD_REJECTED", error_safe_message: "翻译失败，可重试", retry_count: 0 });
       continue;
     }
-    // 同源语言：不调 provider，省 token
+    // 同源语言：不调 provider，省 token；仍做黑名单检测供「查看安全状态」
     if (
       langsEquivalent(target.source_lang, target.target_lang) ||
       looksLikeTargetLanguage(target.redacted_text, target.target_lang)
     ) {
+      const sameGate = await applyQualityGate(target.redacted_text, target, opts, client, undefined, false);
       stats.skipped += 1;
       out.push({
         trace_id: target.trace_id,
@@ -269,7 +280,8 @@ async function worker(
         provider: opts.provider,
         retry_count: 0,
         skipped_same_language: true,
-        detected_source_lang: target.source_lang && target.source_lang !== "auto" ? target.source_lang : target.target_lang
+        detected_source_lang: target.source_lang && target.source_lang !== "auto" ? target.source_lang : target.target_lang,
+        blocked_terms: sameGate.matchedBlockedTerms
       });
       continue;
     }
@@ -292,6 +304,7 @@ async function worker(
       reliabilityStats.cache_hit_count += 1;
       stats.cache_hit += 1;
       if (langsEquivalent(cached.detected_source_lang, target.target_lang)) {
+        const sameGate = await applyQualityGate(target.redacted_text, target, opts, client, prep, false);
         stats.skipped += 1;
         out.push({
           trace_id: target.trace_id,
@@ -300,7 +313,8 @@ async function worker(
           provider: opts.provider,
           retry_count: cached.retry_count ?? 0,
           skipped_same_language: true,
-          detected_source_lang: cached.detected_source_lang
+          detected_source_lang: cached.detected_source_lang,
+          blocked_terms: sameGate.matchedBlockedTerms
         });
         continue;
       }
@@ -312,7 +326,8 @@ async function worker(
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
           error_safe_message: gated.warning || "翻译结果含有黑名单词，已拦截展示",
-          retry_count: cached.retry_count ?? 0
+          retry_count: cached.retry_count ?? 0,
+          blocked_terms: gated.matchedBlockedTerms
         });
         continue;
       }
@@ -326,7 +341,8 @@ async function worker(
         fallback_used: cached.fallback_used,
         fallback_provider: cached.fallback_provider,
         low_confidence_language: cached.low_confidence_language,
-        detected_source_lang: cached.detected_source_lang
+        detected_source_lang: cached.detected_source_lang,
+        blocked_terms: gated.matchedBlockedTerms
       });
       continue;
     }
@@ -354,6 +370,7 @@ async function worker(
       reliabilityStats.provider_status = translated.provider_status ?? "ok";
       if (translated.fallback_used) reliabilityStats.fallback_count += 1;
       if (langsEquivalent(translated.detected_source_lang, target.target_lang)) {
+        const sameGate = await applyQualityGate(target.redacted_text, target, opts, client, prep, false);
         stats.skipped += 1;
         out.push({
           trace_id: target.trace_id,
@@ -362,7 +379,8 @@ async function worker(
           provider: opts.provider,
           retry_count: translated.retry_count ?? 0,
           skipped_same_language: true,
-          detected_source_lang: translated.detected_source_lang
+          detected_source_lang: translated.detected_source_lang,
+          blocked_terms: sameGate.matchedBlockedTerms
         });
         continue;
       }
@@ -374,7 +392,8 @@ async function worker(
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
           error_safe_message: gatedMiss.warning || "翻译结果含有黑名单词，已拦截展示",
-          retry_count: translated.retry_count ?? 0
+          retry_count: translated.retry_count ?? 0,
+          blocked_terms: gatedMiss.matchedBlockedTerms
         });
         continue;
       }
@@ -388,7 +407,8 @@ async function worker(
         fallback_used: translated.fallback_used,
         fallback_provider: translated.fallback_provider,
         low_confidence_language: translated.low_confidence_language,
-        detected_source_lang: translated.detected_source_lang
+        detected_source_lang: translated.detected_source_lang,
+        blocked_terms: gatedMiss.matchedBlockedTerms
       });
     } catch (error) {
       reliabilityStats.failure_count += 1;
@@ -421,7 +441,18 @@ export async function retranslateVisibleTargets(
   // 每次重翻强制刷新黑名单/保护词，避免管理端刚加的词因 5 分钟缓存未生效。
   invalidateRulesCache();
   try {
-    await fetchGlossaryRules(client);
+    const rules = await fetchGlossaryRules(client);
+    // 同步黑名单到 WA 页，供「查看安全状态」即时匹配
+    const bridge = typeof window !== "undefined" ? window.hx?.wa?.translation : undefined;
+    if (bridge?.configureBlockedTerms) {
+      await bridge.configureBlockedTerms({
+        terms: rules.blockedTerms.map((t) => ({
+          term: t.term,
+          match_type: t.matchType,
+          term_hash: t.termHash
+        }))
+      });
+    }
   } catch {
     /* 规则不可用时仍继续翻译，闸门内会降级为空规则 */
   }
