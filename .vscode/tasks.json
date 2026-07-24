@@ -75,6 +75,23 @@
       }
     },
     {
+      "label": "启动: Desktop 桌面端 (Electron)",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run build:main && VITE_DEV_SERVER_URL=http://127.0.0.1:5175 pnpm --filter @hx/desktop start",
+      "dependsOn": ["启动: Desktop"],
+      "dependsOrder": "sequence",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-start",
+        "clear": true
+      }
+    },
+    {
       "label": "启动: Backend + Admin",
       "dependsOn": ["启动: Backend", "启动: Admin Web"],
       "dependsOrder": "parallel",

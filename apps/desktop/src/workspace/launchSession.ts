@@ -121,20 +121,16 @@ export const createEnv = async (
   protocol: ProtocolConfig
 ): Promise<SessionEnv> => {
   const draft = createLocalEnv(user, sessionEnvs, defaultGroupId);
-  try {
-    const dto = await createSessionEnvironment({
-      id: draft.id,
-      name: draft.name,
-      group_id: draft.groupId,
-      platform: "whatsapp",
-      fingerprint,
-      proxy,
-      protocol
-    });
-    return fromDto(dto, user, draft, proxy);
-  } catch {
-    return { ...draft, proxyOn: proxy.enabled === true };
-  }
+  const dto = await createSessionEnvironment({
+    id: draft.id,
+    name: draft.name,
+    group_id: draft.groupId,
+    platform: "whatsapp",
+    fingerprint,
+    proxy,
+    protocol
+  });
+  return fromDto(dto, user, draft, proxy);
 };
 
 const loadMap = <T,>(key: string): Record<string, T> => {

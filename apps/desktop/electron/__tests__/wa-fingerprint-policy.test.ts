@@ -16,19 +16,19 @@ const baseFp = {
   enabled: true,
   os: "Windows",
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-  bluetooth: "隐私",
-  webrtc: "禁用",
-  cpu_cores: "自定义",
-  memory: "自定义",
-  webgl_metadata: "关闭硬件加速",
-  webgpu: "禁用",
-  webgl_image: "噪音",
-  speech_voices: "隐私",
-  battery: "隐私",
-  do_not_track: "开启",
-  client_rects: "替换",
-  port_scan_protection: "开启",
-  allowed_port_range: "1024-65535"
+  bluetooth: "deny",
+  webrtc: "disabled",
+  cpu_cores: 4,
+  memory: 8,
+  webgl_metadata: "software_renderer",
+  webgpu: "disabled",
+  webgl_image: "system_default",
+  speech_voices: "restrict",
+  battery: "restrict",
+  do_not_track: "enabled",
+  client_rects: "system_default",
+  port_scan_protection: "restrict_local_probing",
+  allowed_port_range: "blocked_all"
 };
 
 describe("wa-fingerprint-policy", () => {
@@ -40,10 +40,10 @@ describe("wa-fingerprint-policy", () => {
 
   it("fingerprintConfigDigest changes when policy fields change", () => {
     const a = fingerprintConfigDigest(baseFp);
-    const b = fingerprintConfigDigest({ ...baseFp, webrtc: "真实" });
+    const b = fingerprintConfigDigest({ ...baseFp, webrtc: "system_default" });
     const c = fingerprintConfigDigest({ ...baseFp, bluetooth: "真实" });
-    const d = fingerprintConfigDigest({ ...baseFp, webgl_image: "真实" });
-    const e = fingerprintConfigDigest({ ...baseFp, port_scan_protection: "关闭" });
+    const d = fingerprintConfigDigest({ ...baseFp, webgpu: "system_default" });
+    const e = fingerprintConfigDigest({ ...baseFp, port_scan_protection: "system_default" });
     expect(a).not.toBe(b);
     expect(a).not.toBe(c);
     expect(a).not.toBe(d);
@@ -53,10 +53,10 @@ describe("wa-fingerprint-policy", () => {
 
   it("resolves bluetooth/webrtc policies", () => {
     expect(resolveBluetoothPolicy(baseFp)).toBe("block");
-    expect(resolveBluetoothPolicy({ ...baseFp, bluetooth: "真实" })).toBe("allow");
+    expect(resolveBluetoothPolicy({ ...baseFp, bluetooth: "system_default" })).toBe("allow");
     expect(resolveWebrtcPolicy(baseFp)).toBe("disable");
-    expect(resolveWebrtcPolicy({ ...baseFp, webrtc: "替换" })).toBe("replace");
-    expect(resolveWebrtcPolicy({ ...baseFp, webrtc: "真实" })).toBe("passthrough");
+    expect(resolveWebrtcPolicy({ ...baseFp, webrtc: "restrict_local_addresses" })).toBe("replace");
+    expect(resolveWebrtcPolicy({ ...baseFp, webrtc: "system_default" })).toBe("passthrough");
     expect(resolveWebrtcPolicy({ ...baseFp, enabled: false })).toBe("passthrough");
   });
 
@@ -73,9 +73,28 @@ describe("wa-fingerprint-policy", () => {
     expect(script).toContain("SwiftShader");
     expect(script).toContain("getBattery");
     expect(script).toContain("getVoices");
-    expect(script).toContain("getBoundingClientRect");
+    expect(script).not.toContain("getBoundingClientRect");
     expect(script).toContain("HX_PORT_SCAN_BLOCKED");
+    expect(script).toContain("return 4");
+    expect(script).toContain("return 8");
     expect(buildPrivacyApiInjection({ ...baseFp, enabled: false })).toContain("privacy:'off'");
+  });
+
+  it("keeps hardware values untouched for system_default", () => {
+    const script = buildPrivacyApiInjection({ ...baseFp, cpu_cores: "system_default", memory: "system_default" });
+    expect(script).not.toContain("hardwareConcurrency', function");
+    expect(script).not.toContain("deviceMemory', function");
+  });
+
+  it("uses the saved snapshot values when system_default is resolved for an environment", () => {
+    const script = buildPrivacyApiInjection({
+      ...baseFp,
+      cpu_cores: "system_default",
+      memory: "system_default",
+      snapshot: { hardware_concurrency: 6, device_memory: 8 }
+    });
+    expect(script).toContain("return 6");
+    expect(script).toContain("return 8");
   });
 
   it("parseAllowedPortRange reads min-max", () => {

@@ -379,6 +379,14 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-env__item--selected { background: var(--hx-bg-space-700); border-left-color: var(--hx-accent-green-500); }
 .hx-env__item-name { display: flex; align-items: center; gap: var(--hx-space-2); font-size: var(--hx-fs-14); }
 .hx-env__item-meta { display: flex; flex-wrap: wrap; gap: 4px; }
+.hx-env__fingerprint-button {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.hx-env__fingerprint-button:focus-visible { outline: 1px solid var(--hx-accent-green-400); outline-offset: 2px; border-radius: var(--hx-radius-sm); }
 .hx-env__ctx {
   position: fixed;
   /* 高于 React 层叠；仍须落在侧栏区域内，否则会被 Electron WA WebContentsView 盖住 */

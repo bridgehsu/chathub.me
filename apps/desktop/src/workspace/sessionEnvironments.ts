@@ -32,11 +32,20 @@ function fingerprintStorageKey(user: AuthUser): string { return `${FINGERPRINT_K
 function fingerprintDirtyStorageKey(user: AuthUser): string {
   return `${FINGERPRINT_DIRTY_KEY_PREFIX}:${user.tenant_id}:${user.user_id}`;
 }
+function isCurrentFingerprintConfig(value: unknown): value is FingerprintConfig {
+  if (!value || typeof value !== "object") return false;
+  const config = value as { cpu_cores?: unknown; memory?: unknown };
+  return (config.cpu_cores === "system_default" || [2, 4, 8, 12].includes(config.cpu_cores as number)) && (config.memory === "system_default" || [4, 8, 16, 32].includes(config.memory as number));
+}
 export function loadFingerprintConfigs(user: AuthUser): Record<string, FingerprintConfig> {
-  try { return JSON.parse(localStorage.getItem(fingerprintStorageKey(user)) || "{}") as Record<string, FingerprintConfig>; } catch { return {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(fingerprintStorageKey(user)) || "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(raw).filter(([, config]) => isCurrentFingerprintConfig(config))) as Record<string, FingerprintConfig>;
+  } catch { return {}; }
 }
 export function saveFingerprintConfig(user: AuthUser, envId: string, fingerprint: FingerprintConfig): void {
   if (typeof localStorage === "undefined") return;
+  if (!isCurrentFingerprintConfig(fingerprint)) return;
   localStorage.setItem(fingerprintStorageKey(user), JSON.stringify({ ...loadFingerprintConfigs(user), [envId]: fingerprint }));
 }
 

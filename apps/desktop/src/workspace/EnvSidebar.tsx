@@ -40,6 +40,7 @@ export interface EnvSidebarProps {
   onRenameEnv: (envId: string, name: string) => void;
   onMoveEnv: (envId: string, groupId: string) => void;
   onEditFingerprint?: (envId: string) => void;
+  onViewFingerprint?: (envId: string) => void;
   collapsedGroupIds: Set<string>;
   onToggleGroupCollapsed: (groupId: string) => void;
   /** 整栏向左收起（通知外壳改 grid 列宽） */
@@ -62,6 +63,7 @@ export function EnvSidebar({
   onRenameEnv,
   onMoveEnv,
   onEditFingerprint,
+  onViewFingerprint,
   collapsedGroupIds,
   onToggleGroupCollapsed,
   collapsed,
@@ -243,13 +245,20 @@ export function EnvSidebar({
               </div>
               {!isCollapsed
                 ? envs.map((e) => (
-                    <button
+                    <div
                       key={e.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       className={["hx-env__item", e.id === selectedEnvId ? "hx-env__item--selected" : ""]
                         .filter(Boolean)
                         .join(" ")}
                       onClick={() => onSelectEnv(e.id)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") {
+                          ev.preventDefault();
+                          onSelectEnv(e.id);
+                        }
+                      }}
                       onContextMenu={(ev) => {
                         ev.preventDefault();
                         const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 200, sidebarRight());
@@ -289,15 +298,25 @@ export function EnvSidebar({
                       <span className="hx-env__item-meta">
                         <Badge tone="info">WhatsApp</Badge>
                         <Badge tone="neutral">代理 off</Badge>
-                        <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
-                          指纹 {e.fingerprintOn ? "on" : "off"}
-                        </Badge>
+                        <button
+                          type="button"
+                          className="hx-env__fingerprint-button"
+                          title="查看当前环境指纹信息"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onViewFingerprint?.(e.id);
+                          }}
+                        >
+                          <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
+                            指纹 {e.fingerprintOn ? "on" : "off"}
+                          </Badge>
+                        </button>
                         <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
                       </span>
                       <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
                         最近同步 {e.lastSyncAt || "—"}
                       </span>
-                    </button>
+                    </div>
                   ))
                 : null}
             </div>
@@ -327,6 +346,19 @@ export function EnvSidebar({
                   }}
                 >
                   编辑指纹
+                </button>
+              ) : null}
+              {onViewFingerprint ? (
+                <button
+                  type="button"
+                  className="hx-env__ctx-item"
+                  role="menuitem"
+                  onClick={() => {
+                    onViewFingerprint(ctxEnv.id);
+                    setCtx(null);
+                  }}
+                >
+                  查看当前指纹
                 </button>
               ) : null}
               <div className="hx-env__ctx-sep" />

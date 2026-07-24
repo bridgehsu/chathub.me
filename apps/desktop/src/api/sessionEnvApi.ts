@@ -27,11 +27,40 @@ export interface SessionEnvironmentDto {
 
 export interface FingerprintConfig {
   enabled: boolean;
-  browser: string; os: string; user_agent: string; cpu_cores: string; memory: string;
+  browser: string; os: string; user_agent: string; cpu_cores: CpuCores; memory: MemoryGb;
   webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
   battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
   allowed_port_range: string;
+  snapshot: FingerprintSnapshot;
 }
+
+/** 环境启动后从页面只读采集的实际生效指纹，不包含设备唯一标识。 */
+export interface FingerprintSnapshot {
+  instance_id: string;
+  generated_at: string;
+  status: "pending" | "prepared" | "verified" | "mismatch" | "failed";
+  captured_at?: string;
+  error?: string;
+  user_agent?: string;
+  platform?: string;
+  language?: string;
+  languages?: string[];
+  timezone?: string;
+  hardware_concurrency?: number | null;
+  device_memory?: number | null;
+  webgl_vendor?: string | null;
+  webgl_renderer?: string | null;
+  webgpu?: "present" | "absent" | "unknown";
+  do_not_track?: string | null;
+  speech_voices_count?: number | null;
+  battery?: { charging: boolean | null; level: number | null } | null;
+  client_rect_sample?: { width: number; height: number } | null;
+  screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
+}
+
+/** 仅允许选择经过审核的标准硬件档位。 */
+export type CpuCores = "system_default" | 2 | 4 | 8 | 12;
+export type MemoryGb = "system_default" | 4 | 8 | 16 | 32;
 
 export interface ProxyConfig {
   enabled: boolean;

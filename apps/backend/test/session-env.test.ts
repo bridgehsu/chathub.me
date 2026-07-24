@@ -90,9 +90,10 @@ describe("session-env groups & environments", () => {
         id: "env-local-test-001", name: "环境A · WA", group_id: defaultId,
         fingerprint: {
           enabled: true, browser: "Chrome Smart Match", os: "Windows", user_agent: "",
-          cpu_cores: "真实", memory: "真实", webgl_metadata: "真实", webgpu: "基于 WebGL", webgl_image: "噪音",
-          speech_voices: "隐私", bluetooth: "隐私", battery: "隐私", do_not_track: "开启", client_rects: "替换",
-          webrtc: "替换", port_scan_protection: "开启", allowed_port_range: "1024-65535"
+          cpu_cores: 4, memory: 8, webgl_metadata: "system_default", webgpu: "system_default", webgl_image: "system_default",
+          speech_voices: "system_default", bluetooth: "system_default", battery: "system_default", do_not_track: "enabled", client_rects: "system_default",
+          webrtc: "system_default", port_scan_protection: "system_default", allowed_port_range: "blocked_all",
+          snapshot: { instance_id: "fp-test-env-local-001", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
         }
       }
     });
@@ -142,19 +143,20 @@ describe("session-env groups & environments", () => {
           browser: "Chrome Smart Match",
           os: "macOS",
           user_agent: "UA-BEFORE",
-          cpu_cores: "真实",
-          memory: "真实",
-          webgl_metadata: "真实",
-          webgpu: "基于 WebGL",
-          webgl_image: "噪音",
-          speech_voices: "隐私",
-          bluetooth: "隐私",
-          battery: "隐私",
-          do_not_track: "开启",
-          client_rects: "替换",
-          webrtc: "真实",
-          port_scan_protection: "开启",
-          allowed_port_range: "1024-65535"
+          cpu_cores: 4,
+          memory: 8,
+          webgl_metadata: "system_default",
+          webgpu: "system_default",
+          webgl_image: "system_default",
+          speech_voices: "system_default",
+          bluetooth: "system_default",
+          battery: "system_default",
+          do_not_track: "enabled",
+          client_rects: "system_default",
+          webrtc: "system_default",
+          port_scan_protection: "system_default",
+          allowed_port_range: "blocked_all",
+          snapshot: { instance_id: "fp-test-audit-001", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
         }
       }
     });
@@ -170,25 +172,26 @@ describe("session-env groups & environments", () => {
           browser: "Chrome Smart Match",
           os: "Windows",
           user_agent: "UA-AFTER-LONG-STRING",
-          cpu_cores: "真实",
-          memory: "真实",
-          webgl_metadata: "真实",
-          webgpu: "基于 WebGL",
-          webgl_image: "噪音",
-          speech_voices: "隐私",
-          bluetooth: "隐私",
-          battery: "隐私",
-          do_not_track: "开启",
-          client_rects: "替换",
-          webrtc: "禁用",
-          port_scan_protection: "开启",
-          allowed_port_range: "1024-65535"
+          cpu_cores: 4,
+          memory: 8,
+          webgl_metadata: "system_default",
+          webgpu: "system_default",
+          webgl_image: "system_default",
+          speech_voices: "system_default",
+          bluetooth: "system_default",
+          battery: "system_default",
+          do_not_track: "enabled",
+          client_rects: "system_default",
+          webrtc: "disabled",
+          port_scan_protection: "restrict_local_probing",
+          allowed_port_range: "blocked_all",
+          snapshot: { instance_id: "fp-test-audit-002", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
         }
       }
     });
     expect(patched.statusCode).toBe(200);
     expect(patched.json().data.fingerprint.os).toBe("Windows");
-    expect(patched.json().data.fingerprint.webrtc).toBe("禁用");
+    expect(patched.json().data.fingerprint.webrtc).toBe("disabled");
     expect(patched.json().data.fingerprint.user_agent).toBe("UA-AFTER-LONG-STRING");
 
     const audits = await prisma.auditLog.findMany({

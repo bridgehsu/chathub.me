@@ -15,25 +15,39 @@ import {
 
 const nameSchema = z.string().trim().min(1).max(64);
 const idSchema = z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/);
+const cpuSettingSchema = z.union([z.literal("system_default"), z.literal(2), z.literal(4), z.literal(8), z.literal(12)]);
+const memorySettingSchema = z.union([z.literal("system_default"), z.literal(4), z.literal(8), z.literal(16), z.literal(32)]);
+const fingerprintSnapshotSchema = z.object({
+  instance_id: z.string().min(8).max(128), generated_at: z.string().datetime(), status: z.enum(["pending", "prepared", "verified", "mismatch", "failed"]),
+  captured_at: z.string().datetime().optional(), error: z.string().max(128).optional(), user_agent: z.string().max(512).optional(),
+  platform: z.string().max(128).optional(), language: z.string().max(32).optional(), languages: z.array(z.string().max(32)).max(8).optional(), timezone: z.string().max(128).optional(),
+  hardware_concurrency: z.number().int().positive().nullable().optional(), device_memory: z.number().positive().nullable().optional(),
+  webgl_vendor: z.string().max(256).nullable().optional(), webgl_renderer: z.string().max(512).nullable().optional(),
+  webgpu: z.enum(["present", "absent", "unknown"]).optional(), do_not_track: z.string().max(16).nullable().optional(), speech_voices_count: z.number().int().nonnegative().nullable().optional(),
+  battery: z.object({ charging: z.boolean().nullable(), level: z.number().min(0).max(1).nullable() }).strict().nullable().optional(),
+  client_rect_sample: z.object({ width: z.number().nonnegative(), height: z.number().nonnegative() }).strict().nullable().optional(),
+  screen: z.object({ width: z.number().int().nonnegative(), height: z.number().int().nonnegative(), color_depth: z.number().int().nonnegative(), device_pixel_ratio: z.number().positive() }).strict().optional()
+}).strict();
 const fingerprintSchema = z
   .object({
     enabled: z.boolean(),
     browser: z.string().max(64),
     os: z.string().max(32),
     user_agent: z.string().max(512),
-    cpu_cores: z.string().max(32),
-    memory: z.string().max(32),
-    webgl_metadata: z.string().max(64),
-    webgpu: z.string().max(64),
-    webgl_image: z.string().max(64),
-    speech_voices: z.string().max(32),
-    bluetooth: z.string().max(32),
-    battery: z.string().max(32),
-    do_not_track: z.string().max(32),
-    client_rects: z.string().max(32),
-    webrtc: z.string().max(32),
-    port_scan_protection: z.string().max(32),
-    allowed_port_range: z.string().max(64)
+    cpu_cores: cpuSettingSchema,
+    memory: memorySettingSchema,
+    webgl_metadata: z.enum(["system_default", "software_renderer"]),
+    webgpu: z.enum(["system_default", "disabled"]),
+    webgl_image: z.literal("system_default"),
+    speech_voices: z.enum(["system_default", "restrict"]),
+    bluetooth: z.enum(["system_default", "deny"]),
+    battery: z.enum(["system_default", "restrict"]),
+    do_not_track: z.enum(["enabled", "disabled"]),
+    client_rects: z.literal("system_default"),
+    webrtc: z.enum(["system_default", "restrict_local_addresses", "disabled"]),
+    port_scan_protection: z.enum(["system_default", "restrict_local_probing"]),
+    allowed_port_range: z.literal("blocked_all")
+    ,snapshot: fingerprintSnapshotSchema
   })
   .strict();
 

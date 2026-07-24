@@ -21,7 +21,10 @@ export default defineConfig({
     ]
   },
   server: {
+    // Electron 开发任务通过 VITE_DEV_SERVER_URL 加载 IPv4 回环地址；固定绑定避免 localhost 解析到 ::1 后黑屏。
+    host: "127.0.0.1",
     port: 5175,
+    strictPort: true,
     proxy: {
       "/api": {
         target: API_PROXY_TARGET,

@@ -13,6 +13,7 @@ import { SessionPanel } from "./panels/SessionPanel";
 import { AiAssistantPanel } from "./panels/AiAssistantPanel";
 import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
+import { createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
@@ -55,7 +56,8 @@ import {
 import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
-import { patchSessionEnvironment } from "../api/sessionEnvApi";
+import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
+import type { FingerprintSnapshot } from "../api/sessionEnvApi";
 import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
@@ -96,6 +98,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
   const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
+  const [fingerprintInfoEnvId, setFingerprintInfoEnvId] = useState<string | null>(null);
+  const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
@@ -158,23 +162,28 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const envLoggedOut = env?.loginStatus === "logged_out";
   const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
-      const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-      const result = await launchSession({
-        user,
-        sessionEnvs,
-        defaultGroupId,
-        fingerprint: payload.fingerprint,
-        proxy: payload.proxy,
-        protocol: payload.protocol
-      });
-      setSessionEnvs(result.nextEnvs);
-      setFingerprintConfigs(result.fingerprintConfigs);
-      setProxyConfigs(result.proxyConfigs);
-      setProtocolConfigs(result.protocolConfigs);
-      ws.setSelectedEnvId(result.nextEnv.id);
-      setSessionConfigMode("create");
-      setEditingEnvId(null);
-      ws.closeSessionConfig();
+      try {
+        const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+        const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
+        const result = await launchSession({
+          user,
+          sessionEnvs,
+          defaultGroupId,
+          fingerprint,
+          proxy: payload.proxy,
+          protocol: payload.protocol
+        });
+        setSessionEnvs(result.nextEnvs);
+        setFingerprintConfigs(result.fingerprintConfigs);
+        setProxyConfigs(result.proxyConfigs);
+        setProtocolConfigs(result.protocolConfigs);
+        ws.setSelectedEnvId(result.nextEnv.id);
+        setSessionConfigMode("create");
+        setEditingEnvId(null);
+        ws.closeSessionConfig();
+      } catch {
+        window.alert("指纹环境保存到数据库失败，未启动 WebUI。请检查网络后重试。");
+      }
     })();
   };
 
@@ -184,12 +193,28 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.openSessionConfig();
   };
 
+  const viewFingerprintInfo = (envId: string) => {
+    void (async () => {
+      try {
+        const data = await fetchSessionEnvBootstrap();
+        const saved = data.environments.find((environment) => environment.id === envId)?.fingerprint?.snapshot ?? null;
+        setFingerprintInfoSnapshot(saved);
+      } catch {
+        // 离线时仅作为回退读取本地已同步副本；在线展示始终以数据库返回为准。
+        setFingerprintInfoSnapshot(fingerprintConfigs[envId]?.snapshot ?? null);
+      }
+      setFingerprintInfoEnvId(envId);
+    })();
+  };
+
   const saveExistingFingerprint = (payload: SessionLaunchPayload) => {
     const envId = editingEnvId;
     if (!envId) return;
     const { fingerprint, proxy, protocol } = payload;
     void (async () => {
-      saveFingerprintConfig(user, envId, fingerprint);
+      // 任何保存都会形成新的固定指纹实例，并在启动前解析具体参数。
+      const nextFingerprint = await resolveFingerprintInstance({ ...fingerprint, snapshot: createFingerprintSnapshot() });
+      saveFingerprintConfig(user, envId, nextFingerprint);
       saveProxyConfig(user, envId, proxy);
       saveProtocolConfig(user, envId, protocol);
       setFingerprintConfigs(loadFingerprintConfigs(user));
@@ -197,7 +222,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       setProtocolConfigs(loadProtocolConfigs(user));
       const nextEnvs = sessionEnvs.map((e) =>
         e.id === envId
-          ? { ...e, fingerprintOn: fingerprint.enabled !== false, proxyOn: proxy.enabled === true }
+          ? { ...e, fingerprintOn: nextFingerprint.enabled !== false, proxyOn: proxy.enabled === true }
           : e
       );
       setSessionEnvs(nextEnvs);
@@ -205,11 +230,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       let patchedOnline = false;
       try {
-        await patchSessionEnvironment(envId, { fingerprint, proxy, protocol });
+        await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
         clearFingerprintDirty(user, envId);
         patchedOnline = true;
       } catch {
         markFingerprintDirty(user, envId);
+      }
+
+      if (!patchedOnline) {
+        window.alert("指纹环境保存到数据库失败，未将新配置传入 WebUI。");
+        return;
       }
 
       const wa = window.hx?.wa;
@@ -219,7 +249,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           user_id: user.user_id,
           role: user.role,
           account_env_id: envId,
-          fingerprint,
+          fingerprint: nextFingerprint,
           proxy
         });
         if (rebuilt.rebuilt) {
@@ -230,16 +260,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               ...desktopAuditMetadataForUser(user),
               account_env_id: envId,
               status: "applied",
-              enabled: fingerprint.enabled !== false,
-              os: fingerprint.os,
-              bluetooth: fingerprint.bluetooth,
-              webrtc: fingerprint.webrtc,
+              enabled: nextFingerprint.enabled !== false,
+              os: nextFingerprint.os,
+              bluetooth: nextFingerprint.bluetooth,
+              webrtc: nextFingerprint.webrtc,
               proxy_enabled: proxy.enabled === true,
               protocol_enabled: protocol.enabled === true,
               ...(rebuilt.fingerprint_runtime?.config_digest
                 ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
                 : {}),
-              ua_len: fingerprint.user_agent?.length ?? 0,
+              ua_len: nextFingerprint.user_agent?.length ?? 0,
               backend_synced: patchedOnline,
               no_chat_text_logged: true
             }
@@ -254,6 +284,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const handleNewGroup = () => {
+    hideNativeViewForOverlay();
     setNewGroupName("新分组");
     setNewGroupOpen(true);
   };
@@ -332,11 +363,17 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const params = new URLSearchParams(window.location.search);
   const waBridge = typeof window !== "undefined" ? window.hx?.wa : undefined;
   const waMode = Boolean(waBridge) && !params.has("mock");
+  // WebContentsView 属于原生层，React 状态更新到 WhatsAppHost 前先同步隐藏，
+  // 防止首次打开新增会话/新增分组时被原生 WebUI 短暂盖住。
+  const hideNativeViewForOverlay = () => {
+    if (waMode) window.hx?.wa?.setVisible(false);
+  };
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
   // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。
   const overlayOpen =
     imOpen ||
     newGroupOpen ||
+    fingerprintInfoEnvId !== null ||
     ws.activePanel !== null ||
     ws.sessionConfigOpen ||
     ws.translateConfirmOpen ||
@@ -711,6 +748,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             selectedEnvId={ws.selectedEnvId}
             onSelectEnv={ws.setSelectedEnvId}
             onNewSession={() => {
+              hideNativeViewForOverlay();
               setSessionConfigMode("create");
               setEditingEnvId(null);
               ws.openSessionConfig();
@@ -720,6 +758,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             onRenameEnv={handleRenameEnv}
             onMoveEnv={handleMoveEnv}
             onEditFingerprint={openEditFingerprint}
+            onViewFingerprint={viewFingerprintInfo}
             collapsedGroupIds={collapsedGroupIds}
             onToggleGroupCollapsed={handleToggleGroupCollapsed}
             collapsed={envSidebarCollapsed}
@@ -739,6 +778,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               onOpenTts={ws.openTtsGenerate}
               onOpenVoiceSample={ws.openTtsVoiceSample}
               onPermissionDenied={onPermissionDenied}
+              onFingerprintSnapshot={(snapshot) => {
+                const envId = ws.selectedEnvId;
+                const current = fingerprintConfigs[envId];
+                if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
+                const next = { ...current, snapshot };
+                saveFingerprintConfig(user, envId, next);
+                setFingerprintConfigs(loadFingerprintConfigs(user));
+                void patchSessionEnvironment(envId, { fingerprint: next }).catch(() => markFingerprintDirty(user, envId));
+              }}
             />
           </div>
         ) : (
@@ -795,6 +843,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           return wa.testProxy(proxy);
         }}
       />
+
+      <Modal
+        open={fingerprintInfoEnvId !== null}
+        title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((env) => env.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
+        onClose={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}
+        footer={<Button variant="primary" onClick={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}>关闭</Button>}
+      >
+        {fingerprintInfoSnapshot ? (
+          <pre className="hx-wa__diag-json">{JSON.stringify(fingerprintInfoSnapshot, null, 2)}</pre>
+        ) : (
+          <div className="hx-page-sub">当前环境尚未生成指纹实例。</div>
+        )}
+      </Modal>
 
       <Modal
         open={newGroupOpen}

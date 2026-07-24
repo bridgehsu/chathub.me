@@ -39,7 +39,9 @@ const DIGEST_KEYS = [
   "do_not_track",
   "client_rects",
   "port_scan_protection",
-  "allowed_port_range"
+  "allowed_port_range",
+  // 快照回写后需重建 WebContents，令“系统默认值”固化为该环境的具体实例值。
+  "snapshot"
 ] as const;
 
 const CHROME_MAJOR = (typeof process !== "undefined" && process.versions?.chrome
@@ -53,6 +55,10 @@ export function environmentUserAgent(fingerprint?: Record<string, unknown> | nul
   if (fingerprint?.enabled === false) return DEFAULT_WA_USER_AGENT;
   const custom = typeof fingerprint?.user_agent === "string" ? fingerprint.user_agent.trim() : "";
   if (custom) return custom;
+  const resolved = fingerprint?.snapshot && typeof fingerprint.snapshot === "object"
+    ? (fingerprint.snapshot as { user_agent?: unknown }).user_agent
+    : undefined;
+  if (typeof resolved === "string" && resolved.trim()) return resolved.trim();
   const os = fingerprint?.os === "Windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7";
   return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
 }
@@ -63,7 +69,8 @@ export function fingerprintConfigDigest(fingerprint?: Record<string, unknown> | 
   const payload = DIGEST_KEYS.map((key) => {
     if (key === "enabled") return fp.enabled === false ? "0" : "1";
     if (key === "user_agent") return String(fp.user_agent ?? "").trim();
-    return String(fp[key] ?? "");
+    const value = fp[key];
+    return value && typeof value === "object" ? JSON.stringify(value) : String(value ?? "");
   }).join("|");
   return createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
@@ -74,16 +81,28 @@ function fpMode(fingerprint: Record<string, unknown> | null | undefined, key: st
   return typeof v === "string" && v ? v : fallback;
 }
 
+function standardizedHardwareValue(fingerprint: Record<string, unknown> | null | undefined, key: string): number | null {
+  const value = fingerprint?.[key];
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value !== "system_default") return null;
+  const snapshot = fingerprint?.snapshot;
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const captured = key === "cpu_cores"
+    ? (snapshot as { hardware_concurrency?: unknown }).hardware_concurrency
+    : (snapshot as { device_memory?: unknown }).device_memory;
+  return typeof captured === "number" && Number.isFinite(captured) ? captured : null;
+}
+
 export function resolveBluetoothPolicy(fingerprint?: Record<string, unknown> | null): BluetoothPolicy {
   if (fingerprint?.enabled === false) return "allow";
-  return fingerprint?.bluetooth === "隐私" ? "block" : "allow";
+  return fingerprint?.bluetooth === "deny" ? "block" : "allow";
 }
 
 export function resolveWebrtcPolicy(fingerprint?: Record<string, unknown> | null): WebrtcPolicy {
   if (fingerprint?.enabled === false) return "passthrough";
-  const mode = String(fingerprint?.webrtc ?? "真实");
-  if (mode === "禁用") return "disable";
-  if (mode === "替换") return "replace";
+  const mode = String(fingerprint?.webrtc ?? "system_default");
+  if (mode === "disabled") return "disable";
+  if (mode === "restrict_local_addresses") return "replace";
   return "passthrough";
 }
 
@@ -153,14 +172,13 @@ export function applySessionPortScanProtection(
   fingerprint?: Record<string, unknown> | null
 ): void {
   if (!fingerprint || fingerprint.enabled === false) return;
-  if (String(fingerprint.port_scan_protection ?? "开启") !== "开启") return;
-  const range = parseAllowedPortRange(fingerprint.allowed_port_range);
+  if (String(fingerprint.port_scan_protection ?? "system_default") !== "restrict_local_probing") return;
   try {
     ses.webRequest.onBeforeRequest(
       { urls: ["*://127.0.0.1/*", "*://localhost/*", "*://[::1]/*"] },
       (details, callback) => {
         const port = extractLocalhostPort(details.url);
-        if (port != null && (port < range.min || port > range.max)) {
+        if (port != null) {
           callback({ cancel: true });
           return;
         }
@@ -267,34 +285,30 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
     return "(function(){try{window.__hxFingerprintPrivacy='off';}catch(e){}return{ok:true,privacy:'off'};})()";
   }
   const seed = fingerprintConfigDigest(fingerprint);
-  const cpu = fpMode(fingerprint, "cpu_cores");
-  const mem = fpMode(fingerprint, "memory");
+  const cpuVal = standardizedHardwareValue(fingerprint, "cpu_cores");
+  const memVal = standardizedHardwareValue(fingerprint, "memory");
   const webglMeta = fpMode(fingerprint, "webgl_metadata");
-  const webgpu = fpMode(fingerprint, "webgpu", "基于 WebGL");
-  const webglImage = fpMode(fingerprint, "webgl_image", "噪音");
-  const voices = fpMode(fingerprint, "speech_voices", "隐私");
-  const battery = fpMode(fingerprint, "battery", "隐私");
-  const dnt = fpMode(fingerprint, "do_not_track", "开启");
-  const rects = fpMode(fingerprint, "client_rects", "替换");
-  const portScan = fpMode(fingerprint, "port_scan_protection", "开启");
-  const portRange = parseAllowedPortRange(fingerprint.allowed_port_range);
+  const webgpu = fpMode(fingerprint, "webgpu", "system_default");
+  const webglImage = fpMode(fingerprint, "webgl_image", "system_default");
+  const voices = fpMode(fingerprint, "speech_voices", "system_default");
+  const battery = fpMode(fingerprint, "battery", "system_default");
+  const dnt = fpMode(fingerprint, "do_not_track", "enabled");
+  const rects = fpMode(fingerprint, "client_rects", "system_default");
+  const portScan = fpMode(fingerprint, "port_scan_protection", "system_default");
 
-  // 自定义无数值 UI 时使用稳定默认，保证同配置可复现
-  const cpuVal = cpu === "自定义" ? 8 : 0;
-  const memVal = mem === "自定义" ? 8 : 0;
-  const patchCpu = cpu === "自定义";
-  const patchMem = mem === "自定义";
-  const patchWebglMeta = webglMeta === "关闭硬件加速" || webglMeta === "自定义";
-  const softWebgl = webglMeta === "关闭硬件加速";
-  const patchWebgpu = webgpu === "禁用" || webgpu === "基于 WebGL";
-  const disableWebgpu = webgpu === "禁用";
-  const patchWebglImage = webglImage === "噪音";
-  const patchVoices = voices === "隐私";
-  const patchBattery = battery === "隐私";
-  const patchDnt = dnt === "开启" || dnt === "关闭";
-  const dntValue = dnt === "开启" ? "1" : "0";
-  const patchRects = rects === "替换";
-  const patchPortScan = portScan === "开启";
+  const patchCpu = cpuVal !== null;
+  const patchMem = memVal !== null;
+  const patchWebglMeta = webglMeta === "software_renderer";
+  const softWebgl = webglMeta === "software_renderer";
+  const patchWebgpu = webgpu === "disabled";
+  const disableWebgpu = webgpu === "disabled";
+  const patchWebglImage = webglImage === "stable_noise";
+  const patchVoices = voices === "restrict";
+  const patchBattery = battery === "restrict";
+  const patchDnt = dnt === "enabled" || dnt === "disabled";
+  const dntValue = dnt === "enabled" ? "1" : "0";
+  const patchRects = rects === "replace";
+  const patchPortScan = portScan === "restrict_local_probing";
 
   return `(function(){
     try {
@@ -335,12 +349,7 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
       ${
         patchBattery
           ? `try {
-        Navigator.prototype.getBattery = function(){
-          return Promise.resolve({
-            charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1,
-            addEventListener: function(){}, removeEventListener: function(){}, dispatchEvent: function(){ return false; }
-          });
-        };
+        def(Navigator.prototype, 'getBattery', function(){ return undefined; });
       } catch (e2) {}`
           : ""
       }
@@ -367,16 +376,15 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
         var UNMASKED_VENDOR = 0x9245;
         var UNMASKED_RENDERER = 0x9246;
         var soft = ${softWebgl ? "true" : "false"};
-        var customMeta = ${webglMeta === "自定义" ? "true" : "false"};
-        var vendorStr = soft ? 'Google Inc.' : (customMeta ? 'HX Privacy' : '');
-        var rendererStr = soft ? 'Google SwiftShader' : (customMeta ? 'HX Privacy GPU' : '');
+        var vendorStr = soft ? 'Google Inc.' : '';
+        var rendererStr = soft ? 'Google SwiftShader' : '';
         var noiseOn = ${patchWebglImage ? "true" : "false"};
 
         function wrapCtx(proto) {
           if (!proto || proto.__hxFpWebgl) return;
           proto.__hxFpWebgl = true;
           var origGet = proto.getParameter;
-          if (origGet && (soft || customMeta)) {
+          if (origGet && soft) {
             proto.getParameter = function(pname) {
               if (pname === UNMASKED_VENDOR || pname === VENDOR) return vendorStr || origGet.call(this, pname);
               if (pname === UNMASKED_RENDERER || pname === RENDERER) return rendererStr || origGet.call(this, pname);
@@ -459,15 +467,12 @@ export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> |
       ${
         patchPortScan
           ? `(function(){
-        var minP = ${portRange.min};
-        var maxP = ${portRange.max};
         function blocked(url) {
           try {
             var u = new URL(String(url), location.href);
             var h = (u.hostname || '').toLowerCase();
             if (h !== '127.0.0.1' && h !== 'localhost' && h !== '[::1]' && h !== '::1') return false;
-            var p = u.port ? Number(u.port) : (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80);
-            return p < minP || p > maxP;
+            return true;
           } catch (e) { return false; }
         }
         try {
@@ -634,11 +639,16 @@ export function buildFingerprintProbeInjection(): string {
     var battery = null;
     try {
       if (navigator.getBattery) {
-        var b = await navigator.getBattery();
-        battery = {
-          charging: typeof b.charging === 'boolean' ? b.charging : null,
-          level: typeof b.level === 'number' ? b.level : null
-        };
+        var b = await Promise.race([
+          navigator.getBattery(),
+          new Promise(function(resolve){ setTimeout(function(){ resolve(null); }, 300); })
+        ]);
+        if (b) {
+          battery = {
+            charging: typeof b.charging === 'boolean' ? b.charging : null,
+            level: typeof b.level === 'number' ? b.level : null
+          };
+        }
       }
     } catch (e1) { battery = null; }
 

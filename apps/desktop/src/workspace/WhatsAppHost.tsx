@@ -3,7 +3,7 @@ import { Button, Badge, Alert, Modal } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
-import type { FingerprintConfig, ProxyConfig } from "../api/sessionEnvApi";
+import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig } from "../api/sessionEnvApi";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
 type FingerprintProbe = {
@@ -111,11 +111,12 @@ export interface WhatsAppHostProps {
   onOpenTts: () => void;
   onOpenVoiceSample?: () => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
+  onFingerprintSnapshot?: (snapshot: FingerprintSnapshot) => void;
 }
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, proxy, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, proxy, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied, onFingerprintSnapshot }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -129,6 +130,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   const [probeOpen, setProbeOpen] = useState(false);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probe, setProbe] = useState<FingerprintProbe | null>(null);
+  const snapshotCaptureRef = useRef<string | null>(null);
   const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
 
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
@@ -165,7 +167,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
         fingerprint.do_not_track || "",
         fingerprint.client_rects || "",
         fingerprint.port_scan_protection || "",
-        fingerprint.allowed_port_range || ""
+        fingerprint.allowed_port_range || "",
+        JSON.stringify(fingerprint.snapshot || {})
       ].join("|")
     : "";
   const proxyKey = proxy
@@ -349,6 +352,57 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     return wa.onStatus(setStatus);
   }, [wa]);
 
+  // 新建/重建环境：页面加载后自动保存实际生效的只读指纹快照。
+  useEffect(() => {
+    const snapshot = fingerprint?.snapshot;
+    if (!wa?.probeFingerprint || !snapshot || snapshot.status !== "pending") return;
+    if (snapshotCaptureRef.current === snapshot.instance_id) return;
+    snapshotCaptureRef.current = snapshot.instance_id;
+    let cancelled = false;
+    let timer: number | null = null;
+    const finish = (next: FingerprintSnapshot) => {
+      if (cancelled) return;
+      onFingerprintSnapshot?.(next);
+    };
+    const capture = async (attempt: number) => {
+      try {
+        const result = await wa.probeFingerprint();
+        if (cancelled) return;
+        const probe = result as FingerprintProbe;
+        if (!probe.ok) {
+          if (attempt < 5) {
+            timer = window.setTimeout(() => void capture(attempt + 1), 500);
+            return;
+          }
+          finish({ ...snapshot, status: "failed", captured_at: new Date().toISOString(), error: probe.error || "probe_failed" });
+          return;
+        }
+        const mismatch = (fingerprint.cpu_cores !== "system_default" && probe.hardware_concurrency !== fingerprint.cpu_cores)
+          || (fingerprint.memory !== "system_default" && probe.device_memory !== fingerprint.memory)
+          || (fingerprint.webgpu === "disabled" && probe.webgpu !== "absent");
+        finish({
+          ...snapshot, status: mismatch ? "mismatch" : "verified", captured_at: probe.probed_at || new Date().toISOString(),
+          user_agent: probe.user_agent, platform: probe.platform, language: probe.language, languages: probe.languages, timezone: probe.timezone,
+          hardware_concurrency: probe.hardware_concurrency, device_memory: probe.device_memory, webgl_vendor: probe.webgl_vendor,
+          webgl_renderer: probe.webgl_renderer, webgpu: probe.webgpu === "present" || probe.webgpu === "absent" || probe.webgpu === "unknown" ? probe.webgpu : "unknown", do_not_track: probe.do_not_track, speech_voices_count: probe.speech_voices_count, battery: probe.battery, client_rect_sample: probe.client_rect_sample, screen: probe.screen
+        });
+      } catch (error) {
+        if (cancelled) return;
+        if (attempt < 5) {
+          timer = window.setTimeout(() => void capture(attempt + 1), 500);
+          return;
+        }
+        finish({ ...snapshot, status: "failed", captured_at: new Date().toISOString(), error: String(error).slice(0, 128) });
+      }
+    };
+    timer = window.setTimeout(() => void capture(0), 600);
+    return () => {
+      cancelled = true;
+      if (timer != null) window.clearTimeout(timer);
+      if (snapshotCaptureRef.current === snapshot.instance_id) snapshotCaptureRef.current = null;
+    };
+  }, [wa, fingerprint, onFingerprintSnapshot]);
+
   // 工具面板展开时轮询发送保护状态（药丸迁到 React 栏后需刷新计数）
   useEffect(() => {
     if (!wa || !toolsOpen) return;
@@ -376,13 +430,30 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     setProbeLoading(true);
     setProbe(null);
     try {
-      const result = await wa.probeFingerprint();
+      // 先让弹窗提交到 DOM，并等原生 WebContentsView 收起；否则首次点击可能与页面执行脚本竞争。
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      let result = await wa.probeFingerprint();
+      // 页面刚导航/恢复时首次 executeJavaScript 可能暂不可用，自动短暂重试一次。
+      if (result?.ok === false) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 180));
+        result = await wa.probeFingerprint();
+      }
       setProbe(result);
     } catch (e) {
       setProbe({ ok: false, error: String(e) });
     } finally {
       setProbeLoading(false);
     }
+  };
+
+  const hardwareExpectation = (setting: number | "system_default" | undefined, unit: string) => {
+    return setting === "system_default" ? "系统默认值" : setting == null ? "—" : `手动选择 ${setting} ${unit}`;
+  };
+  const hardwareConsistency = (setting: number | "system_default" | undefined, actual: number | null | undefined) => {
+    if (setting === "system_default") return "系统默认值（无需比对）";
+    if (setting == null) return "未配置";
+    return actual === setting ? "一致" : `不一致：期望 ${setting}，实际 ${actual ?? "—"}`;
   };
 
   const clearSession = async () => {
@@ -672,7 +743,11 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                     ["Language", probe.language],
                     ["Languages", (probe.languages || []).join(", ")],
                     ["CPU 内核", probe.hardware_concurrency],
+                    ["CPU 配置", hardwareExpectation(fingerprint?.cpu_cores, "核")],
+                    ["CPU 一致性", hardwareConsistency(fingerprint?.cpu_cores, probe.hardware_concurrency)],
                     ["内存 GB", probe.device_memory],
+                    ["内存配置", hardwareExpectation(fingerprint?.memory, "GB")],
+                    ["内存一致性", hardwareConsistency(fingerprint?.memory, probe.device_memory)],
                     ["Do Not Track", probe.do_not_track],
                     ["WebGL Vendor", probe.webgl_vendor],
                     ["WebGL Renderer", probe.webgl_renderer],
