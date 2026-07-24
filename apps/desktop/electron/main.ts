@@ -942,6 +942,96 @@ function isWhatsAppDocumentUrl(url: string): boolean {
   }
 }
 
+/** 仅允许 http(s) 外链进系统浏览器；拒绝 javascript:/file:/data: 等。 */
+function isSafeExternalOpenUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function openUrlInSystemBrowser(url: string, reason: string): boolean {
+  if (!isSafeExternalOpenUrl(url)) return false;
+  void shell.openExternal(url).then(
+    () => diagLog("wa_open_external", { reason, ok: true, no_chat_text_logged: true }),
+    (e: unknown) =>
+      diagLog("wa_open_external_failed", {
+        reason,
+        error: e instanceof Error ? e.message : String(e),
+        no_chat_text_logged: true
+      })
+  );
+  return true;
+}
+
+/** 聊天链接：禁止 Electron 弹窗，改走系统默认浏览器。 */
+function installWaExternalLinkHandlers(wc: WebContents): void {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalOpenUrl(url)) {
+      openUrlInSystemBrowser(url, "window_open");
+      return { action: "deny" };
+    }
+    // about:blank 等：先允许创建隐藏窗，再在导航时外开并关掉
+    if (!url || url === "about:blank") {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          show: false,
+          width: 0,
+          height: 0,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
+        }
+      };
+    }
+    return { action: "deny" };
+  });
+
+  wc.on("did-create-window", (child) => {
+    const childWc = child.webContents;
+    const finishExternal = (navUrl: string) => {
+      if (isWhatsAppDocumentUrl(navUrl)) return false;
+      if (!openUrlInSystemBrowser(navUrl, "child_window")) return false;
+      try {
+        if (!child.isDestroyed()) child.close();
+      } catch {
+        /* ignore */
+      }
+      return true;
+    };
+    childWc.on("will-navigate", (event, navUrl) => {
+      if (finishExternal(navUrl)) event.preventDefault();
+    });
+    childWc.on("did-navigate", (_e, navUrl) => {
+      finishExternal(navUrl);
+    });
+    // 部分站点用 window.location 在 load 后跳转
+    childWc.on("did-finish-load", () => {
+      try {
+        finishExternal(childWc.getURL());
+      } catch {
+        /* ignore */
+      }
+    });
+  });
+
+  // 主框误点外链时也不留在 WA 容器内
+  wc.on("will-navigate", (event, navUrl) => {
+    if (isWhatsAppDocumentUrl(navUrl)) return;
+    if (!isSafeExternalOpenUrl(navUrl)) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    openUrlInSystemBrowser(navUrl, "will_navigate");
+  });
+}
+
 type EnvProxyConfig = {
   enabled: boolean;
   type?: string;
@@ -1372,6 +1462,7 @@ async function createWhatsAppView(
   view.setVisible(false);
 
   const wc = view.webContents;
+  installWaExternalLinkHandlers(wc);
   const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
   const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
   const injectFingerprintPolicies = (): void => {
