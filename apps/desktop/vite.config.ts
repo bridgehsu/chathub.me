@@ -1,13 +1,17 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 
 const pkg = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+const configDir = fileURLToPath(new URL(".", import.meta.url));
 
-/** 开发时代理到远程/线上后端，避免浏览器跨域。 */
-const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || "http://192.168.1.200:18044";
-
-export default defineConfig({
+/** 开发时代理到后端，避免浏览器跨域。环境文件须在配置阶段显式读取。 */
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, configDir, "");
+  const apiProxyTarget = env.VITE_API_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || "http://127.0.0.1:4000";
+  // 本机 Fastify 路由不含 /api；远端网关则保留该前缀。
+  const stripApiPrefix = env.VITE_API_PROXY_STRIP_PREFIX === "true";
+  return {
   plugins: [react()],
   base: "./",
   resolve: {
@@ -27,14 +31,16 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: API_PROXY_TARGET,
+        target: apiProxyTarget,
         changeOrigin: true,
-        ws: true
+        ws: true,
+        ...(stripApiPrefix ? { rewrite: (requestPath: string) => requestPath.replace(/^\/api(?=\/|$)/, "") } : {})
       },
       "/media": {
-        target: API_PROXY_TARGET,
+        target: apiProxyTarget,
         changeOrigin: true
       }
     }
   }
+  };
 });

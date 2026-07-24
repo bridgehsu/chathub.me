@@ -68,6 +68,16 @@ const PANEL_TITLE: Record<ToolPanel, string> = {
   material: "素材库"
 };
 
+function fingerprintSaveFailureMessage(error: unknown, afterSaveAction: string): string {
+  const prefix = `指纹环境保存到数据库失败，${afterSaveAction}。`;
+  if (error instanceof ApiError) {
+    const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
+    const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
+    return `${prefix}\n${status}：${error.message}${reason}`;
+  }
+  return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
+}
+
 export interface ClientShellProps {
   user: AuthUser;
   backendOnline: boolean;
@@ -181,8 +191,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         setSessionConfigMode("create");
         setEditingEnvId(null);
         ws.closeSessionConfig();
-      } catch {
-        window.alert("指纹环境保存到数据库失败，未启动 WebUI。请检查网络后重试。");
+      } catch (error) {
+        window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
       }
     })();
   };
@@ -229,16 +239,18 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       saveLocalSessionEnvironments(user, nextEnvs);
 
       let patchedOnline = false;
+      let saveError: unknown;
       try {
         await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
         clearFingerprintDirty(user, envId);
         patchedOnline = true;
-      } catch {
+      } catch (error) {
+        saveError = error;
         markFingerprintDirty(user, envId);
       }
 
       if (!patchedOnline) {
-        window.alert("指纹环境保存到数据库失败，未将新配置传入 WebUI。");
+        window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
         return;
       }
 
