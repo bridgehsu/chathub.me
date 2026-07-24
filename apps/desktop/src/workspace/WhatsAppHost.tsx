@@ -141,10 +141,12 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     wa.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
   }, [wa]);
 
-  // 仅用 ref 读最新可见性，避免把 active/showDiag 放进 openEnvironment 依赖：
+  // 仅用 ref 读最新可见性，避免把 active/覆盖层状态放进 openEnvironment 依赖：
   // 否则抽屉/内聊开关会反复 activate（主进程强制 setVisible(true)），盖住 React，也干扰「重新加载」。
-  const visibleRef = useRef(active && !showDiag);
-  visibleRef.current = active && !showDiag;
+  // WebContentsView 是原生层，会盖住 React 弹窗；任何 React 覆盖层打开时都必须隐藏它。
+  const nativeViewVisible = active && !showDiag && !probeOpen;
+  const visibleRef = useRef(nativeViewVisible);
+  visibleRef.current = nativeViewVisible;
   // 用稳定摘要作依赖，避免 fingerprint 对象引用变化反复 openEnvironment / 重建视图
   const fingerprintKey = fingerprint
     ? [
@@ -313,12 +315,11 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     await refreshGuard();
   };
 
-  // 容器位置/可见性同步：显示诊断或抽屉时隐藏原生容器，让 React 面板可见。
+  // 容器位置/可见性同步：显示 React 覆盖层时隐藏原生容器，让弹窗/面板可见。
   useEffect(() => {
     if (!wa) return;
-    const nativeVisible = active && !showDiag;
-    wa.setVisible(nativeVisible);
-    if (!nativeVisible) {
+    wa.setVisible(nativeViewVisible);
+    if (!nativeViewVisible) {
       // 同步塌缩 bounds，避免仅 setVisible 时 Electron 仍按旧矩形合成
       wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       return;
@@ -331,16 +332,16 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       ro.disconnect();
       window.removeEventListener("resize", syncNativeBounds);
     };
-  }, [wa, active, showDiag, accountEnvId, syncNativeBounds]);
+  }, [wa, nativeViewVisible, accountEnvId, syncNativeBounds]);
 
   // 手风琴展开/收起后重新同步原生视图 bounds
   useEffect(() => {
-    if (!wa || !active || showDiag) return;
+    if (!wa || !nativeViewVisible) return;
     syncNativeBounds();
     requestAnimationFrame(syncNativeBounds);
     const t = window.setTimeout(syncNativeBounds, 80);
     return () => window.clearTimeout(t);
-  }, [toolsOpen, wa, active, showDiag, syncNativeBounds]);
+  }, [toolsOpen, wa, nativeViewVisible, syncNativeBounds]);
 
   useEffect(() => {
     if (!wa) return;
