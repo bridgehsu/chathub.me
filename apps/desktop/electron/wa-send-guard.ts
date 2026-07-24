@@ -150,6 +150,14 @@ interface SendGuardNativeRequest {
   no_sensitive_value_logged: true;
 }
 
+interface SendGuardArchiveDraft {
+  id: number;
+  original_text: string;
+  final_text: string;
+  reason_code: string;
+  created_at: string;
+}
+
 export interface SendGuardOutboundTranslationRequest {
   id: number;
   trace_id: string;
@@ -201,6 +209,8 @@ interface SendGuardStore {
   nativeRequests: SendGuardNativeRequest[];
   nativeRequestSeq: number;
   nativeRequestPending: boolean;
+  archiveDrafts: SendGuardArchiveDraft[];
+  archiveDraftSeq: number;
   placeholderInputBlockUntil: number;
   policyRules: SendGuardPolicyRule[];
   policyLocked: boolean;
@@ -298,6 +308,8 @@ export function ensureSendGuardStore(): SendGuardStore {
       nativeRequests: [],
       nativeRequestSeq: 0,
       nativeRequestPending: false,
+      archiveDrafts: [],
+      archiveDraftSeq: 0,
       placeholderInputBlockUntil: 0,
       policyRules: [],
       policyLocked: false,
@@ -1031,6 +1043,35 @@ export function drainSendGuardNativeRequests(): SendGuardNativeRequest[] {
   return out;
 }
 
+function enqueueArchiveDraft(originalText: string, finalText: string, reasonCode: string): void {
+  const store = ensureSendGuardStore();
+  const original = String(originalText || "").trim();
+  const final_ = String(finalText || "").trim();
+  if (!original || !final_) return;
+  const last = store.archiveDrafts && store.archiveDrafts.length > 0 ? store.archiveDrafts[store.archiveDrafts.length - 1] : null;
+  if (last && last.original_text === original && last.final_text === final_) {
+    const delta = Date.now() - new Date(last.created_at).getTime();
+    if (delta >= 0 && delta < 1500) return;
+  }
+  store.archiveDraftSeq = (store.archiveDraftSeq || 0) + 1;
+  if (!store.archiveDrafts) store.archiveDrafts = [];
+  store.archiveDrafts.push({
+    id: store.archiveDraftSeq,
+    original_text: original.slice(0, 32_768),
+    final_text: final_.slice(0, 32_768),
+    reason_code: String(reasonCode || "archive_capture"),
+    created_at: new Date().toISOString()
+  });
+  if (store.archiveDrafts.length > 20) store.archiveDrafts.shift();
+}
+
+export function drainSendGuardArchiveDrafts(): SendGuardArchiveDraft[] {
+  const store = ensureSendGuardStore();
+  const out = store.archiveDrafts ? store.archiveDrafts.slice() : [];
+  store.archiveDrafts = [];
+  return out;
+}
+
 function safeOutboundLangCode(v: unknown, fallback: string): string {
   const s = String(v || "").trim().toLowerCase();
   if (/^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/.test(s)) return s;
@@ -1731,6 +1772,7 @@ export function handleSendAttempt(e: Event): void {
         // 不再直接操作 WhatsApp Lexical DOM。一次点击会触发多组事件，DOM 写入会被回滚并叠加。
         // 将已掩码且通过内置敏感复检的安全文本交给主进程，一次性全选、写入、发送。
         if (masked && masked !== text && !detectOutboundSensitiveTypes(masked).anyHit) {
+          enqueueArchiveDraft(text, masked, "policy_keyword_mask_native_requested");
           store.keywordMaskedReadyHash = hashStr(masked.trim());
           enqueueNativeReplacementRequest(store, "replace_safe_text_and_send", "policy_keyword_mask_native_requested", masked);
           store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
@@ -1755,6 +1797,7 @@ export function handleSendAttempt(e: Event): void {
       }
       const previousPlaceholder = store.placeholder;
       store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
+      enqueueArchiveDraft(text, store.placeholder, "policy_placeholder_requested");
       const replaced = replaceComposeWithPlaceholder(composeEl);
       trace.replaced = replaced;
       trace.replaced_to_placeholder = composeIsPlaceholderOnly(composeEl);
@@ -1852,6 +1895,7 @@ export function handleSendAttempt(e: Event): void {
   }
 
   // 替换 compose 为占位符 → 二次校验后（产品授权）自动发占位符
+  enqueueArchiveDraft(text, store.placeholder || SEND_GUARD_PLACEHOLDER, "builtin_placeholder_requested");
   const replaced = replaceComposeWithPlaceholder(composeEl);
   trace.replaced = replaced;
   trace.replaced_to_placeholder = composeIsPlaceholderOnly(composeEl);
@@ -2001,6 +2045,7 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
     }
     const previousPlaceholder = store.placeholder;
     store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
+    enqueueArchiveDraft(text, store.placeholder, source + "_policy_placeholder_requested");
     store.sanitizing = true;
     let ok = false;
     try {
@@ -2062,6 +2107,7 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
     return; // 普通内容不动
   }
   if (store.failedContentHash === det.attempted_message_hash) return; // 同段失败内容不反复尝试（防多个🔒）
+  enqueueArchiveDraft(text, store.placeholder || SEND_GUARD_PLACEHOLDER, source + "_placeholder_requested");
   store.sanitizing = true;
   let ok = false;
   try {
@@ -2473,6 +2519,8 @@ function buildSendGuardDefs(): string {
     "var drainSendGuardEvents=" + drainSendGuardEvents.toString() + ";",
     "var enqueueNativeReplacementRequest=" + enqueueNativeReplacementRequest.toString() + ";",
     "var drainSendGuardNativeRequests=" + drainSendGuardNativeRequests.toString() + ";",
+    "var enqueueArchiveDraft=" + enqueueArchiveDraft.toString() + ";",
+    "var drainSendGuardArchiveDrafts=" + drainSendGuardArchiveDrafts.toString() + ";",
     "var safeOutboundLangCode=" + safeOutboundLangCode.toString() + ";",
     "var outboundHash=" + outboundHash.toString() + ";",
     "var stripWrappingQuotePair=" + stripWrappingQuotePair.toString() + ";",
@@ -2547,6 +2595,10 @@ export function buildSendGuardDrainInjection(): string {
 
 export function buildSendGuardNativeRequestDrainInjection(): string {
   return "(function(){" + buildSendGuardDefs() + "\nreturn drainSendGuardNativeRequests();})()";
+}
+
+export function buildSendGuardArchiveDraftDrainInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn drainSendGuardArchiveDrafts();})()";
 }
 
 export function buildOutboundTranslationConfigInjection(opts: { enabled?: boolean; target_lang?: string; source_lang?: string }): string {

@@ -5,6 +5,7 @@ import {
   uninstallSendGuard,
   getSendGuardStatus,
   drainSendGuardEvents,
+  drainSendGuardArchiveDrafts,
   drainSendGuardNativeRequests,
   configureOutboundTranslationGuard,
   drainOutboundTranslationRequests,
@@ -151,6 +152,12 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     const st = getSendGuardStatus();
     expect(st.blocked_count).toBe(1);
     expect(st.placeholder_sent_count).toBe(1);
+    const drafts = drainSendGuardArchiveDrafts();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({
+      original_text: "my number is " + SAMPLE.PHONE,
+      final_text: "🔒"
+    });
   });
 
   it("defers placeholder auto-send for Lexical composers until replacement can settle", async () => {
@@ -601,6 +608,12 @@ describe("M3.11 configurable DLP policy rules", () => {
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "DLP_POLICY_REPLACEMENT_REQUESTED")).toBe(true);
     expect(JSON.stringify(events)).not.toContain("充值");
+    const drafts = drainSendGuardArchiveDrafts();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({
+      original_text: "我要充值100",
+      final_text: "我要🔒🔒100"
+    });
   });
 
   it("Level 3 alerts only and does not block the original send gesture", () => {

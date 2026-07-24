@@ -468,6 +468,20 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
           )
         }
       );
+      if (!isIm) {
+        base.push({
+          key: "pre_send_body",
+          header: "发送前原文",
+          render: (r) => (
+            <span
+              style={{ display: "inline-block", maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              title={r.pre_send_body || ""}
+            >
+              {r.direction === "out" ? (r.pre_send_body?.trim() || "—") : "-"}
+            </span>
+          )
+        });
+      }
       return base;
     },
     [isIm, accountLabel, mode]
@@ -590,6 +604,21 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
               <span>消息时间</span>
               <span>{detail.row.sent_at ? new Date(detail.row.sent_at).toLocaleString() : "—"}</span>
             </div>
+            {!isIm && detail.row.direction === "out" ? (
+              <div>
+                <div className="hx-field-label">发送前原文</div>
+                <div
+                  style={{
+                    background: "var(--hx-bg-space-700)",
+                    borderRadius: "var(--hx-radius-md)",
+                    padding: "var(--hx-space-2) var(--hx-space-3)",
+                    whiteSpace: "pre-wrap"
+                  }}
+                >
+                  {detail.row.pre_send_body?.trim() || "—"}
+                </div>
+              </div>
+            ) : null}
             <MediaDetail media={detail.media} />
           </div>
         ) : null}

@@ -98,7 +98,7 @@ const wa = {
   },
   readComposeText: () => ipcRenderer.invoke("hx:wa:read-compose-text"),
   clearComposeText: () => ipcRenderer.invoke("hx:wa:clear-compose-text"),
-  sendTranslatedText: (input: { text: string }) => ipcRenderer.invoke("hx:wa:send-translated-text", input),
+  sendTranslatedText: (input: { text: string; original_text?: string }) => ipcRenderer.invoke("hx:wa:send-translated-text", input),
   onOutboundTranslatePreview: (cb: (p: { text: string; error?: string }) => void) => {
     const handler = (_e: unknown, p: { text: string; error?: string }) => cb(p || { text: "" });
     ipcRenderer.on("hx:wa:outbound-translate-preview", handler);

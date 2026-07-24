@@ -63,6 +63,7 @@ import {
   buildSendGuardDrainInjection,
   buildSendGuardTraceDrainInjection,
   buildSendGuardNativeRequestDrainInjection,
+  buildSendGuardArchiveDraftDrainInjection,
   buildSendGuardPolicyInstallInjection,
   buildOutboundTranslationConfigInjection,
   buildOutboundTranslationRequestDrainInjection,
@@ -173,6 +174,72 @@ let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
 const archiveTrace = new WhatsAppArchiveTrace();
+type ArchivePreSendDraft = {
+  conversationId: string;
+  finalBodyHash: string;
+  originalText: string;
+  capturedAtMs: number;
+  reasonCode: string;
+};
+const archivePreSendDrafts: ArchivePreSendDraft[] = [];
+
+function archiveTextHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 24);
+}
+
+function pruneArchivePreSendDrafts(now = Date.now()): void {
+  for (let i = archivePreSendDrafts.length - 1; i >= 0; i--) {
+    if (now - archivePreSendDrafts[i]!.capturedAtMs > 2 * 60_000) archivePreSendDrafts.splice(i, 1);
+  }
+}
+
+function rememberArchivePreSendBody(conversationId: string, finalBody: string, originalText: string, reasonCode: string): void {
+  const conv = String(conversationId || "").trim();
+  const final_ = String(finalBody || "").trim();
+  const original = String(originalText || "").trim();
+  if (!conv || !final_ || !original) return;
+  const now = Date.now();
+  pruneArchivePreSendDrafts(now);
+  const hash = archiveTextHash(final_);
+  const last = archivePreSendDrafts[archivePreSendDrafts.length - 1];
+  if (last && last.conversationId === conv && last.finalBodyHash === hash && last.originalText === original && now - last.capturedAtMs < 1500) {
+    return;
+  }
+  archivePreSendDrafts.push({
+    conversationId: conv,
+    finalBodyHash: hash,
+    originalText: original.slice(0, 32_768),
+    capturedAtMs: now,
+    reasonCode: String(reasonCode || "archive_presend")
+  });
+  if (archivePreSendDrafts.length > 60) archivePreSendDrafts.splice(0, archivePreSendDrafts.length - 60);
+}
+
+function resolveArchivePreSendBody(input: { direction: "in" | "out"; conversation_id: string; body?: string; sent_at?: string }): string | undefined {
+  if (input.direction !== "out") return undefined;
+  const conv = String(input.conversation_id || "").trim();
+  const body = String(input.body || "").trim();
+  if (!conv || !body) return undefined;
+  const targetHash = archiveTextHash(body);
+  const sentAtMs = input.sent_at ? Date.parse(input.sent_at) : NaN;
+  pruneArchivePreSendDrafts(Number.isFinite(sentAtMs) ? sentAtMs : Date.now());
+  let bestIdx = -1;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (let i = archivePreSendDrafts.length - 1; i >= 0; i--) {
+    const row = archivePreSendDrafts[i]!;
+    if (row.conversationId !== conv || row.finalBodyHash !== targetHash) continue;
+    const delta = Math.abs((Number.isFinite(sentAtMs) ? sentAtMs : Date.now()) - row.capturedAtMs);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0 || bestDelta > 2 * 60_000) return undefined;
+  const [hit] = archivePreSendDrafts.splice(bestIdx, 1);
+  return hit?.originalText;
+}
+
+archiveTrace.setPreSendBodyResolver(resolveArchivePreSendBody);
 
 /**
  * Presence 心跳：登录后定期上报 WA + 进行中会话，供管理员接管工作台比对。
@@ -2380,6 +2447,22 @@ function registerIpc(): void {
   const nativeReplacePlaceholder = async (autoSend: boolean, placeholder: string): Promise<void> => {
     await nativeReplaceComposerText(autoSend, placeholder || "🔒");
   };
+  const drainSendGuardArchiveDrafts = async (): Promise<number> => {
+    const chatCtx = await execWA(buildActiveChatArchiveContextInjection()) as Record<string, unknown> | null;
+    if (!chatCtx || chatCtx.ok !== true || typeof chatCtx.conversation_id !== "string" || !chatCtx.conversation_id) {
+      return 0;
+    }
+    const res = await execWA(buildSendGuardArchiveDraftDrainInjection());
+    const drafts = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    const conversationId = String(chatCtx.conversation_id || "");
+    for (const row of drafts) {
+      const originalText = typeof row.original_text === "string" ? row.original_text : "";
+      const finalText = typeof row.final_text === "string" ? row.final_text : "";
+      if (!originalText.trim() || !finalText.trim()) continue;
+      rememberArchivePreSendBody(conversationId, finalText, originalText, String(row.reason_code || "sendguard_archive_capture"));
+    }
+    return drafts.length;
+  };
   const drainSendGuardNativeRequests = async (): Promise<number> => {
     const res = await execWA(buildSendGuardNativeRequestDrainInjection());
     const requests = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
@@ -2559,6 +2642,9 @@ function registerIpc(): void {
     if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
     if (!sendGuardNativeTimer) {
       sendGuardNativeTimer = setInterval(() => {
+        void drainSendGuardArchiveDrafts().catch(() => {
+          diagLog("sendguard_archive_drain_failed", { no_chat_text_logged: true });
+        });
         void drainSendGuardNativeRequests().catch(() => {
           diagLog("sendguard_native_drain_failed", { no_chat_text_logged: true });
         });
@@ -2923,6 +3009,7 @@ function registerIpc(): void {
   ipcMain.handle("hx:wa:send-translated-text", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
     const text = typeof p.text === "string" ? p.text.trim() : "";
+    const originalText = typeof p.original_text === "string" ? p.original_text.trim() : "";
     if (!text) return { ok: false, error: "empty_text" };
     if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
     try {
@@ -2938,6 +3025,12 @@ function registerIpc(): void {
         /* ignore */
       }
       await delay(40);
+      if (originalText && originalText !== text) {
+        const chatCtx = await execWA(buildActiveChatArchiveContextInjection()) as Record<string, unknown> | null;
+        if (chatCtx && chatCtx.ok === true && typeof chatCtx.conversation_id === "string" && chatCtx.conversation_id) {
+          rememberArchivePreSendBody(chatCtx.conversation_id, text, originalText, "translated_text_send");
+        }
+      }
 
       let result = (await execWA(buildOutboundTranslationSendInjection(text))) as Record<string, unknown> | null;
       const ok = Boolean(result && result.ok === true);

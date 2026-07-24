@@ -147,7 +147,7 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
       onBeforeSend?.();
       // 等 React 露出 WA WebContentsView
       await new Promise((r) => setTimeout(r, 180));
-      const res = await window.hx?.wa?.sendTranslatedText?.({ text: payload });
+      const res = await window.hx?.wa?.sendTranslatedText?.({ text: payload, original_text: original.trim() || undefined });
       if (!res || res.ok === false) {
         setError(res?.error || res?.reason || "发送失败");
         return;

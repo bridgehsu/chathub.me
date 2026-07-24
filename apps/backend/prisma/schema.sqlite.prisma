@@ -579,6 +579,7 @@ model ArchivedMessage {
   peerAccountEnc  String?   @map("peer_account_enc")
   peerNameEnc     String?   @map("peer_name_enc")
   bodyEnc         String?   @map("body_enc")            // 首版正文（加密）
+  preSendBodyEnc  String?   @map("pre_send_body_enc")   // 外发发送前原文（加密）
   editedBodyEnc   String?   @map("edited_body_enc")     // 最新编辑（加密）
   edited          Boolean   @default(false)
   editCount       Int       @default(0) @map("edit_count")
