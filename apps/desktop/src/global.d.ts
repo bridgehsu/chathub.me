@@ -8,24 +8,69 @@ type FingerprintRuntimeStatus = {
   ua_applied: string;
   bluetooth_policy: "block" | "allow";
   webrtc_policy: "disable" | "replace" | "passthrough";
+  privacy_injection?: boolean;
   permission_handler: true;
   rebuild_required: boolean;
   last_error?: string;
 };
 
 interface HxWaBridge {
-  openEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{
+  openEnvironment(env: {
+    tenant_id: string;
+    user_id: string;
+    role?: string;
+    account_env_id?: string;
+    fingerprint?: object;
+    proxy?: object;
+  }): Promise<{
     opened: boolean;
     reused?: boolean;
     environment_hash?: string;
     error?: string;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
-  rebuildEnvironment(env: { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: object }): Promise<{
+  rebuildEnvironment(env: {
+    tenant_id: string;
+    user_id: string;
+    role?: string;
+    account_env_id?: string;
+    fingerprint?: object;
+    proxy?: object;
+  }): Promise<{
     rebuilt: boolean;
     environment_hash?: string;
     error?: string;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
+  }>;
+  testProxy(proxy: {
+    enabled: boolean;
+    type?: string;
+    host?: string;
+    port?: string;
+    username?: string;
+    password?: string;
+  }): Promise<{ ok: boolean; ms?: number; error?: string; status?: number }>;
+  probeFingerprint(): Promise<{
+    ok: boolean;
+    probed_at?: string;
+    user_agent?: string;
+    platform?: string;
+    language?: string;
+    languages?: string[];
+    hardware_concurrency?: number | null;
+    device_memory?: number | null;
+    do_not_track?: string | null;
+    webgl_vendor?: string | null;
+    webgl_renderer?: string | null;
+    webgpu?: string;
+    speech_voices_count?: number | null;
+    battery?: { charging: boolean | null; level: number | null } | null;
+    screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
+    timezone?: string;
+    hx_webrtc_marker?: string | null;
+    hx_privacy_marker?: string | null;
+    client_rect_sample?: { width: number; height: number } | null;
+    error?: string;
   }>;
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
   setBounds(r: { x: number; y: number; width: number; height: number }): void;

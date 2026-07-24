@@ -164,28 +164,65 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(messagePanel.scrollTop).toBe(100);
   });
 
-  it("reserves translate buttons under image and voice bubbles without collecting media bytes", () => {
+  it("reserves voice translate button; image bubbles show open-viewer hint instead", () => {
     const collected = run<{ targets: TranslationTarget[]; requested: number }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
     const imageButton = document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-translate-button="image"]') as HTMLButtonElement | null;
+    const imageHint = document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-image-hint]') as HTMLElement | null;
     const voiceButton = document.querySelector('[data-id="true_test@c.us_MSG7"] [data-hx-media-translate-button="audio"]') as HTMLButtonElement | null;
-    expect(imageButton).toBeTruthy();
+    expect(imageButton).toBeNull();
+    expect(imageHint?.textContent).toMatch(/点开大图/);
     expect(voiceButton).toBeTruthy();
     expect(collected.targets.some((target) => target.message_fingerprint_hash.includes("MSG2") || target.message_fingerprint_hash.includes("MSG7"))).toBe(false);
-    imageButton?.click();
     voiceButton?.click();
-    expect(document.querySelector('[data-id="true_test@c.us_MSG2"]')?.getAttribute("data-hx-media-translation-requested")).toBe("image");
     expect(document.querySelector('[data-id="true_test@c.us_MSG7"]')?.getAttribute("data-hx-media-translation-requested")).toBe("audio");
+  });
+
+  it("still offers image OCR hint for flat landscape thumbs (short height)", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const flat = document.querySelector('[data-id="true_test@c.us_MSG2"] img') as HTMLImageElement | null;
+    expect(flat?.getAttribute("height")).toBe("48");
+    expect(document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-image-hint]')).toBeTruthy();
+    expect(document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-translate-button="image"]')).toBeNull();
+  });
+
+  it("does not offer image OCR on group text bubbles that only have an avatar blob", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const groupText = document.querySelector('[data-id="true_g.us_MSG8"]');
+    expect(groupText?.querySelector('img[src^="blob:"]')).toBeTruthy();
+    expect(groupText?.querySelector('[data-hx-media-translate-button="image"]')).toBeNull();
+    expect(groupText?.querySelector("[data-hx-media-image-hint]")).toBeNull();
+  });
+
+  it("viewer translate stamps original bubble by open-image msg id", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const bubble = document.querySelector('[data-id="true_test@c.us_MSG2"]') as HTMLElement;
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", "true_test@c.us_MSG2");
+    bubble.setAttribute("data-hx-media-msg-id", "true_test@c.us_MSG2");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/full-image";
+    Object.defineProperty(big, "naturalWidth", { value: 800 });
+    Object.defineProperty(big, "naturalHeight", { value: 400 });
+    big.getBoundingClientRect = () =>
+      ({ x: 10, y: 10, width: 640, height: 360, top: 10, left: 10, bottom: 370, right: 650, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn?.click();
+    expect(bubble.getAttribute("data-hx-media-translation-requested")).toBe("image");
+    expect(bubble.getAttribute("data-hx-media-prefer-viewer")).toBe("1");
+    expect(bubble.getAttribute("data-hx-media-awaiting-id")).toBe("true_test@c.us_MSG2");
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
   });
 
   it("applies each image translation result to its own bubble (no cross-overwrite)", () => {
     run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
-    const firstBtn = document.querySelector('[data-id="true_test@c.us_MSG2"] [data-hx-media-translate-button="image"]') as HTMLButtonElement;
-    const secondBtn = document.querySelector('[data-id="true_test@c.us_MSG2B"] [data-hx-media-translate-button="image"]') as HTMLButtonElement;
-    expect(firstBtn).toBeTruthy();
-    expect(secondBtn).toBeTruthy();
-    firstBtn.click();
-    secondBtn.click();
-
     const firstId = "true_test@c.us_MSG2";
     const secondId = "true_test@c.us_MSG2B";
     document.querySelector(`[data-id="${firstId}"]`)?.setAttribute("data-hx-media-awaiting-id", firstId);

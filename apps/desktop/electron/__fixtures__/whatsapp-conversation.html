@@ -18,7 +18,7 @@
       </div>
       <!-- 图片 -->
       <div data-id="true_test@c.us_MSG2" data-testid="msg-container" data-pre-plain-text="[12:01, 6/29] A: ">
-        <div data-testid="image-thumb"><img src="blob:https://web.whatsapp.com/abc"></div>
+        <div data-testid="image-thumb"><img src="blob:https://web.whatsapp.com/abc" width="280" height="48" style="width:280px;height:48px"></div>
       </div>
       <!-- 第二张图片：用于验证多图翻译结果不串台 -->
       <div data-id="true_test@c.us_MSG2B" data-testid="msg-container" data-pre-plain-text="[12:01, 6/29] A: ">
@@ -45,6 +45,8 @@
       <!-- 群聊：发送者昵称在气泡顶部独立 selectable-text，正文在 .copyable-text（不得把人名当正文） -->
       <div data-id="true_g.us_MSG8" data-testid="msg-container" data-pre-plain-text="[12:07, 6/29] 英杰刘: ">
         <span data-testid="author" class="selectable-text" dir="auto">英杰刘</span>
+        <!-- 群聊头像 blob：不得误判为「翻译图片」 -->
+        <img data-testid="contact-photo" alt="avatar" width="40" height="40" src="blob:https://web.whatsapp.com/avatar-msg8" style="width:40px;height:40px" />
         <div class="copyable-text"><span class="selectable-text" dir="ltr">【0717会议纪要】请大家查收会议链接</span></div>
         <div data-testid="msg-meta"><span>15:45</span></div>
       </div>

@@ -20,16 +20,33 @@ type WaStatus = {
     ua_applied: string;
     bluetooth_policy: "block" | "allow";
     webrtc_policy: "disable" | "replace" | "passthrough";
+    privacy_injection?: boolean;
     permission_handler: true;
     rebuild_required: boolean;
     last_error?: string;
   } | null;
 };
-type WaEnvironment = { tenant_id: string; user_id: string; role?: string; account_env_id?: string; fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean } };
+type WaEnvironment = {
+  tenant_id: string;
+  user_id: string;
+  role?: string;
+  account_env_id?: string;
+  fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean };
+  proxy?: {
+    enabled: boolean;
+    type?: string;
+    host?: string;
+    port?: string;
+    username?: string;
+    password?: string;
+  };
+};
 
 const wa = {
   openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:open-environment", env),
   rebuildEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:rebuild-environment", env),
+  testProxy: (proxy: NonNullable<WaEnvironment["proxy"]>) => ipcRenderer.invoke("hx:wa:test-proxy", proxy),
+  probeFingerprint: () => ipcRenderer.invoke("hx:wa:probe-fingerprint"),
   closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),

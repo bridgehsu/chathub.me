@@ -8,7 +8,13 @@ import { writeAudit } from "../audit/write.js";
 import { containsForbiddenTranslationField, detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
 import { getEffectiveGoogleTranslateApiKey } from "../settings/integrations.js";
 import { getOutboundProxyDispatcher } from "../http/proxy.js";
-import { ocrWithGoogleVision, sttWithGoogleSpeech, GoogleMediaError, sniffAudioFormat } from "./media-google.js";
+import {
+  ocrWithGoogleVision,
+  sttWithGoogleSpeech,
+  GoogleMediaError,
+  sniffAudioFormat,
+  speechRecognizeTimeoutMs
+} from "./media-google.js";
 import { translateWithGoogle } from "./google.js";
 import {
   translateWithFallback,
@@ -430,12 +436,13 @@ export async function translationAdminRoutes(app: FastifyInstance): Promise<void
           dispatcher: dispatcher ?? undefined
         });
       } else {
+        // 40s+ 语音在 20s 超时下极易 PROVIDER_TIMEOUT；按体积放大（上限 120s）
         recognized = await sttWithGoogleSpeech({
           apiKey,
           audioBase64: body.content_base64,
           mimeType: mime,
           languageHint: body.source_lang,
-          timeoutMs: Math.max(setting.timeoutMs, 20000),
+          timeoutMs: speechRecognizeTimeoutMs(byteLen, setting.timeoutMs),
           dispatcher: dispatcher ?? undefined
         });
       }

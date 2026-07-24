@@ -35,7 +35,6 @@ import {
 } from "../api/translationPolicy";
 import { useUpdateGate } from "../app/UpdateProvider";
 import {
-  createEnvironmentRemote,
   createGroupRemote,
   loadCachedGroups,
   loadCollapsedGroupIds,
@@ -53,10 +52,11 @@ import {
   clearFingerprintDirty,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
+import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
-import type { FingerprintConfig } from "../api/sessionEnvApi";
 import { patchSessionEnvironment } from "../api/sessionEnvApi";
+import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
   translation: "翻译设置",
@@ -92,6 +92,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
+  const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
+  const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
   const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
@@ -116,6 +118,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       setEnvGroups(synced.groups);
       setSessionEnvs(synced.envs);
       setFingerprintConfigs(loadFingerprintConfigs(user));
+      setProxyConfigs(loadProxyConfigs(user));
+      setProtocolConfigs(loadProtocolConfigs(user));
       if (!synced.envs.some((e) => e.id === ws.selectedEnvId)) {
         ws.setSelectedEnvId(synced.envs[0]?.id ?? "");
       }
@@ -152,17 +156,22 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
   const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
   const envLoggedOut = env?.loginStatus === "logged_out";
-  const launchNewSession = (fingerprint: FingerprintConfig) => {
+  const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
       const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-      const nextEnv = await createEnvironmentRemote(user, sessionEnvs, defaultGroupId, fingerprint);
-      const withFp = { ...nextEnv, fingerprintOn: fingerprint.enabled !== false };
-      const next = [...sessionEnvs, withFp];
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-      saveFingerprintConfig(user, nextEnv.id, fingerprint);
-      setFingerprintConfigs(loadFingerprintConfigs(user));
-      ws.setSelectedEnvId(nextEnv.id);
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId,
+        fingerprint: payload.fingerprint,
+        proxy: payload.proxy,
+        protocol: payload.protocol
+      });
+      setSessionEnvs(result.nextEnvs);
+      setFingerprintConfigs(result.fingerprintConfigs);
+      setProxyConfigs(result.proxyConfigs);
+      setProtocolConfigs(result.protocolConfigs);
+      ws.setSelectedEnvId(result.nextEnv.id);
       setSessionConfigMode("create");
       setEditingEnvId(null);
       ws.closeSessionConfig();
@@ -175,21 +184,28 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.openSessionConfig();
   };
 
-  const saveExistingFingerprint = (fingerprint: FingerprintConfig) => {
+  const saveExistingFingerprint = (payload: SessionLaunchPayload) => {
     const envId = editingEnvId;
     if (!envId) return;
+    const { fingerprint, proxy, protocol } = payload;
     void (async () => {
       saveFingerprintConfig(user, envId, fingerprint);
+      saveProxyConfig(user, envId, proxy);
+      saveProtocolConfig(user, envId, protocol);
       setFingerprintConfigs(loadFingerprintConfigs(user));
+      setProxyConfigs(loadProxyConfigs(user));
+      setProtocolConfigs(loadProtocolConfigs(user));
       const nextEnvs = sessionEnvs.map((e) =>
-        e.id === envId ? { ...e, fingerprintOn: fingerprint.enabled !== false } : e
+        e.id === envId
+          ? { ...e, fingerprintOn: fingerprint.enabled !== false, proxyOn: proxy.enabled === true }
+          : e
       );
       setSessionEnvs(nextEnvs);
       saveLocalSessionEnvironments(user, nextEnvs);
 
       let patchedOnline = false;
       try {
-        await patchSessionEnvironment(envId, { fingerprint });
+        await patchSessionEnvironment(envId, { fingerprint, proxy, protocol });
         clearFingerprintDirty(user, envId);
         patchedOnline = true;
       } catch {
@@ -203,7 +219,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           user_id: user.user_id,
           role: user.role,
           account_env_id: envId,
-          fingerprint
+          fingerprint,
+          proxy
         });
         if (rebuilt.rebuilt) {
           await recordDesktopAudit({
@@ -217,6 +234,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               os: fingerprint.os,
               bluetooth: fingerprint.bluetooth,
               webrtc: fingerprint.webrtc,
+              proxy_enabled: proxy.enabled === true,
+              protocol_enabled: protocol.enabled === true,
               ...(rebuilt.fingerprint_runtime?.config_digest
                 ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
                 : {}),
@@ -480,7 +499,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         if (/translate_failed/i.test(blob)) return "已识别但翻译失败，请稍后重试";
         if (/NO_TEXT_DETECTED|no_text/i.test(blob)) return "未识别到文字内容";
         if (/media_too_large|413/i.test(blob)) return "媒体文件过大，请压缩后重试";
-        if (/media_extract/i.test(blob)) return "无法读取媒体，请打开大图或播放语音后再试";
+        if (/media_extract/i.test(blob)) return "无法读取图片/语音内容，请确保预览已显示后再试";
         if (e.code === "network") return "无法连接后端，请确认服务已启动";
         // 后端若返回了安全 message，优先展示（避免笼统「服务异常」）
         if (e.message && e.message !== "服务异常，请稍后重试。" && e.message !== "请求参数不合法。") {
@@ -523,7 +542,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           }
           if (drained?.error) {
             await bridge.resetStuckMedia?.();
-            toast("读取媒体失败，请打开大图后重试", "danger", 3600);
+            toast("读取媒体失败，请稍后重试", "danger", 3600);
             return;
           }
           const mediaReqs = drained?.requests ?? [];
@@ -545,9 +564,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               error_code: err.error,
               error_safe_message:
                 err.error === "media_extract_timeout"
-                  ? "读取媒体超时，请打开大图/播放后再试"
+                  ? "读取媒体超时，请确保预览已显示后再试"
+                  : err.error === "viewer_image_not_ready"
+                    ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
                   : err.error === "media_extract_failed"
-                    ? "无法读取媒体内容，请打开大图/播放后再试"
+                    ? "无法读取图片内容，请点开大图加载完成后再试"
                     : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);
@@ -584,6 +605,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             try {
               toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              // 语音：抽媒体+转 WAV+上传+Speech（40s 音频常需 40–90s），桌面墙钟须大于后端 STT 超时
+              const recognizeBudgetMs = req.kind === "audio" ? 150_000 : 60_000;
               const recognized = await withTimeout(
                 recognizeAndTranslateMedia({
                   kind: req.kind,
@@ -597,7 +620,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   account_env_id: ws.selectedEnvId,
                   fallback_provider: policy.fallback_provider
                 }),
-                60000,
+                recognizeBudgetMs,
                 "media_recognize_timeout"
               );
               const applyOut = await bridge.applyMediaResults?.([{
@@ -711,6 +734,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               user={user}
               accountEnvId={ws.selectedEnvId}
               fingerprint={fingerprintConfigs[ws.selectedEnvId]}
+              proxy={proxyConfigs[ws.selectedEnvId]}
               backendOnline={backendOnline}
               onOpenTts={ws.openTtsGenerate}
               onOpenVoiceSample={ws.openTtsVoiceSample}
@@ -761,8 +785,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         }}
         mode={sessionConfigMode}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
+        initialProxy={editingEnvId ? proxyConfigs[editingEnvId] ?? null : null}
+        initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
         onLaunch={launchNewSession}
         onSaveEdit={saveExistingFingerprint}
+        onTestProxy={async (proxy) => {
+          const wa = window.hx?.wa;
+          if (!wa?.testProxy) return { ok: false, error: "test_unavailable" };
+          return wa.testProxy(proxy);
+        }}
       />
 
       <Modal

@@ -1,6 +1,7 @@
 /**
- * WhatsApp 会话环境指纹策略：UA / 权限 / WebRTC。
+ * WhatsApp 会话环境指纹策略：UA / 权限 / WebRTC / 隐私 API 注入。
  * 可从 main 与单测引用；注入脚本只含策略，不含聊天正文。
+ * 定位：企业多账号隔离与隐私保护，非对抗平台风控。
  */
 import { createHash } from "node:crypto";
 import type { Session } from "electron";
@@ -16,10 +17,30 @@ export type FingerprintRuntime = {
   ua_applied: string;
   bluetooth_policy: BluetoothPolicy;
   webrtc_policy: WebrtcPolicy;
+  privacy_injection: boolean;
   permission_handler: true;
   rebuild_required: boolean;
   last_error?: string;
 };
+
+const DIGEST_KEYS = [
+  "enabled",
+  "os",
+  "user_agent",
+  "bluetooth",
+  "webrtc",
+  "cpu_cores",
+  "memory",
+  "webgl_metadata",
+  "webgpu",
+  "webgl_image",
+  "speech_voices",
+  "battery",
+  "do_not_track",
+  "client_rects",
+  "port_scan_protection",
+  "allowed_port_range"
+] as const;
 
 const CHROME_MAJOR = (typeof process !== "undefined" && process.versions?.chrome
   ? process.versions.chrome
@@ -39,14 +60,18 @@ export function environmentUserAgent(fingerprint?: Record<string, unknown> | nul
 /** 用于判断缓存 view 是否需要因指纹变更而重建。 */
 export function fingerprintConfigDigest(fingerprint?: Record<string, unknown> | null): string {
   const fp = fingerprint && typeof fingerprint === "object" ? fingerprint : {};
-  const payload = [
-    fp.enabled === false ? "0" : "1",
-    String(fp.os ?? ""),
-    String(fp.user_agent ?? "").trim(),
-    String(fp.bluetooth ?? ""),
-    String(fp.webrtc ?? "")
-  ].join("|");
+  const payload = DIGEST_KEYS.map((key) => {
+    if (key === "enabled") return fp.enabled === false ? "0" : "1";
+    if (key === "user_agent") return String(fp.user_agent ?? "").trim();
+    return String(fp[key] ?? "");
+  }).join("|");
   return createHash("sha256").update(payload).digest("hex").slice(0, 16);
+}
+
+function fpMode(fingerprint: Record<string, unknown> | null | undefined, key: string, fallback = "真实"): string {
+  if (!fingerprint || fingerprint.enabled === false) return "真实";
+  const v = fingerprint[key];
+  return typeof v === "string" && v ? v : fallback;
 }
 
 export function resolveBluetoothPolicy(fingerprint?: Record<string, unknown> | null): BluetoothPolicy {
@@ -88,6 +113,62 @@ export function applySessionPermissionPolicy(ses: Session, fingerprint?: Record<
     ses.setPermissionCheckHandler((_wc, permission) => decide(String(permission)));
   } catch {
     /* older Electron may lack check handler */
+  }
+}
+
+export type PortRange = { min: number; max: number };
+
+/** 解析允许端口范围，默认 1024-65535。 */
+export function parseAllowedPortRange(raw?: unknown): PortRange {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  const m = text.match(/^(\d{1,5})\s*-\s*(\d{1,5})$/);
+  if (!m) return { min: 1024, max: 65535 };
+  const min = Math.min(65535, Math.max(1, Number(m[1])));
+  const max = Math.min(65535, Math.max(1, Number(m[2])));
+  return min <= max ? { min, max } : { min: max, max: min };
+}
+
+function extractLocalhostPort(url: string): number | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]" && host !== "::1") return null;
+    if (u.port) return Number(u.port);
+    if (u.protocol === "https:") return 443;
+    if (u.protocol === "http:") return 80;
+    if (u.protocol === "ws:") return 80;
+    if (u.protocol === "wss:") return 443;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 端口扫描保护：拦截访问本机且端口不在允许范围内的请求。
+ * 仅用于降低页面探测本地服务的能力（隐私隔离）。
+ */
+export function applySessionPortScanProtection(
+  ses: Session,
+  fingerprint?: Record<string, unknown> | null
+): void {
+  if (!fingerprint || fingerprint.enabled === false) return;
+  if (String(fingerprint.port_scan_protection ?? "开启") !== "开启") return;
+  const range = parseAllowedPortRange(fingerprint.allowed_port_range);
+  try {
+    ses.webRequest.onBeforeRequest(
+      { urls: ["*://127.0.0.1/*", "*://localhost/*", "*://[::1]/*"] },
+      (details, callback) => {
+        const port = extractLocalhostPort(details.url);
+        if (port != null && (port < range.min || port > range.max)) {
+          callback({ cancel: true });
+          return;
+        }
+        callback({});
+      }
+    );
+  } catch {
+    /* ignore */
   }
 }
 
@@ -177,6 +258,257 @@ export function buildWebRtcPolicyInjection(policy: WebrtcPolicy): string {
   })()`;
 }
 
+/**
+ * 页面侧隐私 API 注入：CPU/内存/WebGL/WebGPU/语音/电池/DNT/ClientRects。
+ * 「真实」跳过对应补丁；enabled=false 时整段为 no-op 标记。
+ */
+export function buildPrivacyApiInjection(fingerprint?: Record<string, unknown> | null): string {
+  if (!fingerprint || fingerprint.enabled === false) {
+    return "(function(){try{window.__hxFingerprintPrivacy='off';}catch(e){}return{ok:true,privacy:'off'};})()";
+  }
+  const seed = fingerprintConfigDigest(fingerprint);
+  const cpu = fpMode(fingerprint, "cpu_cores");
+  const mem = fpMode(fingerprint, "memory");
+  const webglMeta = fpMode(fingerprint, "webgl_metadata");
+  const webgpu = fpMode(fingerprint, "webgpu", "基于 WebGL");
+  const webglImage = fpMode(fingerprint, "webgl_image", "噪音");
+  const voices = fpMode(fingerprint, "speech_voices", "隐私");
+  const battery = fpMode(fingerprint, "battery", "隐私");
+  const dnt = fpMode(fingerprint, "do_not_track", "开启");
+  const rects = fpMode(fingerprint, "client_rects", "替换");
+  const portScan = fpMode(fingerprint, "port_scan_protection", "开启");
+  const portRange = parseAllowedPortRange(fingerprint.allowed_port_range);
+
+  // 自定义无数值 UI 时使用稳定默认，保证同配置可复现
+  const cpuVal = cpu === "自定义" ? 8 : 0;
+  const memVal = mem === "自定义" ? 8 : 0;
+  const patchCpu = cpu === "自定义";
+  const patchMem = mem === "自定义";
+  const patchWebglMeta = webglMeta === "关闭硬件加速" || webglMeta === "自定义";
+  const softWebgl = webglMeta === "关闭硬件加速";
+  const patchWebgpu = webgpu === "禁用" || webgpu === "基于 WebGL";
+  const disableWebgpu = webgpu === "禁用";
+  const patchWebglImage = webglImage === "噪音";
+  const patchVoices = voices === "隐私";
+  const patchBattery = battery === "隐私";
+  const patchDnt = dnt === "开启" || dnt === "关闭";
+  const dntValue = dnt === "开启" ? "1" : "0";
+  const patchRects = rects === "替换";
+  const patchPortScan = portScan === "开启";
+
+  return `(function(){
+    try {
+      var seed = ${JSON.stringify(seed)};
+      function def(obj, key, getter) {
+        try {
+          Object.defineProperty(obj, key, { configurable: true, enumerable: true, get: getter });
+        } catch (e) {}
+      }
+      function hash(s) {
+        var h = 2166136261;
+        for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+        return h >>> 0;
+      }
+      var seedNum = hash(seed);
+
+      ${patchCpu ? `def(Navigator.prototype, 'hardwareConcurrency', function(){ return ${cpuVal}; });` : ""}
+      ${patchMem ? `def(Navigator.prototype, 'deviceMemory', function(){ return ${memVal}; });` : ""}
+
+      ${
+        patchDnt
+          ? `def(Navigator.prototype, 'doNotTrack', function(){ return ${JSON.stringify(dntValue)}; });
+      try { def(window, 'doNotTrack', function(){ return ${JSON.stringify(dntValue)}; }); } catch (e0) {}`
+          : ""
+      }
+
+      ${
+        patchVoices
+          ? `try {
+        if (window.speechSynthesis) {
+          window.speechSynthesis.getVoices = function(){ return []; };
+          window.speechSynthesis.addEventListener('voiceschanged', function(){});
+        }
+      } catch (e1) {}`
+          : ""
+      }
+
+      ${
+        patchBattery
+          ? `try {
+        Navigator.prototype.getBattery = function(){
+          return Promise.resolve({
+            charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1,
+            addEventListener: function(){}, removeEventListener: function(){}, dispatchEvent: function(){ return false; }
+          });
+        };
+      } catch (e2) {}`
+          : ""
+      }
+
+      ${
+        patchWebgpu
+          ? disableWebgpu
+            ? `try { def(Navigator.prototype, 'gpu', function(){ return undefined; }); } catch (e3) {}`
+            : `try {
+        var gpu = navigator.gpu;
+        if (gpu && gpu.requestAdapter) {
+          var origReq = gpu.requestAdapter.bind(gpu);
+          gpu.requestAdapter = function(){ return Promise.resolve(null); };
+        }
+      } catch (e4) {}`
+          : ""
+      }
+
+      ${
+        patchWebglMeta || patchWebglImage
+          ? `(function(){
+        var VENDOR = 0x1F00;
+        var RENDERER = 0x1F01;
+        var UNMASKED_VENDOR = 0x9245;
+        var UNMASKED_RENDERER = 0x9246;
+        var soft = ${softWebgl ? "true" : "false"};
+        var customMeta = ${webglMeta === "自定义" ? "true" : "false"};
+        var vendorStr = soft ? 'Google Inc.' : (customMeta ? 'HX Privacy' : '');
+        var rendererStr = soft ? 'Google SwiftShader' : (customMeta ? 'HX Privacy GPU' : '');
+        var noiseOn = ${patchWebglImage ? "true" : "false"};
+
+        function wrapCtx(proto) {
+          if (!proto || proto.__hxFpWebgl) return;
+          proto.__hxFpWebgl = true;
+          var origGet = proto.getParameter;
+          if (origGet && (soft || customMeta)) {
+            proto.getParameter = function(pname) {
+              if (pname === UNMASKED_VENDOR || pname === VENDOR) return vendorStr || origGet.call(this, pname);
+              if (pname === UNMASKED_RENDERER || pname === RENDERER) return rendererStr || origGet.call(this, pname);
+              return origGet.call(this, pname);
+            };
+          }
+          if (noiseOn && proto.readPixels) {
+            var origRead = proto.readPixels;
+            proto.readPixels = function() {
+              var ret = origRead.apply(this, arguments);
+              try {
+                var buf = arguments[6];
+                if (buf && buf.length) {
+                  var i = seedNum % buf.length;
+                  buf[i] = (buf[i] + 1) & 0xff;
+                }
+              } catch (e5) {}
+              return ret;
+            };
+          }
+        }
+        try {
+          if (window.WebGLRenderingContext) wrapCtx(WebGLRenderingContext.prototype);
+          if (window.WebGL2RenderingContext) wrapCtx(WebGL2RenderingContext.prototype);
+        } catch (e6) {}
+      })();`
+          : ""
+      }
+
+      ${
+        patchRects
+          ? `(function(){
+        function jitter(v, i) {
+          var n = ((seedNum >>> (i % 16)) & 7) * 0.001;
+          return v + n;
+        }
+        function wrapRect(fn) {
+          return function() {
+            var r = fn.apply(this, arguments);
+            if (!r) return r;
+            if (typeof DOMRect === 'function' && r instanceof DOMRect) {
+              return new DOMRect(jitter(r.x,1), jitter(r.y,2), jitter(r.width,3), jitter(r.height,4));
+            }
+            return {
+              x: jitter(r.x||r.left||0,1), y: jitter(r.y||r.top||0,2),
+              width: jitter(r.width||0,3), height: jitter(r.height||0,4),
+              top: jitter(r.top||0,2), left: jitter(r.left||0,1),
+              bottom: jitter(r.bottom||0,5), right: jitter(r.right||0,6),
+              toJSON: function(){ return this; }
+            };
+          };
+        }
+        try {
+          if (Element.prototype.getBoundingClientRect) {
+            Element.prototype.getBoundingClientRect = wrapRect(Element.prototype.getBoundingClientRect);
+          }
+          if (Element.prototype.getClientRects) {
+            var origList = Element.prototype.getClientRects;
+            Element.prototype.getClientRects = function() {
+              var list = origList.apply(this, arguments);
+              var out = [];
+              for (var i = 0; i < list.length; i++) {
+                var r = list[i];
+                out.push({
+                  x: jitter(r.x||r.left||0,1), y: jitter(r.y||r.top||0,2),
+                  width: jitter(r.width||0,3), height: jitter(r.height||0,4),
+                  top: jitter(r.top||0,2), left: jitter(r.left||0,1),
+                  bottom: jitter(r.bottom||0,5), right: jitter(r.right||0,6)
+                });
+              }
+              out.item = function(i){ return out[i] || null; };
+              return out;
+            };
+          }
+        } catch (e7) {}
+      })();`
+          : ""
+      }
+
+      ${
+        patchPortScan
+          ? `(function(){
+        var minP = ${portRange.min};
+        var maxP = ${portRange.max};
+        function blocked(url) {
+          try {
+            var u = new URL(String(url), location.href);
+            var h = (u.hostname || '').toLowerCase();
+            if (h !== '127.0.0.1' && h !== 'localhost' && h !== '[::1]' && h !== '::1') return false;
+            var p = u.port ? Number(u.port) : (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80);
+            return p < minP || p > maxP;
+          } catch (e) { return false; }
+        }
+        try {
+          var OF = window.fetch;
+          if (OF) {
+            window.fetch = function(input, init) {
+              var url = typeof input === 'string' ? input : (input && input.url);
+              if (blocked(url)) return Promise.reject(new TypeError('HX_PORT_SCAN_BLOCKED'));
+              return OF.apply(this, arguments);
+            };
+          }
+        } catch (e8) {}
+        try {
+          var XO = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function() {
+            if (blocked(arguments[1])) throw new Error('HX_PORT_SCAN_BLOCKED');
+            return XO.apply(this, arguments);
+          };
+        } catch (e9) {}
+        try {
+          var WS = window.WebSocket;
+          if (WS) {
+            window.WebSocket = function(url, protocols) {
+              if (blocked(url)) throw new Error('HX_PORT_SCAN_BLOCKED');
+              return protocols !== undefined ? new WS(url, protocols) : new WS(url);
+            };
+            window.WebSocket.prototype = WS.prototype;
+          }
+        } catch (e10) {}
+      })();`
+          : ""
+      }
+
+      window.__hxFingerprintPrivacy = 'on';
+    } catch (e) {
+      try { window.__hxFingerprintPrivacy = 'error'; } catch (e8) {}
+    }
+    return { ok: true, privacy: 'on', seed: ${JSON.stringify(seed)} };
+  })()`;
+}
+
 export function buildFingerprintRuntime(input: {
   partitionHash: string;
   fingerprint?: Record<string, unknown> | null;
@@ -194,6 +526,7 @@ export function buildFingerprintRuntime(input: {
     ua_applied: ua.length > 96 ? ua.slice(0, 96) + "…" : ua,
     bluetooth_policy: resolveBluetoothPolicy(fp),
     webrtc_policy: resolveWebrtcPolicy(fp),
+    privacy_injection: fp?.enabled !== false,
     permission_handler: true,
     rebuild_required: input.rebuildRequired === true,
     ...(input.lastError ? { last_error: input.lastError } : {})
@@ -209,9 +542,141 @@ export function fingerprintAuditSummary(fingerprint?: Record<string, unknown> | 
     os: String(fp.os ?? ""),
     bluetooth: String(fp.bluetooth ?? ""),
     webrtc: String(fp.webrtc ?? ""),
+    cpu_cores: String(fp.cpu_cores ?? ""),
+    memory: String(fp.memory ?? ""),
+    webgl_metadata: String(fp.webgl_metadata ?? ""),
+    webgpu: String(fp.webgpu ?? ""),
+    webgl_image: String(fp.webgl_image ?? ""),
+    speech_voices: String(fp.speech_voices ?? ""),
+    battery: String(fp.battery ?? ""),
+    client_rects: String(fp.client_rects ?? ""),
     config_digest: fingerprintConfigDigest(fp),
     ua_len: ua.length,
     ua_hash: ua ? createHash("sha256").update(ua).digest("hex").slice(0, 12) : null,
     no_chat_text_logged: true
   };
+}
+
+export type FingerprintProbeResult = {
+  ok: boolean;
+  probed_at: string;
+  user_agent: string;
+  platform: string;
+  language: string;
+  languages: string[];
+  hardware_concurrency: number | null;
+  device_memory: number | null;
+  do_not_track: string | null;
+  webgl_vendor: string | null;
+  webgl_renderer: string | null;
+  webgpu: "present" | "absent" | "unknown";
+  speech_voices_count: number | null;
+  battery: { charging: boolean | null; level: number | null } | null;
+  screen: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
+  timezone: string;
+  hx_webrtc_marker: string | null;
+  hx_privacy_marker: string | null;
+  client_rect_sample: { width: number; height: number } | null;
+  error?: string;
+};
+
+/**
+ * 只读采集当前页面实际看到的指纹相关字段（验证策略是否生效）。
+ * 不读取聊天正文，不改 DOM。
+ */
+export function buildFingerprintProbeInjection(): string {
+  return `(async function(){
+    function safe(fn, fallback) {
+      try { return fn(); } catch (e) { return fallback; }
+    }
+    var ua = safe(function(){ return String(navigator.userAgent || ''); }, '');
+    var platform = safe(function(){ return String(navigator.platform || ''); }, '');
+    var language = safe(function(){ return String(navigator.language || ''); }, '');
+    var languages = safe(function(){
+      return Array.isArray(navigator.languages) ? navigator.languages.map(String).slice(0, 8) : [];
+    }, []);
+    var cores = safe(function(){
+      return typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : null;
+    }, null);
+    var mem = safe(function(){
+      return typeof navigator.deviceMemory === 'number' ? navigator.deviceMemory : null;
+    }, null);
+    var dnt = safe(function(){
+      var v = navigator.doNotTrack;
+      return v == null ? null : String(v);
+    }, null);
+
+    var webglVendor = null, webglRenderer = null;
+    safe(function(){
+      var canvas = document.createElement('canvas');
+      var gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (!gl) return;
+      var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        webglVendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '');
+        webglRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      } else {
+        webglVendor = String(gl.getParameter(gl.VENDOR) || '');
+        webglRenderer = String(gl.getParameter(gl.RENDERER) || '');
+      }
+    }, null);
+
+    var webgpu = safe(function(){
+      if (!('gpu' in navigator)) return 'absent';
+      return navigator.gpu ? 'present' : 'absent';
+    }, 'unknown');
+
+    var voicesCount = safe(function(){
+      if (!window.speechSynthesis || !speechSynthesis.getVoices) return null;
+      return speechSynthesis.getVoices().length;
+    }, null);
+
+    var battery = null;
+    try {
+      if (navigator.getBattery) {
+        var b = await navigator.getBattery();
+        battery = {
+          charging: typeof b.charging === 'boolean' ? b.charging : null,
+          level: typeof b.level === 'number' ? b.level : null
+        };
+      }
+    } catch (e1) { battery = null; }
+
+    var rect = safe(function(){
+      var el = document.createElement('div');
+      el.style.cssText = 'position:fixed;left:0;top:0;width:100px;height:50px;opacity:0;pointer-events:none;';
+      document.documentElement.appendChild(el);
+      var r = el.getBoundingClientRect();
+      el.remove();
+      return { width: r.width, height: r.height };
+    }, null);
+
+    return {
+      ok: true,
+      probed_at: new Date().toISOString(),
+      user_agent: ua,
+      platform: platform,
+      language: language,
+      languages: languages,
+      hardware_concurrency: cores,
+      device_memory: mem,
+      do_not_track: dnt,
+      webgl_vendor: webglVendor,
+      webgl_renderer: webglRenderer,
+      webgpu: webgpu,
+      speech_voices_count: voicesCount,
+      battery: battery,
+      screen: {
+        width: safe(function(){ return screen.width; }, 0),
+        height: safe(function(){ return screen.height; }, 0),
+        color_depth: safe(function(){ return screen.colorDepth; }, 0),
+        device_pixel_ratio: safe(function(){ return window.devicePixelRatio || 1; }, 1)
+      },
+      timezone: safe(function(){ return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; }, ''),
+      hx_webrtc_marker: safe(function(){ return window.__hxFingerprintWebrtc ? String(window.__hxFingerprintWebrtc) : null; }, null),
+      hx_privacy_marker: safe(function(){ return window.__hxFingerprintPrivacy ? String(window.__hxFingerprintPrivacy) : null; }, null),
+      client_rect_sample: rect,
+      no_chat_text_logged: true
+    };
+  })()`;
 }

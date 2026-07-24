@@ -21,6 +21,8 @@ export type EnvironmentDto = {
   created_at: string;
   updated_at: string;
   fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
+  protocol?: ProtocolConfig;
 };
 
 export type FingerprintConfig = {
@@ -28,6 +30,22 @@ export type FingerprintConfig = {
   webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
   battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
   allowed_port_range: string;
+};
+
+export type ProxyConfig = {
+  enabled: boolean;
+  type: "http" | "https" | "socks5";
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+};
+
+export type ProtocolConfig = {
+  enabled: boolean;
+  account_label: string;
+  phone_e164: string;
+  note: string;
 };
 
 function groupDto(g: SessionEnvGroup): GroupDto {
@@ -41,10 +59,18 @@ function groupDto(g: SessionEnvGroup): GroupDto {
 
 function envDto(e: AccountEnv): EnvironmentDto {
   let fingerprint: FingerprintConfig | undefined;
+  let proxy: ProxyConfig | undefined;
+  let protocol: ProtocolConfig | undefined;
   if (e.metadataEncrypted) {
     try {
-      const metadata = decryptJson<{ fingerprint?: FingerprintConfig }>(e.metadataEncrypted);
+      const metadata = decryptJson<{
+        fingerprint?: FingerprintConfig;
+        proxy?: ProxyConfig;
+        protocol?: ProtocolConfig;
+      }>(e.metadataEncrypted);
       fingerprint = metadata.fingerprint;
+      proxy = metadata.proxy;
+      protocol = metadata.protocol;
     } catch {
       // Old or invalid metadata must not make the environment list unavailable.
     }
@@ -58,21 +84,34 @@ function envDto(e: AccountEnv): EnvironmentDto {
     owner_user_id: e.ownerUserId,
     created_at: e.createdAt.toISOString(),
     updated_at: e.updatedAt.toISOString(),
-    ...(fingerprint ? { fingerprint } : {})
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(proxy ? { proxy } : {}),
+    ...(protocol ? { protocol } : {})
   };
 }
 
-/** 保留元数据中已有的代理等配置，只更新指纹配置。 */
-function metadataWithFingerprint(existing: string | null, fingerprint: FingerprintConfig): string {
+type EnvMetadataPatch = {
+  fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
+  protocol?: ProtocolConfig;
+};
+
+/** 合并写入加密 metadata（保留未改字段）。 */
+function metadataMerge(existing: string | null, patch: EnvMetadataPatch): string {
   let metadata: Record<string, unknown> = {};
   if (existing) {
     try {
       metadata = decryptJson<Record<string, unknown>>(existing);
     } catch {
-      // Corrupt legacy metadata is replaced by a valid encrypted fingerprint payload.
+      // Corrupt legacy metadata is replaced by a valid encrypted payload.
     }
   }
-  return encryptJson({ ...metadata, fingerprint });
+  return encryptJson({
+    ...metadata,
+    ...(patch.fingerprint !== undefined ? { fingerprint: patch.fingerprint } : {}),
+    ...(patch.proxy !== undefined ? { proxy: patch.proxy } : {}),
+    ...(patch.protocol !== undefined ? { protocol: patch.protocol } : {})
+  });
 }
 
 /** 审计用指纹摘要：不含完整 UA 明文。 */
@@ -279,7 +318,15 @@ export async function createEnvironment(
   prisma: PrismaClient,
   tenantId: string,
   userId: string,
-  input: { id?: string; name: string; group_id?: string; platform?: string; fingerprint?: FingerprintConfig }
+  input: {
+    id?: string;
+    name: string;
+    group_id?: string;
+    platform?: string;
+    fingerprint?: FingerprintConfig;
+    proxy?: ProxyConfig;
+    protocol?: ProtocolConfig;
+  }
 ): Promise<{ ok: true; env: EnvironmentDto } | { ok: false; error: "group_not_found" | "id_conflict" }> {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
   let groupId = input.group_id ?? defaultGroup.id;
@@ -294,6 +341,7 @@ export async function createEnvironment(
     if (clash) return { ok: false, error: "id_conflict" };
   }
 
+  const hasMeta = input.fingerprint || input.proxy || input.protocol;
   const row = await prisma.accountEnv.create({
     data: {
       ...(input.id ? { id: input.id } : {}),
@@ -304,7 +352,15 @@ export async function createEnvironment(
       ownerUserId: userId,
       assignedUserId: userId,
       status: "active",
-      ...(input.fingerprint ? { metadataEncrypted: metadataWithFingerprint(null, input.fingerprint) } : {})
+      ...(hasMeta
+        ? {
+            metadataEncrypted: metadataMerge(null, {
+              fingerprint: input.fingerprint,
+              proxy: input.proxy,
+              protocol: input.protocol
+            })
+          }
+        : {})
     }
   });
   return { ok: true, env: envDto(row) };
@@ -315,7 +371,13 @@ export async function patchEnvironment(
   tenantId: string,
   userId: string,
   envId: string,
-  input: { name?: string; group_id?: string; fingerprint?: FingerprintConfig }
+  input: {
+    name?: string;
+    group_id?: string;
+    fingerprint?: FingerprintConfig;
+    proxy?: ProxyConfig;
+    protocol?: ProtocolConfig;
+  }
 ): Promise<
   | { ok: true; env: EnvironmentDto }
   | { ok: false; error: "not_found" | "group_not_found" }
@@ -330,14 +392,21 @@ export async function patchEnvironment(
     groupId = group.id;
   }
 
+  const metaPatch =
+    input.fingerprint !== undefined || input.proxy !== undefined || input.protocol !== undefined
+      ? metadataMerge(existing.metadataEncrypted, {
+          fingerprint: input.fingerprint,
+          proxy: input.proxy,
+          protocol: input.protocol
+        })
+      : undefined;
+
   const updated = await prisma.accountEnv.update({
     where: { id: existing.id },
     data: {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.group_id !== undefined ? { groupId } : {}),
-      ...(input.fingerprint !== undefined
-        ? { metadataEncrypted: metadataWithFingerprint(existing.metadataEncrypted, input.fingerprint) }
-        : {})
+      ...(metaPatch !== undefined ? { metadataEncrypted: metaPatch } : {})
     }
   });
   return { ok: true, env: envDto(updated) };
