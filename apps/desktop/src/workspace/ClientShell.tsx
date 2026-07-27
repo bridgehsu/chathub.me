@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
@@ -344,6 +344,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     (Boolean(outboundPreview) && !outboundSending) ||
     ws.ttsGenerateOpen ||
     ws.ttsVoiceSampleOpen;
+
+  // Mac：抽屉一开就同步藏原生 WA（只走 setVisible→主进程 offscreen hide）
+  useLayoutEffect(() => {
+    if (!waMode) return;
+    const bridge = window.hx?.wa;
+    if (!bridge?.setVisible) return;
+    if (overlayOpen) {
+      bridge.setVisible(false);
+    }
+  }, [waMode, overlayOpen]);
 
   useEffect(() => {
     if (!waMode) return;

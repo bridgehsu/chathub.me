@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Badge, Alert, Modal } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
@@ -188,20 +188,43 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
 
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
   const [guardDiag, setGuardDiag] = useState<unknown>(null);
-  const syncNativeBounds = useCallback(() => {
+  // WebContentsView 是原生层，会盖住 React 弹窗；抽屉/诊断等覆盖层打开时必须隐藏它。
+  // 工具手风琴只压缩 region 高度，保持 WA 可见，靠 bounds 同步避免白块。
+  const nativeViewVisible = active && !showDiag && !probeOpen;
+  const visibleRef = useRef(nativeViewVisible);
+  visibleRef.current = nativeViewVisible;
+  const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const syncNativeBounds = useCallback((force = false) => {
     if (!wa) return;
+    // 抽屉/弹层隐藏期间禁止写正尺寸 bounds，否则会把 WA 再次撑出来
+    if (!visibleRef.current) return;
     const el = regionRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    wa.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
+    const next = {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.max(0, Math.round(r.width)),
+      height: Math.max(0, Math.round(r.height))
+    };
+    if (next.width < 32 || next.height < 32) return;
+    const prev = lastBoundsRef.current;
+    if (
+      !force
+      && prev
+      && prev.x === next.x
+      && prev.y === next.y
+      && prev.width === next.width
+      && prev.height === next.height
+    ) {
+      return;
+    }
+    lastBoundsRef.current = next;
+    wa.setBounds(next);
   }, [wa]);
 
   // 仅用 ref 读最新可见性，避免把 active/覆盖层状态放进 openEnvironment 依赖：
   // 否则抽屉/内聊开关会反复 activate（主进程强制 setVisible(true)），盖住 React，也干扰「重新加载」。
-  // WebContentsView 是原生层，会盖住 React 弹窗；任何 React 覆盖层打开时都必须隐藏它。
-  const nativeViewVisible = active && !showDiag && !probeOpen;
-  const visibleRef = useRef(nativeViewVisible);
-  visibleRef.current = nativeViewVisible;
   // 用稳定摘要作依赖，避免 fingerprint 对象引用变化反复 openEnvironment / 重建视图
   const fingerprintKey = fingerprint
     ? [
@@ -276,13 +299,26 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
         return;
       }
       const nativeVisible = visibleRef.current;
+      // 切环境后区域尺寸常不变，必须 force 写 bounds，否则新 view 仍停在屏幕外
+      lastBoundsRef.current = null;
       wa.setVisible(nativeVisible);
       if (nativeVisible) {
-        syncNativeBounds();
-        requestAnimationFrame(syncNativeBounds);
-        window.setTimeout(syncNativeBounds, 100);
+        syncNativeBounds(true);
+        requestAnimationFrame(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        });
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        }, 50);
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        }, 150);
       } else {
-        wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+        // 交给主进程 hide（offscreen）；勿写正尺寸
+        wa.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       }
       setStatus(await wa.getStatus());
       await startArchive("archive_trace_start");
@@ -401,32 +437,54 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     await refreshGuard();
   };
 
+  // 切会话环境：强制重同步 bounds（尺寸未变时也要写到新 WebContentsView）
+  useLayoutEffect(() => {
+    if (!wa || !nativeViewVisible) return;
+    lastBoundsRef.current = null;
+    syncNativeBounds(true);
+    const t = window.setTimeout(() => syncNativeBounds(true), 80);
+    return () => window.clearTimeout(t);
+  }, [accountEnvId, wa, nativeViewVisible, syncNativeBounds]);
+
   // 容器位置/可见性同步：显示 React 覆盖层时隐藏原生容器，让弹窗/面板可见。
-  useEffect(() => {
+  // useLayoutEffect：在浏览器绘制前同步，避免 Mac 上先画出一层「幽灵」WebContentsView。
+  useLayoutEffect(() => {
     if (!wa) return;
     wa.setVisible(nativeViewVisible);
     if (!nativeViewVisible) {
       // 同步塌缩 bounds，避免仅 setVisible 时 Electron 仍按旧矩形合成
-      wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      lastBoundsRef.current = null;
+      wa.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       return;
     }
-    syncNativeBounds();
-    const ro = new ResizeObserver(syncNativeBounds);
+    syncNativeBounds(true);
+    const onWinResize = () => syncNativeBounds();
+    const ro = new ResizeObserver(() => {
+      syncNativeBounds();
+    });
     if (regionRef.current) ro.observe(regionRef.current);
-    window.addEventListener("resize", syncNativeBounds);
+    window.addEventListener("resize", onWinResize);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", syncNativeBounds);
+      window.removeEventListener("resize", onWinResize);
     };
   }, [wa, nativeViewVisible, accountEnvId, syncNativeBounds]);
 
-  // 手风琴展开/收起后重新同步原生视图 bounds
-  useEffect(() => {
+  // 手风琴展开/收起：只改高度；布局前对齐一次 + 短延迟再对齐，避免多次晚到 resize 造成白块
+  useLayoutEffect(() => {
     if (!wa || !nativeViewVisible) return;
-    syncNativeBounds();
-    requestAnimationFrame(syncNativeBounds);
-    const t = window.setTimeout(syncNativeBounds, 80);
-    return () => window.clearTimeout(t);
+    lastBoundsRef.current = null;
+    syncNativeBounds(true);
+    const raf = requestAnimationFrame(() => {
+      if (visibleRef.current) syncNativeBounds(true);
+    });
+    const t = window.setTimeout(() => {
+      if (visibleRef.current) syncNativeBounds(true);
+    }, 100);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
   }, [toolsOpen, wa, nativeViewVisible, syncNativeBounds]);
 
   useEffect(() => {

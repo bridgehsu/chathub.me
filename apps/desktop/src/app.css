@@ -980,7 +980,14 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-wa__meta { color: var(--hx-text-muted); font-size: var(--hx-fs-12); display: flex; gap: var(--hx-space-2); min-width: 0; }
 .hx-wa__meta b { color: var(--hx-text-secondary); font-weight: var(--hx-fw-regular); }
 .hx-wa__spacer { flex: 1; }
-.hx-wa__region { flex: 1; min-height: 0; position: relative; background: var(--hx-bg-space-900); }
+.hx-wa__region {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: var(--hx-bg-space-900);
+  /* 避免手风琴改高度时底层占位透出白边 */
+  overflow: hidden;
+}
 /* 原生 WebContentsView 覆盖此区域；占位提示在其后（容器隐藏时可见） */
 .hx-wa__placeholder {
   position: absolute; inset: 0;
