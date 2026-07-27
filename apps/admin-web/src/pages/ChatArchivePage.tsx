@@ -504,8 +504,8 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
       <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
       <Alert tone="info">
         {isIm
-          ? "只读 · 内部 IM 消息归档；编辑/删除为同一条，可展开查看编辑详情；媒体链接可预览/下载。"
-          : "只读 · 消息内容为实际发出内容；若发送前被敏感词/关键词替换，可点「查看原内容」；编辑/删除为同一条，可展开查看编辑详情。"}
+          ? "只读 · 内部 IM 消息归档；编辑/删除为同一条，可展开查看详情；媒体链接可预览/下载。"
+          : "只读 · 消息内容为实际发出内容；若发送前被敏感词/关键词替换，可点「查看原内容」；编辑/删除为同一条，可展开查看详情。"}
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>

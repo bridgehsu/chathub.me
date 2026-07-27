@@ -476,7 +476,7 @@ function buildExportHtml(payload: ArchiveExportPayload): string {
       const historyHtml =
         revs.length > 0
           ? `<details style="margin-top:8px;font-size:12px;color:#666">
-  <summary style="cursor:pointer;color:#576b95">编辑详情（${revs.length}）</summary>
+  <summary style="cursor:pointer;color:#576b95">查看详情（${revs.length}）</summary>
   <div style="margin-top:8px;padding:8px;border:1px solid #eee;border-radius:6px;background:#fafafa">
     ${revs
       .map((r) => {

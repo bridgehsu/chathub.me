@@ -58,7 +58,7 @@ export function MessageEditHistoryLoader({
         if (!cancelled) setRows(data ?? []);
       })
       .catch(() => {
-        if (!cancelled) setError("加载编辑详情失败");
+        if (!cancelled) setError("加载详情失败");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -69,7 +69,7 @@ export function MessageEditHistoryLoader({
   }, [expanded, messageId, mode]);
 
   if (!expanded) return null;
-  if (loading) return <div className="hx-page-sub" style={{ marginTop: 6 }}>加载编辑详情…</div>;
+  if (loading) return <div className="hx-page-sub" style={{ marginTop: 6 }}>加载详情…</div>;
   if (error) return <div className="hx-page-sub" style={{ marginTop: 6, color: "var(--hx-danger, #f87171)" }}>{error}</div>;
   if (!rows || rows.length === 0) {
     return <div className="hx-page-sub" style={{ marginTop: 6 }}>暂无修订记录</div>;
@@ -97,7 +97,7 @@ export function MessageEditHistoryTimeline({
       }}
     >
       <div className="hx-page-sub" style={{ fontWeight: 600 }}>
-        编辑详情（{revisions.length}）
+        查看详情（{revisions.length}）
       </div>
       {revisions.map((r) => (
         <div
@@ -122,7 +122,7 @@ export function MessageEditHistoryTimeline({
 export function EditHistoryToggle({
   expanded,
   onToggle,
-  label = "编辑详情"
+  label = "查看详情"
 }: {
   expanded: boolean;
   onToggle: () => void;

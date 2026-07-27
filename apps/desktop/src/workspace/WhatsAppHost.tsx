@@ -88,7 +88,8 @@ function applyArchiveStartResult(
   const err = String(result?.error || "");
   const missing = Array.isArray(result?.missing) ? result!.missing! : [];
   if (next?.enabled && next?.installed) {
-    setArchiveHint({ message: "归档已启动并注入" });
+    // 成功注入后不弹提示，状态徽章已足够
+    setArchiveHint(null);
     return;
   }
   if (err === "invalid_archive_trace_config" || missing.length > 0) {
@@ -295,7 +296,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
         if (traceStatus) setArchiveTrace(traceStatus);
         const installed = Boolean(traceStatus?.installed && traceStatus?.enabled);
         if (installed) {
-          setArchiveHint({ message: "归档已启动并注入" });
+          setArchiveHint(null);
           return;
         }
         await startArchive("archive_trace_poll");
