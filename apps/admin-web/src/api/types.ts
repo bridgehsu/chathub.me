@@ -487,6 +487,7 @@ export interface ArchivedMessageRow {
   peer_masked?: string | null;
   group_name: string | null;
   body: string;
+  pre_send_body?: string | null;
   preview?: string;
   edited: boolean;
   edit_count: number;

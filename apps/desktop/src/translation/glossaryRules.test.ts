@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { ApiClient } from "../api/apiClient.js";
 import { TokenStore } from "../api/tokenStore.js";
-import { fetchGlossaryRules, invalidateRulesCache, getCachedRules } from "./glossaryRules.js";
+import { fetchGlossaryRules, invalidateRulesCache, getCachedRules, syncTranslationRulesFromBackend, resetTranslationRulesSyncState } from "./glossaryRules.js";
 
 function makeDesktopClient(handler: (url: string) => unknown) {
   const fetchFn = async (input: string): Promise<Response> => {
@@ -20,7 +20,7 @@ const PROTECTED_ROW = { id: "p1", term: "HX-Brand", match_type: "exact" as const
 const BLOCKED_ROW = { id: "b1", term: "scam", match_type: "contains" as const, severity: "high", term_hash: "bh123" };
 
 beforeEach(() => {
-  invalidateRulesCache();
+  resetTranslationRulesSyncState();
 });
 
 describe("MVP5.6 Desktop — glossaryRules", () => {
@@ -90,5 +90,28 @@ describe("MVP5.6 Desktop — glossaryRules", () => {
     const cached = getCachedRules();
     expect(cached).not.toBeNull();
     expect(cached!.glossary).toHaveLength(1);
+  });
+
+  it("6. syncTranslationRulesFromBackend 强制刷新并检测变更", async () => {
+    let glossaryCalls = 0;
+    const client = makeDesktopClient((url) => {
+      if (url.includes("glossary/rules")) {
+        glossaryCalls += 1;
+        return glossaryCalls === 1 ? [GLOSSARY_ROW] : [{ ...GLOSSARY_ROW, target_term: "发票-新" }];
+      }
+      if (url.includes("protected-terms/rules")) return [PROTECTED_ROW];
+      if (url.includes("blocked-terms/rules")) return [BLOCKED_ROW];
+      return [];
+    });
+
+    const first = await syncTranslationRulesFromBackend(client);
+    expect(first.changed).toBe(true);
+    expect(glossaryCalls).toBe(1);
+    const second = await syncTranslationRulesFromBackend(client);
+    expect(second.changed).toBe(true);
+    expect(glossaryCalls).toBe(2);
+    const third = await syncTranslationRulesFromBackend(client);
+    expect(third.changed).toBe(false);
+    expect(glossaryCalls).toBe(3);
   });
 });

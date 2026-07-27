@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Badge, Alert, Modal } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
@@ -61,6 +61,59 @@ type ArchiveTraceStatus = {
   synced_group_count?: number;
   failed_sync_count?: number;
 };
+type ArchiveTraceHint = {
+  deferred?: boolean;
+  reason?: string;
+  message?: string;
+};
+
+type ArchiveTraceStartResult = {
+  ok?: boolean;
+  deferred?: boolean;
+  reason?: string;
+  error?: string;
+  missing?: string[];
+  status?: ArchiveTraceStatus;
+};
+
+function applyArchiveStartResult(
+  result: ArchiveTraceStartResult | null | undefined,
+  setArchiveTrace: (s: ArchiveTraceStatus) => void,
+  setArchiveHint: (h: ArchiveTraceHint | null) => void
+): void {
+  const next = result?.status;
+  if (next) setArchiveTrace(next);
+  const deferred = result?.deferred === true;
+  const reason = String(result?.reason || "");
+  const err = String(result?.error || "");
+  const missing = Array.isArray(result?.missing) ? result!.missing! : [];
+  if (next?.enabled && next?.installed) {
+    // 成功注入后不弹提示，状态徽章已足够
+    setArchiveHint(null);
+    return;
+  }
+  if (err === "invalid_archive_trace_config" || missing.length > 0) {
+    setArchiveHint({
+      message: `启动失败：配置不完整${missing.length ? `（缺 ${missing.join(", ")}）` : ""}，请重新登录后再试`
+    });
+    return;
+  }
+  if (deferred || reason === "waiting_whatsapp_session") {
+    setArchiveHint({
+      deferred: true,
+      reason: reason || "waiting_whatsapp_session",
+      message: "已请求启动，等待 WhatsApp 会话就绪后会自动注入（请确认已登录且左侧聊天列表已出现）"
+    });
+    return;
+  }
+  if (err) {
+    setArchiveHint({ message: `启动失败：${err}` });
+    return;
+  }
+  if (!next?.enabled) {
+    setArchiveHint({ message: "归档尚未启动，将自动重试" });
+  }
+}
 
 const WEBRTC_LABEL: Record<string, string> = {
   disable: "WebRTC 禁用",
@@ -122,6 +175,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
   const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
+  const [archiveHint, setArchiveHint] = useState<ArchiveTraceHint | null>(null);
+  const [archiveRefreshing, setArchiveRefreshing] = useState(false);
   const [showDiag, setShowDiag] = useState(
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("diag")
   );
@@ -135,20 +190,43 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
 
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
   const [guardDiag, setGuardDiag] = useState<unknown>(null);
-  const syncNativeBounds = useCallback(() => {
+  // WebContentsView 是原生层，会盖住 React 弹窗；抽屉/诊断等覆盖层打开时必须隐藏它。
+  // 工具手风琴只压缩 region 高度，保持 WA 可见，靠 bounds 同步避免白块。
+  const nativeViewVisible = active && !showDiag && !probeOpen;
+  const visibleRef = useRef(nativeViewVisible);
+  visibleRef.current = nativeViewVisible;
+  const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const syncNativeBounds = useCallback((force = false) => {
     if (!wa) return;
+    // 抽屉/弹层隐藏期间禁止写正尺寸 bounds，否则会把 WA 再次撑出来
+    if (!visibleRef.current) return;
     const el = regionRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    wa.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
+    const next = {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.max(0, Math.round(r.width)),
+      height: Math.max(0, Math.round(r.height))
+    };
+    if (next.width < 32 || next.height < 32) return;
+    const prev = lastBoundsRef.current;
+    if (
+      !force
+      && prev
+      && prev.x === next.x
+      && prev.y === next.y
+      && prev.width === next.width
+      && prev.height === next.height
+    ) {
+      return;
+    }
+    lastBoundsRef.current = next;
+    wa.setBounds(next);
   }, [wa]);
 
   // 仅用 ref 读最新可见性，避免把 active/覆盖层状态放进 openEnvironment 依赖：
   // 否则抽屉/内聊开关会反复 activate（主进程强制 setVisible(true)），盖住 React，也干扰「重新加载」。
-  // WebContentsView 是原生层，会盖住 React 弹窗；任何 React 覆盖层打开时都必须隐藏它。
-  const nativeViewVisible = active && !showDiag && !probeOpen;
-  const visibleRef = useRef(nativeViewVisible);
-  visibleRef.current = nativeViewVisible;
   // 用稳定摘要作依赖，避免 fingerprint 对象引用变化反复 openEnvironment / 重建视图
   const fingerprintKey = fingerprint
     ? [
@@ -179,43 +257,74 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     if (!wa) return;
     let cancelled = false;
     setStatus({ state: "loading", urlHost: "", title: "" });
+    setArchiveHint({ message: "正在打开环境并准备启动归档…" });
+
+    const startArchive = async (reason: string) => {
+      const accessToken = apiClient.tokens.getAccess();
+      if (!accessToken) {
+        if (!cancelled) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        return null;
+      }
+      const envId = (accountEnvId || "").trim() || "default";
+      await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
+      const traceResult = (await wa.archiveTrace.start({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        access_token: accessToken,
+        api_base_url: archiveApiBaseUrl()
+      })) as ArchiveTraceStartResult;
+      if (!cancelled) applyArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
+      return traceResult;
+    };
+
+    const accessTokenForOpen = apiClient.tokens.getAccess() || "";
+    const envIdForOpen = (accountEnvId || "").trim() || "default";
+    if (accessTokenForOpen) {
+      void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "open_environment");
+    }
+
     void wa.openEnvironment({
       tenant_id: user.tenant_id,
       user_id: user.user_id,
       role: user.role,
-      account_env_id: accountEnvId,
+      account_env_id: envIdForOpen,
+      access_token: accessTokenForOpen || undefined,
+      api_base_url: archiveApiBaseUrl(),
       fingerprint,
       proxy
     }).then(async (res) => {
       if (cancelled) return;
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
+        setArchiveHint({ message: "WhatsApp 环境打开失败，归档无法启动" });
         return;
       }
       const nativeVisible = visibleRef.current;
+      // 切环境后区域尺寸常不变，必须 force 写 bounds，否则新 view 仍停在屏幕外
+      lastBoundsRef.current = null;
       wa.setVisible(nativeVisible);
       if (nativeVisible) {
-        syncNativeBounds();
-        requestAnimationFrame(syncNativeBounds);
-        window.setTimeout(syncNativeBounds, 100);
+        syncNativeBounds(true);
+        requestAnimationFrame(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        });
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        }, 50);
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          syncNativeBounds(true);
+        }, 150);
       } else {
-        wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+        // 交给主进程 hide（offscreen）；勿写正尺寸
+        wa.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       }
       setStatus(await wa.getStatus());
-      const accessToken = apiClient.tokens.getAccess();
-      if (accessToken) {
-        void window.hx?.auth?.syncAccessToken?.(accessToken, "archive_trace_start");
-        const traceResult = await wa.archiveTrace.start({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: accountEnvId,
-          access_token: accessToken,
-          api_base_url: archiveApiBaseUrl()
-        });
-        const traceStatus = (traceResult as { status?: ArchiveTraceStatus }).status;
-        if (traceStatus) setArchiveTrace(traceStatus);
-      }
+      await startArchive("archive_trace_start");
     });
     // 登录 deferred / 页面 reload / 自动登录竞态后主进程会异步再 start，轮询把「已启动/已注入」刷到 UI；
     // 若仍未注入则主动再调 start（覆盖退出再登、默认环境漏注入）。
@@ -224,22 +333,14 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       void wa.archiveTrace.status().then(async (s) => {
         const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
         if (traceStatus) setArchiveTrace(traceStatus);
-        const installed = Boolean(traceStatus?.installed || traceStatus?.enabled);
-        if (installed) return;
-        const accessToken = apiClient.tokens.getAccess();
-        if (!accessToken) return;
-        const retry = await wa.archiveTrace.start({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: accountEnvId,
-          access_token: accessToken,
-          api_base_url: archiveApiBaseUrl()
-        });
-        const next = (retry as { status?: ArchiveTraceStatus }).status;
-        if (next) setArchiveTrace(next);
+        const installed = Boolean(traceStatus?.installed && traceStatus?.enabled);
+        if (installed) {
+          setArchiveHint(null);
+          return;
+        }
+        await startArchive("archive_trace_poll");
       });
-    }, 3000);
+    }, 2000);
     // 主进程心跳用静态 token，定时同步渲染进程当前 access，避免 401 失效
     const syncToken = () => {
       const token = apiClient.tokens.getAccess();
@@ -281,9 +382,30 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   };
   const refreshArchiveTrace = async () => {
     if (!wa) return;
-    const s = await wa.archiveTrace.status();
-    const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
-    if (traceStatus) setArchiveTrace(traceStatus);
+    setArchiveRefreshing(true);
+    try {
+      const accessToken = apiClient.tokens.getAccess();
+      if (!accessToken) {
+        const s = await wa.archiveTrace.status();
+        const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
+        if (traceStatus) setArchiveTrace(traceStatus);
+        setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        return;
+      }
+      const envId = (accountEnvId || "").trim() || "default";
+      await window.hx?.auth?.syncAccessToken?.(accessToken, "archive_trace_refresh");
+      const retry = (await wa.archiveTrace.start({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        access_token: accessToken,
+        api_base_url: archiveApiBaseUrl()
+      })) as ArchiveTraceStartResult;
+      applyArchiveStartResult(retry, setArchiveTrace, setArchiveHint);
+    } finally {
+      setArchiveRefreshing(false);
+    }
   };
   const enableDlp = async () => {
     if (!wa) return;
@@ -318,32 +440,54 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
     await refreshGuard();
   };
 
+  // 切会话环境：强制重同步 bounds（尺寸未变时也要写到新 WebContentsView）
+  useLayoutEffect(() => {
+    if (!wa || !nativeViewVisible) return;
+    lastBoundsRef.current = null;
+    syncNativeBounds(true);
+    const t = window.setTimeout(() => syncNativeBounds(true), 80);
+    return () => window.clearTimeout(t);
+  }, [accountEnvId, wa, nativeViewVisible, syncNativeBounds]);
+
   // 容器位置/可见性同步：显示 React 覆盖层时隐藏原生容器，让弹窗/面板可见。
-  useEffect(() => {
+  // useLayoutEffect：在浏览器绘制前同步，避免 Mac 上先画出一层「幽灵」WebContentsView。
+  useLayoutEffect(() => {
     if (!wa) return;
     wa.setVisible(nativeViewVisible);
     if (!nativeViewVisible) {
       // 同步塌缩 bounds，避免仅 setVisible 时 Electron 仍按旧矩形合成
-      wa.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      lastBoundsRef.current = null;
+      wa.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       return;
     }
-    syncNativeBounds();
-    const ro = new ResizeObserver(syncNativeBounds);
+    syncNativeBounds(true);
+    const onWinResize = () => syncNativeBounds();
+    const ro = new ResizeObserver(() => {
+      syncNativeBounds();
+    });
     if (regionRef.current) ro.observe(regionRef.current);
-    window.addEventListener("resize", syncNativeBounds);
+    window.addEventListener("resize", onWinResize);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", syncNativeBounds);
+      window.removeEventListener("resize", onWinResize);
     };
   }, [wa, nativeViewVisible, accountEnvId, syncNativeBounds]);
 
-  // 手风琴展开/收起后重新同步原生视图 bounds
-  useEffect(() => {
+  // 手风琴展开/收起：只改高度；布局前对齐一次 + 短延迟再对齐，避免多次晚到 resize 造成白块
+  useLayoutEffect(() => {
     if (!wa || !nativeViewVisible) return;
-    syncNativeBounds();
-    requestAnimationFrame(syncNativeBounds);
-    const t = window.setTimeout(syncNativeBounds, 80);
-    return () => window.clearTimeout(t);
+    lastBoundsRef.current = null;
+    syncNativeBounds(true);
+    const raf = requestAnimationFrame(() => {
+      if (visibleRef.current) syncNativeBounds(true);
+    });
+    const t = window.setTimeout(() => {
+      if (visibleRef.current) syncNativeBounds(true);
+    }, 100);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
   }, [toolsOpen, wa, nativeViewVisible, syncNativeBounds]);
 
   useEffect(() => {
@@ -478,7 +622,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       wa.setVisible(visibleRef.current);
       if (visibleRef.current) {
         syncNativeBounds();
-        requestAnimationFrame(syncNativeBounds);
+        requestAnimationFrame(() => syncNativeBounds());
       }
       setStatus(await wa.getStatus());
     }
@@ -569,7 +713,13 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>客户/群聊留痕归档</span>
               <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>{archiveTrace?.enabled ? "已启动" : "未启动"}</Badge>
-              <Badge tone={archiveTrace?.installed ? "success" : "warning"}>{archiveTrace?.installed ? "已注入" : "等待 WhatsApp Store"}</Badge>
+              <Badge tone={archiveTrace?.installed ? "success" : "warning"}>
+                {archiveTrace?.installed
+                  ? "已注入"
+                  : archiveHint?.deferred
+                    ? "等待 WhatsApp 会话"
+                    : "等待 WhatsApp Store"}
+              </Badge>
               {/* 暂时隐藏归档计数：消息/操作/群/失败
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
                 消息 {archiveTrace?.synced_message_count ?? 0} / 操作 {archiveTrace?.synced_operation_count ?? 0} / 群 {archiveTrace?.synced_group_count ?? 0} / 失败 {archiveTrace?.failed_sync_count ?? 0}
@@ -581,8 +731,15 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                 </span>
               ) : null}
               <div className="hx-wa__spacer" />
-              <Button variant="ghost" onClick={refreshArchiveTrace}>刷新归档状态</Button>
+              <Button variant="ghost" disabled={archiveRefreshing} onClick={() => void refreshArchiveTrace()}>
+                {archiveRefreshing ? "刷新中…" : "刷新归档状态"}
+              </Button>
             </div>
+            {archiveHint?.message ? (
+              <div style={{ padding: "0 var(--hx-space-3) var(--hx-space-2)" }}>
+                <Alert tone={archiveTrace?.enabled && archiveTrace?.installed ? "success" : "warning"}>{archiveHint.message}</Alert>
+              </div>
+            ) : null}
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>Visible Privacy Redaction</span>
               <Badge tone="success">默认开启</Badge>

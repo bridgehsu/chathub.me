@@ -39,6 +39,7 @@ const messageInSchema = z.object({
   peer_name: z.string().max(256).optional(),
   // 媒体入库 body 多为公开 URL（± 说明文字）
   body: z.string().max(32_768).optional(),
+  pre_send_body: z.string().max(32_768).optional(),
   edited_body: z.string().max(32_768).optional(),
   deleted: z.boolean().optional(),
   fingerprint: z.string().min(1).max(256),
@@ -316,6 +317,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const platform = it.platform ?? "whatsapp";
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
+      const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
       // 软去重：同一会话同一秒同方向同对端已有行时，不新建（防止 fingerprint 分裂成两条）
       if (sentAt) {
         const softDup = await prisma.archivedMessage.findFirst({
@@ -363,7 +365,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             direction: it.direction, type: it.type ?? "text",
             selfAccountHash: it.self_account ? hashForLookup(it.self_account) : null, selfAccountEnc: enc(it.self_account), selfNameEnc: enc(it.self_name),
             peerAccountHash: it.peer_account ? hashForLookup(it.peer_account) : null, peerAccountEnc: enc(it.peer_account), peerNameEnc: enc(it.peer_name),
-            bodyEnc: enc(it.body), editedBodyEnc: enc(it.edited_body), edited: isEdited, editCount: isEdited ? 1 : 0,
+            bodyEnc: enc(it.body), preSendBodyEnc: enc(preSendBody), editedBodyEnc: enc(it.edited_body), edited: isEdited, editCount: isEdited ? 1 : 0,
             deleted: it.deleted ?? false, fingerprint: it.fingerprint,
             sentAt,
             editedAt: it.edited_at ? new Date(it.edited_at) : null,
@@ -587,6 +589,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
         group_name: dec(m.groupNameEnc),
         body: m.deleted ? "" : dec(m.edited ? m.editedBodyEnc : m.bodyEnc),
+        pre_send_body: m.direction === "out" ? (dec(m.preSendBodyEnc) ?? dec(m.bodyEnc)) : null,
         edited: m.edited, edit_count: m.editCount, deleted: m.deleted,
         sent_at: m.sentAt ? m.sentAt.toISOString() : null, captured_at: m.capturedAt.toISOString()
       }));
@@ -621,7 +624,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const detail = {
         ...base,
         self_account: dec(m.selfAccountEnc), self_name: dec(m.selfNameEnc), peer_account: dec(m.peerAccountEnc), peer_name: dec(m.peerNameEnc),
-        body: dec(m.bodyEnc), edited_body: dec(m.editedBodyEnc)
+        body: dec(m.bodyEnc), pre_send_body: m.direction === "out" ? (dec(m.preSendBodyEnc) ?? dec(m.bodyEnc)) : null, edited_body: dec(m.editedBodyEnc)
       };
       return reply.send({ ok: true, data: detail });
     }

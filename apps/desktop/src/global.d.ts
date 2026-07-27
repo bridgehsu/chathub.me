@@ -20,6 +20,8 @@ interface HxWaBridge {
     user_id: string;
     role?: string;
     account_env_id?: string;
+    access_token?: string;
+    api_base_url?: string;
     fingerprint?: object;
     proxy?: object;
   }): Promise<{
@@ -183,7 +185,7 @@ interface HxWaBridge {
   onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
   readComposeText(): Promise<{ ok?: boolean; text?: string; has_compose?: boolean; error?: string; reason?: string }>;
   clearComposeText(): Promise<{ ok?: boolean; cleared?: boolean; error?: string; reason?: string }>;
-  sendTranslatedText(input: { text: string }): Promise<{ ok?: boolean; error?: string; reason?: string; replaced?: boolean; send_clicked?: boolean }>;
+  sendTranslatedText(input: { text: string; original_text?: string }): Promise<{ ok?: boolean; error?: string; reason?: string; replaced?: boolean; send_clicked?: boolean }>;
   onOutboundTranslatePreview(cb: (p: { text: string; error?: string }) => void): () => void;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
@@ -34,6 +34,10 @@ import {
   loadDesktopTranslationPolicy,
   resolveDesktopTranslationPolicy
 } from "../api/translationPolicy";
+import {
+  syncTranslationRulesFromBackend,
+  TRANSLATION_RULES_SYNC_MS
+} from "../translation/glossaryRules";
 import { useUpdateGate } from "../app/UpdateProvider";
 import {
   createGroupRemote,
@@ -396,6 +400,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.ttsGenerateOpen ||
     ws.ttsVoiceSampleOpen;
 
+  // Mac：抽屉一开就同步藏原生 WA（只走 setVisible→主进程 offscreen hide）
+  useLayoutEffect(() => {
+    if (!waMode) return;
+    const bridge = window.hx?.wa;
+    if (!bridge?.setVisible) return;
+    if (overlayOpen) {
+      bridge.setVisible(false);
+    }
+  }, [waMode, overlayOpen]);
+
   useEffect(() => {
     if (!waMode) return;
     let cancelled = false;
@@ -418,6 +432,25 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     })();
     return () => { cancelled = true; };
   }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
+  useEffect(() => {
+    if (!waMode) return;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      void syncTranslationRulesFromBackend().catch(() => undefined);
+    };
+    tick();
+    const timer = window.setInterval(tick, TRANSLATION_RULES_SYNC_MS);
+    const onFocus = () => tick();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [waMode, user.user_id]);
 
   // WA「译发」按钮 → 打开预览弹窗
   useEffect(() => {

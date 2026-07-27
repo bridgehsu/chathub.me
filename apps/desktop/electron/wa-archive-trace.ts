@@ -63,6 +63,13 @@ type RawTraceGroup = {
 
 type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 
+type ResolvePreSendBodyInput = {
+  direction: "in" | "out";
+  conversation_id: string;
+  body?: string;
+  sent_at?: string;
+};
+
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
@@ -1067,6 +1074,7 @@ export class WhatsAppArchiveTrace {
   private messageBodiesByFingerprint = new Map<string, string>();
   private mediaRetryCount = new Map<string, number>();
   private syncedGroupRefs = new Map<string, string>();
+  private resolvePreSendBody?: (input: ResolvePreSendBodyInput) => string | null | undefined;
   private status: ArchiveTraceStatus = {
     enabled: false,
     installed: false,
@@ -1085,6 +1093,12 @@ export class WhatsAppArchiveTrace {
   private markSyncFail(err: unknown): void {
     this.lastError = String(err);
     this.status.failed_sync_count++;
+  }
+
+  setPreSendBodyResolver(
+    resolver?: (input: ResolvePreSendBodyInput) => string | null | undefined
+  ): void {
+    this.resolvePreSendBody = resolver;
   }
 
   async start(wc: WebContentsLike, config: ArchiveTraceConfig): Promise<ArchiveTraceStatus> {
@@ -1400,6 +1414,14 @@ export class WhatsAppArchiveTrace {
       fingerprint: fp,
       sent_at: isoFromTimestamp(message.timestamp)
     };
+    const preSendBody = baseItem.direction === "out"
+      ? this.resolvePreSendBody?.({
+          direction: baseItem.direction,
+          conversation_id: baseItem.conversation_id,
+          body,
+          sent_at: baseItem.sent_at
+        }) ?? undefined
+      : undefined;
 
     // 视频/文件等：落盘排队上传，成功后再入库（不阻塞 drain）
     if (this.needsMediaUpload(message) && message.mediaBase64) {
@@ -1461,7 +1483,7 @@ export class WhatsAppArchiveTrace {
       || (type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker"
         ? `[${type}]`
         : undefined);
-    await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
+    await this.ingestArchivedItem({ ...baseItem, body: fallbackBody, ...(preSendBody ? { pre_send_body: preSendBody } : {}) });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.mediaRetryCount.delete(fp);
     this.status.synced_message_count++;
