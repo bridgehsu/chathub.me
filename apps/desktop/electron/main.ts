@@ -178,6 +178,10 @@ let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
+/** 管理端改 DLP 后桌面自动拉规则（无需点「刷新规则」） */
+let sendGuardPolicyPollTimer: ReturnType<typeof setInterval> | null = null;
+let sendGuardPolicyFingerprint = "";
+const SEND_GUARD_POLICY_POLL_MS = 15_000;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
 const archiveTrace = new WhatsAppArchiveTrace();
 type ArchivePreSendDraft = {
@@ -1560,7 +1564,26 @@ function waAuditContext(): { account_env_id: string } {
 function stopSafetyTimers(): void {
   if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
   if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
+  if (sendGuardPolicyPollTimer) { clearInterval(sendGuardPolicyPollTimer); sendGuardPolicyPollTimer = null; }
   if (recentDlpTimer) { clearInterval(recentDlpTimer); recentDlpTimer = null; }
+}
+
+function fingerprintSendGuardPolicies(policies: SendGuardPolicyRule[]): string {
+  const normalized = policies
+    .map((p) => ({
+      id: p.id,
+      enabled: p.enabled,
+      level: p.level,
+      rule_type: p.rule_type,
+      priority: p.priority,
+      keywords: [...(p.conditions?.keywords ?? [])].sort(),
+      regex: p.conditions?.regex ?? "",
+      sensitive_types: [...(p.conditions?.sensitive_types ?? [])].sort(),
+      actions: [...(p.actions ?? [])].sort(),
+      placeholder: p.placeholder ?? ""
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex").slice(0, 24);
 }
 
 function setCurrentWaView(entry: CachedWaView | null): void {
@@ -2802,27 +2825,52 @@ function registerIpc(): void {
   // ── M3.9 Outbound Send Guard（敏感 → 占位符替换 + 占位符自动发送；仅测试会话，手动启用）──
   // metadata-only 本地队列（绝不含原文；M4.9 接 backend 后改为 POST 成功出队）。
   const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
-  const refreshSendGuardPolicies = async (): Promise<{ ok: boolean; policy_count: number; reason?: string; source?: string }> => {
+  const refreshSendGuardPolicies = async (opts?: {
+    force?: boolean;
+  }): Promise<{ ok: boolean; policy_count: number; reason?: string; source?: string; unchanged?: boolean }> => {
     const policies = await fetchBackendDlpPolicies();
+    const install = async (
+      next: SendGuardPolicyRule[],
+      source: string,
+      reason?: string
+    ): Promise<{ ok: boolean; policy_count: number; reason?: string; source?: string; unchanged?: boolean }> => {
+      const fp = fingerprintSendGuardPolicies(next);
+      if (!opts?.force && fp === sendGuardPolicyFingerprint) {
+        return { ok: true, policy_count: next.length, source, reason, unchanged: true };
+      }
+      sendGuardPolicyFingerprint = fp;
+      await execWA(buildSendGuardPolicyInstallInjection(next));
+      return { ok: true, policy_count: next.length, source, reason, unchanged: false };
+    };
     if (policies) {
-      await execWA(buildSendGuardPolicyInstallInjection(policies));
-      return { ok: true, policy_count: policies.length, source: "backend" };
+      return install(policies, "backend");
     }
     if (sendGuardPolicyCache.length) {
       const cached = withKeywordPolicyFallback(sendGuardPolicyCache);
       sendGuardPolicyCache = cached;
-      await execWA(buildSendGuardPolicyInstallInjection(cached));
-      return { ok: true, policy_count: cached.length, source: "memory_cache", reason: "backend_fetch_failed" };
+      return install(cached, "memory_cache", "backend_fetch_failed");
     }
     const fallback = defaultSendGuardPolicyFallback();
     sendGuardPolicyCache = fallback;
-    await execWA(buildSendGuardPolicyInstallInjection(fallback));
-    return {
-      ok: true,
-      policy_count: fallback.length,
-      source: "builtin_fallback",
-      reason: hasPolicyFetchCapability() ? "backend_fetch_failed" : "no_access_token"
-    };
+    return install(
+      fallback,
+      "builtin_fallback",
+      hasPolicyFetchCapability() ? "backend_fetch_failed" : "no_access_token"
+    );
+  };
+  const startSendGuardPolicyPoll = (): void => {
+    if (sendGuardPolicyPollTimer) return;
+    sendGuardPolicyPollTimer = setInterval(() => {
+      if (!sendGuardDesired) return;
+      void refreshSendGuardPolicies().then((r) => {
+        if (r.unchanged) return;
+        diagLog("sendguard_policy_poll_applied", {
+          policy_count: r.policy_count,
+          source: r.source || "unknown",
+          no_chat_text_logged: true
+        });
+      }).catch(() => undefined);
+    }, SEND_GUARD_POLICY_POLL_MS);
   };
   // 取出页面缓冲的 metadata-only 事件 → 追加本地队列 + diagLog 计数。绝不写任何原文。
   const drainSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
@@ -3071,6 +3119,7 @@ function registerIpc(): void {
     // Admin 等账号常开发送翻译保护；扫码页注入会干扰二维码生成，登录后再挂。
     if (await probeWaLoginLikely(waView?.webContents)) {
       diagLog("sendguard_deferred_login");
+      startSendGuardPolicyPoll();
       return { deferred: true, enabled: false, installed: false, ...policyRefresh };
     }
     const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
@@ -3088,6 +3137,7 @@ function registerIpc(): void {
         });
       }, 120);
     }
+    startSendGuardPolicyPoll();
     return status;
   });
   ipcMain.handle("hx:wa:sendguard-disable", async () => {
@@ -3096,6 +3146,7 @@ function registerIpc(): void {
     await drainSendGuard(); // 卸前最后一次 drain
     if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
     if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
+    if (sendGuardPolicyPollTimer) { clearInterval(sendGuardPolicyPollTimer); sendGuardPolicyPollTimer = null; }
     return execWA(buildSendGuardDisableInjection());
   });
   ipcMain.handle("hx:wa:sendguard-status", async () => {
@@ -3112,7 +3163,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:wa:sendguard-policy-refresh", async () => {
     diagLog("sendguard_policy_refresh_requested");
-    return refreshSendGuardPolicies();
+    return refreshSendGuardPolicies({ force: true });
   });
   // 三层诊断（只读，无原文）：真机定位「原文为何仍被发出」属于命中/时序/读取哪一层。
   ipcMain.handle("hx:wa:sendguard-diag", async () => {

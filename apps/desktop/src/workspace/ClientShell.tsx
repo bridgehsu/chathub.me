@@ -33,6 +33,10 @@ import {
   loadDesktopTranslationPolicy,
   resolveDesktopTranslationPolicy
 } from "../api/translationPolicy";
+import {
+  syncTranslationRulesFromBackend,
+  TRANSLATION_RULES_SYNC_MS
+} from "../translation/glossaryRules";
 import { useUpdateGate } from "../app/UpdateProvider";
 import {
   createGroupRemote,
@@ -377,6 +381,25 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     })();
     return () => { cancelled = true; };
   }, [user.user_id, waMode, ws.selectedEnvId]);
+
+  // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
+  useEffect(() => {
+    if (!waMode) return;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      void syncTranslationRulesFromBackend().catch(() => undefined);
+    };
+    tick();
+    const timer = window.setInterval(tick, TRANSLATION_RULES_SYNC_MS);
+    const onFocus = () => tick();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [waMode, user.user_id]);
 
   // WA「译发」按钮 → 打开预览弹窗
   useEffect(() => {

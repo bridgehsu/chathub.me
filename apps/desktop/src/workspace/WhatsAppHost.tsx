@@ -551,7 +551,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       wa.setVisible(visibleRef.current);
       if (visibleRef.current) {
         syncNativeBounds();
-        requestAnimationFrame(syncNativeBounds);
+        requestAnimationFrame(() => syncNativeBounds());
       }
       setStatus(await wa.getStatus());
     }

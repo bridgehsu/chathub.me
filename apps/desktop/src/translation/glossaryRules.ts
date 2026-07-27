@@ -11,7 +11,9 @@
 import { apiClient, type ApiClient } from "../api/apiClient.js";
 import type { ProtectedTermRule, GlossaryTermRule, BlockedTermPattern } from "@hx/translation-core";
 
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes（主动 sync 会 force 刷新，TTL 仅作兜底）
+/** 管理端改保护词/黑名单后，桌面轮询拉取间隔 */
+export const TRANSLATION_RULES_SYNC_MS = 15_000;
 
 interface RulesCache {
   glossary: GlossaryTermRule[];
@@ -21,6 +23,7 @@ interface RulesCache {
 }
 
 let rulesCache: RulesCache | null = null;
+let lastSyncedRulesFingerprint = "norules";
 
 interface GlossaryApiRow { id: string; source_term: string; target_term: string; source_lang: string; target_lang: string; category: string; priority: number }
 interface ProtectedApiRow { id: string; term: string; match_type: "exact" | "contains" | "regex"; category: string }
@@ -70,6 +73,12 @@ export function invalidateRulesCache(): void {
   rulesCache = null;
 }
 
+/** 登出或单测重置同步指纹，避免跨会话误判「未变更」。 */
+export function resetTranslationRulesSyncState(): void {
+  rulesCache = null;
+  lastSyncedRulesFingerprint = "norules";
+}
+
 export function getCachedRules(): RulesCache | null {
   return rulesCache;
 }
@@ -86,4 +95,29 @@ export function getRulesFingerprint(rules: RulesCache | null = rulesCache): stri
   const raw = parts.sort().join("|");
   for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
   return ("00000000" + h.toString(16)).slice(-8);
+}
+
+/**
+ * 强制拉取最新保护词/黑名单/术语表，并在变更时把黑名单注入 WA 页。
+ * 供桌面端定时同步；不依赖用户点刷新或触发翻译。
+ */
+export async function syncTranslationRulesFromBackend(
+  client: ApiClient = apiClient
+): Promise<{ fingerprint: string; changed: boolean; blocked_count: number }> {
+  invalidateRulesCache();
+  const rules = await fetchGlossaryRules(client);
+  const fingerprint = getRulesFingerprint(rules);
+  const changed = fingerprint !== lastSyncedRulesFingerprint;
+  lastSyncedRulesFingerprint = fingerprint;
+  const bridge = typeof window !== "undefined" ? window.hx?.wa?.translation : undefined;
+  if (changed && bridge?.configureBlockedTerms) {
+    await bridge.configureBlockedTerms({
+      terms: rules.blockedTerms.map((t) => ({
+        term: t.term,
+        match_type: t.matchType,
+        term_hash: t.termHash
+      }))
+    });
+  }
+  return { fingerprint, changed, blocked_count: rules.blockedTerms.length };
 }
