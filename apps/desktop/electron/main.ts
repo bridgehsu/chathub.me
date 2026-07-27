@@ -135,6 +135,8 @@ let waView: WebContentsView | null = null;
 let ttsSendForceVisible = false;
 /** 渲染进程期望的 WA 可见性；抽屉/弹窗打开时为 false。set-bounds 在隐藏态下不得把视图「撑」出来。 */
 let waViewDesiredVisible = false;
+/** 递增序号：丢弃隐藏后迟到的 set-bounds，避免 Mac 上幽灵容器。 */
+let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
@@ -150,8 +152,12 @@ interface CachedWaView {
   fingerprintDigest: string;
   fingerprintRuntime: FingerprintRuntime | null;
   proxyConfigured: boolean;
+  /** Mac：隐藏时从 contentView 卸下，防止仍参与合成出现「多一个容器」。 */
+  detachedFromHierarchy?: boolean;
 }
 const cachedWaViews = new Map<string, CachedWaView>();
+/** 同一 environmentHash 并发 open 时复用创建中 Promise，避免 StrictMode/连点留下孤儿 WebContentsView。 */
+const inflightWaCreates = new Map<string, Promise<CachedWaView | null>>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
 /**
@@ -1035,55 +1041,40 @@ function openUrlInSystemBrowser(url: string, reason: string): boolean {
 
 /** 聊天链接：禁止 Electron 弹窗，改走系统默认浏览器。 */
 function installWaExternalLinkHandlers(wc: WebContents): void {
+  // 一律 deny：允许 about:blank 会在 Mac 上留下白色子窗口（WA「已在另一窗口打开」），
+  // 且该子窗不受抽屉 setVisible 控制，表现为「点翻译容器还不消失 / 白屏」。
   wc.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalOpenUrl(url)) {
       openUrlInSystemBrowser(url, "window_open");
-      return { action: "deny" };
-    }
-    // about:blank 等：先允许创建隐藏窗，再在导航时外开并关掉
-    if (!url || url === "about:blank") {
-      return {
-        action: "allow",
-        overrideBrowserWindowOptions: {
-          show: false,
-          width: 0,
-          height: 0,
-          webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true
-          }
-        }
-      };
     }
     return { action: "deny" };
   });
 
+  // 兜底：若仍有子窗被创建，立刻关掉（含跳到 web.whatsapp.com 的白屏窗）
   wc.on("did-create-window", (child) => {
-    const childWc = child.webContents;
-    const finishExternal = (navUrl: string) => {
-      if (isWhatsAppDocumentUrl(navUrl)) return false;
-      if (!openUrlInSystemBrowser(navUrl, "child_window")) return false;
+    const closeChild = (reason: string) => {
       try {
-        if (!child.isDestroyed()) child.close();
+        if (!child.isDestroyed()) {
+          diagLog("wa_child_window_closed", { reason, no_chat_text_logged: true });
+          child.close();
+        }
       } catch {
         /* ignore */
       }
-      return true;
     };
-    childWc.on("will-navigate", (event, navUrl) => {
-      if (finishExternal(navUrl)) event.preventDefault();
-    });
-    childWc.on("did-navigate", (_e, navUrl) => {
-      finishExternal(navUrl);
-    });
-    // 部分站点用 window.location 在 load 后跳转
-    childWc.on("did-finish-load", () => {
-      try {
-        finishExternal(childWc.getURL());
-      } catch {
-        /* ignore */
+    closeChild("did_create_window");
+    child.webContents.on("will-navigate", (event, navUrl) => {
+      event.preventDefault();
+      if (isSafeExternalOpenUrl(navUrl) && !isWhatsAppDocumentUrl(navUrl)) {
+        openUrlInSystemBrowser(navUrl, "child_will_navigate");
       }
+      closeChild("will_navigate");
+    });
+    child.webContents.on("did-navigate", (_e, navUrl) => {
+      if (isSafeExternalOpenUrl(navUrl) && !isWhatsAppDocumentUrl(navUrl)) {
+        openUrlInSystemBrowser(navUrl, "child_did_navigate");
+      }
+      closeChild("did_navigate");
     });
   });
 
@@ -1097,6 +1088,160 @@ function installWaExternalLinkHandlers(wc: WebContents): void {
     event.preventDefault();
     openUrlInSystemBrowser(navUrl, "will_navigate");
   });
+}
+
+function isDevToolsBrowserWindow(w: BrowserWindow): boolean {
+  try {
+    const url = w.webContents.getURL();
+    if (url.startsWith("devtools://")) return true;
+  } catch {
+    /* ignore */
+  }
+  try {
+    const title = w.getTitle() || "";
+    if (/devtools/i.test(title)) return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+/** 关闭主窗口下所有子 BrowserWindow（WA 白屏浮层 / about:blank）。 */
+function closeWaOrphanChildWindows(reason: string): void {
+  if (!win || win.isDestroyed()) return;
+  try {
+    for (const child of win.getChildWindows()) {
+      try {
+        if (!child.isDestroyed() && !isDevToolsBrowserWindow(child)) {
+          diagLog("wa_orphan_child_closed", { reason, no_chat_text_logged: true });
+          child.close();
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  // 再扫全局：非主窗的 whatsapp / about:blank / 挂在主窗下的子窗
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w || w === win || w.isDestroyed() || isDevToolsBrowserWindow(w)) continue;
+      let url = "";
+      try {
+        url = w.webContents.getURL() || "";
+      } catch {
+        url = "";
+      }
+      let host = "";
+      try {
+        host = url ? new URL(url).hostname : "";
+      } catch {
+        host = "";
+      }
+      const isWa = host === "web.whatsapp.com" || host.endsWith(".whatsapp.com");
+      const isBlank = !url || url === "about:blank" || url.startsWith("about:blank");
+      let isChild = false;
+      try {
+        isChild = w.getParentWindow() === win;
+      } catch {
+        isChild = false;
+      }
+      if (!isWa && !isBlank && !isChild) continue;
+      try {
+        diagLog("wa_orphan_window_closed", {
+          reason,
+          host: host || (isBlank ? "about:blank" : "unknown"),
+          no_chat_text_logged: true
+        });
+        w.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 扫掉 contentView 上已不在缓存里的 WA WebContentsView（并发 create 覆盖 Map 时会泄漏）。
+ * 抽屉隐藏时：凡不是主渲染进程的 WebContentsView 一律卸下；未知的直接销毁。
+ */
+function sweepOrphanWaContentViews(reason: string): void {
+  if (!win || win.isDestroyed()) return;
+  const known = new Set<WebContentsView>();
+  for (const entry of cachedWaViews.values()) known.add(entry.view);
+  let children: Electron.View[] = [];
+  try {
+    children = [...win.contentView.children];
+  } catch {
+    return;
+  }
+  for (const child of children) {
+    let wc: WebContents | null = null;
+    try {
+      wc = (child as WebContentsView).webContents ?? null;
+    } catch {
+      continue;
+    }
+    if (!wc || wc.isDestroyed()) continue;
+    // 主窗口渲染进程，绝不能卸
+    try {
+      if (wc === win.webContents) continue;
+    } catch {
+      /* ignore */
+    }
+    // 抽屉隐藏：所有非主 WebContentsView 都卸下（含缓存内的 WA）
+    try {
+      win.contentView.removeChildView(child);
+    } catch {
+      /* ignore */
+    }
+    const isKnown = known.has(child as WebContentsView);
+    if (isKnown) {
+      for (const entry of cachedWaViews.values()) {
+        if (entry.view === child) entry.detachedFromHierarchy = true;
+      }
+      try {
+        (child as WebContentsView).setVisible(false);
+        (child as WebContentsView).setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+      } catch {
+        /* ignore */
+      }
+      continue;
+    }
+    // 未知视图：像 WA / blank 则销毁，避免白屏浮层
+    let url = "";
+    try {
+      url = wc.getURL() || "";
+    } catch {
+      url = "";
+    }
+    let host = "";
+    try {
+      host = url ? new URL(url).hostname : "";
+    } catch {
+      host = "";
+    }
+    const looksWa =
+      host === "web.whatsapp.com" ||
+      host.endsWith(".whatsapp.com") ||
+      url.includes("whatsapp") ||
+      !url ||
+      url === "about:blank";
+    if (!looksWa) continue;
+    try {
+      wc.close({ waitForBeforeUnload: false });
+    } catch {
+      /* ignore */
+    }
+    diagLog("wa_orphan_content_view_swept", {
+      reason,
+      host: host || "empty",
+      no_chat_text_logged: true
+    });
+  }
 }
 
 type EnvProxyConfig = {
@@ -1427,18 +1572,57 @@ function setCurrentWaView(entry: CachedWaView | null): void {
 
 function hideCachedWaView(entry: CachedWaView): void {
   try { entry.view.setVisible(false); } catch { /* ignore */ }
-  try { entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 }); } catch { /* ignore */ }
+  try {
+    entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+  } catch { /* ignore */ }
+  // Mac：抽屉期间从 contentView 卸下，避免仍盖住 React 侧栏；显示时再挂回
+  if (process.platform === "darwin" && win && !win.isDestroyed()) {
+    try {
+      win.contentView.removeChildView(entry.view);
+      entry.detachedFromHierarchy = true;
+    } catch {
+      entry.detachedFromHierarchy = true;
+    }
+  }
+}
+
+function attachCachedWaView(entry: CachedWaView): void {
+  if (!win || win.isDestroyed()) return;
+  if (!entry.detachedFromHierarchy && process.platform !== "darwin") return;
+  // darwin：若已在 children 中则只清标记
+  try {
+    const attached = win.contentView.children.includes(entry.view);
+    if (!attached) win.contentView.addChildView(entry.view);
+    entry.detachedFromHierarchy = false;
+  } catch {
+    /* ignore */
+  }
 }
 
 /** 抽屉/弹层打开时：隐藏全部缓存 WA 视图，避免非当前 view 残留可见。 */
 function hideAllWhatsAppViewsForOverlay(): void {
+  waBoundsEpoch += 1;
   for (const entry of cachedWaViews.values()) hideCachedWaView(entry);
+  // 并发 create 可能留下不在 Map 里的 WebContentsView，必须扫掉，否则点翻译白屏仍在
+  sweepOrphanWaContentViews("overlay_hide");
+  closeWaOrphanChildWindows("overlay_hide");
+  diagLog("wa_views_hidden_for_overlay", {
+    cached: cachedWaViews.size,
+    epoch: waBoundsEpoch,
+    no_chat_text_logged: true
+  });
 }
 
 function applyWaViewVisibility(visible: boolean): void {
   waViewDesiredVisible = visible === true;
   if (ttsSendForceVisible) {
+    for (const entry of cachedWaViews.values()) {
+      if (entry.view !== waView) hideCachedWaView(entry);
+    }
+    closeWaOrphanChildWindows("tts_force_visible");
     if (waView) {
+      const cur = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+      if (cur) attachCachedWaView(cur);
       try { waView.setVisible(true); } catch { /* ignore */ }
     }
     return;
@@ -1447,7 +1631,13 @@ function applyWaViewVisibility(visible: boolean): void {
     hideAllWhatsAppViewsForOverlay();
     return;
   }
+  closeWaOrphanChildWindows("show_current");
+  for (const entry of cachedWaViews.values()) {
+    if (entry.view !== waView) hideCachedWaView(entry);
+  }
   if (waView) {
+    const cur = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+    if (cur) attachCachedWaView(cur);
     try { waView.setVisible(true); } catch { /* ignore */ }
   }
 }
@@ -1488,6 +1678,15 @@ async function createWhatsAppView(
   proxy?: EnvProxyConfig
 ): Promise<CachedWaView | null> {
   if (!WA_ENABLED) return null;
+  const existing = cachedWaViews.get(environmentHash);
+  if (existing) return existing;
+  const inflight = inflightWaCreates.get(environmentHash);
+  if (inflight) return inflight;
+
+  const createPromise = (async (): Promise<CachedWaView | null> => {
+  // await 间隙内再次检查，避免双开
+  const raced = cachedWaViews.get(environmentHash);
+  if (raced) return raced;
   const ses = session.fromPartition(partition);
   const ua = environmentUserAgent(fingerprint ?? null);
   ses.setUserAgent(ua);
@@ -1501,6 +1700,8 @@ async function createWhatsAppView(
     rebuildRequired: false
   });
   const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
+  const again = cachedWaViews.get(environmentHash);
+  if (again) return again;
   const view = new WebContentsView({
     webPreferences: {
       session: ses,
@@ -1523,10 +1724,21 @@ async function createWhatsAppView(
     fingerprintRuntime: runtime,
     proxyConfigured
   };
+  // 同 hash 旧视图（竞态残留）先销毁，再挂新视图
+  const stale = cachedWaViews.get(environmentHash);
+  if (stale && stale.view !== view) {
+    destroyCachedWaView(stale);
+  }
   cachedWaViews.set(environmentHash, entry);
   win!.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   view.setVisible(false);
+  // 深色底，避免 Mac 上改高度时 WebContentsView 露出白块
+  try {
+    view.setBackgroundColor("#0b1220");
+  } catch {
+    /* ignore */
+  }
 
   const wc = view.webContents;
   installWaExternalLinkHandlers(wc);
@@ -1734,6 +1946,16 @@ async function createWhatsAppView(
     no_chat_text_logged: true
   });
   return entry;
+  })();
+
+  inflightWaCreates.set(environmentHash, createPromise);
+  try {
+    return await createPromise;
+  } finally {
+    if (inflightWaCreates.get(environmentHash) === createPromise) {
+      inflightWaCreates.delete(environmentHash);
+    }
+  }
 }
 
 function activateWhatsAppView(entry: CachedWaView): void {
@@ -1741,8 +1963,14 @@ function activateWhatsAppView(entry: CachedWaView): void {
   if (previous && previous.environmentHash !== entry.environmentHash) hideCachedWaView(previous);
   entry.lastActivatedAt = Date.now();
   setCurrentWaView(entry);
-  // 激活时默认保持隐藏；可见性完全由渲染进程 hx:wa:set-visible 决定（抽屉打开时必须为 false）。
-  if (!waViewDesiredVisible && !ttsSendForceVisible) {
+  // 可见性由渲染进程决定；切环境时若期望可见，必须立刻 setVisible(true)
+  // （bounds 仍由渲染进程 set-bounds 写入；若跳过可见性，容器会一直空白直到开关抽屉）。
+  if (ttsSendForceVisible || waViewDesiredVisible) {
+    for (const other of cachedWaViews.values()) {
+      if (other.view !== entry.view) hideCachedWaView(other);
+    }
+    try { entry.view.setVisible(true); } catch { /* ignore */ }
+  } else {
     hideCachedWaView(entry);
   }
   const wc = entry.view.webContents;
@@ -2034,15 +2262,28 @@ function registerIpc(): void {
 
   ipcMain.on("hx:wa:set-bounds", (_e, r: unknown) => {
     if (!waView) return;
-    // 隐藏态（抽屉/弹窗）忽略 bounds，防止布局抖动把 WebContentsView 再次露出
+    // 隐藏态忽略正尺寸 bounds，防止迟到同步把 WebContentsView 再次露出
     if (!waViewDesiredVisible && !ttsSendForceVisible) return;
     const rect = r as Record<string, unknown>;
+    const epoch = typeof rect.epoch === "number" ? rect.epoch : null;
+    if (epoch != null && epoch !== waBoundsEpoch) return;
     if (rect && isNum(rect.x) && isNum(rect.y) && isNum(rect.width) && isNum(rect.height)) {
+      const width = Math.max(0, Math.round(rect.width as number));
+      const height = Math.max(0, Math.round(rect.height as number));
+      // 过小/offscreen：可见态下丢弃（等下一帧正确尺寸）；已隐藏则保持隐藏
+      if (width < 32 || height < 32 || (rect.x as number) < -1000 || (rect.y as number) < -1000) {
+        return;
+      }
+      for (const entry of cachedWaViews.values()) {
+        if (entry.view !== waView) hideCachedWaView(entry);
+      }
+      // 注意：不要在 set-bounds 里 setVisible(true)。可见性只由 set-visible 控制，
+      // 否则抽屉打开后迟到的 bounds 会把容器强制拉回。
       waView.setBounds({
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height))
+        x: Math.round(rect.x as number),
+        y: Math.round(rect.y as number),
+        width,
+        height
       });
     }
   });
