@@ -145,8 +145,8 @@ export function TranslationBlockedTermsPage() {
       <div className="hx-page-header">
         <h2 className="hx-page-title">黑名单词管理</h2>
         <span className="hx-page-sub">
-          不允许出现在翻译结果（译文）中的词。例如目标语为中文时，应添加「货币」而非英文「currency」。
-          命中后标记低质量、拦截展示/不插入输入框，并记入翻译质量统计。词条加密落库；管理列表可查看词文。词文创建后不可修改，可改严重等级或启停，也可删除。
+          不允许出现在翻译结果（译文）中的词。
+          命中后标记低质量，并记入翻译质量统计。词条加密落库；管理列表可查看词文。词文创建后不可修改，可改严重等级或启停，也可删除。
         </span>
       </div>
 
