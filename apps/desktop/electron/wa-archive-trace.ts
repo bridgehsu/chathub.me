@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v24") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v25") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v24", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v25", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -319,23 +319,41 @@ const TRACE_INJECTION = String.raw`
       return "";
     }
   };
+  const isWeakGroupTitle = (t) => {
+    const s = String(t || "").trim();
+    if (!s) return true;
+    if (/\*{2,}/.test(s) && /\d/.test(s)) return true;
+    const compact = s.replace(/\s/g, "");
+    const digits = compact.replace(/\D/g, "");
+    if (digits.length >= 8 && digits.length >= Math.ceil(compact.length * 0.6)) return true;
+    return false;
+  };
+  const pickStrongTitle = (candidates) => {
+    let weak = "";
+    for (let i = 0; i < candidates.length; i++) {
+      const t = String(candidates[i] || "").trim();
+      if (!t) continue;
+      if (!isWeakGroupTitle(t)) return t;
+      if (!weak) weak = t;
+    }
+    return weak;
+  };
   const readGroupTitle = (chatId, chat, meta) => {
     const attrs = chat && chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
-    const candidates = [
-      // 正式群名优先
+    // 只认正式 subject，避免 formattedTitle/联系人名在多端间抖动成「标题变更」
+    const subject = pickStrongTitle([
       readString(meta.subject),
-      readString(meta.__x_subject),
+      readString(meta.__x_subject)
+    ]);
+    if (subject) return subject;
+    const fallbacks = [
       readString(chat?.formattedTitle),
       readString(chat?.__x_formattedTitle),
       readString(attrs.formattedTitle),
       readString(chat?.name),
       readString(chat?.__x_name),
-      readString(attrs.name),
-      readString(chat?.contact?.name),
-      readString(chat?.contact?.formattedName),
-      readString(chat?.contact?.pushname)
+      readString(attrs.name)
     ];
-    // Chat 未挂上时，仍可从 Contact / GroupMetadata 取名
     try {
       let Contact = w.Store?.Contact;
       if (!Contact && typeof w.require === "function") {
@@ -347,7 +365,7 @@ const TRACE_INJECTION = String.raw`
           try { c = Contact.get(w.require("WAWebWidFactory").createWid(chatId)); } catch (e) {}
         }
         if (c) {
-          candidates.push(
+          fallbacks.push(
             readString(c.name),
             readString(c.formattedName),
             readString(c.displayName),
@@ -357,10 +375,8 @@ const TRACE_INJECTION = String.raw`
         }
       }
     } catch (e) {}
-    for (let i = 0; i < candidates.length; i++) {
-      const t = (candidates[i] || "").trim();
-      if (t) return t;
-    }
+    const picked = pickStrongTitle(fallbacks);
+    if (picked) return picked;
     return titleFromParticipants(meta) || "";
   };
   const readChat = (chatId) => {
@@ -747,9 +763,15 @@ const TRACE_INJECTION = String.raw`
   /** 仅在创建/解散，或标题/正数人数/成员名单相对上次快照有变化时上报 */
   const emitGroupIfChanged = (groupId, info, event) => {
     if (!groupId || !groupId.endsWith("@g.us")) return;
-    const title = (info.title || "").trim();
-    const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
     const prev = state.groupSnapshots[groupId] || {};
+    let title = (info.title || "").trim();
+    // 本地已有正式标题时，忽略电话类弱标题，避免多客服端互相刷「标题变更」
+    if (title && isWeakGroupTitle(title) && prev.title && !isWeakGroupTitle(prev.title)) {
+      title = prev.title;
+    } else if (!title && prev.title) {
+      title = prev.title;
+    }
+    const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
     const creationIso = info.creationIso || prev.creationIso || "";
     const members = applyMemberJoinTimes(
       groupId,

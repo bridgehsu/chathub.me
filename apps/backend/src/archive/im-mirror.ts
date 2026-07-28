@@ -6,6 +6,7 @@ import { getPrisma } from "../db.js";
 import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { publicUrl } from "../media/minio.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import { resolveIncomingGroupTitle } from "./group-title.js";
 
 const enc = (v: string | undefined | null) => (v == null ? null : encryptJson(v));
 const dec = (v: string | null): string | null => {
@@ -225,8 +226,7 @@ export async function mirrorImGroupUpsert(input: {
     return;
   }
 
-  const titleChanged =
-    input.title != null && input.title !== "" && input.title !== dec(existing.titleEnc);
+  const titleRes = resolveIncomingGroupTitle(input.title, dec(existing.titleEnc));
   const memberChanged =
     incomingCount != null
     && existing.memberCount != null
@@ -235,18 +235,18 @@ export async function mirrorImGroupUpsert(input: {
 
   let event: string | null = null;
   if (memberChanged) event = "member_count_changed";
-  else if (titleChanged) event = "title_changed";
+  else if (titleRes.changed) event = "title_changed";
 
   await prisma.archivedGroup.update({
     where: { id: existing.id },
     data: {
-      operatorUserId: input.operatorUserId,
-      titleEnc: input.title != null && input.title !== "" ? enc(input.title) : existing.titleEnc,
+      ...(event ? { operatorUserId: input.operatorUserId } : {}),
+      titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
       memberCount: incomingCount != null ? incomingCount : existing.memberCount,
       creatorEnc: input.creatorId != null ? enc(input.creatorId) : existing.creatorEnc,
       creatorHash: input.creatorId != null ? hashForLookup(input.creatorId) : existing.creatorHash,
       creatorNameEnc: creatorName != null ? enc(creatorName) : existing.creatorNameEnc,
-      updatedAtSrc: when
+      ...(event ? { updatedAtSrc: when } : {})
     }
   });
 
@@ -257,7 +257,10 @@ export async function mirrorImGroupUpsert(input: {
         groupId: existing.id,
         event,
         operatorUserId: input.operatorUserId,
-        titleEnc: (input.title != null && input.title !== "" ? enc(input.title) : null) ?? existing.titleEnc,
+        titleEnc:
+          event === "title_changed" && titleRes.accept != null
+            ? enc(titleRes.accept)
+            : existing.titleEnc,
         memberCount: incomingCount ?? existing.memberCount,
         occurredAt: when
       }

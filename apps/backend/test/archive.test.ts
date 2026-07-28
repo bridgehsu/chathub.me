@@ -33,6 +33,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  await prisma.archivedGroupMember.deleteMany().catch(() => undefined);
+  await prisma.archivedGroupEvent.deleteMany().catch(() => undefined);
+  await prisma.archivedGroup.deleteMany().catch(() => undefined);
   await prisma.archivedMessageRevision.deleteMany();
   await prisma.archivedMessage.deleteMany();
   await prisma.auditLog.deleteMany();
@@ -117,5 +120,63 @@ describe("MVP7 archive pre_send_body", () => {
     expect(list.statusCode).toBe(200);
     const hit = (list.json().data as Array<{ pre_send_body?: string; body: string }>).find((row) => row.body === "正常外发内容");
     expect(hit?.pre_send_body).toBe("正常外发内容");
+  });
+});
+
+describe("archive group events: only real changes", () => {
+  const gid = "120363@g.us";
+
+  async function upsert(token: string, body: Record<string, unknown>) {
+    return app.inject({
+      method: "POST",
+      url: "/archive/groups",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { group_id: gid, platform: "whatsapp", ...body }
+    });
+  }
+
+  it("does not log title_changed when another agent re-syncs the same title", async () => {
+    const a = await upsert(adminToken, { event: "created", title: "导出测试", member_count: 2 });
+    expect(a.statusCode).toBe(201);
+    const b = await upsert(managerToken, { event: "updated", title: "导出测试", member_count: 2 });
+    expect(b.statusCode).toBe(200);
+    expect(b.json().data.event).toBe("noop");
+
+    const events = await prisma.archivedGroupEvent.findMany({ orderBy: { occurredAt: "asc" } });
+    expect(events.map((e) => e.event)).toEqual(["created"]);
+    const g = await prisma.archivedGroup.findFirst();
+    const admin = await prisma.user.findFirst({ where: { username: "admin" } });
+    expect(g?.operatorUserId).toBe(admin?.id);
+  });
+
+  it("rejects weak phone-like titles and does not steal operator", async () => {
+    await upsert(adminToken, { event: "created", title: "导出测试", member_count: 2 });
+    const noise = await upsert(managerToken, {
+      event: "updated",
+      title: "+86 ***0943",
+      member_count: 2
+    });
+    expect(noise.json().data.event).toBe("noop");
+
+    const events = await prisma.archivedGroupEvent.findMany();
+    expect(events).toHaveLength(1);
+    expect(events[0]!.event).toBe("created");
+
+    const list = await app.inject({ method: "GET", url: "/archive/groups", headers: managerAuth() });
+    expect(list.json().data[0].title).toBe("导出测试");
+    expect(list.json().data[0].operator_name).toBe("admin");
+  });
+
+  it("logs a single title_changed when title actually changes", async () => {
+    await upsert(adminToken, { event: "created", title: "导出测试", member_count: 2 });
+    const ren = await upsert(managerToken, { event: "updated", title: "测试群聊导出", member_count: 2 });
+    expect(ren.json().data.event).toBe("title_changed");
+    const again = await upsert(adminToken, { event: "updated", title: "测试群聊导出", member_count: 2 });
+    expect(again.json().data.event).toBe("noop");
+
+    const events = await prisma.archivedGroupEvent.findMany({ orderBy: { occurredAt: "asc" } });
+    expect(events.map((e) => e.event)).toEqual(["created", "title_changed"]);
+    const manager = await prisma.user.findFirst({ where: { username: "manager" } });
+    expect(events[1]!.operatorUserId).toBe(manager?.id);
   });
 });
