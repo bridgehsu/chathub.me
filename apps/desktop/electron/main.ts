@@ -45,6 +45,7 @@ import {
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
   buildDrainMediaTranslationRequestsInjection,
+  buildDrainMediaCancelsInjection,
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
@@ -2788,6 +2789,12 @@ function registerIpc(): void {
     const busy = p.busy === true;
     if (!messageId) return { ok: false };
     return execWA(buildSetMediaButtonBusyInjection(messageId, kind, busy));
+  });
+  ipcMain.handle("hx:wa:translation-media-cancels", async () => {
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { cancels: [] };
+    }
+    return execWA(buildDrainMediaCancelsInjection());
   });
   ipcMain.handle("hx:wa:translation-media-apply", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;

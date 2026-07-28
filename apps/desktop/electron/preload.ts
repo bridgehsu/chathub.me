@@ -76,6 +76,7 @@ const wa = {
     restore: () => ipcRenderer.invoke("hx:wa:translation-restore"),
     status: () => ipcRenderer.invoke("hx:wa:translation-status"),
     drainMediaRequests: () => ipcRenderer.invoke("hx:wa:translation-media-drain"),
+    drainMediaCancels: () => ipcRenderer.invoke("hx:wa:translation-media-cancels"),
     setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) => ipcRenderer.invoke("hx:wa:translation-media-busy", input),
     applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-media-apply", { results }),
     resetStuckMedia: () => ipcRenderer.invoke("hx:wa:translation-media-reset-stuck"),
