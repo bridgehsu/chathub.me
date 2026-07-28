@@ -2157,7 +2157,43 @@ function registerIpc(): void {
         ua_len: ua.length,
         no_chat_text_logged: true
       });
-      return result;
+
+      // 通过当前会话代理探测对外网络环境（IP / 地区 / 运营商）
+      // 直接使用 wc.session，保证与 WA WebContents 使用同一代理配置
+      let network: import("./wa-fingerprint-policy.js").NetworkProbeResult | null = null;
+      try {
+        const ses = wc.session;
+        const fetchPromise = net.fetch("https://ipinfo.io/json", {
+          session: ses,
+          headers: { Accept: "application/json" }
+        } as RequestInit & { session: Session });
+        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
+        const ipRes = await Promise.race([fetchPromise, timeoutPromise]);
+        if (!ipRes) {
+          network = { fetch_error: "timeout" };
+        } else if (ipRes.ok) {
+          const data = await ipRes.json() as Record<string, unknown>;
+          network = {
+            ip: typeof data.ip === "string" ? data.ip : null,
+            country: typeof data.country === "string" ? data.country : null,
+            region: typeof data.region === "string" ? data.region : null,
+            city: typeof data.city === "string" ? data.city : null,
+            org: typeof data.org === "string" ? data.org : null,
+            timezone: typeof data.timezone === "string" ? data.timezone : null
+          };
+        } else {
+          network = { fetch_error: `http_${String(ipRes.status)}` };
+        }
+      } catch (netErr) {
+        network = { fetch_error: String(netErr).slice(0, 100) };
+      }
+      diagLog("fingerprint_probe_network", {
+        has_ip: !!network?.ip,
+        fetch_error: network?.fetch_error ?? "",
+        no_chat_text_logged: true
+      });
+
+      return { ...result, network };
     } catch (e) {
       diagLog("fingerprint_probe_error", { error: String(e), no_chat_text_logged: true });
       return { ok: false, error: String(e).slice(0, 200) };

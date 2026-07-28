@@ -580,6 +580,16 @@ export function fingerprintAuditSummary(fingerprint?: Record<string, unknown> | 
   };
 }
 
+export type NetworkProbeResult = {
+  ip?: string | null;
+  country?: string | null;
+  region?: string | null;
+  city?: string | null;
+  org?: string | null;
+  timezone?: string | null;
+  fetch_error?: string;
+};
+
 export type FingerprintProbeResult = {
   ok: boolean;
   probed_at: string;
@@ -600,6 +610,7 @@ export type FingerprintProbeResult = {
   hx_webrtc_marker: string | null;
   hx_privacy_marker: string | null;
   client_rect_sample: { width: number; height: number } | null;
+  network?: NetworkProbeResult | null;
   error?: string;
 };
 

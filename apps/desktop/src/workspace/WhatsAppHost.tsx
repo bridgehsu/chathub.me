@@ -26,6 +26,15 @@ type FingerprintProbe = {
   hx_webrtc_marker?: string | null;
   hx_privacy_marker?: string | null;
   client_rect_sample?: { width: number; height: number } | null;
+  network?: {
+    ip?: string | null;
+    country?: string | null;
+    region?: string | null;
+    city?: string | null;
+    org?: string | null;
+    timezone?: string | null;
+    fetch_error?: string;
+  } | null;
   error?: string;
 };
 type WaStatus = {
@@ -930,7 +939,22 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                       probe.client_rect_sample
                         ? `${probe.client_rect_sample.width}x${probe.client_rect_sample.height}`
                         : "—"
-                    ]
+                    ],
+                    [
+                      "出口 IP",
+                      probe.network?.fetch_error
+                        ? `获取失败: ${probe.network.fetch_error}`
+                        : (probe.network?.ip ?? "—")
+                    ],
+                    [
+                      "IP 归属",
+                      probe.network && !probe.network.fetch_error
+                        ? [probe.network.city, probe.network.region, probe.network.country]
+                            .filter(Boolean)
+                            .join(", ") || "—"
+                        : "—"
+                    ],
+                    ["IP 运营商", probe.network?.org ?? "—"]
                   ] as Array<[string, unknown]>
                 ).map(([label, value]) => (
                   <tr key={label}>
@@ -938,6 +962,30 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                     <td>{value == null || value === "" ? "—" : String(value)}</td>
                   </tr>
                 ))}
+                {(() => {
+                  const ipTz = probe.network?.timezone ?? null;
+                  const browserTz = probe.timezone ?? null;
+                  const match = ipTz && browserTz && ipTz === browserTz;
+                  const mismatch = ipTz && browserTz && ipTz !== browserTz;
+                  return (
+                    <>
+                      <tr>
+                        <th>IP 时区</th>
+                        <td>{ipTz ?? "—"}</td>
+                      </tr>
+                      <tr>
+                        <th>时区一致性</th>
+                        <td style={{ color: match ? "var(--hx-color-success, #16a34a)" : mismatch ? "var(--hx-color-danger, #dc2626)" : undefined }}>
+                          {match
+                            ? `一致 (${browserTz})`
+                            : mismatch
+                            ? `不一致：浏览器 ${browserTz}，IP ${ipTz}`
+                            : "—"}
+                        </td>
+                      </tr>
+                    </>
+                  );
+                })()}
               </tbody>
             </table>
           </div>
