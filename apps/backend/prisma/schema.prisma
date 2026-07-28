@@ -978,3 +978,106 @@ model TtsGenerateLog {
   @@index([apiKeyId, createdAt], map: "ix_tts_generate_log_api_key_created")
   @@map("tts_generate_logs")
 }
+
+// ── 长语音分段识别 + 流式翻译（SSE）──
+model SpeechTask {
+  id                     String    @id @default(cuid())
+  taskId                 String    @unique @map("task_id")
+  tenantId               String    @map("tenant_id")
+  userId                 String    @map("user_id")
+  messageId              String    @map("message_id")
+  conversationId         String    @map("conversation_id")
+  accountEnvId           String?   @map("account_env_id")
+
+  sourceLanguage         String    @map("source_language")
+  targetLanguage         String    @map("target_language")
+
+  originalFileUrl        String    @map("original_file_url")
+  originalObjectKey      String    @map("original_object_key")
+  normalizedFileUrl      String?   @map("normalized_file_url")
+  normalizedObjectKey    String?   @map("normalized_object_key")
+
+  durationMs             BigInt    @default(0) @map("duration_ms")
+  fileSize               BigInt    @default(0) @map("file_size")
+  segmentCount           Int       @default(0) @map("segment_count")
+  completedSegmentCount  Int       @default(0) @map("completed_segment_count")
+  recognizedSegmentCount Int       @default(0) @map("recognized_segment_count")
+  translatedSegmentCount Int       @default(0) @map("translated_segment_count")
+
+  status                 String
+  progress               Int       @default(0)
+  cancelRequested        Boolean   @default(false) @map("cancel_requested")
+
+  recognizedText         String?   @map("recognized_text") @db.Text
+  translatedText         String?   @map("translated_text") @db.Text
+
+  errorCode              String?   @map("error_code")
+  errorMessage           String?   @map("error_message")
+
+  startedAt              DateTime? @map("started_at")
+  completedAt            DateTime? @map("completed_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  segments SpeechSegment[]
+  events   SpeechTaskEvent[]
+
+  @@index([messageId], map: "idx_speech_tasks_message_id")
+  @@index([conversationId], map: "idx_speech_tasks_conversation_id")
+  @@index([userId], map: "idx_speech_tasks_user_id")
+  @@index([tenantId, status], map: "idx_speech_tasks_tenant_status")
+  @@map("speech_tasks")
+}
+
+model SpeechSegment {
+  id                     String   @id @default(cuid())
+  taskId                 String   @map("task_id")
+  segmentId              String   @unique @map("segment_id")
+  segmentIndex           Int      @map("segment_index")
+
+  startMs                BigInt   @map("start_ms")
+  endMs                  BigInt   @map("end_ms")
+  durationMs             BigInt   @map("duration_ms")
+
+  fileUrl                String?  @map("file_url")
+  objectKey              String?  @map("object_key")
+  localPath              String?  @map("local_path")
+
+  rawSourceText          String?  @map("raw_source_text") @db.Text
+  sourceText             String?  @map("source_text") @db.Text
+  translatedText         String?  @map("translated_text") @db.Text
+
+  recognitionConfidence  Decimal? @map("recognition_confidence") @db.Decimal(6, 5)
+
+  status                 String
+  retryCount             Int      @default(0) @map("retry_count")
+
+  errorCode              String?  @map("error_code")
+  errorMessage           String?  @map("error_message")
+
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  task SpeechTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+
+  @@unique([taskId, segmentIndex], map: "uk_task_segment_index")
+  @@index([taskId], map: "idx_speech_segments_task_id")
+  @@index([status], map: "idx_speech_segments_status")
+  @@map("speech_segments")
+}
+
+model SpeechTaskEvent {
+  id        String   @id @default(cuid())
+  eventId   String   @unique @map("event_id")
+  taskId    String   @map("task_id")
+  sequence  BigInt
+  eventType String   @map("event_type")
+  payload   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  task SpeechTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+
+  @@unique([taskId, sequence], map: "uk_task_sequence")
+  @@index([taskId], map: "idx_speech_event_task_id")
+  @@map("speech_task_events")
+}

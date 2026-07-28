@@ -32,11 +32,11 @@ const dec = (v: string | null): string | null => {
   }
 };
 
-/** 从 WA id（如 86138…@c.us / @lid）尽量抽出可读电话 */
+/** 从 WA id（如 86138…@c.us）尽量抽出可读电话；@lid 不是电话 */
 export function phoneFromAccount(account: string | null | undefined): string | null {
   if (!account) return null;
   const raw = account.trim();
-  if (!raw) return null;
+  if (!raw || raw.includes("@lid")) return null;
   const beforeAt = raw.includes("@") ? raw.slice(0, raw.indexOf("@")) : raw;
   const digits = beforeAt.replace(/\D/g, "");
   if (digits.length >= 8 && digits.length <= 15) return digits;
@@ -50,16 +50,36 @@ export async function replaceArchivedGroupMembers(input: {
 }): Promise<number> {
   const prisma = getPrisma();
   const now = new Date();
+  const existing = await prisma.archivedGroupMember.findMany({
+    where: { tenantId: input.tenantId, archivedGroupId: input.archivedGroupId },
+    select: { memberRef: true, joinedAt: true, leftAt: true }
+  });
+  const prevByRef = new Map(existing.map((e) => [e.memberRef, e]));
+
   const cleaned = input.members
-    .map((m) => ({
-      account: String(m.account || "").trim(),
-      display_name: m.display_name?.trim() || undefined,
-      phone: m.phone?.trim() || phoneFromAccount(m.account) || undefined,
-      role: m.role?.trim() || undefined,
-      is_admin: m.is_admin === true,
-      joined_at: m.joined_at ? new Date(m.joined_at) : null,
-      left_at: m.left_at ? new Date(m.left_at) : null
-    }))
+    .map((m) => {
+      const account = String(m.account || "").trim();
+      const ref = account ? hashForLookup(account) : "";
+      const prev = ref ? prevByRef.get(ref) : undefined;
+      const incomingJoined = m.joined_at ? new Date(m.joined_at) : null;
+      const joined_at =
+        prev?.joinedAt
+        ?? (incomingJoined && !Number.isNaN(incomingJoined.getTime()) ? incomingJoined : null);
+      const incomingLeft = m.left_at ? new Date(m.left_at) : null;
+      const left_at =
+        incomingLeft && !Number.isNaN(incomingLeft.getTime())
+          ? incomingLeft
+          : prev?.leftAt ?? null;
+      return {
+        account,
+        display_name: m.display_name?.trim() || undefined,
+        phone: m.phone?.trim() || phoneFromAccount(m.account) || undefined,
+        role: m.role?.trim() || undefined,
+        is_admin: m.is_admin === true,
+        joined_at,
+        left_at
+      };
+    })
     .filter((m) => m.account.length > 0)
     .slice(0, 2000);
 
@@ -78,8 +98,8 @@ export async function replaceArchivedGroupMembers(input: {
       displayNameEnc: enc(m.display_name),
       role: m.role ?? null,
       isAdmin: m.is_admin,
-      joinedAt: m.joined_at && !Number.isNaN(m.joined_at.getTime()) ? m.joined_at : null,
-      leftAt: m.left_at && !Number.isNaN(m.left_at.getTime()) ? m.left_at : null,
+      joinedAt: m.joined_at,
+      leftAt: m.left_at,
       capturedAt: now
     }))
   });
