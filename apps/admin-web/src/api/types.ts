@@ -126,6 +126,12 @@ export interface DlpStats {
   today_level1_locks: number;
   today_level2_replaces: number;
   today_level3_alerts: number;
+  yesterday_level1_locks: number;
+  yesterday_level2_replaces: number;
+  yesterday_level3_alerts: number;
+  total_level1_locks: number;
+  total_level2_replaces: number;
+  total_level3_alerts: number;
   pending_alerts: number;
   by_policy: { policy_id: string; count: number }[];
   no_chat_text_logged: boolean;
