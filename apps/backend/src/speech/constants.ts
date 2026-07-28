@@ -23,8 +23,8 @@ export const TEXT_OVERLAP_CONFIG = {
 };
 
 export const RETRY_CONFIG = {
-  maxAttempts: 3,
-  delaysMs: [1000, 3000, 8000] as const
+  maxAttempts: 2,
+  delaysMs: [1000, 3000] as const
 };
 
 export const ALLOWED_AUDIO_MIMES = new Set([

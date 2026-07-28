@@ -274,15 +274,53 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
   // ── Stats（计数，无原文）──
   app.get("/dlp/stats", { preHandler: [requireAuth, requirePermission("DLP_ALERT_READ")] }, async (req, reply) => {
     const u = req.user!;
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const [l1, l2, l3, pending, byPolicy] = await Promise.all([
-      prisma.dlpPolicyHit.count({ where: { tenantId: u.tenant_id, level: "LEVEL_1_LOCK_CHAT", createdAt: { gte: startOfDay } } }),
-      prisma.dlpPolicyHit.count({ where: { tenantId: u.tenant_id, level: "LEVEL_2_REPLACE_AND_ALERT", createdAt: { gte: startOfDay } } }),
-      prisma.dlpPolicyHit.count({ where: { tenantId: u.tenant_id, level: "LEVEL_3_ALERT_ONLY", createdAt: { gte: startOfDay } } }),
-      prisma.dlpAlert.count({ where: { tenantId: u.tenant_id, status: "open" } }),
-      prisma.dlpPolicyHit.groupBy({ by: ["policyId"], where: { tenantId: u.tenant_id, createdAt: { gte: startOfDay } }, _count: { policyId: true } })
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+    const tenant = u.tenant_id;
+    const hit = (level: string, createdAt?: { gte?: Date; lt?: Date }) =>
+      prisma.dlpPolicyHit.count({
+        where: { tenantId: tenant, level, ...(createdAt ? { createdAt } : {}) }
+      });
+    const [
+      todayL1, todayL2, todayL3,
+      yesterdayL1, yesterdayL2, yesterdayL3,
+      totalL1, totalL2, totalL3,
+      pending, byPolicy
+    ] = await Promise.all([
+      hit("LEVEL_1_LOCK_CHAT", { gte: startOfToday }),
+      hit("LEVEL_2_REPLACE_AND_ALERT", { gte: startOfToday }),
+      hit("LEVEL_3_ALERT_ONLY", { gte: startOfToday }),
+      hit("LEVEL_1_LOCK_CHAT", { gte: startOfYesterday, lt: startOfToday }),
+      hit("LEVEL_2_REPLACE_AND_ALERT", { gte: startOfYesterday, lt: startOfToday }),
+      hit("LEVEL_3_ALERT_ONLY", { gte: startOfYesterday, lt: startOfToday }),
+      hit("LEVEL_1_LOCK_CHAT"),
+      hit("LEVEL_2_REPLACE_AND_ALERT"),
+      hit("LEVEL_3_ALERT_ONLY"),
+      prisma.dlpAlert.count({ where: { tenantId: tenant, status: "open" } }),
+      prisma.dlpPolicyHit.groupBy({
+        by: ["policyId"],
+        where: { tenantId: tenant, createdAt: { gte: startOfToday } },
+        _count: { policyId: true }
+      })
     ]);
-    return reply.send({ ok: true, data: { today_level1_locks: l1, today_level2_replaces: l2, today_level3_alerts: l3, pending_alerts: pending, by_policy: byPolicy.map((b) => ({ policy_id: b.policyId, count: b._count.policyId })), no_chat_text_logged: true } });
+    return reply.send({
+      ok: true,
+      data: {
+        today_level1_locks: todayL1,
+        today_level2_replaces: todayL2,
+        today_level3_alerts: todayL3,
+        yesterday_level1_locks: yesterdayL1,
+        yesterday_level2_replaces: yesterdayL2,
+        yesterday_level3_alerts: yesterdayL3,
+        total_level1_locks: totalL1,
+        total_level2_replaces: totalL2,
+        total_level3_alerts: totalL3,
+        pending_alerts: pending,
+        by_policy: byPolicy.map((b) => ({ policy_id: b.policyId, count: b._count.policyId })),
+        no_chat_text_logged: true
+      }
+    });
   });
 }

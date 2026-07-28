@@ -102,11 +102,12 @@ interface DlpBundle {
 }
 
 function Stat({ label, value, tone }: { label: string; value: number; tone: "danger" | "warning" | "info" | "neutral" }) {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : 0;
   return (
-    <div style={{ flex: 1, minWidth: 130, padding: "var(--hx-space-3)", border: "1px solid var(--hx-border)", borderRadius: "var(--hx-radius-md)" }}>
+    <div style={{ minWidth: 0, padding: "var(--hx-space-3)", border: "1px solid var(--hx-border)", borderRadius: "var(--hx-radius-md)" }}>
       <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>{label}</div>
       <div style={{ fontSize: "22px", fontWeight: 600 }}>
-        <Badge tone={tone}>{value}</Badge>
+        <Badge tone={tone}>{n}</Badge>
       </div>
     </div>
   );
@@ -212,10 +213,10 @@ export function DlpPoliciesPage() {
   return (
     <div>
       <div className="hx-page-title">DLP 规则与报警</div>
-      <Alert tone="info">
+      {/* <Alert tone="info">
         三级策略：<b>一级</b>锁定会话 → <b>二级</b>替换为占位符发送 → <b>三级</b>仅后台报警。多规则命中按最高等级执行。
         所有报警仅存类型/数量/hash，<b>不含原文</b>。{caps.canManagePolicies ? "" : " 当前角色为只读。"}
-      </Alert>
+      </Alert> */}
 
       <div className="hx-page-actions">
         {caps.canManagePolicies && (
@@ -233,11 +234,27 @@ export function DlpPoliciesPage() {
       <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={() => false}>
         {(bundle) => (
           <>
-            <div className="hx-row" style={{ gap: "var(--hx-space-3)", margin: "var(--hx-space-3) 0", flexWrap: "wrap" }}>
-              <Stat label="今日一级锁定" value={bundle.stats.today_level1_locks} tone="danger" />
-              <Stat label="今日二级替换" value={bundle.stats.today_level2_replaces} tone="warning" />
-              <Stat label="今日三级报警" value={bundle.stats.today_level3_alerts} tone="info" />
-              <Stat label="待处理报警" value={bundle.stats.pending_alerts} tone="neutral" />
+            <div style={{ margin: "var(--hx-space-3) 0", display: "grid", gap: "var(--hx-space-3)" }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                  gap: "var(--hx-space-3)"
+                }}
+              >
+                <Stat label="今日一级锁定" value={bundle.stats.today_level1_locks} tone="danger" />
+                <Stat label="今日二级替换" value={bundle.stats.today_level2_replaces} tone="warning" />
+                <Stat label="今日三级报警" value={bundle.stats.today_level3_alerts} tone="info" />
+                <Stat label="昨天一级锁定" value={bundle.stats.yesterday_level1_locks} tone="danger" />
+                <Stat label="昨天二级替换" value={bundle.stats.yesterday_level2_replaces} tone="warning" />
+                <Stat label="昨天三级报警" value={bundle.stats.yesterday_level3_alerts} tone="info" />
+                <Stat label="总的一级锁定" value={bundle.stats.total_level1_locks} tone="danger" />
+                <Stat label="总的二级替换" value={bundle.stats.total_level2_replaces} tone="warning" />
+                <Stat label="总的三级报警" value={bundle.stats.total_level3_alerts} tone="info" />
+              </div>
+              <div style={{ maxWidth: 220 }}>
+                <Stat label="待处理报警" value={bundle.stats.pending_alerts} tone="neutral" />
+              </div>
             </div>
 
             {bundle.stats.by_policy?.length ? (

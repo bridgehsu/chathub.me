@@ -161,6 +161,8 @@ const cachedWaViews = new Map<string, CachedWaView>();
 const inflightWaCreates = new Map<string, Promise<CachedWaView | null>>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/** 渲染层「聊天区全屏」：WA 焦点下 Esc 通知退出 */
+let waChromeExpanded = false;
 /**
  * 归档期望配置（与 sendGuardDesired 同模式）。
  * 扫码页 / 页面 reload 会 stop 注入，但保留 desired，登录或 sessionReady 后自动再 start。
@@ -1057,6 +1059,21 @@ function openUrlInSystemBrowser(url: string, reason: string): boolean {
   return true;
 }
 
+/** 聊天区全屏时：WA 焦点下 Esc → 通知渲染进程退出（渲染层 keydown 收不到） */
+function installWaExpandEscapeHandler(wc: WebContents): void {
+  wc.on("before-input-event", (event, input) => {
+    if (!waChromeExpanded) return;
+    if (input.type !== "keyDown") return;
+    if (input.key !== "Escape") return;
+    event.preventDefault();
+    try {
+      win?.webContents.send("hx:wa:exit-expand");
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
 /** 聊天链接：禁止 Electron 弹窗，改走系统默认浏览器。 */
 function installWaExternalLinkHandlers(wc: WebContents): void {
   // 一律 deny：允许 about:blank 会在 Mac 上留下白色子窗口（WA「已在另一窗口打开」），
@@ -1779,6 +1796,7 @@ async function createWhatsAppView(
 
   const wc = view.webContents;
   installWaExternalLinkHandlers(wc);
+  installWaExpandEscapeHandler(wc);
   const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
   const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
   const injectFingerprintPolicies = (): void => {
@@ -2340,6 +2358,18 @@ function registerIpc(): void {
         width,
         height
       });
+    }
+  });
+
+  ipcMain.on("hx:wa:set-chrome-expanded", (_e, expanded: unknown) => {
+    waChromeExpanded = expanded === true;
+    if (!win || win.isDestroyed()) return;
+    try {
+      // 真正全屏：隐藏 Windows 任务栏与窗口标题栏/菜单（类 F11）
+      win.setFullScreen(waChromeExpanded);
+      win.setMenuBarVisibility(!waChromeExpanded);
+    } catch {
+      /* ignore */
     }
   });
 
@@ -3688,6 +3718,7 @@ function createWindow(): void {
     show: !VERIFY || VERIFY_TARGET === "wa",
     backgroundColor: "#0a0e1a",
     title: "HX Translator",
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -3701,6 +3732,18 @@ function createWindow(): void {
   win.on("close", () => {
     if (presenceHeartbeatConfig) {
       void flushWaPresenceOffline("window_close");
+    }
+  });
+
+  // 用户用系统方式退出全屏（如部分环境 Esc/F11）时，同步退出聊天全屏态
+  win.on("leave-full-screen", () => {
+    if (!waChromeExpanded) return;
+    waChromeExpanded = false;
+    try {
+      win?.setMenuBarVisibility(true);
+      win?.webContents.send("hx:wa:exit-expand");
+    } catch {
+      /* ignore */
     }
   });
 
