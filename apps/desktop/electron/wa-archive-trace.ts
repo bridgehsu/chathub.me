@@ -59,6 +59,13 @@ type RawTraceGroup = {
   createdAt?: string;
   updatedAt?: string;
   dissolvedAt?: string;
+  members?: Array<{
+    account?: string;
+    displayName?: string;
+    phone?: string;
+    role?: string;
+    isAdmin?: boolean;
+  }>;
 };
 
 type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
@@ -73,10 +80,10 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v21") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v22") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v21", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v22", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -209,23 +216,48 @@ const TRACE_INJECTION = String.raw`
     return undefined;
   };
   /** 未命名群：用成员昵称拼展示名（与 WhatsApp 侧栏类似） */
-  const titleFromParticipants = (meta) => {
+  const listParticipants = (meta) => {
+    const out = [];
     try {
       let arr = [];
       if (typeof meta.participants?.getModelsArray === "function") arr = meta.participants.getModelsArray() || [];
       else if (typeof meta.participants?.getModels === "function") arr = meta.participants.getModels() || [];
       else if (Array.isArray(meta.participants)) arr = meta.participants;
       else if (Array.isArray(meta.participants?.models)) arr = meta.participants.models;
-      const names = [];
-      for (let i = 0; i < arr.length && names.length < 4; i++) {
+      for (let i = 0; i < arr.length && out.length < 2000; i++) {
         const p = arr[i];
-        const n =
+        const account =
+          serializedId(p?.id)
+          || serializedId(p?.wid)
+          || serializedId(p?.contact?.id)
+          || serializedId(p?.contact)
+          || "";
+        if (!account) continue;
+        const displayName =
           readString(p?.contact?.pushname)
           || readString(p?.contact?.name)
           || readString(p?.contact?.formattedName)
           || readString(p?.pushname)
           || readString(p?.name)
-          || readString(p?.formattedName);
+          || readString(p?.formattedName)
+          || "";
+        const isAdmin = !!(p?.isAdmin || p?.isSuperAdmin || p?.__x_isAdmin || p?.__x_isSuperAdmin);
+        const role = p?.isSuperAdmin || p?.__x_isSuperAdmin ? "owner" : isAdmin ? "admin" : "member";
+        let phone = "";
+        const beforeAt = account.includes("@") ? account.slice(0, account.indexOf("@")) : account;
+        const digits = String(beforeAt).replace(/[^0-9]/g, "");
+        if (digits.length >= 8 && digits.length <= 15 && account.indexOf("@lid") < 0) phone = digits;
+        out.push({ account, displayName, phone, role, isAdmin });
+      }
+    } catch (e) {}
+    return out;
+  };
+  const titleFromParticipants = (meta) => {
+    try {
+      const arr = listParticipants(meta);
+      const names = [];
+      for (let i = 0; i < arr.length && names.length < 4; i++) {
+        const n = arr[i].displayName;
         if (n && names.indexOf(n) < 0) names.push(n);
       }
       return names.length ? names.join("、") : "";
@@ -320,7 +352,8 @@ const TRACE_INJECTION = String.raw`
       title: readGroupTitle(chatId, chat, meta),
       memberCount: readMemberCount(chatId, chat, meta),
       creator: creatorId,
-      creatorName
+      creatorName,
+      members: listParticipants(meta)
     };
   };
   const enqueue = (event) => {
@@ -656,20 +689,28 @@ const TRACE_INJECTION = String.raw`
     message.type = "revoked";
     enqueue({ kind: "message", event: "deleted", message });
   };
-  /** 仅在创建/解散，或标题/正数人数相对上次快照有变化时上报 */
+  /** 仅在创建/解散，或标题/正数人数/成员名单相对上次快照有变化时上报 */
   const emitGroupIfChanged = (groupId, info, event) => {
     if (!groupId || !groupId.endsWith("@g.us")) return;
     const title = (info.title || "").trim();
     const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
+    const members = Array.isArray(info.members) ? info.members : [];
+    const memberKey = members
+      .map((m) => String((m && m.account) || ""))
+      .filter(Boolean)
+      .sort()
+      .join(",");
     const prev = state.groupSnapshots[groupId] || {};
     const force = event === "created" || event === "dissolved";
     const titleChanged = !!title && title !== (prev.title || "");
     const countChanged = count != null && prev.memberCount != null && count !== prev.memberCount;
     const firstCount = count != null && prev.memberCount == null;
-    if (!force && !titleChanged && !countChanged && !firstCount) return;
+    const membersChanged = !!memberKey && memberKey !== (prev.memberKey || "");
+    if (!force && !titleChanged && !countChanged && !firstCount && !membersChanged) return;
     state.groupSnapshots[groupId] = {
       title: title || prev.title || "",
-      memberCount: count != null ? count : prev.memberCount
+      memberCount: count != null ? count : prev.memberCount,
+      memberKey: memberKey || prev.memberKey || ""
     };
     const now = new Date().toISOString();
     enqueue({
@@ -681,6 +722,7 @@ const TRACE_INJECTION = String.raw`
         creator: info.creator || "",
         creatorName: info.creatorName || "",
         memberCount: count,
+        members,
         createdAt: event === "created" ? now : undefined,
         updatedAt: event === "dissolved" ? undefined : now,
         dissolvedAt: event === "dissolved" ? (info.dissolvedAt || now) : undefined
@@ -694,7 +736,8 @@ const TRACE_INJECTION = String.raw`
       title: chat.title || message.groupName || "",
       creator: chat.creator || "",
       creatorName: chat.creatorName || "",
-      memberCount: chat.memberCount
+      memberCount: chat.memberCount,
+      members: chat.members || []
     }, "updated");
   };
   const attach = () => {
@@ -765,7 +808,8 @@ const TRACE_INJECTION = String.raw`
           title: c.title,
           creator: c.creator,
           creatorName: c.creatorName,
-          memberCount: c.memberCount
+          memberCount: c.memberCount,
+          members: c.members || []
         }, event || "updated");
       };
       storeChat.on("add", (chat) => {
@@ -792,7 +836,8 @@ const TRACE_INJECTION = String.raw`
               title: c.title || readString(gm.subject),
               creator: c.creator,
               creatorName: c.creatorName,
-              memberCount: c.memberCount
+              memberCount: c.memberCount,
+              members: c.members || []
             }, "updated");
           };
           // 仅成员集合 / 人数 / 群名变化（加人踢人、改群名）
@@ -810,6 +855,7 @@ const TRACE_INJECTION = String.raw`
           creator: c.creator,
           creatorName: c.creatorName,
           memberCount: c.memberCount,
+          members: c.members || [],
           dissolvedAt: new Date().toISOString()
         }, "dissolved");
       });
@@ -1508,6 +1554,18 @@ export class WhatsAppArchiveTrace {
       creator_name: group.creatorName || undefined,
       // 0 多为未加载，不覆盖后端已有人数
       member_count: typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : undefined,
+      members: Array.isArray(group.members) && group.members.length
+        ? group.members
+            .filter((m) => m && typeof m.account === "string" && m.account.trim())
+            .slice(0, 2000)
+            .map((m) => ({
+              account: String(m.account).trim(),
+              display_name: m.displayName || undefined,
+              phone: m.phone || undefined,
+              role: m.role || undefined,
+              is_admin: m.isAdmin === true
+            }))
+        : undefined,
       event: event === "created" ? "created" : "updated",
       created_at: group.createdAt || (event === "created" ? occurredAt : undefined),
       updated_at: group.updatedAt || occurredAt

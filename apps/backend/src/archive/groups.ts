@@ -6,6 +6,7 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import { listStoredGroupMembers, replaceArchivedGroupMembers } from "./group-members.js";
 
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
@@ -16,6 +17,18 @@ import { ARCHIVE_PLATFORM_IM } from "./platform.js";
 /** WhatsApp 群归档：排除 IM */
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
+const memberSchema = z
+  .object({
+    account: z.string().min(1).max(256),
+    display_name: z.string().max(256).optional(),
+    phone: z.string().max(64).optional(),
+    role: z.string().max(64).optional(),
+    is_admin: z.boolean().optional(),
+    joined_at: z.string().datetime().optional(),
+    left_at: z.string().datetime().optional()
+  })
+  .strict();
+
 const upsertSchema = z
   .object({
     env_id: z.string().max(64).optional(),
@@ -25,6 +38,7 @@ const upsertSchema = z
     creator: z.string().max(256).optional(),
     creator_name: z.string().max(256).optional(),
     member_count: z.number().int().min(0).max(1_000_000).optional(),
+    members: z.array(memberSchema).max(2000).optional(),
     event: z.enum(["created", "updated"]).default("updated"),
     created_at: z.string().datetime().optional(),
     updated_at: z.string().datetime().optional()
@@ -122,6 +136,20 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         }
       });
     }
+    let memberSynced = 0;
+    if (d.members && d.members.length > 0) {
+      memberSynced = await replaceArchivedGroupMembers({
+        tenantId: u.tenant_id,
+        archivedGroupId: groupId,
+        members: d.members
+      });
+      if (incomingCount == null) {
+        await prisma.archivedGroup.update({
+          where: { id: groupId },
+          data: { memberCount: memberSynced }
+        });
+      }
+    }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_UPSERTED",
       resourceType: "archived_group", resourceId: groupId,
@@ -129,11 +157,17 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         success: true,
         action: existing ? (event ?? "silent_upsert") : "created",
         platform: d.platform ?? "whatsapp",
-        counts: incomingCount != null ? { members: incomingCount } : undefined
+        counts: {
+          ...(incomingCount != null ? { members: incomingCount } : {}),
+          ...(memberSynced > 0 ? { member_snapshots: memberSynced } : {})
+        }
       },
       ip: req.ip, userAgent: ua(req)
     });
-    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event: event ?? "noop", existed: !!existing } });
+    return reply.status(existing ? 200 : 201).send({
+      ok: true,
+      data: { id: groupId, event: event ?? "noop", existed: !!existing, member_synced: memberSynced }
+    });
   });
 
   // ── 标记群解散 ──
@@ -245,6 +279,30 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
           member_count: e.memberCount,
           title: dec(e.titleEnc), occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
         }))
+      });
+    }
+  );
+
+  // ── 群成员列表（可读字段；不含 hash） ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/groups/:id/members",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const g = await prisma.archivedGroup.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        select: { id: true, titleEnc: true, memberCount: true }
+      });
+      if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const members = await listStoredGroupMembers({ tenantId: u.tenant_id, archivedGroupId: g.id });
+      return reply.send({
+        ok: true,
+        data: {
+          group_id: g.id,
+          title: dec(g.titleEnc),
+          member_count: g.memberCount ?? members.length,
+          members
+        }
       });
     }
   );

@@ -516,6 +516,24 @@ CREATE TABLE "archived_group_events" (
 );
 
 -- CreateTable
+CREATE TABLE "archived_group_members" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "archived_group_id" TEXT NOT NULL,
+    "member_ref" TEXT NOT NULL,
+    "account_enc" TEXT,
+    "phone_enc" TEXT,
+    "display_name_enc" TEXT,
+    "role" TEXT,
+    "is_admin" BOOLEAN NOT NULL DEFAULT false,
+    "joined_at" DATETIME,
+    "left_at" DATETIME,
+    "captured_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
+);
+
+-- CreateTable
 CREATE TABLE "devices" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -923,6 +941,9 @@ CREATE UNIQUE INDEX "uq_group_ref" ON "archived_groups"("tenant_id", "group_ref"
 
 -- CreateIndex
 CREATE INDEX "ix_group_event" ON "archived_group_events"("tenant_id", "group_id", "occurred_at");
+
+CREATE INDEX "ix_group_member_group" ON "archived_group_members"("tenant_id", "archived_group_id");
+CREATE UNIQUE INDEX "uq_group_member_ref" ON "archived_group_members"("archived_group_id", "member_ref");
 
 -- CreateIndex
 CREATE INDEX "ix_device_user" ON "devices"("tenant_id", "user_id");

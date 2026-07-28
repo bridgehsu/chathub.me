@@ -18,6 +18,9 @@ import {
   type GroupArchiveFilters
 } from "../api/archiveApi";
 import type { ArchivedGroupEventRow, ArchivedGroupRow } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
+import { can } from "../auth/rbac";
+import { GroupMemberExportDialog } from "./GroupMemberExportDialog";
 
 export type GroupArchiveMode = "whatsapp" | "im";
 
@@ -47,6 +50,8 @@ function operatorLabel(row: { operator_name?: string | null; operator_user_id?: 
 
 export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMode }) {
   const isIm = mode === "im";
+  const { user, matrix } = useAuth();
+  const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
   const waFilters = useArchiveFilterOptions();
   const imFilters = useImArchiveFilterOptions();
   const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
@@ -55,6 +60,8 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportGroupId, setExportGroupId] = useState<string | null>(null);
 
   const query = useMemo<GroupArchiveFilters>(() => {
     const base = { ...filters, page, page_size: PAGE_SIZE };
@@ -106,27 +113,49 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           key: "id",
           header: "操作",
           render: (r) => (
-            <button
-              type="button"
-              className="hx-page-sub"
-              style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                color: "var(--hx-accent, #3b82f6)",
-                cursor: "pointer",
-                textDecoration: "underline"
-              }}
-              onClick={() => setDetailId(r.id)}
-            >
-              查看详情
-            </button>
+            <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
+              <button
+                type="button"
+                className="hx-page-sub"
+                style={{
+                  background: "none",
+                  border: "none",
+                  padding: 0,
+                  color: "var(--hx-accent, #3b82f6)",
+                  cursor: "pointer",
+                  textDecoration: "underline"
+                }}
+                onClick={() => setDetailId(r.id)}
+              >
+                查看详情
+              </button>
+              {canExport ? (
+                <button
+                  type="button"
+                  className="hx-page-sub"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    color: "var(--hx-accent, #3b82f6)",
+                    cursor: "pointer",
+                    textDecoration: "underline"
+                  }}
+                  onClick={() => {
+                    setExportGroupId(r.id);
+                    setExportOpen(true);
+                  }}
+                >
+                  导出成员
+                </button>
+              ) : null}
+            </span>
           )
         }
       );
       return base;
     },
-    [isIm, accountLabel]
+    [isIm, accountLabel, canExport]
   );
 
   const eventCols = useMemo<TableColumn<ArchivedGroupEventRow>[]>(
@@ -148,8 +177,8 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       <div className="hx-page-title">{isIm ? "IM 群聊留痕" : "群聊留痕"}</div>
       <Alert tone="info">
         {isIm
-          ? "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。"
-          : "只读 · 群创建 / 标题变更 / 人数变更 / 解散档案（#4 MVP9）。"}
+          ? "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、进群时间等）。"
+          : "只读 · 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、电话、角色等）。"}
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
@@ -173,6 +202,17 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         <Button variant="ghost" onClick={reload}>
           刷新
         </Button>
+        {canExport ? (
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setExportGroupId(null);
+              setExportOpen(true);
+            }}
+          >
+            导出群成员
+          </Button>
+        ) : null}
       </div>
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
@@ -272,6 +312,16 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           )}
         </AsyncView>
       </Modal>
+
+      <GroupMemberExportDialog
+        open={exportOpen}
+        mode={mode}
+        initialGroupId={exportGroupId}
+        onClose={() => {
+          setExportOpen(false);
+          setExportGroupId(null);
+        }}
+      />
     </div>
   );
 }

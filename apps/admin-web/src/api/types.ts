@@ -539,6 +539,25 @@ export interface ArchivedGroupEventRow {
   captured_at: string;
 }
 
+/** 群成员导出：仅可读字段，无 hash */
+export interface ArchivedGroupMemberRow {
+  display_name: string | null;
+  account: string | null;
+  phone: string | null;
+  role: string | null;
+  is_admin: boolean;
+  joined_at: string | null;
+  left_at: string | null;
+  status: "active" | "left";
+}
+
+export interface ArchivedGroupMembersPayload {
+  group_id: string;
+  title: string | null;
+  member_count: number;
+  members: ArchivedGroupMemberRow[];
+}
+
 // ─── #3 管理员接管 ────────────────────────────────────────────────────────────
 export interface DeviceRow {
   id: string;

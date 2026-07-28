@@ -641,6 +641,28 @@ model ArchivedGroup {
   @@map("archived_groups")
 }
 
+// 群成员快照：WA 由桌面端上报；IM 可由镜像/导出时从 ImMembership 同步。
+// 敏感字段加密；member_ref 仅幂等，不返回给管理端。
+model ArchivedGroupMember {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  archivedGroupId  String    @map("archived_group_id")
+  memberRef        String    @map("member_ref")           // HMAC(account)
+  accountEnc       String?   @map("account_enc")          // WA id / IM userId
+  phoneEnc         String?   @map("phone_enc")            // 尽量解析出的电话
+  displayNameEnc   String?   @map("display_name_enc")     // 昵称/推送名
+  role             String?                                 // owner|admin|member 等
+  isAdmin          Boolean   @default(false) @map("is_admin")
+  joinedAt         DateTime? @map("joined_at")
+  leftAt           DateTime? @map("left_at")
+  capturedAt       DateTime  @default(now()) @map("captured_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  @@unique([archivedGroupId, memberRef], map: "uq_group_member_ref")
+  @@index([tenantId, archivedGroupId], map: "ix_group_member_group")
+  @@map("archived_group_members")
+}
+
 // 群生命周期事件流水：建/改标题/人数变化/解散各一行，用于全量留痕与人数趋势。
 model ArchivedGroupEvent {
   id             String   @id @default(cuid())
