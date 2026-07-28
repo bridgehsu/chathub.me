@@ -7,11 +7,12 @@ import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
 import { listStoredGroupMembers, replaceArchivedGroupMembers } from "./group-members.js";
+import { resolveIncomingGroupTitle } from "./group-title.js";
 
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
- * 群档案按 group_ref 幂等 upsert；每次变更追加 ArchivedGroupEvent（人数/标题趋势）。
- * 群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
+ * 群档案按 group_ref 幂等 upsert；仅真实标题/人数变化追加 ArchivedGroupEvent。
+ * 无变化的重复同步（多客服登录查看）不写流水、不改写操作人。
  */
 
 /** WhatsApp 群归档：排除 IM */
@@ -88,6 +89,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
 
     let event: string | null;
     let groupId: string;
+    let acceptedTitle: string | null = null;
     if (!existing) {
       event = "created";
       const g = await prisma.archivedGroup.create({
@@ -108,21 +110,23 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         && prevCount != null
         && prevCount > 0
         && incomingCount !== prevCount;
-      const titleChanged = d.title != null && d.title !== "" && d.title !== dec(existing.titleEnc);
+      const titleRes = resolveIncomingGroupTitle(d.title, dec(existing.titleEnc));
+      acceptedTitle = titleRes.accept;
       if (memberChanged) event = "member_count_changed";
-      else if (titleChanged) event = "title_changed";
-      else event = null; // 无意义「更新」不写事件流水
+      else if (titleRes.changed) event = "title_changed";
+      else event = null; // 查看/重复同步：不写流水
 
+      // 无真实变更时：可补成员快照与首次人数，但不改操作人、不把弱标题盖掉正式标题
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
-          operatorUserId: u.sub,
-          titleEnc: d.title != null && d.title !== "" ? enc(d.title) : existing.titleEnc,
+          ...(event ? { operatorUserId: u.sub } : {}),
+          titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
           memberCount: incomingCount != null ? incomingCount : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
           creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
           creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
-          updatedAtSrc: when
+          ...(event ? { updatedAtSrc: when } : {})
         }
       });
       groupId = g.id;
@@ -131,7 +135,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       await prisma.archivedGroupEvent.create({
         data: {
           tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
-          titleEnc: (d.title != null && d.title !== "" ? enc(d.title) : null) ?? existing?.titleEnc ?? null,
+          titleEnc:
+            event === "title_changed" && acceptedTitle != null
+              ? enc(acceptedTitle)
+              : (existing?.titleEnc ?? enc(d.title) ?? null),
           memberCount: incomingCount ?? existing?.memberCount ?? null, occurredAt: when
         }
       });
