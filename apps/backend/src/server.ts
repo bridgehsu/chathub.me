@@ -127,7 +127,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(sessionEnvRoutes);
   void app.register(clientCrashReportRoutes);
 
-  // 长语音分段识别 + SSE（独立 multipart 上限 50MB）
+  // 长语音分段识别 + SSE（复用根 multipart；上传大小由 speech handler 校验）
   const { speechRoutes } = await import("./speech/index.js");
   void app.register(speechRoutes);
 

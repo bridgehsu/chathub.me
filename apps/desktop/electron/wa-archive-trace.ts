@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v25") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v26") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v25", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v26", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -426,6 +426,13 @@ const TRACE_INJECTION = String.raw`
       creationIso: toIsoFromUnix(readNumber(meta.creation) || readNumber(meta.__x_creation)),
       members: listParticipants(meta)
     };
+  };
+  /** meta.size 常滞后于 participants；人数取 max(声明人数, 成员列表长度) */
+  const effectiveMemberCount = (declared, members) => {
+    const listLen = Array.isArray(members) ? members.length : 0;
+    const n = typeof declared === "number" && declared > 0 ? declared : 0;
+    const best = Math.max(n, listLen);
+    return best > 0 ? best : undefined;
   };
   const enqueue = (event) => {
     // 媒体二进制只放 mediaById，队列里只留轻量字段
@@ -771,13 +778,14 @@ const TRACE_INJECTION = String.raw`
     } else if (!title && prev.title) {
       title = prev.title;
     }
-    const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
+    const countRaw = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
     const creationIso = info.creationIso || prev.creationIso || "";
     const members = applyMemberJoinTimes(
       groupId,
       Array.isArray(info.members) ? info.members.map((m) => ({ ...m })) : [],
       creationIso
     );
+    const count = effectiveMemberCount(countRaw, members);
     const accountKey = members
       .map((m) => String((m && m.account) || ""))
       .filter(Boolean)
@@ -823,15 +831,22 @@ const TRACE_INJECTION = String.raw`
   };
   const enqueueGroupFromMessage = (message) => {
     if (!message.isGroup || !message.chatId) return;
-    const chat = readChat(message.chatId);
-    emitGroupIfChanged(message.chatId, {
-      title: chat.title || message.groupName || "",
-      creator: chat.creator || "",
-      creatorName: chat.creatorName || "",
-      creationIso: chat.creationIso || "",
-      memberCount: chat.memberCount,
-      members: chat.members || []
-    }, "updated");
+    const push = () => {
+      const chat = readChat(message.chatId);
+      emitGroupIfChanged(message.chatId, {
+        title: chat.title || message.groupName || "",
+        creator: chat.creator || "",
+        creatorName: chat.creatorName || "",
+        creationIso: chat.creationIso || "",
+        memberCount: chat.memberCount,
+        members: chat.members || []
+      }, "updated");
+    };
+    push();
+    // 加人/踢人通知后 participants 与 size 常晚于消息到达，延迟补采
+    w.setTimeout(push, 800);
+    w.setTimeout(push, 2500);
+    w.setTimeout(push, 6000);
   };
   const attach = () => {
     if (state.attached) return true;
@@ -906,12 +921,36 @@ const TRACE_INJECTION = String.raw`
           members: c.members || []
         }, event || "updated");
       };
+      const hookParticipants = (chatOrMeta) => {
+        const groupId = serializedId(chatOrMeta?.id) || readString(chatOrMeta?.id);
+        if (!groupId || !groupId.endsWith("@g.us")) return;
+        const meta = resolveGroupMetadata(groupId, chatOrMeta);
+        const coll = meta && meta.participants;
+        if (!coll || typeof coll.on !== "function") return;
+        if (coll.__hxArchiveHooked) return;
+        coll.__hxArchiveHooked = true;
+        const refresh = () => {
+          const c = readChat(groupId);
+          emitGroupIfChanged(groupId, {
+            title: c.title,
+            creator: c.creator,
+            creatorName: c.creatorName,
+            creationIso: c.creationIso || "",
+            memberCount: c.memberCount,
+            members: c.members || []
+          }, "updated");
+        };
+        coll.on("add", refresh);
+        coll.on("remove", refresh);
+        coll.on("change", refresh);
+      };
       storeChat.on("add", (chat) => {
         emitGroup(chat, "created");
         // 建群瞬间 subject/participants 常未就绪，延迟补报（无变化则不上报）
         w.setTimeout(() => emitGroup(chat, "updated"), 1200);
         w.setTimeout(() => emitGroup(chat, "updated"), 3500);
         w.setTimeout(() => emitGroup(chat, "updated"), 8000);
+        try { hookParticipants(chat); } catch (e) {}
       });
       // 标题 / 成员变化；不监听宽泛的 groupMetadata（噪声大、易刷「更新」）
       storeChat.on("change:name", (chat) => emitGroup(chat, "updated"));
@@ -934,11 +973,21 @@ const TRACE_INJECTION = String.raw`
               memberCount: c.memberCount,
               members: c.members || []
             }, "updated");
+            try { hookParticipants(gm); } catch (e) {}
           };
           // 仅成员集合 / 人数 / 群名变化（加人踢人、改群名）
           GM.on("change:participants", emitFromMeta);
           GM.on("change:size", emitFromMeta);
           GM.on("change:subject", emitFromMeta);
+          try { GM.on("add", emitFromMeta); } catch (e) {}
+        }
+      } catch (e) {}
+      try {
+        if (typeof storeChat.getModelsArray === "function") {
+          const models = storeChat.getModelsArray() || [];
+          for (let i = 0; i < models.length; i++) {
+            try { hookParticipants(models[i]); } catch (e) {}
+          }
         }
       } catch (e) {}
       storeChat.on("remove", (chat) => {
@@ -1636,7 +1685,18 @@ export class WhatsAppArchiveTrace {
   private async syncGroup(event: "created" | "updated" | "dissolved", group: RawTraceGroup): Promise<void> {
     const config = this.config;
     if (!config || !group.groupId) return;
-    const key = `${group.groupId}:${group.title || ""}:${group.memberCount ?? ""}:${event}`;
+    const members = Array.isArray(group.members) ? group.members : [];
+    const memberSig = members
+      .map((m) => String((m && m.account) || "").trim())
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const rosterCount = members.filter((m) => m && typeof m.account === "string" && m.account.trim()).length;
+    const declared =
+      typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : 0;
+    const effectiveCount = Math.max(declared, rosterCount) || undefined;
+    // 必须含成员名单指纹：仅人数字段滞后时仍能在加人后再次上报
+    const key = `${group.groupId}:${group.title || ""}:${effectiveCount ?? ""}:${memberSig}:${event}`;
     if (this.syncedGroupRefs.get(group.groupId) === key) return;
     const occurredAt = group.dissolvedAt || group.updatedAt || group.createdAt || new Date().toISOString();
 
@@ -1648,10 +1708,10 @@ export class WhatsAppArchiveTrace {
       title: group.title || undefined,
       creator: group.creator || undefined,
       creator_name: group.creatorName || undefined,
-      // 0 多为未加载，不覆盖后端已有人数
-      member_count: typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : undefined,
-      members: Array.isArray(group.members) && group.members.length
-        ? group.members
+      // 0 多为未加载，不覆盖后端已有人数；名单长度优先于滞后的 Store.size
+      member_count: effectiveCount,
+      members: rosterCount
+        ? members
             .filter((m) => m && typeof m.account === "string" && m.account.trim())
             .slice(0, 2000)
             .map((m) => ({

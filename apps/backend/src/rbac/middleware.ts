@@ -1,9 +1,9 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { getPrisma } from "../db.js";
 import { writeAudit } from "../audit/write.js";
-import type { Capability } from "./matrix.js";
+import { hasCapability, type Capability, type Role } from "./matrix.js";
 
-/** requirePermission(capability)：从 Permission 表读取；校验 status + permission_version；拒绝写 PERMISSION_DENIED 审计。 */
+/** requirePermission(capability)：校验 status + permission_version；Admin 取代码矩阵（不可改）；Manager/Agent 取 Permission 表。 */
 export function requirePermission(capability: Capability) {
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const u = req.user;
@@ -18,8 +18,14 @@ export function requirePermission(capability: Capability) {
       reply.status(401).send({ ok: false, error: "token_stale", reqId: req.id });
       return;
     }
-    const perm = await prisma.permission.findUnique({ where: { role_capability: { role: user.role, capability } } });
-    if (!perm?.allowed) {
+    let allowed = false;
+    if (user.role === "Admin") {
+      allowed = hasCapability("Admin", capability);
+    } else {
+      const perm = await prisma.permission.findUnique({ where: { role_capability: { role: user.role, capability } } });
+      allowed = perm != null ? perm.allowed : hasCapability(user.role as Role, capability);
+    }
+    if (!allowed) {
       await writeAudit(prisma, {
         tenantId: user.tenantId, userId: user.id, role: user.role,
         actionType: "PERMISSION_DENIED", reasonCode: "CAP_" + capability,
