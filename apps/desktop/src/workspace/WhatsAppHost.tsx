@@ -155,6 +155,9 @@ function archiveApiBaseUrl(): string {
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
   active: boolean;
+  /** 聊天区全屏：隐藏壳层工具条，仅保留 WA 区域 + 顶部退出热区 */
+  expanded?: boolean;
+  onExitExpand?: () => void;
   role: Role;
   user: AuthUser;
   accountEnvId: string;
@@ -168,9 +171,24 @@ export interface WhatsAppHostProps {
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, proxy, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied }: WhatsAppHostProps) {
+export function WhatsAppHost({
+  active,
+  expanded = false,
+  onExitExpand,
+  role,
+  user,
+  accountEnvId,
+  fingerprint,
+  proxy,
+  backendOnline,
+  onOpenTts,
+  onOpenVoiceSample,
+  onPermissionDenied
+}: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
+  const [expandEdgeHot, setExpandEdgeHot] = useState(false);
+  const [showExpandTip, setShowExpandTip] = useState(false);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
   const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
@@ -485,7 +503,18 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [toolsOpen, wa, nativeViewVisible, syncNativeBounds]);
+  }, [toolsOpen, expanded, expandEdgeHot, showExpandTip, wa, nativeViewVisible, syncNativeBounds]);
+
+  useEffect(() => {
+    if (!expanded) {
+      setShowExpandTip(false);
+      setExpandEdgeHot(false);
+      return;
+    }
+    setShowExpandTip(true);
+    const t = window.setTimeout(() => setShowExpandTip(false), 3600);
+    return () => window.clearTimeout(t);
+  }, [expanded]);
 
   useEffect(() => {
     if (!wa) return;
@@ -558,7 +587,39 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   };
 
   return (
-    <div className="hx-wa">
+    <div className={["hx-wa", expanded ? "hx-wa--expanded" : ""].filter(Boolean).join(" ")}>
+      {expanded ? (
+        <div
+          className={[
+            "hx-wa__expand-edge",
+            expandEdgeHot ? "hx-wa__expand-edge--open" : "",
+            showExpandTip ? "hx-wa__expand-edge--tip" : ""
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          onMouseEnter={() => setExpandEdgeHot(true)}
+          onMouseLeave={() => setExpandEdgeHot(false)}
+        >
+          {showExpandTip ? (
+            <div className="hx-wa__expand-tip" role="status">
+              若要退出全屏模式，请按 <span className="hx-wa__expand-tip__key">Esc</span>
+            </div>
+          ) : null}
+          {expandEdgeHot && !showExpandTip ? (
+            <button
+              type="button"
+              className="hx-wa__expand-close"
+              title="退出全屏（Esc）"
+              aria-label="退出全屏"
+              onClick={() => onExitExpand?.()}
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {!expanded ? (
+      <>
       <div className="hx-wa__bar">
         <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
         <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
@@ -781,6 +842,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
             : "；代理功能开发中，侧栏固定显示「代理 off」。请在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 socks5://127.0.0.1:7890）后重启桌面端。"}
         </Alert>
       )}
+      </>
+      ) : null}
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (
           <div className="hx-wa__diag">

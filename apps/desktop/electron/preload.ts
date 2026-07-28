@@ -52,6 +52,12 @@ const wa = {
   closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
+  setChromeExpanded: (v: boolean) => ipcRenderer.send("hx:wa:set-chrome-expanded", !!v),
+  onExitExpand: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:wa:exit-expand", handler);
+    return () => ipcRenderer.removeListener("hx:wa:exit-expand", handler);
+  },
   reload: () => ipcRenderer.send("hx:wa:reload"),
   openDevTools: () => ipcRenderer.send("hx:wa:open-devtools"),
   clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),

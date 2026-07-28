@@ -98,6 +98,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [newGroupName, setNewGroupName] = useState("新分组");
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
+  const [waExpanded, setWaExpanded] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
@@ -797,8 +798,40 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, ws.selectedEnvId, backendOnline]);
 
+  const exitWaExpand = () => setWaExpanded(false);
+  const toggleWaExpand = () => {
+    setWaExpanded((v) => {
+      const next = !v;
+      if (next) ws.closePanel();
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!waMode || !waExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitWaExpand();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    const offMain = window.hx?.wa?.onExitExpand?.(() => exitWaExpand());
+    window.hx?.wa?.setChromeExpanded?.(true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offMain?.();
+      window.hx?.wa?.setChromeExpanded?.(false);
+    };
+  }, [waMode, waExpanded]);
+
+  useEffect(() => {
+    if (!waMode) setWaExpanded(false);
+  }, [waMode]);
+
   return (
-    <div className="hx-root hx-starfield hx-shell-wrap">
+    <div className={["hx-root", "hx-starfield", "hx-shell-wrap", waExpanded ? "hx-shell-wrap--wa-expanded" : ""].filter(Boolean).join(" ")}>
+      {!waExpanded ? (
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
         <span>当前版本 <b>{currentVersion}</b></span>
@@ -812,18 +845,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
+      ) : null}
       <div
         className={[
           "hx-shell",
           waMode ? "hx-shell--wa" : "",
-          envSidebarCollapsed ? "hx-shell--env-collapsed" : ""
+          envSidebarCollapsed ? "hx-shell--env-collapsed" : "",
+          waExpanded ? "hx-shell--wa-expanded" : ""
         ]
           .filter(Boolean)
           .join(" ")}
       >
+        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="平台栏">
           <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
         </div>
+        ) : null}
+        {!waExpanded ? (
         <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={sessionEnvs}
@@ -846,10 +884,13 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             onCollapsedChange={setEnvSidebarCollapsed}
           />
         </div>
+        ) : null}
         {waMode ? (
           <div className="hx-shell__col" aria-label="WhatsApp 容器">
             <WhatsAppHost
               active={!overlayOpen}
+              expanded={waExpanded}
+              onExitExpand={exitWaExpand}
               role={user.role}
               user={user}
               accountEnvId={ws.selectedEnvId}
@@ -881,9 +922,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             </div>
           </>
         )}
+        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="工具栏">
-          <Toolbar activePanel={ws.activePanel} role={user.role} onOpen={ws.togglePanel} onPermissionDenied={onPermissionDenied} onOpenInternalChat={() => setImOpen(true)} />
+          <Toolbar
+            activePanel={ws.activePanel}
+            role={user.role}
+            waExpanded={waExpanded}
+            onToggleExpand={waMode ? toggleWaExpand : undefined}
+            onOpen={ws.togglePanel}
+            onPermissionDenied={onPermissionDenied}
+            onOpenInternalChat={() => setImOpen(true)}
+          />
         </div>
+        ) : null}
       </div>
 
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}
