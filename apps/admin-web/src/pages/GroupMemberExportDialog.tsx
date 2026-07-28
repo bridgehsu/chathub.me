@@ -1,7 +1,7 @@
 /*
- * 群聊留痕 / IM 群聊留痕：选择群后导出成员信息（CSV，不含 hash）。
+ * 群聊留痕 / IM 群聊留痕：选择群后导出成员信息（CSV，不含 hash / @lid 账号）。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Modal, Select, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { getArchivedGroupMembers, getImArchivedGroupMembers, listArchivedGroups, listImArchivedGroups } from "../api/archiveApi";
@@ -28,25 +28,35 @@ function csvEscape(v: string): string {
   return v;
 }
 
+/** WA 不导出 @lid 账号列；IM 保留可读用户名作为「账号」 */
 function buildCsv(groupTitle: string, members: ArchivedGroupMemberRow[], mode: GroupArchiveMode): string {
-  const nameHeader = mode === "im" ? "IM昵称" : "WhatsApp昵称";
-  const accountHeader = mode === "im" ? "账号" : "WhatsApp账号";
-  const headers = [nameHeader, accountHeader, "电话", "角色", "进群时间", "退群时间", "状态"];
-  const lines = [headers.join(",")];
+  const isIm = mode === "im";
+  const headers = isIm
+    ? ["IM昵称", "账号", "角色", "进群时间", "状态"]
+    : ["WhatsApp昵称", "电话", "角色", "进群时间", "状态"];
+  const lines = [
+    `# 群标题: ${groupTitle || "未命名群"}`,
+    headers.join(",")
+  ];
   for (const m of members) {
-    lines.push(
-      [
-        csvEscape(m.display_name?.trim() || ""),
-        csvEscape(m.account?.trim() || ""),
-        csvEscape(m.phone?.trim() || ""),
-        csvEscape(roleLabel(m.role, m.is_admin)),
-        csvEscape(fmtTime(m.joined_at)),
-        csvEscape(fmtTime(m.left_at)),
-        csvEscape(m.status === "left" ? "已退群" : "在群")
-      ].join(",")
-    );
+    const row = isIm
+      ? [
+          csvEscape(m.display_name?.trim() || ""),
+          csvEscape(m.account?.trim() || ""),
+          csvEscape(roleLabel(m.role, m.is_admin)),
+          csvEscape(fmtTime(m.joined_at)),
+          csvEscape(m.status === "left" ? "已退群" : "在群")
+        ]
+      : [
+          csvEscape(m.display_name?.trim() || ""),
+          csvEscape(m.phone?.trim() || ""),
+          csvEscape(roleLabel(m.role, m.is_admin)),
+          csvEscape(fmtTime(m.joined_at)),
+          csvEscape(m.status === "left" ? "已退群" : "在群")
+        ];
+    lines.push(row.join(","));
   }
-  return `\uFEFF群标题,${csvEscape(groupTitle || "未命名群")}\n${lines.join("\n")}`;
+  return `\uFEFF${lines.join("\n")}`;
 }
 
 function downloadText(filename: string, content: string, mime: string): void {
@@ -55,8 +65,12 @@ function downloadText(filename: string, content: string, mime: string): void {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 export function GroupMemberExportDialog({
@@ -78,6 +92,7 @@ export function GroupMemberExportDialog({
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [members, setMembers] = useState<ArchivedGroupMemberRow[]>([]);
+  const exportingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -85,6 +100,7 @@ export function GroupMemberExportDialog({
     setGroupId(initialGroupId || "");
     setMembers([]);
     setTitle("");
+    exportingRef.current = false;
     let cancelled = false;
     setLoadingGroups(true);
     void (isIm ? listImArchivedGroups({ page: 1, page_size: 100 }) : listArchivedGroups({ page: 1, page_size: 100 }))
@@ -144,20 +160,27 @@ export function GroupMemberExportDialog({
     [groups, loadingGroups]
   );
 
-  const cols = useMemo<TableColumn<ArchivedGroupMemberRow>[]>(
-    () => [
-      { key: "display_name", header: isIm ? "IM昵称" : "WhatsApp昵称", render: (r) => r.display_name?.trim() || "—" },
-      { key: "account", header: isIm ? "账号" : "WhatsApp账号", render: (r) => r.account?.trim() || "—" },
+  const cols = useMemo<TableColumn<ArchivedGroupMemberRow>[]>(() => {
+    if (isIm) {
+      return [
+        { key: "display_name", header: "IM昵称", render: (r) => r.display_name?.trim() || "—" },
+        { key: "account", header: "账号", render: (r) => r.account?.trim() || "—" },
+        { key: "role", header: "角色", render: (r) => roleLabel(r.role, r.is_admin) },
+        { key: "joined_at", header: "进群时间", render: (r) => fmtTime(r.joined_at) || "—" },
+        { key: "status", header: "状态", render: (r) => (r.status === "left" ? "已退群" : "在群") }
+      ];
+    }
+    return [
+      { key: "display_name", header: "WhatsApp昵称", render: (r) => r.display_name?.trim() || "—" },
       { key: "phone", header: "电话", render: (r) => r.phone?.trim() || "—" },
       { key: "role", header: "角色", render: (r) => roleLabel(r.role, r.is_admin) },
       { key: "joined_at", header: "进群时间", render: (r) => fmtTime(r.joined_at) || "—" },
-      { key: "left_at", header: "退群时间", render: (r) => fmtTime(r.left_at) || "—" },
       { key: "status", header: "状态", render: (r) => (r.status === "left" ? "已退群" : "在群") }
-    ],
-    [isIm]
-  );
+    ];
+  }, [isIm]);
 
   const onExport = () => {
+    if (exportingRef.current) return;
     if (!groupId) {
       setError("请先选择群");
       return;
@@ -166,12 +189,19 @@ export function GroupMemberExportDialog({
       setError(isIm ? "该群暂无成员可导出" : "该群暂无成员快照。请确认桌面端已同步群成员后再试。");
       return;
     }
-    const safeName = (title || "group").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
-    downloadText(
-      `${isIm ? "IM" : "WA"}-群成员-${safeName}.csv`,
-      buildCsv(title, members, mode),
-      "text/csv;charset=utf-8"
-    );
+    exportingRef.current = true;
+    try {
+      const safeName = (title || "group").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
+      downloadText(
+        `${isIm ? "IM" : "WA"}-群成员-${safeName}.csv`,
+        buildCsv(title, members, mode),
+        "text/csv;charset=utf-8"
+      );
+    } finally {
+      window.setTimeout(() => {
+        exportingRef.current = false;
+      }, 800);
+    }
   };
 
   return (
@@ -181,10 +211,10 @@ export function GroupMemberExportDialog({
       title={isIm ? "导出 IM 群成员" : "导出群成员"}
       footer={
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end", flexWrap: "wrap" }}>
-          <Button variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             关闭
           </Button>
-          <Button variant="primary" disabled={!groupId || loadingMembers} onClick={onExport}>
+          <Button type="button" variant="primary" disabled={!groupId || loadingMembers} onClick={onExport}>
             导出 CSV
           </Button>
         </div>
@@ -201,11 +231,6 @@ export function GroupMemberExportDialog({
           boxSizing: "border-box"
         }}
       >
-        <Alert tone="info">
-          <span style={{ display: "block", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.5 }}>
-            请先选择群，再导出成员信息（昵称、账号/电话、角色、进群时间等）。不含 hash 等技术字段。
-          </span>
-        </Alert>
         <Select label="选择群" options={groupOpts} value={groupId} onChange={(e) => setGroupId(e.target.value)} />
         {error ? (
           <Alert tone="danger">

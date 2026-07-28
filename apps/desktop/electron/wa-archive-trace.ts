@@ -65,6 +65,7 @@ type RawTraceGroup = {
     phone?: string;
     role?: string;
     isAdmin?: boolean;
+    joinedAt?: string;
   }>;
 };
 
@@ -80,10 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v22") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v24") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v22", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
+  const state = { version: "mvp7-archive-v24", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -215,6 +217,47 @@ const TRACE_INJECTION = String.raw`
     }
     return undefined;
   };
+  const toIsoFromUnix = (ts) => {
+    if (typeof ts !== "number" || !(ts > 0)) return "";
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    try { return new Date(ms).toISOString(); } catch (e) { return ""; }
+  };
+  /**
+   * WA 成员对象无进群时间。规则：
+   * - 首批成员（建群 / 首次非空快照）：进群时间 = 群创建时间
+   * - 相对上次快照新增的成员：进群时间 = 捕获当下
+   * - 已记录过的账号：沿用本地 groupJoinTs，避免被空值冲掉
+   */
+  const applyMemberJoinTimes = (groupId, members, creationIso) => {
+    if (!groupId || !Array.isArray(members) || !members.length) return members || [];
+    if (!state.groupJoinTs[groupId]) state.groupJoinTs[groupId] = {};
+    const joinMap = state.groupJoinTs[groupId];
+    const prev = state.groupSnapshots[groupId] || {};
+    const prevAccounts = {};
+    String(prev.accountKey || "").split(",").forEach((a) => { if (a) prevAccounts[a] = true; });
+    const hadRoster = !!prev.initialSealed;
+    const createIso = creationIso || prev.creationIso || "";
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      if (!m || !m.account) continue;
+      if (joinMap[m.account]) {
+        m.joinedAt = joinMap[m.account];
+        continue;
+      }
+      let iso = "";
+      if (!hadRoster) {
+        iso = createIso || nowIso;
+      } else if (!prevAccounts[m.account]) {
+        iso = nowIso;
+      }
+      if (iso) {
+        joinMap[m.account] = iso;
+        m.joinedAt = iso;
+      }
+    }
+    return members;
+  };
   /** 未命名群：用成员昵称拼展示名（与 WhatsApp 侧栏类似） */
   const listParticipants = (meta) => {
     const out = [];
@@ -244,10 +287,21 @@ const TRACE_INJECTION = String.raw`
         const isAdmin = !!(p?.isAdmin || p?.isSuperAdmin || p?.__x_isAdmin || p?.__x_isSuperAdmin);
         const role = p?.isSuperAdmin || p?.__x_isSuperAdmin ? "owner" : isAdmin ? "admin" : "member";
         let phone = "";
-        const beforeAt = account.includes("@") ? account.slice(0, account.indexOf("@")) : account;
-        const digits = String(beforeAt).replace(/[^0-9]/g, "");
-        if (digits.length >= 8 && digits.length <= 15 && account.indexOf("@lid") < 0) phone = digits;
-        out.push({ account, displayName, phone, role, isAdmin });
+        const phoneRaw =
+          readString(p?.contact?.phoneNumber)
+          || readString(p?.contact?.phone)
+          || readString(p?.phoneNumber)
+          || "";
+        if (phoneRaw) {
+          const d = String(phoneRaw).replace(/[^0-9]/g, "");
+          if (d.length >= 8 && d.length <= 15) phone = d;
+        }
+        if (!phone) {
+          const beforeAt = account.includes("@") ? account.slice(0, account.indexOf("@")) : account;
+          const digits = String(beforeAt).replace(/[^0-9]/g, "");
+          if (digits.length >= 8 && digits.length <= 15 && account.indexOf("@lid") < 0) phone = digits;
+        }
+        out.push({ account, displayName, phone, role, isAdmin, joinedAt: "" });
       }
     } catch (e) {}
     return out;
@@ -353,6 +407,7 @@ const TRACE_INJECTION = String.raw`
       memberCount: readMemberCount(chatId, chat, meta),
       creator: creatorId,
       creatorName,
+      creationIso: toIsoFromUnix(readNumber(meta.creation) || readNumber(meta.__x_creation)),
       members: listParticipants(meta)
     };
   };
@@ -694,23 +749,38 @@ const TRACE_INJECTION = String.raw`
     if (!groupId || !groupId.endsWith("@g.us")) return;
     const title = (info.title || "").trim();
     const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
-    const members = Array.isArray(info.members) ? info.members : [];
-    const memberKey = members
+    const prev = state.groupSnapshots[groupId] || {};
+    const creationIso = info.creationIso || prev.creationIso || "";
+    const members = applyMemberJoinTimes(
+      groupId,
+      Array.isArray(info.members) ? info.members.map((m) => ({ ...m })) : [],
+      creationIso
+    );
+    const accountKey = members
       .map((m) => String((m && m.account) || ""))
       .filter(Boolean)
       .sort()
       .join(",");
-    const prev = state.groupSnapshots[groupId] || {};
+    const memberKey = members
+      .map((m) => String((m && m.account) || "") + "|" + String((m && m.joinedAt) || ""))
+      .filter((s) => s && s !== "|")
+      .sort()
+      .join(",");
     const force = event === "created" || event === "dissolved";
     const titleChanged = !!title && title !== (prev.title || "");
     const countChanged = count != null && prev.memberCount != null && count !== prev.memberCount;
     const firstCount = count != null && prev.memberCount == null;
-    const membersChanged = !!memberKey && memberKey !== (prev.memberKey || "");
+    const membersChanged = (!!accountKey && accountKey !== (prev.accountKey || ""))
+      || (!!memberKey && memberKey !== (prev.memberKey || ""));
     if (!force && !titleChanged && !countChanged && !firstCount && !membersChanged) return;
     state.groupSnapshots[groupId] = {
       title: title || prev.title || "",
       memberCount: count != null ? count : prev.memberCount,
-      memberKey: memberKey || prev.memberKey || ""
+      accountKey: accountKey || prev.accountKey || "",
+      memberKey: memberKey || prev.memberKey || "",
+      creationIso: creationIso || prev.creationIso || "",
+      // 首次出现非空成员名单后封板：之后新增账号按「添加当下」记进群时间
+      initialSealed: !!(prev.initialSealed || accountKey)
     };
     const now = new Date().toISOString();
     enqueue({
@@ -723,7 +793,7 @@ const TRACE_INJECTION = String.raw`
         creatorName: info.creatorName || "",
         memberCount: count,
         members,
-        createdAt: event === "created" ? now : undefined,
+        createdAt: event === "created" ? (creationIso || now) : undefined,
         updatedAt: event === "dissolved" ? undefined : now,
         dissolvedAt: event === "dissolved" ? (info.dissolvedAt || now) : undefined
       }
@@ -736,6 +806,7 @@ const TRACE_INJECTION = String.raw`
       title: chat.title || message.groupName || "",
       creator: chat.creator || "",
       creatorName: chat.creatorName || "",
+      creationIso: chat.creationIso || "",
       memberCount: chat.memberCount,
       members: chat.members || []
     }, "updated");
@@ -808,6 +879,7 @@ const TRACE_INJECTION = String.raw`
           title: c.title,
           creator: c.creator,
           creatorName: c.creatorName,
+          creationIso: c.creationIso || "",
           memberCount: c.memberCount,
           members: c.members || []
         }, event || "updated");
@@ -836,6 +908,7 @@ const TRACE_INJECTION = String.raw`
               title: c.title || readString(gm.subject),
               creator: c.creator,
               creatorName: c.creatorName,
+              creationIso: c.creationIso || "",
               memberCount: c.memberCount,
               members: c.members || []
             }, "updated");
@@ -854,6 +927,7 @@ const TRACE_INJECTION = String.raw`
           title: c.title,
           creator: c.creator,
           creatorName: c.creatorName,
+          creationIso: c.creationIso || "",
           memberCount: c.memberCount,
           members: c.members || [],
           dissolvedAt: new Date().toISOString()
@@ -1563,7 +1637,8 @@ export class WhatsAppArchiveTrace {
               display_name: m.displayName || undefined,
               phone: m.phone || undefined,
               role: m.role || undefined,
-              is_admin: m.isAdmin === true
+              is_admin: m.isAdmin === true,
+              joined_at: m.joinedAt || undefined
             }))
         : undefined,
       event: event === "created" ? "created" : "updated",
