@@ -989,8 +989,8 @@ model SpeechTask {
   progress               Int       @default(0)
   cancelRequested        Boolean   @default(false) @map("cancel_requested")
 
-  recognizedText         String?   @map("recognized_text") @db.Text
-  translatedText         String?   @map("translated_text") @db.Text
+  recognizedText         String?   @map("recognized_text")
+  translatedText         String?   @map("translated_text")
 
   errorCode              String?   @map("error_code")
   errorMessage           String?   @map("error_message")
@@ -1024,11 +1024,11 @@ model SpeechSegment {
   objectKey              String?  @map("object_key")
   localPath              String?  @map("local_path")
 
-  rawSourceText          String?  @map("raw_source_text") @db.Text
-  sourceText             String?  @map("source_text") @db.Text
-  translatedText         String?  @map("translated_text") @db.Text
+  rawSourceText          String?  @map("raw_source_text")
+  sourceText             String?  @map("source_text")
+  translatedText         String?  @map("translated_text")
 
-  recognitionConfidence  Decimal? @map("recognition_confidence") @db.Decimal(6, 5)
+  recognitionConfidence  Float? @map("recognition_confidence")
 
   status                 String
   retryCount             Int      @default(0) @map("retry_count")
@@ -1053,7 +1053,7 @@ model SpeechTaskEvent {
   taskId    String   @map("task_id")
   sequence  BigInt
   eventType String   @map("event_type")
-  payload   Json
+  payload   String
   createdAt DateTime @default(now()) @map("created_at")
 
   task SpeechTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)

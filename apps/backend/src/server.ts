@@ -129,6 +129,10 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(realtimeRoutes);
   void app.register(updateStreamRoutes);
 
+  // 长语音分段识别 + SSE（独立 multipart 上限；须在根 multipart 之前注册，避免子上下文继承后重复 add parser）
+  const { speechRoutes } = await import("./speech/index.js");
+  await app.register(speechRoutes);
+
   await app.register(fastifyMultipart, {
     limits: {
       fileSize: 10 * 1024 * 1024,
@@ -141,10 +145,6 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(mediaRoutes);
   void app.register(monitorRoutes);
   void app.register(sessionEnvRoutes);
-
-  // 长语音分段识别 + SSE（独立 multipart 上限 50MB）
-  const { speechRoutes } = await import("./speech/index.js");
-  void app.register(speechRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());
