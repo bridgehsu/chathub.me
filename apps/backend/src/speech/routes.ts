@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import fastifyMultipart from "@fastify/multipart";
 import { requireAuth } from "../auth/middleware.js";
 import { getPrisma } from "../db.js";
 import { buildObjectKey, publicUrl, uploadObject } from "../media/minio.js";
@@ -29,13 +28,8 @@ export const speechRoutes: FastifyPluginAsync = async (app) => {
   });
   startSpeechWorker();
 
-  await app.register(async (scope) => {
-    await scope.register(fastifyMultipart, {
-      limits: { fileSize: SPEECH_UPLOAD_LIMITS.maxFileSizeBytes, files: 1 }
-    });
-
-    /** 上传完整语音并创建异步任务（立即返回）。 */
-    scope.post("/speech/tasks", { preHandler: requireAuth }, async (req, reply) => {
+  /** 上传完整语音并创建异步任务（立即返回）。 */
+  app.post("/speech/tasks", { preHandler: requireAuth }, async (req, reply) => {
       const u = req.user!;
       const prisma = getPrisma();
 
@@ -123,7 +117,6 @@ export const speechRoutes: FastifyPluginAsync = async (app) => {
         },
         reqId: req.id
       });
-    });
   });
 
   /** 任务快照：刷新 / 断线恢复 / 历史消息。 */
