@@ -72,7 +72,8 @@ async function transition(taskId: string, next: SpeechTaskStatus): Promise<void>
 
 async function bumpProgress(
   taskId: string,
-  stage: "upload" | "normalize" | "segment" | "recognize" | "translate" | "finalize"
+  stage: "upload" | "normalize" | "segment" | "recognize" | "translate" | "finalize",
+  extra?: Record<string, unknown>
 ): Promise<void> {
   const prisma = getPrisma();
   const task = await prisma.speechTask.findUniqueOrThrow({ where: { taskId } });
@@ -83,12 +84,16 @@ async function bumpProgress(
     totalSegments: task.segmentCount,
     previous: task.progress
   });
-  if (progress === task.progress) return;
-  await prisma.speechTask.update({ where: { taskId }, data: { progress } });
+  // 同进度也允许带 stage/片段序号推送，避免前端长时间无反馈
+  if (progress !== task.progress) {
+    await prisma.speechTask.update({ where: { taskId }, data: { progress } });
+  }
   await publishSpeechEvent(taskId, "task.progress", {
-    progress,
+    progress: Math.max(progress, task.progress),
     completedSegments: task.completedSegmentCount,
-    totalSegments: task.segmentCount
+    totalSegments: task.segmentCount,
+    stage,
+    ...extra
   });
 }
 
@@ -321,19 +326,43 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
 
     await bumpProgress(taskId, "segment");
     await transition(taskId, "processing");
+    // 进入识别阶段立刻推到 ≥20%，避免前端长时间停在切片完成的 18%
+    await bumpProgress(taskId, "recognize", { recognizingIndex: 0, message: "开始识别" });
 
     const orderedBuffer = new OrderedSegmentBuffer();
+    let startedCount = 0;
 
-    await processWithConcurrency(segments, SPEECH_RECOGNITION_CONCURRENCY, async (segment) => {
+    const processOne = async (segment: AudioSegmentDraft): Promise<void> => {
       if (await isCancelled(taskId)) return;
+      startedCount += 1;
+      const started = startedCount;
       try {
         await prisma.speechSegment.update({
           where: { segmentId: segment.id },
           data: { status: "recognizing", retryCount: { increment: 1 } }
         });
+        await bumpProgress(taskId, "recognize", {
+          recognizingIndex: segment.index,
+          startedSegments: started,
+          message: `正在识别第 ${segment.index + 1} 段`
+        });
+        console.info("[speech] segment_recognize_start", {
+          taskId,
+          index: segment.index,
+          durationMs: segment.durationMs,
+          path: segment.filePath
+        });
         const recognition = await retryWithBackoff(() =>
-          speechProvider.recognize(segment, { languageCode: task.sourceLanguage, punctuation: true })
+          speechProvider.recognize(segment, {
+            languageCode: task.sourceLanguage === "auto" ? "zh-CN" : task.sourceLanguage,
+            punctuation: true
+          })
         );
+        console.info("[speech] segment_recognize_ok", {
+          taskId,
+          index: segment.index,
+          textLen: recognition.text.length
+        });
         await prisma.speechSegment.update({
           where: { segmentId: segment.id },
           data: { status: "recognized", rawSourceText: recognition.text }
@@ -348,12 +377,17 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
           await persistAndPublishSegment(
             taskId,
             item,
-            task.sourceLanguage,
+            task.sourceLanguage === "auto" ? "zh-CN" : task.sourceLanguage,
             task.targetLanguage,
             translationProvider
           );
         }
       } catch (err) {
+        console.error("[speech] segment_recognize_failed", {
+          taskId,
+          index: segment.index,
+          error: String(err).slice(0, 300)
+        });
         const code = /UNSUPPORTED|AUDIO/i.test(String(err)) ? "UNSUPPORTED_AUDIO" : "SPEECH_PROVIDER_ERROR";
         await prisma.speechSegment.update({
           where: { segmentId: segment.id },
@@ -374,13 +408,18 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
           await persistAndPublishSegment(
             taskId,
             item,
-            task.sourceLanguage,
+            task.sourceLanguage === "auto" ? "zh-CN" : task.sourceLanguage,
             task.targetLanguage,
             translationProvider
           );
         }
       }
-    });
+    };
+
+    // 先跑第 0 段，尽快出第一段原文；其余有限并发
+    const [first, ...rest] = segments;
+    if (first) await processOne(first);
+    if (rest.length) await processWithConcurrency(rest, SPEECH_RECOGNITION_CONCURRENCY, processOne);
 
     if (await isCancelled(taskId)) {
       await cancelTaskFinalize(taskId);
