@@ -1,4 +1,4 @@
-﻿-- CreateTable
+-- CreateTable
 CREATE TABLE "tenants" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "name" TEXT NOT NULL,
@@ -93,6 +93,24 @@ CREATE TABLE "audit_logs" (
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "audit_logs_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "audit_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "client_crash_reports" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "type" TEXT NOT NULL,
+    "process" TEXT NOT NULL,
+    "error_name" TEXT,
+    "stack" TEXT,
+    "reason" TEXT,
+    "exit_code" INTEGER,
+    "app_version" TEXT NOT NULL,
+    "platform" TEXT NOT NULL,
+    "electron_version" TEXT NOT NULL,
+    "occurred_at" DATETIME NOT NULL,
+    "received_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -502,20 +520,6 @@ CREATE TABLE "archived_groups" (
 );
 
 -- CreateTable
-CREATE TABLE "archived_group_events" (
-    "id" TEXT NOT NULL PRIMARY KEY,
-    "tenant_id" TEXT NOT NULL,
-    "group_id" TEXT NOT NULL,
-    "event" TEXT NOT NULL,
-    "operator_user_id" TEXT,
-    "title_enc" TEXT,
-    "member_count" INTEGER,
-    "actor_hash" TEXT,
-    "occurred_at" DATETIME NOT NULL,
-    "captured_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- CreateTable
 CREATE TABLE "archived_group_members" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -531,6 +535,20 @@ CREATE TABLE "archived_group_members" (
     "captured_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL
+);
+
+-- CreateTable
+CREATE TABLE "archived_group_events" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "group_id" TEXT NOT NULL,
+    "event" TEXT NOT NULL,
+    "operator_user_id" TEXT,
+    "title_enc" TEXT,
+    "member_count" INTEGER,
+    "actor_hash" TEXT,
+    "occurred_at" DATETIME NOT NULL,
+    "captured_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -799,6 +817,12 @@ CREATE INDEX "ix_audit_user_created" ON "audit_logs"("user_id", "created_at");
 CREATE INDEX "ix_audit_action" ON "audit_logs"("action_type");
 
 -- CreateIndex
+CREATE INDEX "ix_client_crash_tenant_received" ON "client_crash_reports"("tenant_id", "received_at");
+
+-- CreateIndex
+CREATE INDEX "ix_client_crash_user_received" ON "client_crash_reports"("user_id", "received_at");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "uq_setting_tenant_key" ON "system_settings"("tenant_id", "key");
 
 -- CreateIndex
@@ -940,10 +964,13 @@ CREATE INDEX "ix_group_operator" ON "archived_groups"("tenant_id", "operator_use
 CREATE UNIQUE INDEX "uq_group_ref" ON "archived_groups"("tenant_id", "group_ref");
 
 -- CreateIndex
-CREATE INDEX "ix_group_event" ON "archived_group_events"("tenant_id", "group_id", "occurred_at");
-
 CREATE INDEX "ix_group_member_group" ON "archived_group_members"("tenant_id", "archived_group_id");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "uq_group_member_ref" ON "archived_group_members"("archived_group_id", "member_ref");
+
+-- CreateIndex
+CREATE INDEX "ix_group_event" ON "archived_group_events"("tenant_id", "group_id", "occurred_at");
 
 -- CreateIndex
 CREATE INDEX "ix_device_user" ON "devices"("tenant_id", "user_id");

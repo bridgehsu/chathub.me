@@ -151,6 +151,28 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+// Desktop metadata-only crash reports. Never store minidumps, messages, chat text or credentials here.
+model ClientCrashReport {
+  id              String   @id // client generated UUID makes retry idempotent
+  tenantId        String   @map("tenant_id")
+  userId          String   @map("user_id")
+  type            String
+  process         String
+  errorName       String?  @map("error_name")
+  stack           String?
+  reason          String?
+  exitCode        Int?     @map("exit_code")
+  appVersion      String   @map("app_version")
+  platform        String
+  electronVersion String   @map("electron_version")
+  occurredAt      DateTime @map("occurred_at")
+  receivedAt      DateTime @default(now()) @map("received_at")
+
+  @@index([tenantId, receivedAt], map: "ix_client_crash_tenant_received")
+  @@index([userId, receivedAt], map: "ix_client_crash_user_received")
+  @@map("client_crash_reports")
+}
+
 model SystemSetting {
   id             String   @id @default(cuid())
   tenantId       String   @map("tenant_id")

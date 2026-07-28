@@ -157,6 +157,11 @@ const auth = {
   }
 };
 
+const crash = {
+  record: (input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }) =>
+    ipcRenderer.invoke("hx:crash:record", input)
+};
+
 const takeover = {
   getState: () => ipcRenderer.invoke("hx:takeover:state"),
   refresh: () => ipcRenderer.invoke("hx:takeover:refresh"),
@@ -184,6 +189,7 @@ contextBridge.exposeInMainWorld("hx", {
   tts,
   updates,
   auth,
+  crash,
   takeover,
   presence
 });

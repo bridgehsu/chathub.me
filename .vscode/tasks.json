@@ -160,6 +160,23 @@
       }
     },
     {
+      "label": "数据库: 部署 Prisma 迁移（含崩溃日志）",
+      "detail": "将所有待执行的后端 Prisma migration 部署到配置的 PostgreSQL 数据库。已有数据库需先完成迁移基线。",
+      "type": "shell",
+      "command": "pnpm --filter @hx/backend exec prisma migrate deploy",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
       "label": "部署: Admin Web (production)",
       "type": "shell",
       "command": "pnpm --filter @hx/admin-web run deploy",

@@ -99,6 +99,7 @@ import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
+import { CrashReportQueue, type CrashReportInput } from "./crash-report.js";
 import {
   buildTakeoverMaskApplyInjection,
   buildTakeoverMaskClearInjection,
@@ -174,6 +175,12 @@ let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 /** 渲染进程登录后同步过来的 access token；Send Guard 拉规则优先用它。 */
 let mainProcessAccessToken: string | null = null;
+const crashReportQueue = new CrashReportQueue({
+  userDataPath: () => app.getPath("userData"),
+  appVersion: () => app.getVersion(),
+  platform: process.platform,
+  electronVersion: process.versions.electron || "unknown"
+});
 let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
@@ -442,7 +449,14 @@ function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void 
   archiveTrace.updateAccessToken(token);
   outboundTranslationAccessToken = token;
   mainProcessAccessToken = token;
+  void crashReportQueue.flush(backendBaseUrl(), token);
   diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
+}
+
+function recordCrashReport(report: CrashReportInput): void {
+  crashReportQueue.record(report);
+  const token = (mainProcessAccessToken || backendAccessToken || "").trim();
+  if (token) void crashReportQueue.flush(backendBaseUrl(), token);
 }
 
 function stopWaPresenceHeartbeat(reason?: string): void {
@@ -1946,6 +1960,12 @@ async function createWhatsAppView(
   });
   wc.on("render-process-gone", (_e, details) => {
     diagLog("wa_render_gone", { reason: details.reason });
+    recordCrashReport({
+      type: "renderer_crashed",
+      process: "whatsapp_webcontents",
+      reason: details.reason,
+      exit_code: details.exitCode
+    });
     const wasCurrent = currentWaEnvironmentHash === environmentHash;
     cachedWaViews.delete(environmentHash);
     if (wasCurrent) {
@@ -2072,6 +2092,18 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("hx:crash:record", async (_event, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const type = p.type;
+    if (type !== "renderer_exception" && type !== "renderer_rejection") return { ok: false, error: "invalid_crash_type" };
+    recordCrashReport({
+      type,
+      process: "desktop_renderer",
+      error_name: typeof p.error_name === "string" ? p.error_name.slice(0, 128) : undefined,
+      stack: typeof p.stack === "string" ? p.stack.slice(0, 8000) : undefined
+    });
+    return { ok: true };
+  });
   ipcMain.handle("hx:app:get-meta", () => ({
     version: app.getVersion(),
     release_platform:
@@ -4153,6 +4185,9 @@ function createWindow(): void {
       }, Number(process.env.HX_VERIFY_DELAY || (VERIFY_TARGET === "wa" ? 6000 : 900)));
     }
   });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    recordCrashReport({ type: "renderer_crashed", process: "desktop_renderer", reason: details.reason, exit_code: details.exitCode });
+  });
   win.webContents.on("did-fail-load", (_e, code, desc) => {
     console.error("[hx] renderer failed:", code, desc);
     if (VERIFY) app.exit(1);
@@ -4167,12 +4202,28 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  crashReportQueue.beginRun();
+  process.on("uncaughtException", (error) => {
+    recordCrashReport({ type: "main_exception", process: "main", error_name: error.name, stack: error.stack });
+    // Registering this listener otherwise changes Node's default behavior and
+    // keeps a potentially corrupted main process alive.
+    app.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const error = reason instanceof Error ? reason : undefined;
+    recordCrashReport({ type: "main_rejection", process: "main", error_name: error?.name || "UnhandledRejection", stack: error?.stack });
+  });
+  app.on("child-process-gone", (_event, details) => {
+    recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });
+  });
   registerIpc();
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on("will-quit", () => crashReportQueue.markCleanExit());
 
 let presenceOfflineFlushOnQuitStarted = false;
 app.on("before-quit", (e) => {

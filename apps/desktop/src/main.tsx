@@ -4,6 +4,15 @@ import "@hx/ui/ui.css";
 import "./app.css";
 import { App } from "./app/App";
 
+function reportRendererFailure(type: "renderer_exception" | "renderer_rejection", value: unknown): void {
+  const error = value instanceof Error ? value : undefined;
+  // Do not send Error.message: application/user content may be embedded in it.
+  void window.hx?.crash?.record({ type, error_name: error?.name || "RendererError", stack: error?.stack });
+}
+
+window.addEventListener("error", (event) => reportRendererFailure("renderer_exception", event.error));
+window.addEventListener("unhandledrejection", (event) => reportRendererFailure("renderer_rejection", event.reason));
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
