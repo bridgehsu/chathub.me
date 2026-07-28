@@ -26,7 +26,7 @@ import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
 import { recordDesktopAudit, desktopAuditMetadataForUser } from "../api/auditApi";
 import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
-import { createSpeechTask } from "../api/speechTaskApi";
+import { createSpeechTask, getSpeechTask } from "../api/speechTaskApi";
 import { openSpeechTaskStream } from "../hooks/useSpeechTaskStream";
 import { createTypewriterController } from "../hooks/useTypewriterQueue";
 import { ApiError } from "../api/errors";
@@ -666,13 +666,24 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   let sourceShown = "";
                   let translatedShown = "";
                   let lastProgress = 0;
+                  let totalSegments = 0;
+                  let statusHint = "准备识别…";
+                  let failedHint = "";
                   const applyPartial = async () => {
+                    const recogLabel = sourceShown
+                      ? sourceShown
+                      : failedHint || statusHint || "识别中…";
+                    const transLabel = translatedShown
+                      ? translatedShown
+                      : lastProgress > 0
+                        ? `${statusHint || "处理中"} ${lastProgress}%`
+                        : "等待翻译…";
                     await bridge.applyMediaResults?.([{
                       message_id: req.message_id,
                       kind: "audio",
                       ok: true,
-                      recognized_text: sourceShown || "识别中…",
-                      translated_text: translatedShown || (lastProgress > 0 ? `翻译中 ${lastProgress}%` : "等待翻译…"),
+                      recognized_text: recogLabel,
+                      translated_text: transLabel,
                       skipped_same_language: false
                     }]);
                   };
@@ -686,39 +697,95 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   });
 
                   const ac = new AbortController();
+                  // 断线时用快照兜底，避免一直停在 18%
+                  const snapTimer = window.setInterval(() => {
+                    void getSpeechTask(created.taskId)
+                      .then((snap) => {
+                        if (snap.progress > lastProgress) lastProgress = snap.progress;
+                        if (snap.segmentCount) totalSegments = snap.segmentCount;
+                        if (snap.recognizedText && snap.recognizedText.length > sourceShown.length) {
+                          sourceTw.flush();
+                          sourceShown = snap.recognizedText;
+                        }
+                        if (snap.translatedText && snap.translatedText.length > translatedShown.length) {
+                          translatedTw.flush();
+                          translatedShown = snap.translatedText;
+                        }
+                        if (!sourceShown && snap.status === "processing") {
+                          statusHint = totalSegments
+                            ? `正在识别（共 ${totalSegments} 段）…`
+                            : "正在识别…";
+                        }
+                        void applyPartial();
+                        if (["completed", "partially_completed", "failed", "cancelled"].includes(snap.status)) {
+                          window.clearInterval(snapTimer);
+                        }
+                      })
+                      .catch(() => undefined);
+                  }, 8000);
+
                   const done = new Promise<void>((resolve, reject) => {
                     void openSpeechTaskStream({
                       taskId: created.taskId,
                       signal: ac.signal,
                       onEvent: (event, payload) => {
-                        if (event === "transcript.segment") {
+                        if (event === "audio.metadata") {
+                          totalSegments = Number(payload.segmentCount || 0);
+                          statusHint = totalSegments > 0 ? `已切片 ${totalSegments} 段，开始识别…` : "开始识别…";
+                          void applyPartial();
+                        } else if (event === "transcript.segment") {
+                          failedHint = "";
                           sourceTw.append(String(payload.text || ""));
                         } else if (event === "translation.segment") {
                           translatedTw.append(String(payload.translatedText || ""));
                         } else if (event === "task.progress") {
-                          lastProgress = Number(payload.progress || 0);
+                          lastProgress = Math.max(lastProgress, Number(payload.progress || 0));
+                          const idx = payload.recognizingIndex != null ? Number(payload.recognizingIndex) + 1 : null;
+                          const total = Number(payload.totalSegments || totalSegments || 0);
+                          if (payload.message) statusHint = String(payload.message);
+                          else if (idx && total) statusHint = `正在识别 ${idx}/${total}`;
+                          else if (payload.stage === "recognize") statusHint = "正在识别…";
+                          else if (payload.stage === "translate") statusHint = "正在翻译…";
+                          else if (payload.stage === "segment") statusHint = "正在切片…";
+                          void applyPartial();
+                        } else if (event === "segment.failed") {
+                          const idx = Number(payload.segmentIndex || 0) + 1;
+                          failedHint = `第 ${idx} 段识别失败，继续处理后续…`;
                           void applyPartial();
                         } else if (event === "task.completed") {
+                          window.clearInterval(snapTimer);
                           sourceTw.flush();
                           translatedTw.flush();
                           sourceShown = String(payload.recognizedText || sourceShown);
                           translatedShown = String(payload.translatedText || translatedShown);
                           void applyPartial().finally(resolve);
                         } else if (event === "task.failed" || event === "task.cancelled") {
+                          window.clearInterval(snapTimer);
                           reject(new Error(String(payload.message || payload.errorCode || "speech_task_failed")));
                         }
                       }
-                    }).then(() => resolve()).catch(reject);
+                    }).then(() => {
+                      window.clearInterval(snapTimer);
+                      resolve();
+                    }).catch((e) => {
+                      window.clearInterval(snapTimer);
+                      reject(e);
+                    });
                   });
                   // 5 分钟语音 + 处理余量
-                  await withTimeout(done, 12 * 60_000, "long_speech_timeout");
+                  try {
+                    await withTimeout(done, 12 * 60_000, "long_speech_timeout");
+                  } finally {
+                    window.clearInterval(snapTimer);
+                    ac.abort();
+                  }
                   sourceTw.flush();
                   translatedTw.flush();
                   await bridge.applyMediaResults?.([{
                     message_id: req.message_id,
                     kind: "audio",
                     ok: true,
-                    recognized_text: sourceShown,
+                    recognized_text: sourceShown || failedHint || "未识别到文字",
                     translated_text: translatedShown,
                     skipped_same_language: false
                   }]);
