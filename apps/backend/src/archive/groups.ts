@@ -104,14 +104,15 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       groupId = g.id;
     } else {
       const prevCount = existing.memberCount;
-      // 仅正数→正数且变化：视为踢人/加人；null→首次获知人数只更新档案不记流水
-      const memberChanged =
-        incomingCount != null
-        && prevCount != null
-        && prevCount > 0
-        && incomingCount !== prevCount;
       const titleRes = resolveIncomingGroupTitle(d.title, dec(existing.titleEnc));
       acceptedTitle = titleRes.accept;
+      const rosterLen = Array.isArray(d.members) ? d.members.length : 0;
+      const bestIncoming = Math.max(incomingCount ?? 0, rosterLen) || null;
+      const memberChanged =
+        bestIncoming != null
+        && prevCount != null
+        && prevCount > 0
+        && bestIncoming !== prevCount;
       if (memberChanged) event = "member_count_changed";
       else if (titleRes.changed) event = "title_changed";
       else event = null; // 查看/重复同步：不写流水
@@ -122,7 +123,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         data: {
           ...(event ? { operatorUserId: u.sub } : {}),
           titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
-          memberCount: incomingCount != null ? incomingCount : existing.memberCount,
+          memberCount: bestIncoming != null ? bestIncoming : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
           creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
           creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
@@ -139,7 +140,12 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
             event === "title_changed" && acceptedTitle != null
               ? enc(acceptedTitle)
               : (existing?.titleEnc ?? enc(d.title) ?? null),
-          memberCount: incomingCount ?? existing?.memberCount ?? null, occurredAt: when
+          memberCount:
+            Math.max(incomingCount ?? 0, Array.isArray(d.members) ? d.members.length : 0)
+            || incomingCount
+            || existing?.memberCount
+            || null,
+          occurredAt: when
         }
       });
     }
@@ -150,11 +156,38 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         archivedGroupId: groupId,
         members: d.members
       });
-      if (incomingCount == null) {
-        await prisma.archivedGroup.update({
-          where: { id: groupId },
-          data: { memberCount: memberSynced }
-        });
+      // Store.size 滞后时：以成员快照人数为准回写档案人数
+      const bestCount = Math.max(incomingCount ?? 0, memberSynced);
+      if (bestCount > 0) {
+        const prev = existing?.memberCount ?? null;
+        if (prev == null || prev !== bestCount) {
+          await prisma.archivedGroup.update({
+            where: { id: groupId },
+            data: {
+              memberCount: bestCount,
+              ...(event ? { updatedAtSrc: when, operatorUserId: u.sub } : { updatedAtSrc: when })
+            }
+          });
+          // 仅名单变长/变短且尚未记人数事件时补一条人数变更
+          if (existing && prev != null && prev > 0 && prev !== bestCount && event !== "member_count_changed") {
+            event = "member_count_changed";
+            await prisma.archivedGroupEvent.create({
+              data: {
+                tenantId: u.tenant_id,
+                groupId,
+                event: "member_count_changed",
+                operatorUserId: u.sub,
+                titleEnc: existing.titleEnc,
+                memberCount: bestCount,
+                occurredAt: when
+              }
+            });
+            await prisma.archivedGroup.update({
+              where: { id: groupId },
+              data: { operatorUserId: u.sub, updatedAtSrc: when }
+            });
+          }
+        }
       }
     }
     await writeAudit(prisma, {
