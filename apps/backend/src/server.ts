@@ -50,7 +50,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   // CORS：允许所有来源
   app.addHook("onRequest", async (req, reply) => {
     reply.header("access-control-allow-origin", "*");
-    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
+    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id,last-event-id");
     reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     reply.header("access-control-max-age", "600");
     if (req.method === "OPTIONS") {
@@ -141,6 +141,10 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(mediaRoutes);
   void app.register(monitorRoutes);
   void app.register(sessionEnvRoutes);
+
+  // 长语音分段识别 + SSE（独立 multipart 上限 50MB）
+  const { speechRoutes } = await import("./speech/index.js");
+  void app.register(speechRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());

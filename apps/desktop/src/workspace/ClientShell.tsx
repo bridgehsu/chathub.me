@@ -26,6 +26,9 @@ import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
 import { recordDesktopAudit, desktopAuditMetadataForUser } from "../api/auditApi";
 import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
+import { createSpeechTask } from "../api/speechTaskApi";
+import { openSpeechTaskStream } from "../hooks/useSpeechTaskStream";
+import { createTypewriterController } from "../hooks/useTypewriterQueue";
 import { ApiError } from "../api/errors";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
 import {
@@ -638,6 +641,90 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             try {
               toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              // 长语音（约 >55s）：走后端分段 + SSE 流式展示；短语音保持同步 recognize
+              if (req.kind === "audio") {
+                const { estimateWavDurationMsFromBase64, LONG_SPEECH_THRESHOLD_MS: threshold } = await import("../speech/constants");
+                const estMs = estimateWavDurationMsFromBase64(req.content_base64);
+                if (estMs >= threshold) {
+                  const raw = req.content_base64.includes("base64,")
+                    ? req.content_base64.slice(req.content_base64.indexOf("base64,") + 7)
+                    : req.content_base64;
+                  const bin = Uint8Array.from(atob(raw), (c) => c.charCodeAt(0));
+                  const blob = new Blob([bin], { type: req.mime_type || "audio/wav" });
+                  const created = await createSpeechTask({
+                    file: blob,
+                    filename: "voice.wav",
+                    messageId: req.message_id,
+                    conversationId: req.message_fingerprint_hash || req.message_id,
+                    sourceLanguage: "auto",
+                    targetLanguage: policy.target_lang,
+                    accountEnvId: ws.selectedEnvId
+                  });
+                  toast(`长语音处理中…（约 ${Math.round(estMs / 1000)}s）`, "info", 2200);
+
+                  let sourceShown = "";
+                  let translatedShown = "";
+                  let lastProgress = 0;
+                  const applyPartial = async () => {
+                    await bridge.applyMediaResults?.([{
+                      message_id: req.message_id,
+                      kind: "audio",
+                      ok: true,
+                      recognized_text: sourceShown || "识别中…",
+                      translated_text: translatedShown || (lastProgress > 0 ? `翻译中 ${lastProgress}%` : "等待翻译…"),
+                      skipped_same_language: false
+                    }]);
+                  };
+                  const sourceTw = createTypewriterController((t) => {
+                    sourceShown = t;
+                    void applyPartial();
+                  });
+                  const translatedTw = createTypewriterController((t) => {
+                    translatedShown = t;
+                    void applyPartial();
+                  });
+
+                  const ac = new AbortController();
+                  const done = new Promise<void>((resolve, reject) => {
+                    void openSpeechTaskStream({
+                      taskId: created.taskId,
+                      signal: ac.signal,
+                      onEvent: (event, payload) => {
+                        if (event === "transcript.segment") {
+                          sourceTw.append(String(payload.text || ""));
+                        } else if (event === "translation.segment") {
+                          translatedTw.append(String(payload.translatedText || ""));
+                        } else if (event === "task.progress") {
+                          lastProgress = Number(payload.progress || 0);
+                          void applyPartial();
+                        } else if (event === "task.completed") {
+                          sourceTw.flush();
+                          translatedTw.flush();
+                          sourceShown = String(payload.recognizedText || sourceShown);
+                          translatedShown = String(payload.translatedText || translatedShown);
+                          void applyPartial().finally(resolve);
+                        } else if (event === "task.failed" || event === "task.cancelled") {
+                          reject(new Error(String(payload.message || payload.errorCode || "speech_task_failed")));
+                        }
+                      }
+                    }).then(() => resolve()).catch(reject);
+                  });
+                  // 5 分钟语音 + 处理余量
+                  await withTimeout(done, 12 * 60_000, "long_speech_timeout");
+                  sourceTw.flush();
+                  translatedTw.flush();
+                  await bridge.applyMediaResults?.([{
+                    message_id: req.message_id,
+                    kind: "audio",
+                    ok: true,
+                    recognized_text: sourceShown,
+                    translated_text: translatedShown,
+                    skipped_same_language: false
+                  }]);
+                  continue;
+                }
+              }
+
               // 语音：抽媒体+转 WAV+上传+Speech（40s 音频常需 40–90s），桌面墙钟须大于后端 STT 超时
               const recognizeBudgetMs = req.kind === "audio" ? 150_000 : 60_000;
               const recognized = await withTimeout(
