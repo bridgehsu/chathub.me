@@ -4278,6 +4278,9 @@ void app.whenReady().then(() => {
   crashReportQueue.beginRun();
   process.on("uncaughtException", (error) => {
     recordCrashReport({ type: "main_exception", process: "main", error_name: error.name, stack: error.stack });
+    // The exception itself has been synchronously persisted to the local queue.
+    // Do not create an additional "previous_run_crashed" record on next launch.
+    crashReportQueue.markCleanExit();
     // Registering this listener otherwise changes Node's default behavior and
     // keeps a potentially corrupted main process alive.
     app.exit(1);
