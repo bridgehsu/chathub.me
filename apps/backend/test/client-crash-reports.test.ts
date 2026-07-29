@@ -21,7 +21,7 @@ const report = {
   process: "desktop_renderer",
   reason: "crashed",
   exit_code: 9,
-  app_version: "0.0.5",
+  app_version: "0.0.6",
   platform: "darwin",
   electron_version: "33.0.2",
   stack: "    at safeFrame (app.js:10:2)"
