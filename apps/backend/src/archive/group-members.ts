@@ -32,7 +32,7 @@ const dec = (v: string | null): string | null => {
   }
 };
 
-/** 从 WA id（如 86138…@c.us）尽量抽出可读电话；@lid 不是电话 */
+/** 从 WA id（如 86138…@c.us / @s.whatsapp.net）尽量抽出可读电话；@lid 不是电话 */
 export function phoneFromAccount(account: string | null | undefined): string | null {
   if (!account) return null;
   const raw = account.trim();

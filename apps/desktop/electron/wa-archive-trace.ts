@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v26") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v27") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v26", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v27", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -259,6 +259,94 @@ const TRACE_INJECTION = String.raw`
     return members;
   };
   /** 未命名群：用成员昵称拼展示名（与 WhatsApp 侧栏类似） */
+  const digitsOnlyPhone = (raw) => {
+    const d = String(raw || "").replace(/[^0-9]/g, "");
+    return (d.length >= 8 && d.length <= 15) ? d : "";
+  };
+  /** @lid 成员常见无 phoneNumber：尽量从 Contact / LidUtils / userid 反查可读电话 */
+  const resolveMemberPhone = (p, account) => {
+    try {
+      const direct =
+        digitsOnlyPhone(readString(p?.contact?.phoneNumber))
+        || digitsOnlyPhone(readString(p?.contact?.phone))
+        || digitsOnlyPhone(readString(p?.phoneNumber))
+        || digitsOnlyPhone(readString(p?.contact?.userid))
+        || digitsOnlyPhone(readString(p?.userid));
+      if (direct) return direct;
+      const acc = String(account || "");
+      if (acc && acc.indexOf("@lid") < 0) {
+        const beforeAt = acc.includes("@") ? acc.slice(0, acc.indexOf("@")) : acc;
+        const fromAcc = digitsOnlyPhone(beforeAt);
+        if (fromAcc) return fromAcc;
+      }
+      let Contact = null;
+      let LidUtils = null;
+      let WidFactory = null;
+      try { Contact = w.require("WAWebCollections").Contact; } catch (e) {}
+      try { LidUtils = w.require("WAWebLidUtils") || w.require("WAWebLidPnMapping") || null; } catch (e) {}
+      try { if (!LidUtils && w.Store) LidUtils = w.Store.LidUtils || w.Store.LidPnMapping || null; } catch (e) {}
+      try { WidFactory = w.require("WAWebWidFactory"); } catch (e) {}
+      const tryContact = (id) => {
+        if (!id || !Contact) return "";
+        let c = null;
+        try {
+          if (WidFactory?.createWid) c = Contact.get?.(WidFactory.createWid(id)) || Contact.get?.(id);
+          else c = Contact.get?.(id);
+        } catch (e) {}
+        if (!c && typeof Contact.findContact === "function") {
+          try { c = Contact.findContact(id); } catch (e) {}
+        }
+        if (!c) return "";
+        return (
+          digitsOnlyPhone(readString(c.phoneNumber))
+          || digitsOnlyPhone(readString(c.phone))
+          || digitsOnlyPhone(readString(c.userid))
+          || digitsOnlyPhone(readString(c.verifiedName))
+          || (() => {
+            const sid = serializedId(c.id);
+            if (sid && sid.indexOf("@lid") < 0) {
+              const before = sid.includes("@") ? sid.slice(0, sid.indexOf("@")) : sid;
+              return digitsOnlyPhone(before);
+            }
+            return "";
+          })()
+        );
+      };
+      const fromContact =
+        tryContact(account)
+        || tryContact(serializedId(p?.id))
+        || tryContact(serializedId(p?.contact?.id))
+        || tryContact(serializedId(p?.wid));
+      if (fromContact) return fromContact;
+      // LID → PN
+      if (LidUtils && acc.indexOf("@lid") >= 0) {
+        const lidUser = acc.slice(0, acc.indexOf("@"));
+        const tryFns = [
+          () => LidUtils.getPhoneNumber?.(acc),
+          () => LidUtils.getPhoneNumber?.(lidUser),
+          () => LidUtils.getPhoneNumber?.(p?.id),
+          () => LidUtils.toPnUser?.(acc),
+          () => LidUtils.toPnUser?.(lidUser),
+          () => LidUtils.getCurrentPn?.(acc),
+          () => LidUtils.lidToPn?.(acc)
+        ];
+        for (let i = 0; i < tryFns.length; i++) {
+          try {
+            const v = tryFns[i]();
+            const phone = digitsOnlyPhone(serializedId(v) || readString(v) || v);
+            if (phone) return phone;
+            if (v && typeof v === "object") {
+              const nested =
+                digitsOnlyPhone(readString(v.user))
+                || digitsOnlyPhone(serializedId(v));
+              if (nested) return nested;
+            }
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    return "";
+  };
   const listParticipants = (meta) => {
     const out = [];
     try {
@@ -286,21 +374,7 @@ const TRACE_INJECTION = String.raw`
           || "";
         const isAdmin = !!(p?.isAdmin || p?.isSuperAdmin || p?.__x_isAdmin || p?.__x_isSuperAdmin);
         const role = p?.isSuperAdmin || p?.__x_isSuperAdmin ? "owner" : isAdmin ? "admin" : "member";
-        let phone = "";
-        const phoneRaw =
-          readString(p?.contact?.phoneNumber)
-          || readString(p?.contact?.phone)
-          || readString(p?.phoneNumber)
-          || "";
-        if (phoneRaw) {
-          const d = String(phoneRaw).replace(/[^0-9]/g, "");
-          if (d.length >= 8 && d.length <= 15) phone = d;
-        }
-        if (!phone) {
-          const beforeAt = account.includes("@") ? account.slice(0, account.indexOf("@")) : account;
-          const digits = String(beforeAt).replace(/[^0-9]/g, "");
-          if (digits.length >= 8 && digits.length <= 15 && account.indexOf("@lid") < 0) phone = digits;
-        }
+        const phone = resolveMemberPhone(p, account);
         out.push({ account, displayName, phone, role, isAdmin, joinedAt: "" });
       }
     } catch (e) {}

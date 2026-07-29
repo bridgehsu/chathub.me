@@ -9,10 +9,20 @@ import type { ArchivedGroupMemberRow, ArchivedGroupRow } from "../api/types";
 import { ApiError } from "../api/errors";
 import type { GroupArchiveMode } from "./GroupArchivePage";
 
-function fmtTime(iso: string | null | undefined): string {
+/** 与弹窗一致的本地化时间；固定 zh-CN + 24h，避免环境 locale 导致 CSV/界面不一致 */
+export function fmtMemberTime(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  });
 }
 
 function roleLabel(role: string | null | undefined, isAdmin: boolean): string {
@@ -23,13 +33,36 @@ function roleLabel(role: string | null | undefined, isAdmin: boolean): string {
   return role?.trim() || (isAdmin ? "管理员" : "成员");
 }
 
+/** 展示电话：纯数字补 +；已有 + 则原样 */
+export function formatMemberPhone(phone: string | null | undefined): string {
+  const raw = String(phone || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("+")) {
+    const d = raw.slice(1).replace(/\D/g, "");
+    return d.length >= 8 ? `+${d}` : raw;
+  }
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length >= 8 && digits.length <= 15) return `+${digits}`;
+  return raw;
+}
+
 function csvEscape(v: string): string {
   if (/[",\n\r]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
   return v;
 }
 
+/**
+ * Excel 打开 CSV 时会把「日期/长数字」自动转成单元格类型；
+ * 列宽不足时进群时间显示成 ###，电话也会丢前导位。用 ="文本" 强制按文本显示。
+ */
+export function csvExcelText(v: string): string {
+  const s = String(v || "");
+  if (!s) return "";
+  return `="${s.replace(/"/g, '""')}"`;
+}
+
 /** WA 不导出 @lid 账号列；IM 保留可读用户名作为「账号」 */
-function buildCsv(groupTitle: string, members: ArchivedGroupMemberRow[], mode: GroupArchiveMode): string {
+export function buildGroupMembersCsv(groupTitle: string, members: ArchivedGroupMemberRow[], mode: GroupArchiveMode): string {
   const isIm = mode === "im";
   const headers = isIm
     ? ["IM昵称", "账号", "角色", "进群时间", "状态"]
@@ -39,19 +72,20 @@ function buildCsv(groupTitle: string, members: ArchivedGroupMemberRow[], mode: G
     headers.join(",")
   ];
   for (const m of members) {
+    const joined = fmtMemberTime(m.joined_at);
     const row = isIm
       ? [
           csvEscape(m.display_name?.trim() || ""),
           csvEscape(m.account?.trim() || ""),
           csvEscape(roleLabel(m.role, m.is_admin)),
-          csvEscape(fmtTime(m.joined_at)),
+          csvExcelText(joined),
           csvEscape(m.status === "left" ? "已退群" : "在群")
         ]
       : [
           csvEscape(m.display_name?.trim() || ""),
-          csvEscape(m.phone?.trim() || ""),
+          csvExcelText(formatMemberPhone(m.phone)),
           csvEscape(roleLabel(m.role, m.is_admin)),
-          csvEscape(fmtTime(m.joined_at)),
+          csvExcelText(joined),
           csvEscape(m.status === "left" ? "已退群" : "在群")
         ];
     lines.push(row.join(","));
@@ -166,15 +200,15 @@ export function GroupMemberExportDialog({
         { key: "display_name", header: "IM昵称", render: (r) => r.display_name?.trim() || "—" },
         { key: "account", header: "账号", render: (r) => r.account?.trim() || "—" },
         { key: "role", header: "角色", render: (r) => roleLabel(r.role, r.is_admin) },
-        { key: "joined_at", header: "进群时间", render: (r) => fmtTime(r.joined_at) || "—" },
+        { key: "joined_at", header: "进群时间", render: (r) => fmtMemberTime(r.joined_at) || "—" },
         { key: "status", header: "状态", render: (r) => (r.status === "left" ? "已退群" : "在群") }
       ];
     }
     return [
       { key: "display_name", header: "WhatsApp昵称", render: (r) => r.display_name?.trim() || "—" },
-      { key: "phone", header: "电话", render: (r) => r.phone?.trim() || "—" },
+      { key: "phone", header: "电话", render: (r) => formatMemberPhone(r.phone) || "—" },
       { key: "role", header: "角色", render: (r) => roleLabel(r.role, r.is_admin) },
-      { key: "joined_at", header: "进群时间", render: (r) => fmtTime(r.joined_at) || "—" },
+      { key: "joined_at", header: "进群时间", render: (r) => fmtMemberTime(r.joined_at) || "—" },
       { key: "status", header: "状态", render: (r) => (r.status === "left" ? "已退群" : "在群") }
     ];
   }, [isIm]);
@@ -194,7 +228,7 @@ export function GroupMemberExportDialog({
       const safeName = (title || "group").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
       downloadText(
         `${isIm ? "IM" : "WA"}-群成员-${safeName}.csv`,
-        buildCsv(title, members, mode),
+        buildGroupMembersCsv(title, members, mode),
         "text/csv;charset=utf-8"
       );
     } finally {
@@ -251,6 +285,11 @@ export function GroupMemberExportDialog({
           <>
             <div className="hx-page-sub">
               {title || "未命名群"} · 共 {members.length} 人
+              {!isIm && members.every((m) => !formatMemberPhone(m.phone)) ? (
+                <span style={{ display: "block", marginTop: 4 }}>
+                  电话为空时，请确认桌面端已重新打开该群并完成同步（WhatsApp 隐私账号可能无法获取号码）。
+                </span>
+              ) : null}
             </div>
             <div style={{ maxHeight: "min(360px, 45vh)", overflow: "auto", width: "100%", minWidth: 0 }}>
               <Table columns={cols} rows={members} rowKey={(r) => `${r.account || ""}|${r.joined_at || ""}|${r.display_name || ""}`} />
