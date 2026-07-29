@@ -2436,10 +2436,14 @@ export interface MediaTranslationApplyPayload {
   skipped_same_language?: boolean;
   error_safe_message?: string;
   error_code?: string;
+  /** 流式中间态：不弹「识别翻译完成」toast */
+  quiet?: boolean;
 }
 
 type HxMediaResultsWindow = Window & {
   __hxMediaResults?: Record<string, MediaTranslationApplyPayload>;
+  /** 被「清除结果 / 重新识别」标记忽略的 message_id → epoch */
+  __hxMediaIgnoreEpoch?: Record<string, number>;
 };
 
 function mediaMessageIdKeys(messageId: string): string[] {
@@ -2530,6 +2534,58 @@ function stashMediaResult(result: MediaTranslationApplyPayload): void {
   const id = String(result.message_id || "").trim();
   if (!id) return;
   w.__hxMediaResults[id] = result;
+}
+
+function clearStashedMediaResult(messageId: string): void {
+  const w = window as HxMediaResultsWindow;
+  const map = w.__hxMediaResults;
+  if (!map) return;
+  const id = String(messageId || "").trim();
+  if (!id) return;
+  delete map[id];
+  for (const key of Object.keys(map)) {
+    if (bubbleMatchesMessageId(id, key) || bubbleMatchesMessageId(id, map[key]!.message_id)) {
+      delete map[key];
+    }
+  }
+}
+
+/** 忽略迟到的 apply（清除结果 / 重新识别后旧任务仍可能返回）。 */
+function markMediaResultIgnored(messageId: string): void {
+  const w = window as HxMediaResultsWindow;
+  if (!w.__hxMediaIgnoreEpoch) w.__hxMediaIgnoreEpoch = {};
+  const id = String(messageId || "").trim();
+  if (!id) return;
+  w.__hxMediaIgnoreEpoch[id] = (w.__hxMediaIgnoreEpoch[id] || 0) + 1;
+  clearStashedMediaResult(id);
+}
+
+function clearMediaResultIgnored(messageId: string): void {
+  const w = window as HxMediaResultsWindow;
+  const id = String(messageId || "").trim();
+  if (!id || !w.__hxMediaIgnoreEpoch) return;
+  delete w.__hxMediaIgnoreEpoch[id];
+}
+
+function isMediaResultIgnored(messageId: string): boolean {
+  const w = window as HxMediaResultsWindow;
+  const id = String(messageId || "").trim();
+  return Boolean(id && w.__hxMediaIgnoreEpoch?.[id]);
+}
+
+function requestMediaCancel(bubble: HTMLElement, kind: "image" | "audio", messageId: string): void {
+  const msgId = String(messageId || "").trim();
+  if (msgId) {
+    bubble.setAttribute("data-hx-media-msg-id", msgId);
+    markMediaResultIgnored(msgId);
+  }
+  bubble.setAttribute("data-hx-media-cancel-requested", kind);
+  bubble.removeAttribute("data-hx-media-translation-requested");
+  bubble.removeAttribute("data-hx-media-awaiting-id");
+  bubble.removeAttribute("data-hx-media-prefer-viewer");
+  bubble.removeAttribute("data-hx-media-translation-state");
+  bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach((n) => n.remove());
+  resetMediaButtonDriver(bubble, kind);
 }
 
 function takeStashedMediaResult(bubble: HTMLElement): MediaTranslationApplyPayload | null {
@@ -2648,7 +2704,9 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   styleTranslationActionButton(retry, bubble);
   retry.addEventListener("click", () => {
     const msgId = bubble.getAttribute("data-id") || result.message_id;
+    // 忽略旧任务迟到结果；新任务由 ClientShell beginMediaJob 自动掐断同气泡旧请求
     if (msgId) {
+      markMediaResultIgnored(msgId);
       bubble.setAttribute("data-hx-media-msg-id", msgId);
       bubble.setAttribute("data-hx-media-awaiting-id", msgId);
       document.documentElement.setAttribute("data-hx-open-image-msg-id", msgId);
@@ -2678,8 +2736,9 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   restore.textContent = "清除结果";
   styleTranslationActionButton(restore, bubble);
   restore.addEventListener("click", () => {
-    panel.remove();
-    bubble.removeAttribute("data-hx-media-translation-state");
+    const msgId = bubble.getAttribute("data-id") || result.message_id;
+    requestMediaCancel(bubble, result.kind, msgId);
+    showCopyToast("已清除，并中断识别翻译", 1400);
   });
   controls.appendChild(retry);
   controls.appendChild(copy);
@@ -2688,7 +2747,9 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
 
   bubble.setAttribute("data-hx-media-translation-state", "done");
   mount.appendChild(panel);
-  showCopyToast(result.kind === "image" ? "图片识别翻译完成" : "语音识别翻译完成", 1800);
+  if (!result.quiet) {
+    showCopyToast(result.kind === "image" ? "图片识别翻译完成" : "语音识别翻译完成", 1800);
+  }
   return true;
 }
 
@@ -2697,6 +2758,7 @@ function tryFlushPendingMediaResult(bubble: HTMLElement): boolean {
   if (bubble.querySelector("[data-hx-media-translation-panel]")) return false;
   const stashed = takeStashedMediaResult(bubble);
   if (!stashed) return false;
+  if (isMediaResultIgnored(stashed.message_id)) return false;
   const ownership = [
     bubble.getAttribute("data-hx-media-awaiting-id") || "",
     bubble.getAttribute("data-hx-media-msg-id") || "",
@@ -2857,6 +2919,12 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
   + ";var stashMediaResult=" + stashMediaResult.toString()
+  + ";var clearStashedMediaResult=" + clearStashedMediaResult.toString()
+  + ";var markMediaResultIgnored=" + markMediaResultIgnored.toString()
+  + ";var clearMediaResultIgnored=" + clearMediaResultIgnored.toString()
+  + ";var isMediaResultIgnored=" + isMediaResultIgnored.toString()
+  + ";var resetMediaButtonDriver=" + resetMediaButtonDriver.toString()
+  + ";var requestMediaCancel=" + requestMediaCancel.toString()
   + ";var takeStashedMediaResult=" + takeStashedMediaResult.toString()
   + ";var mountMediaTranslationResult=" + mountMediaTranslationResult.toString()
   + ";var tryFlushPendingMediaResult=" + tryFlushPendingMediaResult.toString()
@@ -2927,6 +2995,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     var showCopyToast=${showCopyToast.toString()};
     var ensureMediaViewerTranslateUi=${ensureMediaViewerTranslateUi.toString()};
     var stableHash=${stableHash.toString()};
+    var clearMediaResultIgnored=${clearMediaResultIgnored.toString()};
     try { ensureMediaViewerTranslateUi(); } catch (e) {}
     var main=document.querySelector("#main");
     var out={requests:[],errors:[],capture_fallbacks:[]};
@@ -3032,6 +3101,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
             bubble.setAttribute("data-hx-media-msg-id", messageId);
             bubble.setAttribute("data-hx-media-awaiting-id", messageId);
             bubble.removeAttribute("data-hx-media-translation-requested");
+            clearMediaResultIgnored(messageId);
             out.capture_fallbacks.push({
               message_id:messageId,
               kind:"image",
@@ -3065,6 +3135,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
         bubble.setAttribute("data-hx-media-msg-id", messageId);
         bubble.setAttribute("data-hx-media-awaiting-id", messageId);
         bubble.removeAttribute("data-hx-media-translation-requested");
+        clearMediaResultIgnored(messageId);
       } catch (e) {
         if(kind==="image"){
           var preferViewer2=bubble.getAttribute("data-hx-media-prefer-viewer")==="1" || !!document.documentElement.getAttribute("data-hx-media-viewer-pending");
@@ -3095,6 +3166,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
             bubble.setAttribute("data-hx-media-msg-id", messageId);
             bubble.setAttribute("data-hx-media-awaiting-id", messageId);
             bubble.removeAttribute("data-hx-media-translation-requested");
+            clearMediaResultIgnored(messageId);
             out.capture_fallbacks.push({message_id:messageId,kind:"image",rect:rect2,prefer_viewer:false,alt_base64:null,alt_mime:null,alt_bytes:0});
             continue;
           }
@@ -3161,10 +3233,60 @@ export const buildApplyMediaTranslationInjection = (results: MediaTranslationApp
   + ";var queueViewerMediaPending=" + queueViewerMediaPending.toString()
   + ";var ensureMediaResultSlot=" + ensureMediaResultSlot.toString()
   + ";var stashMediaResult=" + stashMediaResult.toString()
+  + ";var clearStashedMediaResult=" + clearStashedMediaResult.toString()
+  + ";var markMediaResultIgnored=" + markMediaResultIgnored.toString()
+  + ";var clearMediaResultIgnored=" + clearMediaResultIgnored.toString()
+  + ";var isMediaResultIgnored=" + isMediaResultIgnored.toString()
+  + ";var resetMediaButtonDriver=" + resetMediaButtonDriver.toString()
+  + ";var requestMediaCancel=" + requestMediaCancel.toString()
   + ";var takeStashedMediaResult=" + takeStashedMediaResult.toString()
   + ";var mountMediaTranslationResult=" + mountMediaTranslationResult.toString()
   + ";var tryFlushPendingMediaResult=" + tryFlushPendingMediaResult.toString()
   + ";return (" + applyMediaTranslationDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
+
+/** 轻量：取出「清除结果 / 重新识别」触发的取消标记（可在长任务进行中轮询）。 */
+export const buildDrainMediaCancelsInjection = (): string =>
+  `(function(){
+    var mediaMessageIdKeys=${mediaMessageIdKeys.toString()};
+    var bubbleMatchesMessageId=${bubbleMatchesMessageId.toString()};
+    var clearStashedMediaResult=${clearStashedMediaResult.toString()};
+    var markMediaResultIgnored=${markMediaResultIgnored.toString()};
+    var resetMediaButtonDriver=${resetMediaButtonDriver.toString()};
+    var main=document.querySelector("#main");
+    var out={cancels:[]};
+    if(!main) return out;
+    var nodes=Array.from(main.querySelectorAll("[data-hx-media-cancel-requested]"));
+    for(var i=0;i<nodes.length;i++){
+      var bubble=nodes[i];
+      var kind=bubble.getAttribute("data-hx-media-cancel-requested");
+      if(kind!=="image"&&kind!=="audio") kind="audio";
+      var messageId=bubble.getAttribute("data-id")
+        ||bubble.getAttribute("data-hx-media-awaiting-id")
+        ||bubble.getAttribute("data-hx-media-msg-id")
+        ||"";
+      if(!messageId){
+        var parent=bubble.closest("[data-id]");
+        messageId=(parent&&parent.getAttribute("data-id"))||"";
+      }
+      bubble.removeAttribute("data-hx-media-cancel-requested");
+      if(messageId){
+        // 重新识别会同时带 translation-requested：不要在这里再 mark ignore，
+        // 否则可能发生「drain 已 clearIgnore 开新任务 → cancel 轮询又 markIgnore」把新结果挡掉。
+        if(!bubble.getAttribute("data-hx-media-translation-requested")){
+          markMediaResultIgnored(messageId);
+        }
+        out.cancels.push({message_id:messageId,kind:kind});
+      }
+      // 若同时在重新识别，保留 translation-requested；仅清除时复位按钮
+      if(!bubble.getAttribute("data-hx-media-translation-requested")){
+        resetMediaButtonDriver(bubble,kind);
+        bubble.removeAttribute("data-hx-media-translation-state");
+        bubble.removeAttribute("data-hx-media-awaiting-id");
+        bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach(function(n){n.remove();});
+      }
+    }
+    return out;
+  })()`;
 
 export const buildSetMediaButtonBusyInjection = (messageId: string, kind: "image" | "audio", busy: boolean): string =>
   "(function(){var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
