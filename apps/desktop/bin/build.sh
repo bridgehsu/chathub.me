@@ -34,14 +34,24 @@ build_windows_exe() {
 
 build_macos_dmg() {
   local arch="${1:-x64}"
+  local qa_args=()
+  if [[ "${HX_QA_CRASH_BUILD:-false}" == "true" ]]; then
+    qa_args+=(--config.extraMetadata.qaCrashTestEnabled=true)
+    echo "==> 构建 QA 崩溃测试包（正式包不会启用测试入口）"
+  fi
   # 本地无签名证书时跳过，避免 hdiutil/dmg 步骤异常
   export CSC_IDENTITY_AUTO_DISCOVERY=false
-  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch}
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch} "${qa_args[@]}"
 }
 
 build_macos_app() {
   local arch="${1:-arm64}"
-  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch}
+  local qa_args=()
+  if [[ "${HX_QA_CRASH_BUILD:-false}" == "true" ]]; then
+    qa_args+=(--config.extraMetadata.qaCrashTestEnabled=true)
+    echo "==> 构建 QA 崩溃测试包（正式包不会启用测试入口）"
+  fi
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch} "${qa_args[@]}"
 }
 
 usage() {

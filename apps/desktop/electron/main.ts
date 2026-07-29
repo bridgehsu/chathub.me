@@ -462,6 +462,41 @@ function recordCrashReport(report: CrashReportInput): void {
   if (token) void crashReportQueue.flush(backendBaseUrl(), token);
 }
 
+type QaCrashTestType = "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed";
+
+/** Development builds always expose the panel; packaged QA builds are stamped in metadata. */
+function isQaCrashTestEnabled(): boolean {
+  if (!app.isPackaged) return true;
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { qaCrashTestEnabled?: unknown };
+    return packageJson.qaCrashTestEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function triggerQaCrashTest(type: QaCrashTestType): void {
+  switch (type) {
+    case "main_exception":
+      setTimeout(() => { throw new Error("QaMainException"); }, 0);
+      return;
+    case "main_rejection":
+      setTimeout(() => { void Promise.reject(new Error("QaMainRejection")); }, 0);
+      return;
+    case "renderer_crashed":
+      win?.webContents.forcefullyCrashRenderer();
+      return;
+    case "child_process_gone":
+      // A deterministic QA smoke test for the report pipeline. Release-gate testing
+      // should still force-stop a real GPU/Utility process on Windows.
+      recordCrashReport({ type, process: "QA_Utility", reason: "qa_manual_test" });
+      return;
+    case "previous_run_crashed":
+      // Exit without will-quit cleanup; the next launch must detect the active marker.
+      setTimeout(() => process.exit(1), 100);
+  }
+}
+
 const DEV_CRASH_TEST_TYPES: CrashReportInput["type"][] = [
   "main_exception", "main_rejection", "renderer_exception", "renderer_rejection",
   "renderer_crashed", "child_process_gone", "previous_run_crashed"
@@ -2134,6 +2169,16 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("hx:qa-crash:is-enabled", () => ({ enabled: isQaCrashTestEnabled() }));
+  ipcMain.handle("hx:qa-crash:trigger", async (_event, payload: unknown) => {
+    if (!isQaCrashTestEnabled()) return { ok: false, error: "qa_build_required" };
+    const type = (payload && typeof payload === "object" ? (payload as { type?: unknown }).type : "") as QaCrashTestType;
+    if (!["main_exception", "main_rejection", "renderer_crashed", "child_process_gone", "previous_run_crashed"].includes(type)) {
+      return { ok: false, error: "invalid_qa_crash_type" };
+    }
+    triggerQaCrashTest(type);
+    return { ok: true };
+  });
   ipcMain.handle("hx:crash:record", async (_event, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
     const type = p.type;

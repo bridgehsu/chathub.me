@@ -5,18 +5,23 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite --mode development",
+    "dev:electron": "node bin/start-dev.cjs",
     "start": "electron .",
     "build": "tsc --noEmit -p tsconfig.json && vite build --mode production && tsc -p electron/tsconfig.json",
     "build:main": "tsc -p electron/tsconfig.json",
     "pack:dir": "pnpm run build && electron-builder --dir",
     "dist": "pnpm run build && electron-builder",
     "dist:win": "node bin/ensure-win-ffmpeg.cjs && pnpm run build && electron-builder --win",
+    "dist:qa-win": "pnpm run build && node bin/build-qa-win.cjs",
     "dist:mac-arm-dmg": "bash bin/build-mac-arm-dmg.sh",
+    "dist:qa-mac-arm-dmg": "HX_QA_CRASH_BUILD=true bash bin/build.sh mac-arm-dmg",
+    "dist:qa-mac-intel-dmg": "HX_QA_CRASH_BUILD=true bash bin/build.sh mac-intel-dmg",
     "dist:mac-arm-app": "bash bin/build.sh mac-arm-app",
     "run:mac-arm-app": "bash bin/run-mac-arm-app.sh",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
     "test": "vitest run"
   },
+  "qaCrashTestEnabled": false,
   "build": {
     "appId": "com.hx.translator",
     "productName": "HX Translator",

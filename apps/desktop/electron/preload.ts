@@ -169,6 +169,12 @@ const crash = {
     ipcRenderer.invoke("hx:crash:record", input)
 };
 
+const qaCrash = {
+  isEnabled: () => ipcRenderer.invoke("hx:qa-crash:is-enabled"),
+  trigger: (type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed") =>
+    ipcRenderer.invoke("hx:qa-crash:trigger", { type })
+};
+
 const takeover = {
   getState: () => ipcRenderer.invoke("hx:takeover:state"),
   refresh: () => ipcRenderer.invoke("hx:takeover:refresh"),
@@ -197,6 +203,7 @@ contextBridge.exposeInMainWorld("hx", {
   updates,
   auth,
   crash,
+  qaCrash,
   takeover,
   presence
 });
