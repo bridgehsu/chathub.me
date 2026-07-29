@@ -5,6 +5,7 @@ describe("group-title", () => {
   it("detects phone-like and masked titles as weak", () => {
     expect(isWeakGroupTitle("+86 ***0943")).toBe(true);
     expect(isWeakGroupTitle("8613800138000")).toBe(true);
+    expect(isWeakGroupTitle("LDiud、jxz")).toBe(true);
     expect(isWeakGroupTitle("导出测试")).toBe(false);
   });
 

@@ -177,6 +177,50 @@ describe("archive group events: only real changes", () => {
     const events = await prisma.archivedGroupEvent.findMany({ orderBy: { occurredAt: "asc" } });
     expect(events.map((e) => e.event)).toEqual(["created", "title_changed"]);
     const manager = await prisma.user.findFirst({ where: { username: "manager" } });
+    const admin = await prisma.user.findFirst({ where: { username: "admin" } });
     expect(events[1]!.operatorUserId).toBe(manager?.id);
+    // 档案客服固定为创建人，不被后续上报抢写
+    const g = await prisma.archivedGroup.findFirst();
+    expect(g?.operatorUserId).toBe(admin?.id);
+  });
+
+  it("prefers member roster over stale size and rejects participant-join titles", async () => {
+    await upsert(adminToken, {
+      event: "created",
+      title: "测试001",
+      member_count: 4,
+      members: [
+        { account: "1@c.us", display_name: "a" },
+        { account: "2@c.us", display_name: "b" },
+        { account: "3@c.us", display_name: "c" },
+        { account: "4@c.us", display_name: "d" }
+      ]
+    });
+    const kick = await upsert(adminToken, {
+      event: "updated",
+      title: "测试001",
+      member_count: 4,
+      members: [
+        { account: "1@c.us", display_name: "a" },
+        { account: "2@c.us", display_name: "b" }
+      ]
+    });
+    expect(kick.json().data.event).toBe("member_count_changed");
+    const g = await prisma.archivedGroup.findFirst();
+    expect(g?.memberCount).toBe(2);
+
+    const noise = await upsert(managerToken, {
+      event: "updated",
+      title: "LDiud、jxz",
+      member_count: 2,
+      members: [
+        { account: "1@c.us", display_name: "a" },
+        { account: "2@c.us", display_name: "b" }
+      ]
+    });
+    expect(noise.json().data.event).toBe("noop");
+    const list = await app.inject({ method: "GET", url: "/archive/groups", headers: managerAuth() });
+    expect(list.json().data[0].title).toBe("测试001");
+    expect(list.json().data[0].operator_name).toBe("admin");
   });
 });

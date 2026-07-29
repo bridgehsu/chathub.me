@@ -52,7 +52,7 @@ export async function replaceArchivedGroupMembers(input: {
   const now = new Date();
   const existing = await prisma.archivedGroupMember.findMany({
     where: { tenantId: input.tenantId, archivedGroupId: input.archivedGroupId },
-    select: { memberRef: true, joinedAt: true, leftAt: true }
+    select: { memberRef: true, joinedAt: true, leftAt: true, phoneEnc: true }
   });
   const prevByRef = new Map(existing.map((e) => [e.memberRef, e]));
 
@@ -70,10 +70,13 @@ export async function replaceArchivedGroupMembers(input: {
         incomingLeft && !Number.isNaN(incomingLeft.getTime())
           ? incomingLeft
           : prev?.leftAt ?? null;
+      const incomingPhone = m.phone?.trim() || phoneFromAccount(m.account) || "";
+      // 新上报空号时保留已有加密电话，避免 LID 暂未映射把好数据冲掉
+      const phone = incomingPhone || dec(prev?.phoneEnc ?? null) || undefined;
       return {
         account,
         display_name: m.display_name?.trim() || undefined,
-        phone: m.phone?.trim() || phoneFromAccount(m.account) || undefined,
+        phone,
         role: m.role?.trim() || undefined,
         is_admin: m.is_admin === true,
         joined_at,
