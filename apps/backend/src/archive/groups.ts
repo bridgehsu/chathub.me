@@ -12,7 +12,8 @@ import { resolveIncomingGroupTitle } from "./group-title.js";
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
  * 群档案按 group_ref 幂等 upsert；仅真实标题/人数变化追加 ArchivedGroupEvent。
- * 无变化的重复同步（多客服登录查看）不写流水、不改写操作人。
+ * 无变化的重复同步（多客服登录查看）不写流水。
+ * 档案上的操作客服仅在「创建」时写入，后续更新不抢写（流水事件仍记实际上报人）。
  */
 
 /** WhatsApp 群归档：排除 IM */
@@ -107,7 +108,8 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const titleRes = resolveIncomingGroupTitle(d.title, dec(existing.titleEnc));
       acceptedTitle = titleRes.accept;
       const rosterLen = Array.isArray(d.members) ? d.members.length : 0;
-      const bestIncoming = Math.max(incomingCount ?? 0, rosterLen) || null;
+      // 有成员名单时以名单为准（踢人后 Store.size 常滞后偏高，勿用 max）
+      const bestIncoming = (rosterLen > 0 ? rosterLen : incomingCount) || null;
       const memberChanged =
         bestIncoming != null
         && prevCount != null
@@ -117,11 +119,10 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       else if (titleRes.changed) event = "title_changed";
       else event = null; // 查看/重复同步：不写流水
 
-      // 无真实变更时：可补成员快照与首次人数，但不改操作人、不把弱标题盖掉正式标题
+      // 无真实变更时：可补成员快照与首次人数；档案客服永不被后续上报抢写
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
-          ...(event ? { operatorUserId: u.sub } : {}),
           titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
           memberCount: bestIncoming != null ? bestIncoming : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
@@ -133,6 +134,8 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       groupId = g.id;
     }
     if (event) {
+      const rosterLen = Array.isArray(d.members) ? d.members.length : 0;
+      const eventCount = (rosterLen > 0 ? rosterLen : incomingCount) || existing?.memberCount || null;
       await prisma.archivedGroupEvent.create({
         data: {
           tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
@@ -140,11 +143,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
             event === "title_changed" && acceptedTitle != null
               ? enc(acceptedTitle)
               : (existing?.titleEnc ?? enc(d.title) ?? null),
-          memberCount:
-            Math.max(incomingCount ?? 0, Array.isArray(d.members) ? d.members.length : 0)
-            || incomingCount
-            || existing?.memberCount
-            || null,
+          memberCount: eventCount,
           occurredAt: when
         }
       });
@@ -156,8 +155,8 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         archivedGroupId: groupId,
         members: d.members
       });
-      // Store.size 滞后时：以成员快照人数为准回写档案人数
-      const bestCount = Math.max(incomingCount ?? 0, memberSynced);
+      // 有名单时以快照人数为准（勿与滞后 size 取 max）
+      const bestCount = memberSynced > 0 ? memberSynced : (incomingCount ?? 0);
       if (bestCount > 0) {
         const prev = existing?.memberCount ?? null;
         if (prev == null || prev !== bestCount) {
@@ -165,7 +164,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
             where: { id: groupId },
             data: {
               memberCount: bestCount,
-              ...(event ? { updatedAtSrc: when, operatorUserId: u.sub } : { updatedAtSrc: when })
+              ...(event ? { updatedAtSrc: when } : { updatedAtSrc: when })
             }
           });
           // 仅名单变长/变短且尚未记人数事件时补一条人数变更
@@ -184,7 +183,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
             });
             await prisma.archivedGroup.update({
               where: { id: groupId },
-              data: { operatorUserId: u.sub, updatedAtSrc: when }
+              data: { updatedAtSrc: when }
             });
           }
         }

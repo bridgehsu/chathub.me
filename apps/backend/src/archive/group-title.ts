@@ -7,6 +7,8 @@ export function isWeakGroupTitle(title: string | null | undefined): boolean {
   if (!s) return true;
   // +86 ***0943、带星号脱敏号
   if (/\*{2,}/.test(s) && /\d/.test(s)) return true;
+  // 成员昵称拼接（如「A、B」）不是正式群名
+  if (/[、,]/.test(s) && s.split(/[、,]/).filter((p) => p.trim()).length >= 2) return true;
   const compact = s.replace(/\s/g, "");
   const digits = compact.replace(/\D/g, "");
   // 几乎全是数字的「标题」视作电话
