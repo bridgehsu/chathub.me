@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v29") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v30") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v29", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v30", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -308,10 +308,16 @@ const TRACE_INJECTION = String.raw`
         ApiContact = w.require("WAWebApiContact");
         lidPnCache = ApiContact?.lidPnCache || null;
       } catch (e) {}
+      try {
+        if (!lidPnCache) {
+          const mod = w.require("WAWebLidPnCache") || w.require("WAWebLidPnMapping") || null;
+          lidPnCache = mod?.lidPnCache || mod || null;
+        }
+      } catch (e) {}
       try { WidFactory = w.require("WAWebWidFactory"); } catch (e) {}
       const asWid = (id) => {
         if (!id) return null;
-        if (typeof id === "object" && (id.user != null || id._serialized)) return id;
+        if (typeof id === "object" && (id.user != null || id._serialized || id.server)) return id;
         try {
           if (WidFactory?.createWid) return WidFactory.createWid(String(id));
         } catch (e) {}
@@ -328,8 +334,14 @@ const TRACE_INJECTION = String.raw`
             return "";
           }
         };
+        let fromCache = "";
+        try {
+          const entry = lidPnCache?.getLidEntry?.(wid);
+          fromCache = phoneFromAny(entry?.phoneNumber) || phoneFromAny(entry?.pn);
+        } catch (e) {}
         return (
-          tryGet(ApiContact?.getPhoneNumber)
+          fromCache
+          || tryGet(ApiContact?.getPhoneNumber)
           || tryGet(lidPnCache?.getPhoneNumber)
           || tryGet(ApiContact?.getPnIfLidIsLatestMapping)
         );
@@ -969,6 +981,37 @@ const TRACE_INJECTION = String.raw`
     return false;
   };
   const pendingGroupReports = {};
+  /** 主动上报后电话常仍空（LID→PN 滞后）：延迟补采电话，后端无标题/人数变化则静默更新成员 */
+  const schedulePhoneEnrich = (groupId) => {
+    if (!groupId || !groupId.endsWith("@g.us")) return;
+    const delays = [2500, 8000, 20000];
+    for (let i = 0; i < delays.length; i++) {
+      w.setTimeout(() => {
+        try {
+          const chat = readChat(groupId);
+          const members = chat.members || [];
+          if (!members.length) return;
+          const hasPhone = members.some((m) => m && String(m.phone || "").trim());
+          if (!hasPhone) return;
+          const prev = state.groupSnapshots[groupId] || {};
+          const phoneKey = members
+            .map((m) => String((m && m.account) || "") + "|" + String((m && m.phone) || ""))
+            .filter((s) => s && s !== "|")
+            .sort()
+            .join(",");
+          if (!phoneKey || phoneKey === (prev.phoneKey || "")) return;
+          emitGroupIfChanged(groupId, {
+            title: chat.title || prev.title || "",
+            creator: chat.creator || "",
+            creatorName: chat.creatorName || "",
+            creationIso: chat.creationIso || prev.creationIso || "",
+            memberCount: chat.memberCount,
+            members
+          }, "updated");
+        } catch (e) {}
+      }, delays[i]);
+    }
+  };
   const reportActiveGroup = (groupId, event, delayMs, retries) => {
     if (!groupId || !groupId.endsWith("@g.us")) return;
     const prev = pendingGroupReports[groupId];
@@ -992,6 +1035,7 @@ const TRACE_INJECTION = String.raw`
         memberCount: chat.memberCount,
         members: chat.members || []
       }, event || "updated");
+      schedulePhoneEnrich(groupId);
     }, typeof delayMs === "number" ? delayMs : 600);
   };
   const enqueueGroupFromMessage = (message, raw) => {
