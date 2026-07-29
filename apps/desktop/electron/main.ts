@@ -461,6 +461,29 @@ function recordCrashReport(report: CrashReportInput): void {
   if (token) void crashReportQueue.flush(backendBaseUrl(), token);
 }
 
+const DEV_CRASH_TEST_TYPES: CrashReportInput["type"][] = [
+  "main_exception", "main_rejection", "renderer_exception", "renderer_rejection",
+  "renderer_crashed", "child_process_gone", "previous_run_crashed"
+];
+
+/** Development-only smoke test for the complete local queue and upload path. */
+function scheduleDevCrashReportTest(): void {
+  if (app.isPackaged) return;
+  const requested = (process.env.HX_CRASH_TEST_TYPES || "").split(",").map((value) => value.trim());
+  const types = requested.filter((value): value is CrashReportInput["type"] => DEV_CRASH_TEST_TYPES.includes(value as CrashReportInput["type"]));
+  if (!types.length) return;
+  setTimeout(() => {
+    for (const type of types) {
+      recordCrashReport({
+        type,
+        process: type.startsWith("renderer") ? "desktop_renderer" : type === "child_process_gone" ? "GPU" : "main",
+        error_name: type.includes("exception") || type.includes("rejection") ? "DevelopmentCrashTest" : undefined,
+        reason: "development_test"
+      });
+    }
+  }, 5_000);
+}
+
 function stopWaPresenceHeartbeat(reason?: string): void {
   if (presenceHeartbeatTimer) {
     clearInterval(presenceHeartbeatTimer);
@@ -4261,6 +4284,7 @@ void app.whenReady().then(() => {
   });
   registerIpc();
   createWindow();
+  scheduleDevCrashReportTest();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

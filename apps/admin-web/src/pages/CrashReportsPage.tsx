@@ -7,7 +7,7 @@ import { listCrashReports } from "../api/crashReportsApi";
 import type { ClientCrashReport } from "../api/types";
 
 const PAGE_SIZE = 20;
-const TYPE_OPTIONS = [{ value: "", label: "全部类型" }, { value: "main_exception", label: "主进程异常" }, { value: "main_rejection", label: "主进程 Promise" }, { value: "renderer_exception", label: "页面异常" }, { value: "renderer_rejection", label: "页面 Promise" }, { value: "renderer_crashed", label: "渲染进程崩溃" }, { value: "child_process_gone", label: "子进程退出" }, { value: "previous_run_crashed", label: "上次异常退出" }];
+const TYPE_OPTIONS = [{ value: "", label: "全部类型" }, { value: "main_exception", label: "主进程未捕获异常" }, { value: "main_rejection", label: "主进程未处理 Promise" }, { value: "renderer_exception", label: "页面未捕获异常" }, { value: "renderer_rejection", label: "页面未处理 Promise" }, { value: "renderer_crashed", label: "渲染进程崩溃" }, { value: "child_process_gone", label: "辅助进程退出" }, { value: "previous_run_crashed", label: "上次异常终止" }];
 function typeLabel(type: string): string { return TYPE_OPTIONS.find((item) => item.value === type)?.label ?? type; }
 
 export function CrashReportsPage() {
