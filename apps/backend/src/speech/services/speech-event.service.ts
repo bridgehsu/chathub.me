@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { getPrisma } from "../../db.js";
+import { decodeJsonColumn, encodeJsonColumn } from "../../db-json.js";
 import type { SpeechEventType } from "../types.js";
 
 type Listener = (eventType: SpeechEventType, payload: Record<string, unknown>) => void;
@@ -55,7 +56,8 @@ class SpeechEventHub {
           taskId,
           sequence: BigInt(sequence),
           eventType,
-          payload
+          // payload 是 JSON 列：PG jsonb 存对象，SQLite 派生 schema 是 TEXT 需序列化。
+          payload: encodeJsonColumn(payload)
         }
       });
       return { sequence, payload };
@@ -74,7 +76,7 @@ class SpeechEventHub {
     });
     return rows.map((r) => ({
       eventType: r.eventType,
-      payload: r.payload as Record<string, unknown>
+      payload: decodeJsonColumn(r.payload) ?? {}
     }));
   }
 }

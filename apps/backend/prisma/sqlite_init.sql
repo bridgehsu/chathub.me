@@ -624,6 +624,22 @@ CREATE TABLE "monitor_software" (
 );
 
 -- CreateTable
+CREATE TABLE "device_activity_events" (
+    "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    "event_id" TEXT,
+    "device_id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "event_type" TEXT NOT NULL,
+    "event_ts" DATETIME NOT NULL,
+    "app_name" TEXT,
+    "window_title" TEXT,
+    "process_id" BIGINT,
+    "detail" TEXT,
+    "received_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "device_activity_events_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "takeover_sessions" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -1066,6 +1082,18 @@ CREATE INDEX "ix_monitor_command_device_status" ON "monitor_commands"("device_id
 
 -- CreateIndex
 CREATE INDEX "ix_monitor_software_device_name" ON "monitor_software"("device_id", "name");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_activity_event_id" ON "device_activity_events"("event_id");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_device_ts" ON "device_activity_events"("device_id", "event_ts");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_tenant_ts" ON "device_activity_events"("tenant_id", "event_ts");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_received_at" ON "device_activity_events"("received_at");
 
 -- CreateIndex
 CREATE INDEX "ix_takeover_target" ON "takeover_sessions"("tenant_id", "target_user_id", "status");
