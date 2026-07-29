@@ -32,6 +32,7 @@ export type SpeechEventType =
   | "audio.metadata"
   | "task.progress"
   | "transcript.segment"
+  | "recognition.completed"
   | "translation.segment"
   | "segment.failed"
   | "task.completed"

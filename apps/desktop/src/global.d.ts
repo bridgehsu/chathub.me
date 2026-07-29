@@ -144,9 +144,13 @@ interface HxWaBridge {
         byte_length: number;
       }>;
       errors?: Array<{ message_id: string; kind: string; error: string }>;
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
       deferred_login?: boolean;
       error?: string;
     }>;
+    drainMediaCancels(): Promise<{
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
+    } | { error: string }>;
     setMediaBusy(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
     applyMediaResults(results: Array<{
       message_id: string;
@@ -157,6 +161,7 @@ interface HxWaBridge {
       skipped_same_language?: boolean;
       error_safe_message?: string;
       error_code?: string;
+      quiet?: boolean;
     }>): Promise<Record<string, unknown> | { error: string }>;
     resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
     showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;

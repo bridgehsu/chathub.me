@@ -23,6 +23,7 @@ import {
   validateAudioMetadata
 } from "../services/audio-processing.service.js";
 import { publishSpeechEvent } from "../services/speech-event.service.js";
+import { langsEquivalent, looksLikeTargetLanguage } from "../lang.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -135,92 +136,138 @@ async function cancelTaskFinalize(taskId: string): Promise<void> {
   await publishSpeechEvent(taskId, "task.cancelled", { status: "cancelled" });
 }
 
-/** 按序发布识别+翻译结果（有限并发识别后的排序出口）。 */
-async function persistAndPublishSegment(
-  taskId: string,
-  item: SegmentResult,
-  speechSourceLang: string,
-  speechTargetLang: string,
-  translationProvider: GoogleTranslationProvider
-): Promise<void> {
+/** 按序发布识别结果（翻译在全部识别完成后整篇一次做）。 */
+async function persistAndPublishRecognition(taskId: string, item: SegmentResult): Promise<void> {
   const prisma = getPrisma();
   const task = await prisma.speechTask.findUniqueOrThrow({ where: { taskId } });
   const merged = removeTextOverlap(task.recognizedText || "", item.rawSourceText);
   const append = merged.appendText || (!task.recognizedText ? item.rawSourceText : "");
   const nextSource = joinText(task.recognizedText || "", append);
+  const sourceText = append || item.rawSourceText || "";
 
   await prisma.speechSegment.update({
     where: { segmentId: item.segment.id },
     data: {
-      sourceText: append || item.rawSourceText,
-      status: append || item.rawSourceText ? "translating" : "completed"
+      sourceText,
+      status: sourceText.trim() ? "recognized" : "completed"
     }
   });
   await prisma.speechTask.update({
     where: { taskId },
     data: {
       recognizedText: nextSource,
-      recognizedSegmentCount: { increment: 1 }
+      recognizedSegmentCount: { increment: 1 },
+      ...(sourceText.trim() ? {} : { completedSegmentCount: { increment: 1 } })
     }
   });
 
-  if (append || item.rawSourceText) {
+  if (sourceText.trim()) {
     await publishSpeechEvent(taskId, "transcript.segment", {
       segmentIndex: item.segment.index,
       startMs: item.segment.startMs,
       endMs: item.segment.endMs,
-      text: append || item.rawSourceText,
+      text: sourceText,
       isFinal: true
     });
   }
-  await bumpProgress(taskId, "recognize");
+  await bumpProgress(taskId, "recognize", {
+    recognizingIndex: item.segment.index,
+    message: `已识别第 ${item.segment.index + 1} 段`
+  });
+}
 
-  const textForTranslate = append || item.rawSourceText;
-  if (!textForTranslate.trim()) {
-    await prisma.speechSegment.update({
-      where: { segmentId: item.segment.id },
+/** 全部识别完成后，对整篇原文做一次翻译并发布。 */
+async function translateFullTask(
+  taskId: string,
+  speechSourceLang: string,
+  speechTargetLang: string,
+  translationProvider: GoogleTranslationProvider
+): Promise<void> {
+  const prisma = getPrisma();
+  const task = await prisma.speechTask.findUniqueOrThrow({ where: { taskId } });
+  const fullSource = (task.recognizedText || "").trim();
+
+  await publishSpeechEvent(taskId, "recognition.completed", {
+    recognizedText: fullSource,
+    recognizedSegmentCount: task.recognizedSegmentCount,
+    totalSegments: task.segmentCount,
+    progress: Math.max(task.progress, 70)
+  });
+  await bumpProgress(taskId, "translate", { message: "识别完成，正在翻译…" });
+
+  if (!fullSource) {
+    await prisma.speechSegment.updateMany({
+      where: { taskId, status: { in: ["recognized", "pending", "recognizing"] } },
       data: { status: "completed" }
-    });
-    await prisma.speechTask.update({
-      where: { taskId },
-      data: { completedSegmentCount: { increment: 1 } }
     });
     return;
   }
 
+  const skipTranslate =
+    (speechSourceLang !== "auto" && langsEquivalent(speechSourceLang, speechTargetLang)) ||
+    looksLikeTargetLanguage(fullSource, speechTargetLang);
+
   try {
-    const translation = await retryWithBackoff(() =>
-      translationProvider.translate(textForTranslate, {
-        sourceLanguage: speechSourceLang,
-        targetLanguage: speechTargetLang
-      })
-    );
-    const latest = await prisma.speechTask.findUniqueOrThrow({ where: { taskId } });
-    const nextTranslated = joinText(latest.translatedText || "", translation.text);
-    await prisma.speechSegment.update({
-      where: { segmentId: item.segment.id },
-      data: { translatedText: translation.text, status: "completed" }
+    let translatedText = fullSource;
+    let detectedSource = speechSourceLang;
+    if (!skipTranslate) {
+      const translation = await retryWithBackoff(() =>
+        translationProvider.translate(fullSource, {
+          sourceLanguage: speechSourceLang || "auto",
+          targetLanguage: speechTargetLang
+        })
+      );
+      translatedText = translation.text || fullSource;
+      detectedSource = translation.detectedSourceLanguage || speechSourceLang;
+      if (
+        langsEquivalent(detectedSource, speechTargetLang) ||
+        looksLikeTargetLanguage(fullSource, speechTargetLang)
+      ) {
+        translatedText = fullSource;
+      }
+    }
+
+    const sameLangFinal =
+      skipTranslate ||
+      langsEquivalent(detectedSource, speechTargetLang) ||
+      (Boolean(translatedText) && translatedText === fullSource && looksLikeTargetLanguage(fullSource, speechTargetLang));
+
+    const finalTranslated = sameLangFinal ? fullSource : translatedText;
+    const recognizedSegs = await prisma.speechSegment.findMany({
+      where: { taskId, status: "recognized" },
+      orderBy: { segmentIndex: "asc" }
     });
+    for (const seg of recognizedSegs) {
+      await prisma.speechSegment.update({
+        where: { segmentId: seg.segmentId },
+        data: {
+          translatedText: finalTranslated,
+          status: "completed"
+        }
+      });
+    }
     await prisma.speechTask.update({
       where: { taskId },
       data: {
-        translatedText: nextTranslated,
-        translatedSegmentCount: { increment: 1 },
-        completedSegmentCount: { increment: 1 }
+        translatedText: finalTranslated,
+        translatedSegmentCount: recognizedSegs.length,
+        completedSegmentCount: { increment: recognizedSegs.length }
       }
     });
     await publishSpeechEvent(taskId, "translation.segment", {
-      segmentIndex: item.segment.index,
-      sourceText: textForTranslate,
-      translatedText: translation.text,
-      sourceLanguage: speechSourceLang,
+      segmentIndex: -1,
+      sourceText: fullSource,
+      translatedText: finalTranslated,
+      sourceLanguage: detectedSource,
       targetLanguage: speechTargetLang,
-      isFinal: true
+      skippedSameLanguage: sameLangFinal,
+      isFinal: true,
+      fullText: true
     });
-    await bumpProgress(taskId, "translate");
+    await bumpProgress(taskId, "translate", { message: "翻译完成" });
   } catch (err) {
-    await prisma.speechSegment.update({
-      where: { segmentId: item.segment.id },
+    await prisma.speechSegment.updateMany({
+      where: { taskId, status: "recognized" },
       data: {
         status: "failed",
         errorCode: "TRANSLATION_FAILED",
@@ -228,7 +275,7 @@ async function persistAndPublishSegment(
       }
     });
     await publishSpeechEvent(taskId, "segment.failed", {
-      segmentIndex: item.segment.index,
+      segmentIndex: -1,
       stage: "translation",
       retryable: true,
       errorCode: "TRANSLATION_FAILED",
@@ -374,13 +421,7 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
         });
         for (const item of publishable) {
           if (await isCancelled(taskId)) return;
-          await persistAndPublishSegment(
-            taskId,
-            item,
-            task.sourceLanguage === "auto" ? "zh-CN" : task.sourceLanguage,
-            task.targetLanguage,
-            translationProvider
-          );
+          await persistAndPublishRecognition(taskId, item);
         }
       } catch (err) {
         console.error("[speech] segment_recognize_failed", {
@@ -403,15 +444,17 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
               errorCode: code,
               message: "语音识别失败"
             });
+            await prisma.speechTask.update({
+              where: { taskId },
+              data: { recognizedSegmentCount: { increment: 1 } }
+            });
+            await bumpProgress(taskId, "recognize", {
+              recognizingIndex: item.segment.index,
+              message: `第 ${item.segment.index + 1} 段识别失败`
+            });
             continue;
           }
-          await persistAndPublishSegment(
-            taskId,
-            item,
-            task.sourceLanguage === "auto" ? "zh-CN" : task.sourceLanguage,
-            task.targetLanguage,
-            translationProvider
-          );
+          await persistAndPublishRecognition(taskId, item);
         }
       }
     };
@@ -420,6 +463,19 @@ export async function processSpeechTask(taskId: string, mode: "full" | "retry_fa
     const [first, ...rest] = segments;
     if (first) await processOne(first);
     if (rest.length) await processWithConcurrency(rest, SPEECH_RECOGNITION_CONCURRENCY, processOne);
+
+    if (await isCancelled(taskId)) {
+      await cancelTaskFinalize(taskId);
+      return;
+    }
+
+    // 全部识别后再整篇翻译一次（避免边识别边翻译、Toast 刷屏）
+    await translateFullTask(
+      taskId,
+      task.sourceLanguage || "auto",
+      task.targetLanguage,
+      translationProvider
+    );
 
     if (await isCancelled(taskId)) {
       await cancelTaskFinalize(taskId);

@@ -119,7 +119,10 @@ VITE_DEV_SERVER_URL=http://localhost:5175 pnpm --filter @hx/desktop start
 
 ## 桌面行为
 
-- 语音估算时长 ≥ 55s → 上传创建任务 + SSE + 打字机逐步刷新气泡面板
+- 语音估算时长 ≥ 55s → 上传创建任务 + SSE：
+  1. **先完整识别**：按段流式更新原文，译文区显示识别进度（如 `正在识别 2/5 40%`）
+  2. **识别全部结束后**进度消失，提示「正在翻译…」
+  3. **整篇一次翻译**后写入译文，并只弹一次完成 toast（中间态 `quiet` 不弹）
 - 更短语音 → 仍走原 `POST /translation/media/recognize`
 
 ## 单元测试
