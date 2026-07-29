@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v30") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v33") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v30", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v33", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -112,20 +112,46 @@ const TRACE_INJECTION = String.raw`
   const readNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const readBoolean = (value) => value === true;
   const getSelf = () => {
-    let conn = w.Store?.Conn;
-    if (!conn) {
+    let account = "";
+    let phoneAccount = "";
+    let name = "";
+    try {
+      if (typeof w.require === "function") {
+        const userPrefs = w.require("WAWebUserPrefsMeUser");
+        // LID 时代 getMeUser 常为 @lid；电话在 getMaybeMePnUser / getMePNandLIDWids
+        const meLid =
+          (typeof userPrefs.getMaybeMeLidUser === "function" && userPrefs.getMaybeMeLidUser())
+          || (typeof userPrefs.getMeUser === "function" && userPrefs.getMeUser())
+          || (typeof userPrefs.getMaybeMeUser === "function" && userPrefs.getMaybeMeUser())
+          || null;
+        const mePn =
+          (typeof userPrefs.getMaybeMePnUser === "function" && userPrefs.getMaybeMePnUser())
+          || (typeof userPrefs.getMePnUserOrThrow === "function" && userPrefs.getMePnUserOrThrow())
+          || null;
+        try {
+          const pair = typeof userPrefs.getMePNandLIDWids === "function" ? userPrefs.getMePNandLIDWids() : null;
+          if (Array.isArray(pair)) {
+            if (!mePn && pair[0]) phoneAccount = serializedId(pair[0]);
+            if (!meLid && pair[1]) account = serializedId(pair[1]);
+          }
+        } catch (e) {}
+        account = account || serializedId(meLid) || serializedId(mePn) || "";
+        phoneAccount = phoneAccount || serializedId(mePn) || "";
+        name = readString(userPrefs.getPushname?.()) || readString(userPrefs.getMaybeMeDisplayName?.()) || "";
+      }
+    } catch (e) {}
+    if (!account) {
       try {
-        if (typeof w.require === "function") {
-          const userPrefs = w.require('WAWebUserPrefsMeUser');
-          conn = { wid: userPrefs.getMeUser(), pushname: userPrefs.getPushname() };
-        }
+        const conn = w.Store?.Conn || {};
+        account = serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user);
+        name = name || readString(conn.pushname) || readString(conn.name);
       } catch (e) {}
     }
-    conn = conn || {};
-    return {
-      account: serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user),
-      name: readString(conn.pushname) || readString(conn.name)
-    };
+    return { account, phoneAccount, name };
+  };
+  const getSelfPhoneDigits = () => {
+    const self = getSelf();
+    return phoneFromAny(self.phoneAccount) || phoneFromAny(self.account) || "";
   };
   const groupIdFromMessageId = (messageId) => {
     const match = String(messageId || "").match(/_(\d+@g\.us)(?:_|$)/);
@@ -282,9 +308,21 @@ const TRACE_INJECTION = String.raw`
     if (s.includes("@")) return digitsOnlyPhone(s.slice(0, s.indexOf("@")));
     return digitsOnlyPhone(s);
   };
-  /** @lid 成员常见无 phoneNumber：优先 ApiContact / lidPnCache，再 Contact / 账号 */
+  /** @lid 成员常见无 phoneNumber：优先本人 PN / ApiContact / lidPnCache / Contact */
   const resolveMemberPhone = (p, account) => {
     try {
+      const acc = String(account || "");
+      const self = getSelf();
+      if (
+        (acc && (acc === self.account || acc === self.phoneAccount
+          || (self.account && acc.split("@")[0] === self.account.split("@")[0])
+          || (self.phoneAccount && acc.split("@")[0] === self.phoneAccount.split("@")[0])))
+        || p?.isMe === true
+        || p?.contact?.isMe === true
+      ) {
+        const mePhone = getSelfPhoneDigits();
+        if (mePhone) return mePhone;
+      }
       const direct =
         phoneFromAny(p?.pn)
         || phoneFromAny(p?.__x_pn)
@@ -294,7 +332,6 @@ const TRACE_INJECTION = String.raw`
         || phoneFromAny(p?.contact?.userid)
         || phoneFromAny(p?.userid);
       if (direct) return direct;
-      const acc = String(account || "");
       if (acc && acc.indexOf("@lid") < 0) {
         const fromAcc = phoneFromAny(acc);
         if (fromAcc) return fromAcc;
@@ -303,6 +340,7 @@ const TRACE_INJECTION = String.raw`
       let ApiContact = null;
       let lidPnCache = null;
       let WidFactory = null;
+      let ContactGetters = null;
       try { Contact = w.require("WAWebCollections").Contact; } catch (e) {}
       try {
         ApiContact = w.require("WAWebApiContact");
@@ -315,6 +353,7 @@ const TRACE_INJECTION = String.raw`
         }
       } catch (e) {}
       try { WidFactory = w.require("WAWebWidFactory"); } catch (e) {}
+      try { ContactGetters = w.require("WAWebContactGetters"); } catch (e) {}
       const asWid = (id) => {
         if (!id) return null;
         if (typeof id === "object" && (id.user != null || id._serialized || id.server)) return id;
@@ -344,6 +383,7 @@ const TRACE_INJECTION = String.raw`
           || tryGet(ApiContact?.getPhoneNumber)
           || tryGet(lidPnCache?.getPhoneNumber)
           || tryGet(ApiContact?.getPnIfLidIsLatestMapping)
+          || tryGet(ApiContact?.getAlternateUserWid)
         );
       };
       const fromLid =
@@ -365,8 +405,15 @@ const TRACE_INJECTION = String.raw`
           try { c = Contact.findContact(id); } catch (e) {}
         }
         if (!c) return "";
+        let fromGetter = "";
+        try {
+          fromGetter =
+            phoneFromAny(ContactGetters?.getUserid?.(c))
+            || phoneFromAny(ContactGetters?.getPhoneNumber?.(c));
+        } catch (e) {}
         return (
-          phoneFromAny(c.phoneNumber)
+          fromGetter
+          || phoneFromAny(c.phoneNumber)
           || phoneFromAny(c.phone)
           || phoneFromAny(c.userid)
           || phoneFromAny(c.pn)
@@ -382,6 +429,78 @@ const TRACE_INJECTION = String.raw`
       );
     } catch (e) {}
     return "";
+  };
+  /**
+   * LID→PN 常需先 queryWidExists 才写入缓存（与 wwebjs enforceLidAndPnRetrieval 一致）。
+   * 注意：query 返回的 wid 仍可能是 @lid，不能当电话；应再读 getPhoneNumber / lidPnCache。
+   */
+  const resolvePhoneByAccountAsync = async (account) => {
+    const acc = String(account || "").trim();
+    if (!acc) return "";
+    const self = getSelf();
+    if (
+      isSameWaAccount(acc, self.account)
+      || isSameWaAccount(acc, self.phoneAccount)
+    ) {
+      const mePhone = getSelfPhoneDigits();
+      if (mePhone) return mePhone;
+    }
+    const sync = resolveMemberPhone(null, acc);
+    if (sync) return sync;
+    try {
+      if (typeof w.WWebJS?.enforceLidAndPnRetrieval === "function") {
+        const pair = await w.WWebJS.enforceLidAndPnRetrieval(acc);
+        const fromPair = phoneFromAny(pair?.phone) || phoneFromAny(pair?.pn);
+        if (fromPair) return fromPair;
+      }
+    } catch (e) {}
+    try {
+      const WidFactory = w.require("WAWebWidFactory");
+      const ApiContact = w.require("WAWebApiContact");
+      const lidPnCache = ApiContact?.lidPnCache || null;
+      const wid = WidFactory.createWid(acc);
+      const isLid = (wid && (wid.server === "lid" || (typeof wid.isLid === "function" && wid.isLid()))) || acc.indexOf("@lid") >= 0;
+      const readPn = () =>
+        phoneFromAny(ApiContact.getPhoneNumber?.(wid))
+        || phoneFromAny(lidPnCache?.getPhoneNumber?.(wid))
+        || phoneFromAny(lidPnCache?.getLidEntry?.(wid)?.phoneNumber)
+        || phoneFromAny(ApiContact.getPnIfLidIsLatestMapping?.(wid))
+        || phoneFromAny(ApiContact.getAlternateUserWid?.(wid));
+      if (!isLid) {
+        return phoneFromAny(wid) || phoneFromAny(acc) || readPn() || "";
+      }
+      let phone = readPn();
+      if (phone) return phone;
+      try {
+        await w.require("WAWebQueryExistsJob").queryWidExists(wid);
+      } catch (e) {}
+      phone = readPn();
+      if (phone) return phone;
+      // 部分版本 query 后映射写在 Contact.phoneNumber
+      try {
+        const Contact = w.require("WAWebCollections").Contact;
+        const c = Contact.get?.(wid) || Contact.get?.(acc);
+        phone =
+          phoneFromAny(c?.phoneNumber)
+          || phoneFromAny(c?.userid)
+          || phoneFromAny(c?.pn);
+        if (phone) return phone;
+      } catch (e) {}
+    } catch (e) {}
+    return "";
+  };
+  const enrichMembersPhones = async (members) => {
+    const list = Array.isArray(members) ? members.slice() : [];
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i] || {};
+      if (String(m.phone || "").trim()) continue;
+      if (!m.account) continue;
+      try {
+        const phone = await resolvePhoneByAccountAsync(m.account);
+        if (phone) list[i] = Object.assign({}, m, { phone });
+      } catch (e) {}
+    }
+    return list;
   };
   const listParticipants = (meta) => {
     const out = [];
@@ -829,6 +948,10 @@ const TRACE_INJECTION = String.raw`
     if (!message.id || String(message.id).startsWith("tmp:")) return;
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
+    // 自己在群内发言时也补采成员电话（静默更新，不刷标题/人数流水）
+    if (message.isGroup && message.fromMe === true && message.chatId) {
+      try { schedulePhoneEnrich(message.chatId); } catch (e) {}
+    }
     const type = (message.type || "").toLowerCase();
     const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
     if (mediaTypes.includes(type)) {
@@ -961,7 +1084,10 @@ const TRACE_INJECTION = String.raw`
     const ub = accountUserKey(b);
     return !!ua && !!ub && ua === ub;
   };
-  const isLocalGroupOwner = (creatorId) => isSameWaAccount(getSelf().account, creatorId);
+  const isLocalGroupOwner = (creatorId) => {
+    const self = getSelf();
+    return isSameWaAccount(self.account, creatorId) || isSameWaAccount(self.phoneAccount, creatorId);
+  };
   /** 仅本地主动群操作（建群/改名/加踢等 fromMe 通知）才上报；被动看到别人操作不上报 */
   const isActiveGroupOpMessage = (message, raw) => {
     if (!message || message.isGroup !== true || message.fromMe !== true) return false;
@@ -981,18 +1107,19 @@ const TRACE_INJECTION = String.raw`
     return false;
   };
   const pendingGroupReports = {};
-  /** 主动上报后电话常仍空（LID→PN 滞后）：延迟补采电话，后端无标题/人数变化则静默更新成员 */
+  /** 主动上报后异步 queryWidExists 补电话；此前若同步为空会直接跳过导致永远无号 */
   const schedulePhoneEnrich = (groupId) => {
     if (!groupId || !groupId.endsWith("@g.us")) return;
-    const delays = [2500, 8000, 20000];
+    const delays = [1500, 5000, 15000, 30000];
     for (let i = 0; i < delays.length; i++) {
-      w.setTimeout(() => {
+      w.setTimeout(async () => {
         try {
           const chat = readChat(groupId);
-          const members = chat.members || [];
+          let members = chat.members || [];
           if (!members.length) return;
-          const hasPhone = members.some((m) => m && String(m.phone || "").trim());
-          if (!hasPhone) return;
+          members = await enrichMembersPhones(members);
+          const phoneCount = members.filter((m) => m && String(m.phone || "").trim()).length;
+          if (!phoneCount) return;
           const prev = state.groupSnapshots[groupId] || {};
           const phoneKey = members
             .map((m) => String((m && m.account) || "") + "|" + String((m && m.phone) || ""))
@@ -1019,7 +1146,7 @@ const TRACE_INJECTION = String.raw`
       try { w.clearTimeout(prev); } catch (e) {}
     }
     const attempt = typeof retries === "number" ? retries : 0;
-    pendingGroupReports[groupId] = w.setTimeout(() => {
+    pendingGroupReports[groupId] = w.setTimeout(async () => {
       delete pendingGroupReports[groupId];
       const chat = readChat(groupId);
       // 无正式标题时先不报，等 subject 就绪（避免中间名刷流水）
@@ -1027,13 +1154,15 @@ const TRACE_INJECTION = String.raw`
         reportActiveGroup(groupId, "created", 1500, attempt + 1);
         return;
       }
+      let members = chat.members || [];
+      try { members = await enrichMembersPhones(members); } catch (e) {}
       emitGroupIfChanged(groupId, {
         title: chat.title || "",
         creator: chat.creator || "",
         creatorName: chat.creatorName || "",
         creationIso: chat.creationIso || "",
         memberCount: chat.memberCount,
-        members: chat.members || []
+        members
       }, event || "updated");
       schedulePhoneEnrich(groupId);
     }, typeof delayMs === "number" ? delayMs : 600);
@@ -1828,6 +1957,12 @@ export class WhatsAppArchiveTrace {
       .sort()
       .join(",");
     const rosterCount = members.filter((m) => m && typeof m.account === "string" && m.account.trim()).length;
+    const phoneFilled = members.filter((m) => m && String(m.phone || "").trim()).length;
+    if (rosterCount > 0) {
+      console.info(
+        `[archive-trace] group ${group.groupId} members=${rosterCount} phones=${phoneFilled} event=${event}`
+      );
+    }
     const declared =
       typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : 0;
     const effectiveCount = (rosterCount > 0 ? rosterCount : declared) || undefined;
