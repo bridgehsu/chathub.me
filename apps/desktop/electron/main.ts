@@ -2695,7 +2695,8 @@ function registerIpc(): void {
       for (const fb of out.capture_fallbacks) {
         const messageId = typeof fb.message_id === "string" ? fb.message_id : "";
         const preferViewer = fb.prefer_viewer === true;
-        const minBytes = preferViewer ? 2500 : 800;
+        // 贴纸/素材图原文件常 <2.5KB；大图模式也允许 800B 起
+        const minBytes = preferViewer ? 800 : 800;
         const altBytes = Math.max(0, Math.floor(Number(fb.alt_bytes) || 0));
         const altBase64 = typeof fb.alt_base64 === "string" && fb.alt_base64 ? fb.alt_base64 : null;
         const altMime = typeof fb.alt_mime === "string" && fb.alt_mime ? fb.alt_mime : "image/jpeg";
@@ -2709,15 +2710,18 @@ function registerIpc(): void {
           try {
             const buf = Buffer.from(altBase64, "base64");
             const meta = scoreImageBuffer(buf);
-            if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 200)) {
-              // 大图模式：原文件/blob 抽取优先于屏幕截图（截图像素常被 CSS 缩放/压缩）
-              const extractBonus = preferViewer ? meta.score * 2.5 : 0;
+            // 大图模式：原文件即使方差偏低也保留（贴纸深色底常见），只要有像素
+            const acceptExtract = preferViewer
+              ? (meta.width >= 48 || meta.height >= 48 || meta.score > 0)
+              : meta.score > 0;
+            if (acceptExtract && !(preferViewer && Math.max(meta.width, meta.height) > 0 && Math.max(meta.width, meta.height) < 64)) {
+              const extractBonus = preferViewer ? Math.max(meta.score, 1) * 2.5 : 0;
               cands.push({
                 base64: altBase64,
                 mime: altMime,
                 bytes: altBytes,
                 source: "extract",
-                score: meta.score + extractBonus + Math.min(altBytes / 50, 80_000)
+                score: Math.max(meta.score, 1) + extractBonus + Math.min(altBytes / 50, 80_000)
               });
             }
           } catch { /* ignore */ }
@@ -2741,13 +2745,17 @@ function registerIpc(): void {
             const jpeg = shot.toJPEG(95);
             if (jpeg && jpeg.length >= minBytes) {
               const meta = scoreImageBuffer(jpeg);
-              if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 240)) {
+              // 大图截屏：深色底贴纸方差可能偏低，仍接受足够大的截帧
+              const acceptCapture = preferViewer
+                ? (Math.max(meta.width, meta.height) >= 160 || meta.score > 0)
+                : meta.score > 0;
+              if (acceptCapture && !(preferViewer && Math.max(meta.width, meta.height) < 120)) {
                 cands.push({
                   base64: jpeg.toString("base64"),
                   mime: "image/jpeg",
                   bytes: jpeg.length,
                   source: "capture",
-                  score: meta.score
+                  score: Math.max(meta.score, 1) + (preferViewer ? width * height * 0.001 : 0)
                 });
               }
             }
@@ -2765,7 +2773,7 @@ function registerIpc(): void {
 
         cands.sort((a, b) => b.score - a.score);
         let chosen: Cand | null = cands[0] ?? null;
-        // 大图模式：拒绝过小图（典型缩略 1–3KB）
+        // 大图模式：拒绝过小图（典型缩略 1–3KB 糊图）；贴纸原文件可低于旧阈值
         if (chosen && preferViewer && chosen.bytes < minBytes) chosen = null;
         if (!chosen) {
           out.errors.push({
