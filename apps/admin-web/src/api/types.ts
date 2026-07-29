@@ -16,6 +16,7 @@ export interface ApiEnvelope<T> {
   reason_code?: string;
   reqId?: string;
   pagination?: Pagination;
+  meta?: Record<string, unknown>;
 }
 
 export interface Pagination {
@@ -86,6 +87,20 @@ export type CapabilityMatrix = Record<string, Record<Role, boolean>>;
 export interface MonitorDevice { id: string; machine_id: string; name: string; os: string | null; version: string | null; ip_address: string | null; status: "online" | "offline"; last_seen_at: string; created_at: string; }
 export interface MonitorSoftware { id: string; name: string; version: string | null; install_path: string | null; publisher: string | null; source: string | null; process_ids: number[]; updated_at: string; }
 export interface MonitorCommand { id: string; device_id: string; command: string; status: "pending" | "running" | "success" | "failed"; output: string | null; exit_code: number | null; created_at: string; updated_at: string; }
+export type MonitorActivityEventType = "app_focus" | "process_start" | "process_stop" | "user_idle" | "user_active";
+export interface MonitorActivityEvent {
+  id: string;
+  event_id: string | null;
+  device_id: string;
+  event_type: MonitorActivityEventType;
+  event_ts: string;
+  app_name: string | null;
+  window_title: string | null;
+  process_id: number | null;
+  detail: Record<string, unknown> | null;
+  received_at: string;
+}
+export interface MonitorAppUsage { app_name: string; total_seconds: number; focus_count: number; }
 export interface ClientCrashReport { id: string; occurred_at: string; received_at: string; user_id: string; type: string; process: string; error_name: string | null; reason: string | null; exit_code: number | null; app_version: string; platform: string; electron_version: string; }
 
 export interface DlpPolicy {

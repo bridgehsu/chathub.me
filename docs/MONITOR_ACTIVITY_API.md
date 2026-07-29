@@ -103,7 +103,7 @@ agent 把**任意非 2xx 当作"重试"**，2xx 则清空本地缓冲。由此�
 query：`event_type` / `app_name` / `date_from` / `date_to` / `page` / `page_size`(≤100)。DB 侧分页；跨租户设备返 404。
 
 **`GET /monitor/activity/app-usage`** —— 权限 `MONITOR_READ`
-query：`device_id` / `date_from` / `date_to`。累加 `app_focus` 的 `detail.previous_duration_secs`，按 `previous_app` 归集，倒序返回 `{ app_name, total_seconds, focus_count }`，附 `meta.scanned` / `meta.truncated`（扫描上限 5 万条）。
+query：`device_id` / `date_from` / `date_to` / `page` / `page_size`(≤100，默认 20)。累加 `app_focus` 的 `detail.previous_duration_secs`，按 `previous_app` 归集、倒序并由服务端分页返回 `{ app_name, total_seconds, focus_count }`；响应附标准 `pagination`，以及 `meta.scanned` / `meta.truncated` / `meta.total_seconds`（扫描上限 5 万条）。
 
 > 两个接口都不对 Agent 角色开放（`MONITOR_READ` 仅 Admin / Manager）。
 > `date_from` / `date_to` 传非法日期时静默忽略该过滤条件（与既有 `GET /audit/logs` 行为一致）。

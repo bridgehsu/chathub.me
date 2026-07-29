@@ -7,6 +7,8 @@ export { IconButton } from "./components/IconButton";
 export type { IconButtonProps } from "./components/IconButton";
 export { Input } from "./components/Input";
 export type { InputProps } from "./components/Input";
+export { DateRangePicker } from "./components/DateRangePicker";
+export type { DateRangePickerProps } from "./components/DateRangePicker";
 export { PasswordInput } from "./components/PasswordInput";
 export type { PasswordInputProps } from "./components/PasswordInput";
 export { Textarea } from "./components/Textarea";

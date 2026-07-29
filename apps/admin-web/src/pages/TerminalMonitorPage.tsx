@@ -50,6 +50,9 @@ export function TerminalMonitorPage() {
     setSoftwarePage(1);
     navigate(`/devices?software=${encodeURIComponent(device.id)}&device=${encodeURIComponent(device.name)}`);
   }
+  function showActivity(device: MonitorDevice) {
+    navigate(`/device-activity?device=${encodeURIComponent(device.id)}`);
+  }
   async function removeDevice(device: MonitorDevice) {
     if (!window.confirm(`确认删除终端「${device.name}」？`)) return;
     try { await deleteMonitorDevice(device.id); devices.reload(); } catch { setError("终端删除失败，请稍后重试。"); }
@@ -72,7 +75,7 @@ export function TerminalMonitorPage() {
     { key: "ip_address", header: "IP 地址", render: (device) => device.ip_address ?? "—" },
     { key: "status", header: "设备状态", render: (device) => <span className="hx-monitor-status"><StatusDot status={device.status} /><Badge tone={device.status === "online" ? "success" : "neutral"}>{device.status === "online" ? "在线" : "离线"}</Badge></span> },
     { key: "last_seen_at", header: "最后在线", render: (device) => formatDate(device.last_seen_at) },
-    { key: "ops", header: "操作", render: (device) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" onClick={() => void showSoftware(device)}>软件</Button>{canDelete && <Button variant="ghost" onClick={() => void removeDevice(device)}>删除</Button>}</span> }
+    { key: "ops", header: "操作", render: (device) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" onClick={() => void showSoftware(device)}>软件</Button><Button variant="ghost" onClick={() => showActivity(device)}>行为</Button>{canDelete && <Button variant="ghost" onClick={() => void removeDevice(device)}>删除</Button>}</span> }
   ];
 
   const softwareColumns: TableColumn<MonitorSoftware>[] = [

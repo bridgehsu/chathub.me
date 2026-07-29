@@ -357,8 +357,8 @@ export interface AppUsageRow {
  */
 export async function aggregateAppUsage(
   prisma: PrismaClient,
-  q: { tenantId: string; deviceId?: string; dateFrom?: Date; dateTo?: Date }
-): Promise<{ data: AppUsageRow[]; scanned: number; truncated: boolean }> {
+  q: { tenantId: string; deviceId?: string; dateFrom?: Date; dateTo?: Date; page: number; pageSize: number }
+): Promise<{ data: AppUsageRow[]; total: number; totalSeconds: number; scanned: number; truncated: boolean }> {
   const eventTs = timeWhere(q.dateFrom, q.dateTo);
   const rows = await prisma.deviceActivityEvent.findMany({
     where: {
@@ -387,10 +387,12 @@ export async function aggregateAppUsage(
     totals.set(app, entry);
   }
 
-  const data = [...totals.entries()]
+  const all = [...totals.entries()]
     .map(([app_name, v]) => ({ app_name, total_seconds: Math.round(v.seconds), focus_count: v.count }))
     .sort((a, b) => b.total_seconds - a.total_seconds);
-  return { data, scanned: scanRows.length, truncated };
+  const totalSeconds = all.reduce((sum, item) => sum + item.total_seconds, 0);
+  const data = all.slice((q.page - 1) * q.pageSize, q.page * q.pageSize);
+  return { data, total: all.length, totalSeconds, scanned: scanRows.length, truncated };
 }
 
 /**

@@ -24,6 +24,7 @@ const PATH_BY_NAV_KEY: Record<string, string> = {
   releases: "/releases",
   materials: "/materials",
   "device-management": "/devices",
+  "device-activity": "/device-activity",
   "crash-reports": "/crash-reports",
   "command-management": "/commands"
 };
