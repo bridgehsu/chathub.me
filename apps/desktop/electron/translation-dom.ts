@@ -40,6 +40,108 @@ function stableHash(input: string): string {
 /** WhatsApp 气泡右下角时间/已读勾为 absolute，末行需预留右侧空间，避免「复制译文」等操作文案遮挡时间 */
 const WA_BUBBLE_META_CLEARANCE_PX = "88px";
 
+type HxThemePalette = {
+  dark: boolean;
+  muted: string;
+  body: string;
+  action: string;
+  translated: string;
+  warning: string;
+  danger: string;
+  sameLang: string;
+  panelBg: string;
+  panelBorder: string;
+  divider: string;
+};
+
+function parseCssRgb(color: string): { r: number; g: number; b: number } | null {
+  const s = String(color || "").trim();
+  if (!s || s === "transparent") return null;
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hex) {
+    const h = hex[1].length === 3
+      ? hex[1].split("").map((c) => c + c).join("")
+      : hex[1];
+    return {
+      r: parseInt(h.slice(0, 2), 16),
+      g: parseInt(h.slice(2, 4), 16),
+      b: parseInt(h.slice(4, 6), 16)
+    };
+  }
+  const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (!m) return null;
+  return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) };
+}
+
+function relativeLuminance(rgb: { r: number; g: number; b: number }): number {
+  const toLin = (c: number) => {
+    const x = Math.max(0, Math.min(255, c)) / 255;
+    return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLin(rgb.r) + 0.7152 * toLin(rgb.g) + 0.0722 * toLin(rgb.b);
+}
+
+/** 判断宿主表面是否偏暗（气泡绿底 / 聊天暗背景），用于选对比色 */
+function isDarkSurface(host?: Element | null): boolean {
+  const candidates: Element[] = [];
+  if (host) candidates.push(host);
+  const bubble = host?.closest?.('[data-testid="msg-container"]') || null;
+  if (bubble) candidates.push(bubble);
+  const app = document.querySelector("#app, #main, body");
+  if (app) candidates.push(app);
+  for (const el of candidates) {
+    try {
+      const bg = getComputedStyle(el as Element).backgroundColor;
+      const rgb = parseCssRgb(bg);
+      if (!rgb) continue;
+      // 透明/近透明则跳过，继续向上找
+      const alphaMatch = String(bg).match(/rgba?\([^)]*,\s*([\d.]+)\s*\)/i);
+      if (alphaMatch && Number(alphaMatch[1]) < 0.2) continue;
+      return relativeLuminance(rgb) < 0.45;
+    } catch { /* ignore */ }
+  }
+  try {
+    if (window.matchMedia?.("(prefers-color-scheme: dark)").matches) return true;
+  } catch { /* ignore */ }
+  const root = document.documentElement;
+  const body = document.body;
+  if (root?.classList?.contains("dark") || body?.classList?.contains("dark")) return true;
+  if (root?.getAttribute("data-theme") === "dark" || body?.getAttribute("data-theme") === "dark") return true;
+  return false;
+}
+
+function hxThemePalette(host?: Element | null): HxThemePalette {
+  const dark = isDarkSurface(host);
+  if (dark) {
+    return {
+      dark: true,
+      muted: "#cbd5e1",
+      body: "#f1f5f9",
+      action: "#7dd3fc",
+      translated: "#4ade80",
+      warning: "#fbbf24",
+      danger: "#f87171",
+      sameLang: "#94a3b8",
+      panelBg: "rgba(15, 23, 42, 0.72)",
+      panelBorder: "rgba(148, 163, 184, 0.28)",
+      divider: "rgba(226, 232, 240, 0.35)"
+    };
+  }
+  return {
+    dark: false,
+    muted: "#64748b",
+    body: "#1e293b",
+    action: "#0369a1",
+    translated: "#059669",
+    warning: "#b45309",
+    danger: "#dc2626",
+    sameLang: "#64748b",
+    panelBg: "rgba(241, 245, 249, 0.95)",
+    panelBorder: "rgba(100, 116, 139, 0.25)",
+    divider: "rgba(15, 23, 42, 0.18)"
+  };
+}
+
 function styleTranslationControlsRow(controls: HTMLElement): void {
   controls.style.display = "flex";
   controls.style.flexWrap = "wrap";
@@ -51,6 +153,21 @@ function styleTranslationControlsRow(controls: HTMLElement): void {
   controls.style.paddingRight = WA_BUBBLE_META_CLEARANCE_PX;
   controls.style.position = "relative";
   controls.style.zIndex = "0";
+}
+
+/** 操作链（重新翻译/复制等）：按气泡明暗选高对比色，避免黑夜绿气泡上黑字看不见 */
+function styleTranslationActionButton(btn: HTMLElement, host?: Element | null): void {
+  const p = hxThemePalette(host || btn);
+  btn.style.border = "0";
+  btn.style.background = "transparent";
+  btn.style.padding = "2px 4px";
+  btn.style.margin = "0";
+  btn.style.cursor = "pointer";
+  btn.style.font = "600 12px/1.35 system-ui, -apple-system, sans-serif";
+  btn.style.color = p.action;
+  btn.style.textDecoration = "underline";
+  btn.style.textUnderlineOffset = "2px";
+  btn.style.opacity = "1";
 }
 
 function styleBubbleMetaClearance(el: HTMLElement): void {
@@ -67,7 +184,9 @@ function isEmojiOnlyText(value: string): boolean {
 
 function isNonMediaImage(el: Element): boolean {
   // 气泡内真实图片区：缩略图经常很扁（宽 >> 高），绝不能按短边当头像剔除
-  if (el.closest('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]')) {
+  if (el.closest(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"]'
+  )) {
     if (el.classList?.contains("emoji") || el.getAttribute("data-plain-text")) return true;
     return false;
   }
@@ -84,36 +203,64 @@ function isNonMediaImage(el: Element): boolean {
   // 头像 / 小图标：最长边过小
   if (maxEdge > 0 && maxEdge < 72) return true;
   const alt = (img.getAttribute("alt") || "").toLowerCase();
-  if (/avatar|profile|sticker|emoji|reaction/.test(alt)) return true;
+  // 反应区/行内 emoji 才按 alt 剔除；消息贴图（sticker）本身是可翻译媒体，不能拦
+  if (/avatar|profile|reaction/.test(alt)) return true;
+  if (/(^|\b)(emoji)(\b|$)/.test(alt) && maxEdge < 120) return true;
   return false;
 }
 
 function findBubbleImageElement(bubble: HTMLElement): HTMLImageElement | null {
+  const mediaSel =
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"]';
   const preferred = bubble.querySelector(
-    '[data-testid="image-thumb"] img, [data-testid="media-canvas"] img, [data-testid="media-content"] img'
+    `${mediaSel} img, ${mediaSel}`
   ) as HTMLImageElement | null;
-  if (preferred && !isNonMediaImage(preferred)) return preferred;
-  const mediaRoot = bubble.querySelector('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]');
-  if (!mediaRoot) return null;
-  const imgs = Array.from(mediaRoot.querySelectorAll("img")) as HTMLImageElement[];
-  for (const img of imgs) {
+  if (preferred && preferred.tagName === "IMG" && !isNonMediaImage(preferred)) return preferred;
+  const mediaRoot = bubble.querySelector(mediaSel);
+  if (mediaRoot) {
+    if (mediaRoot instanceof HTMLImageElement && !isNonMediaImage(mediaRoot)) return mediaRoot;
+    const imgs = Array.from(mediaRoot.querySelectorAll("img")) as HTMLImageElement[];
+    for (const img of imgs) {
+      if (isNonMediaImage(img)) continue;
+      const src = img.currentSrc || img.src || "";
+      if (!src) continue;
+      if (src.startsWith("blob:") || src.startsWith("data:") || /\.(jpe?g|png|webp|gif)(\?|$)/i.test(src)) {
+        return img;
+      }
+    }
+    if (preferred && preferred.tagName === "IMG") return preferred;
+    if (imgs[0]) return imgs[0];
+  }
+  // 素材/贴图偶发无 media wrapper：取气泡内足够大的 blob/webp 图
+  const loose = Array.from(bubble.querySelectorAll("img")) as HTMLImageElement[];
+  for (const img of loose) {
     if (isNonMediaImage(img)) continue;
     const src = img.currentSrc || img.src || "";
-    if (!src) continue;
-    if (src.startsWith("blob:") || src.startsWith("data:") || /\.(jpe?g|png|webp|gif)(\?|$)/i.test(src)) {
+    if (!src || src.startsWith("data:image/svg")) continue;
+    const edge = Math.max(
+      img.naturalWidth || 0,
+      img.naturalHeight || 0,
+      img.offsetWidth || 0,
+      img.offsetHeight || 0,
+      Number(img.getAttribute("width")) || 0,
+      Number(img.getAttribute("height")) || 0
+    );
+    if (edge >= 96 && (src.startsWith("blob:") || /\.webp(\?|$)/i.test(src) || src.startsWith("data:image"))) {
       return img;
     }
   }
-  // 部分 WA 缩略图 img 暂无 src，但仍在 media 容器内：返回第一张供后续 decode/capture
-  if (preferred) return preferred;
-  return imgs[0] || null;
+  return null;
 }
 
 function mediaKindForBubble(bubble: HTMLElement): "image" | "audio" | null {
-  // 必须是真实图片缩略图/媒体区；禁止把群聊头像、emoji img 误判成「翻译图片」
-  if (bubble.querySelector('[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]')) {
+  // 必须是真实图片缩略图/媒体区/贴图；禁止把群聊头像、emoji img 误判成「翻译图片」
+  if (bubble.querySelector(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"]'
+  )) {
     return "image";
   }
+  // 素材库贴图：可能只有大 blob/webp，无 image-thumb
+  if (findBubbleImageElement(bubble)) return "image";
   if (bubble.querySelector('audio, [data-testid="audio-player"], [data-testid="ptt"], [data-icon="audio-play"], [data-icon="ptt-out-blue"], [data-icon="ptt-in-blue"], [aria-label*="Voice"], [aria-label*="语音"], [aria-label*="PTT"]')) return "audio";
   return null;
 }
@@ -121,7 +268,8 @@ function mediaKindForBubble(bubble: HTMLElement): "image" | "audio" | null {
 function resolveBubbleMessageId(bubble: HTMLElement): string {
   const candidates = [
     bubble.getAttribute("data-id") || "",
-    bubble.querySelector("[data-id]")?.getAttribute("data-id") || "",
+    // 仅取「自身或父级」的 data-id；勿用 querySelector 下钻，避免点到气泡内嵌套节点的 id
+    bubble.parentElement?.getAttribute("data-id") || "",
     bubble.closest("[data-id]")?.getAttribute("data-id") || "",
     bubble.getAttribute("data-hx-media-msg-id") || ""
   ];
@@ -138,29 +286,273 @@ function resolveBubbleMessageId(bubble: HTMLElement): string {
   );
 }
 
-/** 记录用户点开的图片消息，供大图页翻译后回写原气泡 */
+type HxOpenImageWindow = Window & {
+  __hxImageOpenTrackerInstalled?: boolean;
+  /** 用户点开大图时的原气泡 DOM（最可靠的回写目标） */
+  __hxOpenImageBubble?: HTMLElement | null;
+  __hxOpenImageJob?: string;
+  /** 最近一次「指针落在图片气泡上」的位置，供大图打开后几何反查 */
+  __hxLastImagePointer?: { x: number; y: number; at: number } | null;
+  /** 大图页「翻译图片」排队请求（气泡被虚拟列表回收时仍可 drain） */
+  __hxViewerMediaPending?: { message_id: string; at: number } | null;
+};
+
+/** 结果/提示挂载点：紧贴图片缩略图下方，避免落到气泡末尾或其它消息视觉区 */
+function ensureMediaResultSlot(bubble: HTMLElement): HTMLElement {
+  const existing = bubble.querySelector(":scope > [data-hx-media-result-slot], [data-hx-media-result-slot]") as HTMLElement | null;
+  if (existing && bubble.contains(existing)) {
+    // 已在图片块之后则复用
+    const media = bubble.querySelector(
+      '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"]'
+    );
+    if (!media || existing.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_PRECEDING) {
+      return existing;
+    }
+  }
+  bubble.querySelectorAll("[data-hx-media-result-slot]").forEach((n) => n.remove());
+  const slot = document.createElement("div");
+  slot.setAttribute("data-hx-media-result-slot", "1");
+  slot.style.display = "block";
+  slot.style.width = "100%";
+  slot.style.boxSizing = "border-box";
+  slot.style.marginTop = "6px";
+  slot.style.clear = "both";
+
+  const media = bubble.querySelector(
+    '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"], [data-testid="audio-player"]'
+  ) as HTMLElement | null;
+  if (media) {
+    // 找到包含媒体、且为 bubble 直接子级（或 copyable-text）的锚点，插到其后
+    let anchor: HTMLElement = media;
+    while (anchor.parentElement && anchor.parentElement !== bubble) {
+      const parent = anchor.parentElement as HTMLElement;
+      if (
+        parent.classList?.contains("copyable-text")
+        || parent.getAttribute("data-testid") === "image-thumb"
+        || parent.getAttribute("data-testid") === "sticker"
+      ) {
+        anchor = parent;
+        break;
+      }
+      anchor = parent;
+    }
+    // 再升到 bubble 的直接子节点，保证 afterend 仍在气泡内
+    while (anchor.parentElement && anchor.parentElement !== bubble) {
+      anchor = anchor.parentElement as HTMLElement;
+    }
+    anchor.insertAdjacentElement("afterend", slot);
+  } else {
+    bubble.appendChild(slot);
+  }
+  return slot;
+}
+
+/** 优先用点击时保存的气泡引用，其次用 message id 查找 */
+function resolveOpenImageBubble(main: Element, openMsgId: string): HTMLElement | undefined {
+  const w = window as HxOpenImageWindow;
+  const ref = w.__hxOpenImageBubble;
+  if (ref && ref.isConnected && main.contains(ref)) {
+    // 引用仍在且仍是图片气泡
+    if (mediaKindForBubble(ref) === "image" || ref.querySelector("[data-hx-media-image-hint], [data-hx-media-result-slot]")) {
+      return ref;
+    }
+  }
+  if (!openMsgId) return undefined;
+  const found = findBubbleByMessageId(main, openMsgId);
+  if (found) return found;
+  // data-id 在父级（message-out）上时：用父级 id 反查 msg-container
+  const nodes = Array.from(main.querySelectorAll('[data-testid="msg-container"]')) as HTMLElement[];
+  return nodes.find((n) => {
+    const id = n.getAttribute("data-id") || n.parentElement?.getAttribute("data-id") || n.closest("[data-id]")?.getAttribute("data-id") || "";
+    return id === openMsgId || bubbleMatchesMessageId(id, openMsgId);
+  });
+}
+
+/** 是否为「发图预览 / 素材发送预览」对话框（不是聊天大图页） */
+function isComposeMediaPreview(el: Element | null): boolean {
+  if (!el) return false;
+  // 聊天消息列表内的节点一律不算发送预览：WA 发送动画会在消息行上遗留
+  // data-animate-media-preview（素材库发出的图常见），若误判会让点击追踪直接丢弃
+  if (el.closest('#main [data-testid="msg-container"], #main [data-testid="conversation-panel-messages"]')) return false;
+  return !!el.closest(
+    '[data-testid="media-preview"], [data-animate-media-preview="true"], [data-testid="drawer-middle"], [data-testid="expression-panel"]'
+  );
+}
+
+/** 始终复位大图页「翻译图片」按钮（不依赖气泡是否仍在 DOM） */
+function resetViewerTranslateButton(): void {
+  document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((node) => {
+    const btn = node as HTMLButtonElement;
+    btn.disabled = false;
+    btn.textContent = "翻译图片";
+  });
+  document.documentElement.removeAttribute("data-hx-media-viewer-pending");
+  (window as HxOpenImageWindow).__hxViewerMediaPending = null;
+}
+
+function queueViewerMediaPending(messageId: string): void {
+  const id = String(messageId || "").trim();
+  if (!id) return;
+  document.documentElement.setAttribute("data-hx-media-viewer-pending", id);
+  (window as HxOpenImageWindow).__hxViewerMediaPending = { message_id: id, at: Date.now() };
+}
+
+/** 清掉「点开大图」绑定（Esc / X 按钮 / 点击外部关闭后都必须清，避免下一张图误挂旧气泡） */
+function clearOpenImageStamp(): void {
+  const w = window as HxOpenImageWindow;
+  w.__hxOpenImageBubble = null;
+  w.__hxOpenImageJob = undefined;
+  document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+  document.documentElement.removeAttribute("data-hx-open-image-job");
+  document.documentElement.removeAttribute("data-hx-open-image-at");
+  document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+  document.querySelectorAll("[data-hx-media-viewer-root]").forEach((n) => n.removeAttribute("data-hx-media-viewer-root"));
+}
+
+/** 把某条图片气泡标记为「当前点开大图的原气泡」，结果回写以它为最高优先级 */
+function stampOpenImageBubble(bubble: HTMLElement | null): void {
+  const w = window as HxOpenImageWindow;
+  if (!bubble || !bubble.closest("#main")) return;
+  if (mediaKindForBubble(bubble) !== "image") return;
+  const msgId = resolveBubbleMessageId(bubble);
+  const job = "job_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+  bubble.setAttribute("data-hx-media-msg-id", msgId);
+  bubble.setAttribute("data-hx-media-open-job", job);
+  w.__hxOpenImageBubble = bubble;
+  w.__hxOpenImageJob = job;
+  document.documentElement.setAttribute("data-hx-open-image-msg-id", msgId);
+  document.documentElement.setAttribute("data-hx-open-image-job", job);
+  document.documentElement.setAttribute("data-hx-open-image-at", String(Date.now()));
+}
+
+/**
+ * 大图已打开时反推被点开的原气泡并打戳：
+ * URL 比对（大图 src ↔ 气泡缩略图 src）→ 最近点图坐标几何命中 → 单图兜底（需刚点过图）。
+ */
+function inferOpenImageBubbleFromViewer(): void {
+  const w = window as HxOpenImageWindow;
+  const main = document.querySelector("#main");
+  if (!main) return;
+  const viewer = findOpenMediaViewer();
+  if (!viewer) return;
+  const ref = w.__hxOpenImageBubble;
+  const openAt = Number(document.documentElement.getAttribute("data-hx-open-image-at") || "0");
+  const fresh = ref && ref.isConnected && main.contains(ref) && Date.now() - openAt < 8000;
+  if (fresh) return;
+
+  const urls = new Set<string>();
+  const push = (u?: string | null) => {
+    const s = String(u || "").trim();
+    if (s && !s.startsWith("data:image/svg")) urls.add(s);
+  };
+  push(viewer.img?.currentSrc || viewer.img?.src);
+  viewer.root.querySelectorAll("img").forEach((n) => {
+    const im = n as HTMLImageElement;
+    push(im.currentSrc || im.src);
+  });
+
+  const bubbles = Array.from(main.querySelectorAll('[data-testid="msg-container"]')) as HTMLElement[];
+  for (const b of bubbles.slice().reverse()) {
+    if (mediaKindForBubble(b) !== "image") continue;
+    const imgs = Array.from(b.querySelectorAll("img")) as HTMLImageElement[];
+    if (imgs.some((im) => urls.has(im.currentSrc || im.src))) {
+      stampOpenImageBubble(b);
+      return;
+    }
+  }
+
+  // 几何反推：最近点在图片气泡上的指针坐标（大图遮罩下 elementFromPoint 穿透不了，改为比对气泡矩形）
+  const ptr = w.__hxLastImagePointer;
+  if (ptr && Date.now() - ptr.at < 30000) {
+    const hit = bubbles.find((b) => {
+      if (mediaKindForBubble(b) !== "image") return false;
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && ptr.x >= r.left && ptr.x <= r.right && ptr.y >= r.top && ptr.y <= r.bottom;
+    });
+    if (hit) {
+      stampOpenImageBubble(hit);
+      return;
+    }
+    // 无法比对：只有一条可见图片消息且刚点过图，退而用之
+    const imageBubbles = bubbles.filter((b) => mediaKindForBubble(b) === "image");
+    if (imageBubbles.length === 1) stampOpenImageBubble(imageBubbles[0]);
+  }
+}
+
+/** 记录用户从聊天气泡点开的图片，供大图页翻译后回写原气泡 */
 function installImageOpenTracker(): void {
-  const w = window as Window & { __hxImageOpenTrackerInstalled?: boolean };
+  const w = window as HxOpenImageWindow;
   if (w.__hxImageOpenTrackerInstalled) return;
   w.__hxImageOpenTrackerInstalled = true;
+
+  /** 点击「聊天里的图」时，保存被点气泡；确保素材图（可能无 image-thumb）也能记上 */
+  const stampFromEventTarget = (t: Element) => {
+    // 1) 正常缩略图路径
+    const thumb = t.closest(
+      '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"], [data-testid="sticker"], [data-testid="sticker-thumb"], [data-testid="media"], [data-testid="image-thumb"] img'
+    );
+    if (thumb) {
+      stampOpenImageBubble(thumb.closest('[data-testid="msg-container"]') as HTMLElement | null);
+      return true;
+    }
+    // 2) 气泡内任何真实媒体 img（素材图可能缺 image-thumb）
+    const img = t.closest("img") as HTMLImageElement | null;
+    if (img && !isNonMediaImage(img)) {
+      const bubble = img.closest('#main [data-testid="msg-container"]') as HTMLElement | null;
+      if (bubble && bubble.querySelector('img') && mediaKindForBubble(bubble) === "image") {
+        stampOpenImageBubble(bubble);
+        return true;
+      }
+    }
+    // 3) 退而求其次：点击目标本身就在某条消息里，且该消息被判定为图片
+    const container = t.closest('#main [data-testid="msg-container"]') as HTMLElement | null;
+    if (container && mediaKindForBubble(container) === "image") {
+      stampOpenImageBubble(container);
+      return true;
+    }
+    return false;
+  };
+
+  // pointerdown/mousedown/click 三路都记：WA 有时在 pointerdown 就开大图并重排 DOM，click 可能落空
+  const onPointer = (ev: Event) => {
+    const t = ev.target as Element | null;
+    if (!t || typeof t.closest !== "function") return;
+    if (t.closest("[data-hx-media-viewer-root], [data-hx-media-viewer-translate]")) return;
+    if (isComposeMediaPreview(t)) return;
+    if (!t.closest("#main")) return;
+    const me = ev as MouseEvent;
+    const bubble = t.closest('#main [data-testid="msg-container"]') as HTMLElement | null;
+    if (bubble && mediaKindForBubble(bubble) === "image") {
+      // 强指针记录：供大图打开后按几何位置反查被点气泡
+      w.__hxLastImagePointer = { x: me.clientX || 0, y: me.clientY || 0, at: Date.now() };
+    }
+    stampFromEventTarget(t);
+  };
+  document.addEventListener("pointerdown", onPointer, true);
+  document.addEventListener("mousedown", onPointer, true);
+  document.addEventListener("click", onPointer, true);
+
+  // 关闭大图（Esc）时清掉绑定，避免下次误用旧 id
   document.addEventListener(
-    "click",
+    "keydown",
     (ev) => {
-      const t = ev.target as Element | null;
-      if (!t || typeof t.closest !== "function") return;
-      const thumb = t.closest(
-        '[data-testid="image-thumb"], [data-testid="media-canvas"], [data-testid="media-content"]'
-      );
-      if (!thumb) return;
-      if (thumb.closest("[data-hx-media-viewer-root], [data-hx-media-viewer-translate]")) return;
-      const bubble = thumb.closest('[data-testid="msg-container"]') as HTMLElement | null;
-      if (!bubble || !bubble.closest("#main")) return;
-      const msgId = resolveBubbleMessageId(bubble);
-      bubble.setAttribute("data-hx-media-msg-id", msgId);
-      document.documentElement.setAttribute("data-hx-open-image-msg-id", msgId);
+      if (ev.key !== "Escape") return;
+      clearOpenImageStamp();
     },
     true
   );
+
+  // 大图开着时周期性兜底反推；大图关闭（X / 点击外部）时及时清掉旧绑定
+  const tick = () => {
+    const viewer = findOpenMediaViewer();
+    if (!viewer) {
+      const openAt = Number(document.documentElement.getAttribute("data-hx-open-image-at") || "0");
+      if (openAt && Date.now() - openAt > 1200) clearOpenImageStamp();
+      return;
+    }
+    inferOpenImageBubbleFromViewer();
+  };
+  setInterval(tick, 350);
 }
 
 type OpenMediaViewerHit = {
@@ -169,22 +561,49 @@ type OpenMediaViewerHit = {
   canvas: HTMLCanvasElement | null;
 };
 
+/**
+ * 判定是否打开了「聊天大图页」。
+ * 必须：大面积展示 + 不在气泡内 + 不是发送预览；禁止用「高 naturalWidth 小头像」误判。
+ * 贴图大图页常只有 ~200–350px，门槛需低于普通照片。
+ */
 function findOpenMediaViewer(): OpenMediaViewerHit | null {
   const inChatBubble = (el: Element) => !!el.closest('#main [data-testid="msg-container"]');
-  const inChrome = (el: Element) => !!el.closest("#pane-side, header, footer, [data-hx-media-viewer-translate]");
+  const inChrome = (el: Element) =>
+    !!el.closest(
+      '#pane-side, header, footer, [data-hx-media-viewer-translate], [data-testid="contact-photo"], [data-testid="avatar"], [data-testid="default-user"]'
+    );
+
+  const vw = Math.max(320, window.innerWidth || 0);
+  const vh = Math.max(320, window.innerHeight || 0);
+  const w = window as HxOpenImageWindow;
+  const openAt = Number(document.documentElement.getAttribute("data-hx-open-image-at") || "0");
+  const ptr = w.__hxLastImagePointer;
+  // 用户刚从聊天点过图 / 已有绑定：用贴图友好门槛（贴图大图通常远小于普通照片）
+  const soft =
+    !!(document.documentElement.getAttribute("data-hx-open-image-msg-id"))
+    || !!(w.__hxOpenImageBubble && w.__hxOpenImageBubble.isConnected)
+    || !!(ptr && Date.now() - ptr.at < 30000)
+    || !!(openAt && Date.now() - openAt < 30000);
+  // 普通照片：占视口较大比例；贴图：边长约 140+ 即可（即使尚未打戳，dialog 内也放宽）
+  const minDisplayArea = soft
+    ? Math.min(vw * vh * 0.04, 160 * 160)
+    : Math.min(vw * vh * 0.10, 240 * 200);
+  const minEdge = soft ? 140 : 200;
 
   type Cand = { root: HTMLElement; img: HTMLImageElement | null; canvas: HTMLCanvasElement | null; area: number; nat: number };
   const state: { best: Cand | null } = { best: null };
   const consider = (root: HTMLElement, img: HTMLImageElement | null, canvas: HTMLCanvasElement | null) => {
+    if (isComposeMediaPreview(root)) return;
     if (img) {
+      if (isNonMediaImage(img)) return;
       const r = img.getBoundingClientRect();
       const area = Math.max(0, r.width) * Math.max(0, r.height);
       const nat = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
-      // 大图页通常占大半屏；过小的一律当缩略
-      if (area < 220 * 140 && nat < 320) return;
-      const score = Math.max(area, nat * 40);
+      // 关键：必须「屏幕上够大」；不能只靠 naturalWidth（群头像原图常 >320）
+      if (area < minDisplayArea && (r.width < minEdge || r.height < minEdge * 0.55)) return;
+      const score = area;
       const cur = state.best;
-      if (!cur || score > Math.max(cur.area, cur.nat * 40)) {
+      if (!cur || score > cur.area) {
         state.best = { root, img, canvas: null, area, nat };
       }
       return;
@@ -193,16 +612,17 @@ function findOpenMediaViewer(): OpenMediaViewerHit | null {
       const r = canvas.getBoundingClientRect();
       const area = Math.max(0, r.width) * Math.max(0, r.height);
       const nat = Math.max(canvas.width || 0, canvas.height || 0);
-      if (area < 220 * 140 && nat < 320) return;
-      const score = Math.max(area, nat * 40);
+      if (area < minDisplayArea && (r.width < minEdge || r.height < minEdge * 0.55)) return;
+      const score = area;
       const cur = state.best;
-      if (!cur || score > Math.max(cur.area, cur.nat * 40)) {
+      if (!cur || score > cur.area) {
         state.best = { root, img: null, canvas, area, nat };
       }
     }
   };
 
   const scanRoot = (root: HTMLElement) => {
+    if (isComposeMediaPreview(root)) return;
     const imgs = Array.from(root.querySelectorAll("img")) as HTMLImageElement[];
     for (const img of imgs) {
       if (inChatBubble(img) || inChrome(img)) continue;
@@ -213,38 +633,50 @@ function findOpenMediaViewer(): OpenMediaViewerHit | null {
     const canvases = Array.from(root.querySelectorAll("canvas")) as HTMLCanvasElement[];
     for (const canvas of canvases) {
       if (inChatBubble(canvas) || inChrome(canvas)) continue;
-      if ((canvas.width || 0) < 160 || (canvas.height || 0) < 100) continue;
+      if ((canvas.width || 0) < 120 || (canvas.height || 0) < 80) continue;
       consider(root, null, canvas);
     }
   };
 
-  // 勿把气泡里的 media-canvas 当成大图页（querySelector 会先命中缩略）
+  // 显式大图页标记（不含 interactive-image：群聊内也会出现，易误判）
   const explicit = document.querySelector(
-    '[data-testid="media-viewer"], [data-testid="media-viewer-modal"], [data-testid="image-viewer"], [data-testid="interactive-image"]'
+    '[data-testid="media-viewer"], [data-testid="media-viewer-modal"], [data-testid="image-viewer"], [data-testid="sticker-viewer"], [data-testid="media-canvas-viewer"]'
   ) as HTMLElement | null;
-  if (explicit && !inChatBubble(explicit)) scanRoot(explicit);
+  if (explicit && !inChatBubble(explicit) && !isComposeMediaPreview(explicit)) scanRoot(explicit);
 
   document.querySelectorAll('[role="dialog"], [aria-modal="true"]').forEach((node) => {
     const host = node as HTMLElement;
-    if (inChatBubble(host)) return;
+    if (inChatBubble(host) || isComposeMediaPreview(host)) return;
     scanRoot(host);
   });
 
-  // 全页兜底：不在气泡内的大图 / 大 canvas
-  document.querySelectorAll("img, canvas").forEach((node) => {
-    if (inChatBubble(node) || inChrome(node)) return;
-    if (node instanceof HTMLImageElement) {
-      const root = (node.closest('[role="dialog"], [aria-modal="true"], [data-testid="media-viewer"]') as HTMLElement | null)
-        || (node.parentElement as HTMLElement | null)
-        || node;
-      consider(root, node, null);
-    } else if (node instanceof HTMLCanvasElement) {
-      const root = (node.closest('[role="dialog"], [aria-modal="true"], [data-testid="media-viewer"]') as HTMLElement | null)
-        || (node.parentElement as HTMLElement | null)
-        || node;
-      consider(root, null, node);
-    }
+  // 收紧兜底：仅接受挂在 dialog / media-viewer 下、且展示面积足够大的图（不再扫全页孤立 img）
+  document.querySelectorAll(
+    '[role="dialog"] img, [aria-modal="true"] img, [data-testid="media-viewer"] img, [data-testid="media-viewer-modal"] img, [data-testid="image-viewer"] img, [data-testid="sticker-viewer"] img'
+  ).forEach((node) => {
+    if (!(node instanceof HTMLImageElement)) return;
+    if (inChatBubble(node) || inChrome(node) || isComposeMediaPreview(node)) return;
+    const root = (node.closest('[role="dialog"], [aria-modal="true"], [data-testid="media-viewer"], [data-testid="media-viewer-modal"], [data-testid="image-viewer"], [data-testid="sticker-viewer"]') as HTMLElement | null)
+      || node;
+    consider(root, node, null);
   });
+
+  // 贴图友好兜底：刚点过图时，接受视口中央足够大的孤立 img（部分 WA 贴图查看器无 dialog 角色）
+  if (soft && !state.best) {
+    document.querySelectorAll("body > div img, body img").forEach((node) => {
+      if (!(node instanceof HTMLImageElement)) return;
+      if (inChatBubble(node) || inChrome(node) || isComposeMediaPreview(node)) return;
+      const r = node.getBoundingClientRect();
+      if (r.width < 140 || r.height < 140) return;
+      if (r.width * r.height < 140 * 140) return;
+      // 大致居中（贴图查看器常见）
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      if (cx < vw * 0.15 || cx > vw * 0.85 || cy < vh * 0.08 || cy > vh * 0.85) return;
+      const root = (node.closest("div") as HTMLElement | null) || node;
+      consider(root, node, null);
+    });
+  }
 
   const best = state.best;
   if (!best) return null;
@@ -315,11 +747,31 @@ async function extractImageFromOpenViewer(): Promise<{ base64: string; mime: str
   return ok[0] || null;
 }
 
-/** 大图页注入「翻译图片」；结果回写到原气泡（data-hx-open-image-msg-id） */
+/** 大图打开时，强制把「翻译图片」绑定到当前可视的图（素材图偶发不走缩略图点击）。 */
 function ensureMediaViewerTranslateUi(): boolean {
   installImageOpenTracker();
   const viewer = findOpenMediaViewer();
+  const w = window as HxOpenImageWindow;
+
   if (!viewer) {
+    // 大图已关（X / 点击外部，非 Esc）：清掉残留绑定与按钮
+    const openAt = Number(document.documentElement.getAttribute("data-hx-open-image-at") || "0");
+    if (openAt && Date.now() - openAt > 1200) {
+      clearOpenImageStamp();
+    } else {
+      document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+      document.querySelectorAll("[data-hx-media-viewer-root]").forEach((n) =>
+        n.removeAttribute("data-hx-media-viewer-root")
+      );
+    }
+    return false;
+  }
+  // 大图已开：立即尝试反推绑定（URL / 几何 / 单图兜底），不等 350ms 轮询
+  inferOpenImageBubbleFromViewer();
+  const openMsgIdNow = document.documentElement.getAttribute("data-hx-open-image-msg-id") || "";
+  const hasRefNow = !!(w.__hxOpenImageBubble && w.__hxOpenImageBubble.isConnected && document.querySelector("#main")?.contains(w.__hxOpenImageBubble));
+  // 必须：真大图页 + （已记打开的气泡 或 能即时反推出气泡）
+  if (!openMsgIdNow && !hasRefNow) {
     document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
     return false;
   }
@@ -356,22 +808,29 @@ function ensureMediaViewerTranslateUi(): boolean {
     if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
     if (btn!.disabled) return;
     const main = document.querySelector("#main");
-    const msgId =
-      document.documentElement.getAttribute("data-hx-open-image-msg-id") ||
-      "";
-    if (!main || !msgId) {
-      showCopyToast("请从聊天里的图片点开大图后再翻译", 2800, "danger");
+    if (!main) return;
+    if (!findOpenMediaViewer()) {
+      showCopyToast("请先点开大图后再翻译", 2800, "danger");
       return;
     }
-    const bubble = findBubbleByMessageId(main, msgId);
+    const msgId = document.documentElement.getAttribute("data-hx-open-image-msg-id") || "";
+    const bubble = resolveOpenImageBubble(main, msgId);
     if (!bubble) {
       showCopyToast("找不到原消息，请关闭大图后重新点开图片", 2800, "danger");
       return;
     }
-    bubble.setAttribute("data-hx-media-msg-id", msgId);
-    bubble.setAttribute("data-hx-media-awaiting-id", msgId);
+    // 以当前气泡真实 id 为准（避免父级/残留 id 串台）
+    const liveId = resolveBubbleMessageId(bubble);
+    const job = document.documentElement.getAttribute("data-hx-open-image-job") || ("job_" + Date.now().toString(36));
+    bubble.setAttribute("data-hx-media-msg-id", liveId);
+    bubble.setAttribute("data-hx-media-awaiting-id", liveId);
+    bubble.setAttribute("data-hx-media-open-job", job);
     bubble.setAttribute("data-hx-media-prefer-viewer", "1");
     bubble.setAttribute("data-hx-media-translation-requested", "image");
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", liveId);
+    (window as HxOpenImageWindow).__hxOpenImageBubble = bubble;
+    // 全局排队：大图打开时气泡可能被虚拟列表回收，drain 仍能拿到请求
+    queueViewerMediaPending(liveId);
     btn!.disabled = true;
     btn!.textContent = "识别翻译中…";
     showCopyToast("已开始识别大图文字…", 1800);
@@ -389,18 +848,19 @@ function ensureMediaTranslationButton(bubble: HTMLElement): boolean {
   // 图片：气泡内不再放「点击翻译图片」（缩略图常裁切）；提示用户点开大图
   if (kind === "image") {
     bubble.querySelectorAll('[data-hx-media-translate-button="image"]').forEach((n) => n.remove());
-    let hint = bubble.querySelector("[data-hx-media-image-hint]") as HTMLElement | null;
+    const slot = ensureMediaResultSlot(bubble);
+    let hint = slot.querySelector("[data-hx-media-image-hint]") as HTMLElement | null;
     if (!hint) {
+      // 清掉气泡内其它位置的旧 hint，避免看起来像下一条消息
+      bubble.querySelectorAll("[data-hx-media-image-hint]").forEach((n) => {
+        if (!slot.contains(n)) n.remove();
+      });
       hint = document.createElement("div");
       hint.setAttribute("data-hx-media-image-hint", "1");
-      hint.style.marginTop = "6px";
       hint.style.font = "12px/1.4 system-ui,-apple-system,sans-serif";
-      hint.style.color = "#64748b";
+      hint.style.color = hxThemePalette(bubble).muted;
       hint.textContent = "点开大图后可翻译";
-      const mount = bubble.querySelector(".copyable-text")
-        || bubble.querySelector('[data-testid="image-thumb"]')?.parentElement
-        || bubble;
-      mount.appendChild(hint);
+      slot.appendChild(hint);
     }
     ensureMediaViewerTranslateUi();
     return true;
@@ -458,6 +918,11 @@ function targetDriver(opts: { targetLang: string; sourceLang?: string; limit: nu
     no_dom_html_logged: true
   };
   if (!main) return out;
+  // 尽早安装点图追踪 + 大图按钮（贴图会话可能尚无 image-thumb，也要能出按钮）
+  try {
+    installImageOpenTracker();
+    ensureMediaViewerTranslateUi();
+  } catch { /* ignore */ }
   const conversationHash = "conv_hash_" + stableHash((main.getAttribute("data-id") || main.getAttribute("aria-label") || "main").slice(0, 64));
   const nodes = main.querySelectorAll('[data-testid="msg-container"]');
   for (let i = 0; i < nodes.length && out.targets.length < opts.limit; i++) {
@@ -642,9 +1107,10 @@ function appendTranslationDivider(container: Element): void {
   divider.setAttribute("data-hx-translation-divider", "");
   divider.style.display = "block";
   divider.style.height = "0";
-  divider.style.borderTop = "1px solid rgba(255, 255, 255, 0.38)";
+  const p = hxThemePalette(container);
+  divider.style.borderTop = "1px solid " + p.divider;
   divider.style.margin = "7px 0 6px";
-  divider.style.opacity = "0.85";
+  divider.style.opacity = "0.9";
   container.appendChild(divider);
 }
 
@@ -836,9 +1302,10 @@ function applyDriver(results: TranslationApplyResult[]) {
       return el;
     };
     appendTranslationDivider(container);
+    const theme = hxThemePalette(bubble);
     if (result.ok && result.skipped_same_language) {
       container.appendChild(mk("data-hx-translation-same-lang", "已是目标语言，未调用翻译", {
-        color: "#94a3b8",
+        color: theme.sameLang,
         fontSize: "12px",
         marginTop: isQuoteSegment ? "5px" : ""
       }));
@@ -847,10 +1314,10 @@ function applyDriver(results: TranslationApplyResult[]) {
       out.applied++;
     } else if (result.ok && result.translated_text) {
       if (result.low_confidence_language && !isQuoteSegment) {
-        container.appendChild(mk("data-hx-language-low-confidence", "语言检测不确定，已使用 auto；可手动选择源语言", { color: "#eab308" }));
+        container.appendChild(mk("data-hx-language-low-confidence", "语言检测不确定，已使用 auto；可手动选择源语言", { color: theme.warning }));
       }
       const translatedNode = mk("data-hx-translated", result.translated_text, {
-        color: "#1fd18e",
+        color: theme.translated,
         clear: isQuoteSegment ? "both" : "",
         marginTop: isQuoteSegment ? "5px" : "",
         whiteSpace: "pre-wrap",
@@ -865,7 +1332,7 @@ function applyDriver(results: TranslationApplyResult[]) {
       const safe = result.error_safe_message || "翻译失败，可重试";
       const isBlocked = result.error_code === "BLOCKED_TERM_DETECTED";
       const failNode = mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, {
-        color: isBlocked ? "#ef4444" : "#f59e0b"
+        color: isBlocked ? theme.danger : theme.warning
       });
       if (!isQuoteSegment) styleBubbleMetaClearance(failNode);
       container.appendChild(failNode);
@@ -881,11 +1348,13 @@ function applyDriver(results: TranslationApplyResult[]) {
     retry.type = "button";
     retry.setAttribute("data-hx-retranslate-button", "");
     retry.textContent = "重新翻译";
+    styleTranslationActionButton(retry, bubble);
     retry.addEventListener("click", () => bubble.setAttribute("data-hx-retranslate-requested", "1"));
     const restore = document.createElement("button");
     restore.type = "button";
     restore.setAttribute("data-hx-translation-restore-button", "");
     restore.textContent = "恢复原展示";
+    styleTranslationActionButton(restore, bubble);
     restore.addEventListener("click", () => {
       bubble.querySelectorAll("[data-hx-translation-trace-id],[data-hx-quote-translation-slot]").forEach((node) => {
         if ((node as HTMLElement).hasAttribute("data-hx-quote-translation-slot") && !node.hasAttribute("data-hx-translation-trace-id")) {
@@ -905,11 +1374,13 @@ function applyDriver(results: TranslationApplyResult[]) {
     status.type = "button";
     status.setAttribute("data-hx-translation-status-button", "");
     status.textContent = "查看安全状态";
+    styleTranslationActionButton(status, bubble);
     status.addEventListener("click", () => showSafetyStatusToast(bubble));
     const copy = document.createElement("button");
     copy.type = "button";
     copy.setAttribute("data-hx-copy-translation-button", "");
     copy.textContent = "复制译文";
+    styleTranslationActionButton(copy, bubble);
     copy.addEventListener("click", () => {
       const texts = Array.from(bubble.querySelectorAll("[data-hx-translated]"))
         .map((n) => (n.textContent || "").trim())
@@ -1326,17 +1797,19 @@ async function extractImagePayload(bubble: HTMLElement): Promise<{ base64: strin
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   // 大图翻译模式：只允许大图/Store 原图，禁止回退到气泡缩略（否则必裁切/NO_TEXT）
+  // 重试次数压到 3：外层 drain 还有 20s 墙钟，避免「识别翻译中」空转过久
   if (preferViewer) {
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const fromViewer = await withTimeout(extractImageFromOpenViewer(), 10000, "viewer_extract_timeout");
-        if (fromViewer && fromViewer.bytes >= 2500) return fromViewer;
+        const fromViewer = await withTimeout(extractImageFromOpenViewer(), 6000, "viewer_extract_timeout");
+        // 贴纸/素材图常 <2.5KB，降到 800 仍优先用原图
+        if (fromViewer && fromViewer.bytes >= 800) return fromViewer;
       } catch { /* retry */ }
       try {
-        const fromStore = await withTimeout(extractImageFromWaStore(bubble), 12000, "image_store_timeout");
-        if (fromStore && fromStore.bytes >= 2500) return fromStore;
+        const fromStore = await withTimeout(extractImageFromWaStore(bubble), 8000, "image_store_timeout");
+        if (fromStore && fromStore.bytes >= 800) return fromStore;
       } catch { /* retry */ }
-      await sleep(280);
+      await sleep(200);
     }
     return null;
   }
@@ -2002,13 +2475,25 @@ function findBubbleByMessageId(main: Element, messageId: string): HTMLElement | 
   const mid = String(messageId || "").trim();
   if (!mid) return undefined;
   const nodes = Array.from(main.querySelectorAll('[data-testid="msg-container"]')) as HTMLElement[];
+  const rowId = (n: HTMLElement) =>
+    n.getAttribute("data-id")
+    || n.parentElement?.getAttribute("data-id")
+    || n.closest("[data-id]")?.getAttribute("data-id")
+    || "";
+
+  // 0) 进行中的 open-job（点开大图时绑定的气泡，最优先）
+  const openJob = document.documentElement.getAttribute("data-hx-open-image-job") || "";
+  if (openJob) {
+    const byJob = nodes.find((n) => n.getAttribute("data-hx-media-open-job") === openJob);
+    if (byJob) return byJob;
+  }
 
   // 1) 精确 awaiting：当前进行中的请求目标（避免命中已完成气泡的残留 msg-id）
   const byAwaitingExact = nodes.find((n) => n.getAttribute("data-hx-media-awaiting-id") === mid);
   if (byAwaitingExact) return byAwaitingExact;
 
-  // 2) 精确 data-id
-  const byDataIdExact = nodes.find((n) => n.getAttribute("data-id") === mid);
+  // 2) 精确 data-id（含父级 message-out 上的 data-id）
+  const byDataIdExact = nodes.find((n) => rowId(n) === mid);
   if (byDataIdExact) return byDataIdExact;
 
   // 3) 精确 msg-id：优先 pending，其次非 done
@@ -2019,16 +2504,15 @@ function findBubbleByMessageId(main: Element, messageId: string): HTMLElement | 
   if (notDoneExact) return notDoneExact;
   if (byMsgExact.length === 1) return byMsgExact[0];
 
-  // 4) 模糊：仅对 awaiting / pending；绝不把结果挂到已 done 的其它气泡上
+  // 4) 仅「正在请求 / 待处理」的图片气泡才可模糊接管；禁用任意 data-id 模糊（防串台到下一条）
   const fuzzyCandidates = nodes.filter((n) => {
+    if (mediaKindForBubble(n) !== "image") return false;
     const state = n.getAttribute("data-hx-media-translation-state");
     if (state === "done") return false;
     const awaiting = n.getAttribute("data-hx-media-awaiting-id") || "";
     const msgStamp = n.getAttribute("data-hx-media-msg-id") || "";
-    const dataId = n.getAttribute("data-id") || "";
     if (awaiting && bubbleMatchesMessageId(awaiting, mid)) return true;
     if (state === "pending" && msgStamp && bubbleMatchesMessageId(msgStamp, mid)) return true;
-    if (dataId && bubbleMatchesMessageId(dataId, mid)) return true;
     return false;
   });
   if (fuzzyCandidates.length === 1) return fuzzyCandidates[0];
@@ -2036,7 +2520,7 @@ function findBubbleByMessageId(main: Element, messageId: string): HTMLElement | 
     const awaiting = n.getAttribute("data-hx-media-awaiting-id") || "";
     return awaiting && bubbleMatchesMessageId(awaiting, mid);
   });
-  return awaitingFuzzy || fuzzyCandidates[0];
+  return awaitingFuzzy;
 }
 
 function stashMediaResult(result: MediaTranslationApplyPayload): void {
@@ -2079,36 +2563,42 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   bubble.removeAttribute("data-hx-media-awaiting-id");
   bubble.removeAttribute("data-hx-media-prefer-viewer");
   bubble.querySelectorAll("[data-hx-media-translation-panel]").forEach((n) => n.remove());
-  const mount =
-    bubble.querySelector("[data-hx-media-translate-button]")?.parentElement
-    || bubble.querySelector("[data-hx-media-image-hint]")?.parentElement
-    || bubble.querySelector(".copyable-text")
-    || bubble.querySelector('[data-testid="image-thumb"], [data-testid="audio-player"]')?.parentElement
-    || bubble;
+  // 紧贴原图下方挂载；若该气泡并非图片消息，放弃挂载（防串台）
+  if (result.kind === "image" && mediaKindForBubble(bubble) !== "image") {
+    return false;
+  }
+  const mount = ensureMediaResultSlot(bubble);
+  // 提示与结果同槽：先清 hint 再挂 panel，避免重复堆叠
+  mount.querySelectorAll("[data-hx-media-image-hint]").forEach((n) => n.remove());
+  const theme = hxThemePalette(bubble);
   const panel = document.createElement("div");
   panel.setAttribute("data-hx-media-translation-panel", result.kind);
   panel.style.display = "block";
-  panel.style.marginTop = "8px";
+  panel.style.marginTop = "4px";
   panel.style.padding = "8px 10px";
   panel.style.borderRadius = "8px";
-  panel.style.background = "rgba(15, 23, 42, 0.06)";
+  panel.style.background = theme.panelBg;
+  panel.style.border = "1px solid " + theme.panelBorder;
   panel.style.font = "13px/1.45 system-ui, -apple-system, sans-serif";
+  panel.style.maxWidth = "100%";
+  panel.style.boxSizing = "border-box";
+  panel.style.color = theme.body;
+
+  try {
+    bubble.scrollIntoView({ block: "nearest", inline: "nearest" });
+  } catch { /* ignore */ }
 
   const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
   if (btn) {
     btn.disabled = false;
     btn.textContent = result.kind === "image" ? "点击翻译图片" : "点击翻译语音";
   }
-  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
-  if (viewerBtn && result.kind === "image") {
-    viewerBtn.disabled = false;
-    viewerBtn.textContent = "翻译图片";
-  }
+  if (result.kind === "image") resetViewerTranslateButton();
 
   if (!result.ok) {
     const fail = document.createElement("div");
     fail.setAttribute("data-hx-translation-failure", "");
-    fail.style.color = "#f59e0b";
+    fail.style.color = theme.warning;
     fail.textContent = `${result.error_safe_message || "识别/翻译失败"} · ${result.error_code || "ERROR"}`;
     panel.appendChild(fail);
     bubble.setAttribute("data-hx-media-translation-state", "failed");
@@ -2118,7 +2608,7 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   }
 
   const labelRec = document.createElement("div");
-  labelRec.style.color = "#64748b";
+  labelRec.style.color = theme.muted;
   labelRec.style.fontSize = "12px";
   labelRec.style.marginBottom = "4px";
   labelRec.textContent = result.kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）";
@@ -2128,13 +2618,13 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   rec.setAttribute("data-hx-media-recognized", "");
   rec.style.whiteSpace = "pre-wrap";
   rec.style.overflowWrap = "anywhere";
-  rec.style.color = "#334155";
+  rec.style.color = theme.body;
   rec.style.marginBottom = "8px";
   rec.textContent = result.recognized_text || "—";
   panel.appendChild(rec);
 
   const labelTr = document.createElement("div");
-  labelTr.style.color = "#64748b";
+  labelTr.style.color = theme.muted;
   labelTr.style.fontSize = "12px";
   labelTr.style.marginBottom = "4px";
   labelTr.textContent = result.skipped_same_language ? "译文（已是目标语言）" : "译文";
@@ -2144,7 +2634,7 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   tr.setAttribute("data-hx-translated", "");
   tr.style.whiteSpace = "pre-wrap";
   tr.style.overflowWrap = "anywhere";
-  tr.style.color = "#1fd18e";
+  tr.style.color = theme.translated;
   tr.textContent = result.translated_text || result.recognized_text || "—";
   panel.appendChild(tr);
 
@@ -2155,6 +2645,7 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   const retry = document.createElement("button");
   retry.type = "button";
   retry.textContent = "重新识别翻译";
+  styleTranslationActionButton(retry, bubble);
   retry.addEventListener("click", () => {
     const msgId = bubble.getAttribute("data-id") || result.message_id;
     if (msgId) {
@@ -2175,6 +2666,7 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   const copy = document.createElement("button");
   copy.type = "button";
   copy.textContent = "复制译文";
+  styleTranslationActionButton(copy, bubble);
   copy.addEventListener("click", () => {
     const text = tr.textContent || "";
     if (!text) return;
@@ -2184,6 +2676,7 @@ function mountMediaTranslationResult(bubble: HTMLElement, result: MediaTranslati
   const restore = document.createElement("button");
   restore.type = "button";
   restore.textContent = "清除结果";
+  styleTranslationActionButton(restore, bubble);
   restore.addEventListener("click", () => {
     panel.remove();
     bubble.removeAttribute("data-hx-media-translation-state");
@@ -2209,9 +2702,7 @@ function tryFlushPendingMediaResult(bubble: HTMLElement): boolean {
     bubble.getAttribute("data-hx-media-msg-id") || "",
     bubble.getAttribute("data-id") || ""
   ].filter(Boolean);
-  const owned = ownership.some(
-    (id) => id === stashed.message_id || bubbleMatchesMessageId(id, stashed.message_id)
-  );
+  const owned = ownership.some((id) => id === stashed.message_id);
   if (!owned) {
     // 误取到其它气泡的暂存：放回，避免串台
     stashMediaResult(stashed);
@@ -2223,14 +2714,46 @@ function tryFlushPendingMediaResult(bubble: HTMLElement): boolean {
 function applyMediaTranslationDriver(results: MediaTranslationApplyPayload[]) {
   const main = document.querySelector("#main");
   const out = { applied: 0, failed: 0, skipped: 0, stashed: 0 };
-  if (!main) return out;
+  if (!main) {
+    // 即便 #main 暂时不可用，也必须复位大图按钮，避免永远卡在「识别翻译中」
+    if (results.some((r) => r.kind === "image")) resetViewerTranslateButton();
+    return out;
+  }
   for (const result of results) {
-    const bubble = findBubbleByMessageId(main, result.message_id);
+    const w = window as HxOpenImageWindow;
+    const ref = w.__hxOpenImageBubble;
+    let bubble: HTMLElement | undefined;
+
+    // 1) 优先点开大图时保存的气泡引用：直接作为回写目标，避免 id 漂移
+    if (ref && ref.isConnected && main.contains(ref)) {
+      const refIds = [
+        ref.getAttribute("data-hx-media-awaiting-id") || "",
+        ref.getAttribute("data-hx-media-msg-id") || "",
+        ref.getAttribute("data-id") || "",
+        resolveBubbleMessageId(ref)
+      ].filter(Boolean);
+      const match = refIds.some((id) => id === result.message_id || bubbleMatchesMessageId(id, result.message_id));
+      if (match) {
+        bubble = ref;
+      } else if (result.kind === "image") {
+        // 引用还在但 id 对不上：宁可暂存，也不要猜到别的气泡
+        stashMediaResult(result);
+        out.stashed++;
+        out.skipped++;
+        resetViewerTranslateButton();
+        continue;
+      }
+    }
+    // 2) 无引用（音频等）：按 id 查找
+    if (!bubble) {
+      bubble = findBubbleByMessageId(main, result.message_id);
+    }
     if (!bubble) {
       // 历史消息常被虚拟列表回收：先暂存，气泡再次出现时自动挂载
       stashMediaResult(result);
       out.stashed++;
       out.skipped++;
+      if (result.kind === "image") resetViewerTranslateButton();
       showCopyToast(
         result.ok
           ? "识别已完成，气泡暂不可见；滚回该消息即可看到译文"
@@ -2245,6 +2768,7 @@ function applyMediaTranslationDriver(results: MediaTranslationApplyPayload[]) {
       else out.failed++;
     } else {
       out.skipped++;
+      if (result.kind === "image") resetViewerTranslateButton();
     }
   }
   return out;
@@ -2256,11 +2780,7 @@ function resetMediaButtonDriver(bubble: HTMLElement, kind: "image" | "audio") {
     btn.disabled = false;
     btn.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
   }
-  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
-  if (viewerBtn) {
-    viewerBtn.disabled = false;
-    viewerBtn.textContent = "翻译图片";
-  }
+  if (kind === "image") resetViewerTranslateButton();
   bubble.removeAttribute("data-hx-media-translation-requested");
   bubble.removeAttribute("data-hx-media-prefer-viewer");
   if (bubble.getAttribute("data-hx-media-translation-state") === "pending") {
@@ -2270,20 +2790,31 @@ function resetMediaButtonDriver(bubble: HTMLElement, kind: "image" | "audio") {
 
 function setMediaButtonBusyDriver(messageId: string, kind: "image" | "audio", busy: boolean) {
   const main = document.querySelector("#main");
-  if (!main) return { ok: false };
-  const bubble = findBubbleByMessageId(main, messageId);
-  if (!bubble) return { ok: false };
+  const w = window as HxOpenImageWindow;
+  let bubble: HTMLElement | undefined =
+    (main ? findBubbleByMessageId(main, messageId) : undefined)
+    || (w.__hxOpenImageBubble && w.__hxOpenImageBubble.isConnected ? w.__hxOpenImageBubble : undefined);
+  // 图片：无论气泡是否仍在 DOM，都必须同步大图页按钮状态（否则会永远卡在「识别翻译中」）
+  if (kind === "image") {
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    if (viewerBtn) {
+      viewerBtn.disabled = busy;
+      viewerBtn.textContent = busy ? "识别翻译中…" : "翻译图片";
+    }
+    if (!busy) {
+      document.documentElement.removeAttribute("data-hx-media-viewer-pending");
+      w.__hxViewerMediaPending = null;
+    } else if (messageId) {
+      queueViewerMediaPending(messageId);
+    }
+  }
+  if (!bubble) return { ok: !busy || kind === "image" };
   const btn = bubble.querySelector("[data-hx-media-translate-button]") as HTMLButtonElement | null;
   if (btn) {
     btn.disabled = busy;
     btn.textContent = busy
       ? (kind === "image" ? "识别翻译中…" : "转写翻译中…")
       : (kind === "image" ? "点击翻译图片" : "点击翻译语音");
-  }
-  const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
-  if (viewerBtn && kind === "image") {
-    viewerBtn.disabled = busy;
-    viewerBtn.textContent = busy ? "识别翻译中…" : "翻译图片";
   }
   if (busy) {
     bubble.setAttribute("data-hx-media-translation-state", "pending");
@@ -2303,12 +2834,25 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
   + ";var findBubbleImageElement=" + findBubbleImageElement.toString()
   + ";var mediaKindForBubble=" + mediaKindForBubble.toString()
   + ";var resolveBubbleMessageId=" + resolveBubbleMessageId.toString()
+  + ";var isComposeMediaPreview=" + isComposeMediaPreview.toString()
+  + ";var ensureMediaResultSlot=" + ensureMediaResultSlot.toString()
+  + ";var resolveOpenImageBubble=" + resolveOpenImageBubble.toString()
+  + ";var clearOpenImageStamp=" + clearOpenImageStamp.toString()
+  + ";var stampOpenImageBubble=" + stampOpenImageBubble.toString()
+  + ";var inferOpenImageBubbleFromViewer=" + inferOpenImageBubbleFromViewer.toString()
+  + ";var resetViewerTranslateButton=" + resetViewerTranslateButton.toString()
+  + ";var queueViewerMediaPending=" + queueViewerMediaPending.toString()
   + ";var installImageOpenTracker=" + installImageOpenTracker.toString()
   + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
   + ";var ensureMediaViewerTranslateUi=" + ensureMediaViewerTranslateUi.toString()
   + ";var showCopyToast=" + showCopyToast.toString()
   + ";var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX)
+  + ";var parseCssRgb=" + parseCssRgb.toString()
+  + ";var relativeLuminance=" + relativeLuminance.toString()
+  + ";var isDarkSurface=" + isDarkSurface.toString()
+  + ";var hxThemePalette=" + hxThemePalette.toString()
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
+  + ";var styleTranslationActionButton=" + styleTranslationActionButton.toString()
   + ";var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
@@ -2321,7 +2865,12 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
 
 export const buildApplyTranslationResultsInjection = (results: TranslationApplyResult[]): string =>
   "(function(){var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX)
+  + ";var parseCssRgb=" + parseCssRgb.toString()
+  + ";var relativeLuminance=" + relativeLuminance.toString()
+  + ";var isDarkSurface=" + isDarkSurface.toString()
+  + ";var hxThemePalette=" + hxThemePalette.toString()
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
+  + ";var styleTranslationActionButton=" + styleTranslationActionButton.toString()
   + ";var styleBubbleMetaClearance=" + styleBubbleMetaClearance.toString()
   + ";var removeExistingTranslation=" + removeExistingTranslation.toString()
   + ";var appendTranslationDivider=" + appendTranslationDivider.toString()
@@ -2354,6 +2903,7 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     var findBubbleImageElement=${findBubbleImageElement.toString()};
     var canvasImageToJpegBase64=${canvasImageToJpegBase64.toString()};
     var waitImageDecoded=${waitImageDecoded.toString()};
+    var isComposeMediaPreview=${isComposeMediaPreview.toString()};
     var findOpenMediaViewer=${findOpenMediaViewer.toString()};
     var extractImageFromOpenViewer=${extractImageFromOpenViewer.toString()};
     var extractImageFromWaStore=${extractImageFromWaStore.toString()};
@@ -2361,7 +2911,15 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     var extractAudioPayload=${extractAudioPayload.toString()};
     var mediaCaptureRectForBubble=${mediaCaptureRectForBubble.toString()};
     var resetMediaButtonDriver=${resetMediaButtonDriver.toString()};
+    var resetViewerTranslateButton=${resetViewerTranslateButton.toString()};
+    var queueViewerMediaPending=${queueViewerMediaPending.toString()};
     var resolveBubbleMessageId=${resolveBubbleMessageId.toString()};
+    var mediaKindForBubble=${mediaKindForBubble.toString()};
+    var ensureMediaResultSlot=${ensureMediaResultSlot.toString()};
+    var resolveOpenImageBubble=${resolveOpenImageBubble.toString()};
+    var clearOpenImageStamp=${clearOpenImageStamp.toString()};
+    var stampOpenImageBubble=${stampOpenImageBubble.toString()};
+    var inferOpenImageBubbleFromViewer=${inferOpenImageBubbleFromViewer.toString()};
     var installImageOpenTracker=${installImageOpenTracker.toString()};
     var findBubbleByMessageId=${findBubbleByMessageId.toString()};
     var mediaMessageIdKeys=${mediaMessageIdKeys.toString()};
@@ -2372,8 +2930,64 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
     try { ensureMediaViewerTranslateUi(); } catch (e) {}
     var main=document.querySelector("#main");
     var out={requests:[],errors:[],capture_fallbacks:[]};
-    if(!main) return out;
-    var nodes=Array.from(main.querySelectorAll("[data-hx-media-translation-requested]"));
+    if(!main){
+      resetViewerTranslateButton();
+      return out;
+    }
+    var nodeSet=new Set();
+    Array.from(main.querySelectorAll("[data-hx-media-translation-requested]")).forEach(function(n){ nodeSet.add(n); });
+    // 大图页排队：气泡被回收时仍可从引用 / document 属性找回
+    var wOpen=window;
+    var refBubble=wOpen.__hxOpenImageBubble;
+    if(refBubble && refBubble.isConnected && refBubble.getAttribute("data-hx-media-translation-requested")==="image"){
+      nodeSet.add(refBubble);
+    }
+    var pendingId=document.documentElement.getAttribute("data-hx-media-viewer-pending")
+      || (wOpen.__hxViewerMediaPending && wOpen.__hxViewerMediaPending.message_id)
+      || "";
+    if(pendingId && nodeSet.size===0){
+      var recovered=resolveOpenImageBubble(main, pendingId) || findBubbleByMessageId(main, pendingId);
+      if(recovered){
+        recovered.setAttribute("data-hx-media-translation-requested","image");
+        recovered.setAttribute("data-hx-media-prefer-viewer","1");
+        recovered.setAttribute("data-hx-media-awaiting-id", pendingId);
+        recovered.setAttribute("data-hx-media-msg-id", pendingId);
+        nodeSet.add(recovered);
+      } else {
+        // 气泡完全不可见：仍用大图截取继续识别，结果暂存待回写
+        var viewerOnly=findOpenMediaViewer();
+        if(viewerOnly){
+          var mediaEl0=viewerOnly.img||viewerOnly.canvas;
+          var rect0=null;
+          if(mediaEl0){
+            var vr0=mediaEl0.getBoundingClientRect();
+            if(vr0.width>=40&&vr0.height>=24){
+              rect0={x:Math.max(0,Math.floor(vr0.x)),y:Math.max(0,Math.floor(vr0.y)),width:Math.floor(vr0.width),height:Math.floor(vr0.height)};
+            }
+          }
+          var alt0=null;
+          try { alt0=await withTimeout(extractImageFromOpenViewer(), 8000, "viewer_extract_timeout"); } catch(e) {}
+          if(rect0 || (alt0 && alt0.bytes>=800)){
+            out.capture_fallbacks.push({
+              message_id:pendingId,
+              kind:"image",
+              rect:rect0,
+              prefer_viewer:true,
+              alt_base64: alt0 && alt0.bytes>=800 ? alt0.base64 : null,
+              alt_mime: alt0 && alt0.bytes>=800 ? alt0.mime : null,
+              alt_bytes: alt0 && alt0.bytes>=800 ? alt0.bytes : 0
+            });
+            document.documentElement.removeAttribute("data-hx-media-viewer-pending");
+            wOpen.__hxViewerMediaPending=null;
+            return out;
+          }
+        }
+        resetViewerTranslateButton();
+        out.errors.push({message_id:pendingId,kind:"image",error:"viewer_image_not_ready"});
+        return out;
+      }
+    }
+    var nodes=Array.from(nodeSet);
     // 图片：抽取（含大图页）+ 屏幕截取，主进程按清晰度择优
     for (var i=0;i<nodes.length;i++){
       var bubble=nodes[i];
@@ -2391,10 +3005,10 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
       if(bubble.getAttribute("data-hx-media-translation-state")==="pending") continue;
       try {
         var payload=kind==="image"
-          ? await withTimeout(extractImagePayload(bubble), 20000, "media_extract_timeout")
+          ? await withTimeout(extractImagePayload(bubble), 18000, "media_extract_timeout")
           : await withTimeout(extractAudioPayload(bubble), 20000, "media_extract_timeout");
         if(kind==="image"){
-          var preferViewer=bubble.getAttribute("data-hx-media-prefer-viewer")==="1";
+          var preferViewer=bubble.getAttribute("data-hx-media-prefer-viewer")==="1" || !!document.documentElement.getAttribute("data-hx-media-viewer-pending");
           var rect=null;
           var viewer=findOpenMediaViewer();
           if(preferViewer && viewer){
@@ -2407,9 +3021,9 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
             }
           }
           if(!rect && !preferViewer) rect=mediaCaptureRectForBubble(bubble);
-          // 大图模式：丢掉过小的缩略抽取，避免 2KB 糊图送去 OCR
+          // 大图/贴纸：800B 起可用；主进程再择优
           var altBase64=null, altMime=null, altBytes=0;
-          if(payload&&payload.base64&&payload.bytes>=(preferViewer?2500:400)){
+          if(payload&&payload.base64&&payload.bytes>=(preferViewer?800:400)){
             altBase64=payload.base64;
             altMime=payload.mime;
             altBytes=payload.bytes;
@@ -2453,8 +3067,25 @@ export const buildDrainMediaTranslationRequestsInjection = (): string =>
         bubble.removeAttribute("data-hx-media-translation-requested");
       } catch (e) {
         if(kind==="image"){
-          var preferViewer2=bubble.getAttribute("data-hx-media-prefer-viewer")==="1";
-          if(preferViewer2){
+          var preferViewer2=bubble.getAttribute("data-hx-media-prefer-viewer")==="1" || !!document.documentElement.getAttribute("data-hx-media-viewer-pending");
+          var viewer2=findOpenMediaViewer();
+          // 抽取超时：大图模式仍可截屏继续，不要直接失败卡死按钮
+          if(preferViewer2 && viewer2){
+            var mediaEl2=viewer2.img||viewer2.canvas;
+            var rectTimeout=null;
+            if(mediaEl2){
+              var vr2=mediaEl2.getBoundingClientRect();
+              if(vr2.width>=40&&vr2.height>=24){
+                rectTimeout={x:Math.max(0,Math.floor(vr2.x)),y:Math.max(0,Math.floor(vr2.y)),width:Math.floor(vr2.width),height:Math.floor(vr2.height)};
+              }
+            }
+            if(rectTimeout){
+              bubble.setAttribute("data-hx-media-msg-id", messageId);
+              bubble.setAttribute("data-hx-media-awaiting-id", messageId);
+              bubble.removeAttribute("data-hx-media-translation-requested");
+              out.capture_fallbacks.push({message_id:messageId,kind:"image",rect:rectTimeout,prefer_viewer:true,alt_base64:null,alt_mime:null,alt_bytes:0});
+              continue;
+            }
             resetMediaButtonDriver(bubble,"image");
             out.errors.push({message_id:messageId,kind:kind,error:"viewer_image_not_ready"});
             continue;
@@ -2484,6 +3115,7 @@ export const buildPrepareMediaImageCaptureInjection = (messageId: string): strin
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
   + ";var isNonMediaImage=" + isNonMediaImage.toString()
+  + ";var isComposeMediaPreview=" + isComposeMediaPreview.toString()
   + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
   + ";var mediaCaptureRectForBubble=" + mediaCaptureRectForBubble.toString()
   + ";var prepareMediaImageCapture=" + prepareMediaImageCapture.toString()
@@ -2509,13 +3141,25 @@ export const buildRestoreMediaImageCaptureInjection = (messageId: string): strin
 
 export const buildApplyMediaTranslationInjection = (results: MediaTranslationApplyPayload[]): string =>
   "(function(){var WA_BUBBLE_META_CLEARANCE_PX=" + JSON.stringify(WA_BUBBLE_META_CLEARANCE_PX)
+  + ";var parseCssRgb=" + parseCssRgb.toString()
+  + ";var relativeLuminance=" + relativeLuminance.toString()
+  + ";var isDarkSurface=" + isDarkSurface.toString()
+  + ";var hxThemePalette=" + hxThemePalette.toString()
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
+  + ";var styleTranslationActionButton=" + styleTranslationActionButton.toString()
   + ";var showCopyToast=" + showCopyToast.toString()
   + ";var isNonMediaImage=" + isNonMediaImage.toString()
+  + ";var isComposeMediaPreview=" + isComposeMediaPreview.toString()
+  + ";var findBubbleImageElement=" + findBubbleImageElement.toString()
+  + ";var mediaKindForBubble=" + mediaKindForBubble.toString()
   + ";var findOpenMediaViewer=" + findOpenMediaViewer.toString()
   + ";var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
+  + ";var resolveBubbleMessageId=" + resolveBubbleMessageId.toString()
+  + ";var resetViewerTranslateButton=" + resetViewerTranslateButton.toString()
+  + ";var queueViewerMediaPending=" + queueViewerMediaPending.toString()
+  + ";var ensureMediaResultSlot=" + ensureMediaResultSlot.toString()
   + ";var stashMediaResult=" + stashMediaResult.toString()
   + ";var takeStashedMediaResult=" + takeStashedMediaResult.toString()
   + ";var mountMediaTranslationResult=" + mountMediaTranslationResult.toString()
@@ -2526,26 +3170,41 @@ export const buildSetMediaButtonBusyInjection = (messageId: string, kind: "image
   "(function(){var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
   + ";var bubbleMatchesMessageId=" + bubbleMatchesMessageId.toString()
   + ";var findBubbleByMessageId=" + findBubbleByMessageId.toString()
+  + ";var resetViewerTranslateButton=" + resetViewerTranslateButton.toString()
+  + ";var queueViewerMediaPending=" + queueViewerMediaPending.toString()
   + ";return (" + setMediaButtonBusyDriver.toString() + ")(" + JSON.stringify(messageId) + "," + JSON.stringify(kind) + "," + JSON.stringify(busy) + ");})()";
 
 export const buildResetStuckMediaButtonsInjection = (): string =>
   `(function(){
     var resetMediaButtonDriver=${resetMediaButtonDriver.toString()};
-    var main=document.querySelector("#main");
-    if(!main) return { reset: 0 };
+    var resetViewerTranslateButton=${resetViewerTranslateButton.toString()};
     var n=0;
-    main.querySelectorAll("[data-hx-media-translate-button]").forEach(function(btn){
-      var bubble=btn.closest('[data-testid="msg-container"]');
-      if(!bubble) return;
-      var kind=(btn.getAttribute("data-hx-media-translate-button")==="audio")?"audio":"image";
-      var requested=bubble.getAttribute("data-hx-media-translation-requested");
-      var pending=bubble.getAttribute("data-hx-media-translation-state")==="pending";
-      var busyText=/识别翻译中|转写翻译中/.test(btn.textContent||"");
-      if(requested || pending || (btn.disabled && busyText)){
-        resetMediaButtonDriver(bubble,kind);
+    var main=document.querySelector("#main");
+    if(main){
+      main.querySelectorAll("[data-hx-media-translate-button]").forEach(function(btn){
+        var bubble=btn.closest('[data-testid="msg-container"]');
+        if(!bubble) return;
+        var kind=(btn.getAttribute("data-hx-media-translate-button")==="audio")?"audio":"image";
+        var requested=bubble.getAttribute("data-hx-media-translation-requested");
+        var pending=bubble.getAttribute("data-hx-media-translation-state")==="pending";
+        var busyText=/识别翻译中|转写翻译中/.test(btn.textContent||"");
+        if(requested || pending || (btn.disabled && busyText)){
+          resetMediaButtonDriver(bubble,kind);
+          n++;
+        }
+      });
+      // 图片气泡已不再放 translate-button，仅靠大图页按钮；把残留 requested/pending 也清掉
+      main.querySelectorAll("[data-hx-media-translation-requested],[data-hx-media-translation-state='pending']").forEach(function(bubble){
+        var kind=bubble.getAttribute("data-hx-media-translation-requested")==="audio"?"audio":"image";
+        resetMediaButtonDriver(bubble, kind);
         n++;
-      }
-    });
+      });
+    }
+    var viewerBtn=document.querySelector("[data-hx-media-viewer-translate]");
+    if(viewerBtn && (viewerBtn.disabled || /识别翻译中/.test(viewerBtn.textContent||"") || document.documentElement.getAttribute("data-hx-media-viewer-pending"))){
+      resetViewerTranslateButton();
+      n++;
+    }
     return { reset: n, no_chat_text_logged: true };
   })()`;
 

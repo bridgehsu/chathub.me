@@ -221,6 +221,321 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
   });
 
+  it("does not show viewer translate button without opening a chat image (group false-positive)", () => {
+    // 模拟群聊大头像：高 naturalWidth 但展示很小，且不在 msg-container 内
+    const avatar = document.createElement("img");
+    avatar.src = "blob:https://web.whatsapp.com/group-avatar-hires";
+    avatar.setAttribute("data-testid", "contact-photo");
+    Object.defineProperty(avatar, "naturalWidth", { value: 640 });
+    Object.defineProperty(avatar, "naturalHeight", { value: 640 });
+    avatar.getBoundingClientRect = () =>
+      ({ x: 8, y: 80, width: 40, height: 40, top: 80, left: 8, bottom: 120, right: 48, toJSON: () => ({}) }) as DOMRect;
+    document.querySelector("#main")?.appendChild(avatar);
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.querySelector("[data-hx-media-viewer-translate]")).toBeNull();
+    avatar.remove();
+  });
+
+  it("does not show viewer translate button for compose media-preview without open-id", () => {
+    const preview = document.createElement("div");
+    preview.setAttribute("role", "dialog");
+    preview.setAttribute("data-testid", "media-preview");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/compose-preview";
+    Object.defineProperty(big, "naturalWidth", { value: 1200 });
+    Object.defineProperty(big, "naturalHeight", { value: 800 });
+    big.getBoundingClientRect = () =>
+      ({ x: 40, y: 40, width: 700, height: 500, top: 40, left: 40, bottom: 540, right: 740, toJSON: () => ({}) }) as DOMRect;
+    preview.appendChild(big);
+    document.body.appendChild(preview);
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.querySelector("[data-hx-media-viewer-translate]")).toBeNull();
+    preview.remove();
+  });
+
+  it("viewer button only appears after chat image open-id is set", () => {
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/full-image-2";
+    Object.defineProperty(big, "naturalWidth", { value: 900 });
+    Object.defineProperty(big, "naturalHeight", { value: 500 });
+    big.getBoundingClientRect = () =>
+      ({ x: 20, y: 20, width: 700, height: 420, top: 20, left: 20, bottom: 440, right: 720, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.querySelector("[data-hx-media-viewer-translate]")).toBeNull();
+
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", "true_test@c.us_MSG2");
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.querySelector("[data-hx-media-viewer-translate]")).toBeTruthy();
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+  });
+
+  it("sticker bubble (no image-thumb) gets hint and viewer button on first open", () => {
+    const panel = document.querySelector('[data-testid="conversation-panel-messages"]') as HTMLElement;
+    const bubble = document.createElement("div");
+    bubble.setAttribute("data-id", "true_test@c.us_STK1");
+    bubble.setAttribute("data-testid", "msg-container");
+    // 贴图：无 image-thumb，仅有 sticker + alt=sticker（旧逻辑会误杀）
+    bubble.innerHTML =
+      '<div data-testid="sticker"><img alt="sticker" src="blob:https://web.whatsapp.com/sticker-thumb" width="160" height="160" style="width:160px;height:160px"></div>';
+    panel.appendChild(bubble);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(bubble.querySelector("[data-hx-media-image-hint]")).toBeTruthy();
+
+    const thumb = bubble.querySelector("img") as HTMLImageElement;
+    thumb.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 40, clientY: 40 }));
+    thumb.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 40, clientY: 40 }));
+    expect(document.documentElement.getAttribute("data-hx-open-image-msg-id")).toBe("true_test@c.us_STK1");
+
+    // 贴图大图页：展示约 220px（旧门槛 280 会漏检）
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.alt = "sticker";
+    big.src = "blob:https://web.whatsapp.com/sticker-full";
+    Object.defineProperty(big, "naturalWidth", { value: 512 });
+    Object.defineProperty(big, "naturalHeight", { value: 512 });
+    big.getBoundingClientRect = () =>
+      ({ x: 200, y: 120, width: 220, height: 220, top: 120, left: 200, bottom: 340, right: 420, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn?.click();
+    expect(bubble.getAttribute("data-hx-media-translation-requested")).toBe("image");
+    expect(bubble.getAttribute("data-hx-media-awaiting-id")).toBe("true_test@c.us_STK1");
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+    document.documentElement.removeAttribute("data-hx-open-image-at");
+    (window as unknown as { __hxOpenImageBubble?: HTMLElement | null }).__hxOpenImageBubble = null;
+  });
+
+  it("material-library image (send-animation attr leftover) gets viewer button on first open", () => {
+    // 素材库发出的图：WA 发送动画会在消息行遗留 data-animate-media-preview，不能误判为发送预览
+    const panel = document.querySelector('[data-testid="conversation-panel-messages"]') as HTMLElement;
+    const row = document.createElement("div");
+    row.setAttribute("data-animate-media-preview", "true");
+    row.innerHTML =
+      '<div data-id="true_test@c.us_MAT1" data-testid="msg-container">' +
+      '<div data-testid="image-thumb"><img src="blob:https://web.whatsapp.com/material-img" width="280" height="200"></div>' +
+      "</div>";
+    panel.appendChild(row);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const bubble = document.querySelector('[data-id="true_test@c.us_MAT1"]') as HTMLElement;
+    // 提示照常出现（气泡被识别为图片）
+    expect(bubble.querySelector("[data-hx-media-image-hint]")).toBeTruthy();
+
+    // 用户点开这张图（pointerdown → click，WA 任一时机都可能开大图）
+    const img = bubble.querySelector("img") as HTMLImageElement;
+    img.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 30, clientY: 30 }));
+    img.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 30, clientY: 30 }));
+    expect(document.documentElement.getAttribute("data-hx-open-image-msg-id")).toBe("true_test@c.us_MAT1");
+
+    // 大图页打开：第一次扫描就应出现「翻译图片」
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/material-img-full";
+    Object.defineProperty(big, "naturalWidth", { value: 900 });
+    Object.defineProperty(big, "naturalHeight", { value: 600 });
+    big.getBoundingClientRect = () =>
+      ({ x: 10, y: 10, width: 700, height: 460, top: 10, left: 10, bottom: 470, right: 710, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn?.click();
+    // 绑定必须落在素材图自己的气泡上，不能串到 MSG2/MSG2B
+    expect(bubble.getAttribute("data-hx-media-translation-requested")).toBe("image");
+    expect(bubble.getAttribute("data-hx-media-awaiting-id")).toBe("true_test@c.us_MAT1");
+    expect(document.querySelector('[data-id="true_test@c.us_MSG2"]')?.getAttribute("data-hx-media-translation-requested")).toBeNull();
+    expect(document.querySelector('[data-id="true_test@c.us_MSG2B"]')?.getAttribute("data-hx-media-translation-requested")).toBeNull();
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+    document.documentElement.removeAttribute("data-hx-open-image-at");
+    (window as unknown as { __hxOpenImageBubble?: HTMLElement | null }).__hxOpenImageBubble = null;
+  });
+
+  it("re-binds via last image-pointer geometry when stamp was lost", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const bubble = document.querySelector('[data-id="true_test@c.us_MSG2B"]') as HTMLElement;
+    // 记录一次「点在图片气泡上」的指针（随后模拟 WA 重排导致打戳丢失）
+    bubble.getBoundingClientRect = () =>
+      ({ x: 100, y: 200, width: 300, height: 220, top: 200, left: 100, bottom: 420, right: 400, toJSON: () => ({}) }) as DOMRect;
+    const img = bubble.querySelector("img") as HTMLImageElement;
+    img.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 150, clientY: 250 }));
+
+    // 打戳丢失（WA 虚拟列表重排/换 DOM）
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+    document.documentElement.removeAttribute("data-hx-open-image-job");
+    document.documentElement.removeAttribute("data-hx-open-image-at");
+    (window as unknown as { __hxOpenImageBubble?: HTMLElement | null }).__hxOpenImageBubble = null;
+
+    // 大图页：URL 比对不上（大图与缩略图不同 blob），应走几何反推重新绑定 MSG2B
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/unrelated-full";
+    Object.defineProperty(big, "naturalWidth", { value: 800 });
+    Object.defineProperty(big, "naturalHeight", { value: 500 });
+    big.getBoundingClientRect = () =>
+      ({ x: 10, y: 10, width: 640, height: 400, top: 10, left: 10, bottom: 410, right: 650, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.documentElement.getAttribute("data-hx-open-image-msg-id")).toBe("true_test@c.us_MSG2B");
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn?.click();
+    expect(bubble.getAttribute("data-hx-media-translation-requested")).toBe("image");
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+    document.documentElement.removeAttribute("data-hx-open-image-at");
+    (window as unknown as { __hxOpenImageBubble?: HTMLElement | null }).__hxOpenImageBubble = null;
+  });
+
+  it("clears stale open-image stamp when viewer closed without Escape", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    // 残留：用户上次用 X 按钮关大图，没触发 Esc 清理
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", "true_test@c.us_MSG2");
+    document.documentElement.setAttribute("data-hx-open-image-at", String(Date.now() - 2000));
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    expect(document.documentElement.getAttribute("data-hx-open-image-msg-id")).toBeNull();
+    expect(document.querySelector("[data-hx-media-viewer-translate]")).toBeNull();
+  });
+
+  it("resets viewer translate button even when bubble is gone", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/stuck-full";
+    Object.defineProperty(big, "naturalWidth", { value: 800 });
+    Object.defineProperty(big, "naturalHeight", { value: 500 });
+    big.getBoundingClientRect = () =>
+      ({ x: 10, y: 10, width: 640, height: 400, top: 10, left: 10, bottom: 410, right: 650, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", "true_test@c.us_MSG2");
+    document.documentElement.setAttribute("data-hx-media-viewer-pending", "true_test@c.us_MSG2");
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn.disabled = true;
+    viewerBtn.textContent = "识别翻译中…";
+
+    // 气泡被虚拟列表回收：apply 找不到气泡时也必须复位大图按钮
+    document.querySelector('[data-id="true_test@c.us_MSG2"]')?.remove();
+    run(buildApplyMediaTranslationInjection([{
+      message_id: "true_test@c.us_MSG2",
+      kind: "image",
+      ok: true,
+      recognized_text: "TRUMP",
+      translated_text: "TRUMP",
+      skipped_same_language: true
+    }]));
+
+    const btnAfter = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement | null;
+    expect(btnAfter?.disabled).toBe(false);
+    expect(btnAfter?.textContent).toBe("翻译图片");
+    expect(document.documentElement.getAttribute("data-hx-media-viewer-pending")).toBeNull();
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+  });
+
+  it("queues viewer pending so click stamps drainable request", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const bubble = document.querySelector('[data-id="true_test@c.us_MSG2"]') as HTMLElement;
+    document.documentElement.setAttribute("data-hx-open-image-msg-id", "true_test@c.us_MSG2");
+    bubble.setAttribute("data-hx-media-msg-id", "true_test@c.us_MSG2");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-testid", "media-viewer");
+    const big = document.createElement("img");
+    big.src = "blob:https://web.whatsapp.com/queue-full";
+    Object.defineProperty(big, "naturalWidth", { value: 900 });
+    Object.defineProperty(big, "naturalHeight", { value: 600 });
+    big.getBoundingClientRect = () =>
+      ({ x: 10, y: 10, width: 700, height: 460, top: 10, left: 10, bottom: 470, right: 710, toJSON: () => ({}) }) as DOMRect;
+    dialog.appendChild(big);
+    document.body.appendChild(dialog);
+
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const viewerBtn = document.querySelector("[data-hx-media-viewer-translate]") as HTMLButtonElement;
+    expect(viewerBtn).toBeTruthy();
+    viewerBtn.click();
+    expect(bubble.getAttribute("data-hx-media-translation-requested")).toBe("image");
+    expect(document.documentElement.getAttribute("data-hx-media-viewer-pending")).toBe("true_test@c.us_MSG2");
+    expect(viewerBtn.disabled).toBe(true);
+    expect(viewerBtn.textContent).toBe("识别翻译中…");
+
+    dialog.remove();
+    document.querySelectorAll("[data-hx-media-viewer-translate]").forEach((n) => n.remove());
+    document.documentElement.removeAttribute("data-hx-open-image-msg-id");
+    document.documentElement.removeAttribute("data-hx-media-viewer-pending");
+  });
+
+  it("applies image translation panel onto the stamped bubble root (not a sibling)", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const firstId = "true_test@c.us_MSG2";
+    const secondId = "true_test@c.us_MSG2B";
+    const first = document.querySelector(`[data-id="${firstId}"]`) as HTMLElement;
+    const second = document.querySelector(`[data-id="${secondId}"]`) as HTMLElement;
+    first.setAttribute("data-hx-media-awaiting-id", firstId);
+    first.setAttribute("data-hx-media-msg-id", firstId);
+    first.setAttribute("data-hx-media-translation-state", "pending");
+
+    run(buildApplyMediaTranslationInjection([{
+      message_id: firstId,
+      kind: "image",
+      ok: true,
+      recognized_text: "菜单文字",
+      translated_text: "menu text",
+      provider: "test",
+      low_confidence_language: false,
+      skipped_same_language: false
+    }]));
+
+    expect(first.querySelector("[data-hx-media-translation-panel]")).toBeTruthy();
+    expect(second.querySelector("[data-hx-media-translation-panel]")).toBeNull();
+    const panel = first.querySelector("[data-hx-media-translation-panel]");
+    expect(first.contains(panel)).toBe(true);
+    expect(first.querySelector("[data-hx-media-result-slot]")?.contains(panel)).toBe(true);
+  });
+
   it("applies each image translation result to its own bubble (no cross-overwrite)", () => {
     run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
     const firstId = "true_test@c.us_MSG2";
@@ -406,6 +721,54 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(controls.style.paddingRight).toBe("88px");
     expect(controls.style.width).toBe("100%");
     expect(translated.style.paddingRight).toBe("88px");
+    const action = controls.querySelector("[data-hx-copy-translation-button]") as HTMLButtonElement;
+    expect(action).toBeTruthy();
+    // 浅色面：操作链用高对比蓝；深色面由 isDarkSurface 切换为浅蓝
+    expect(action.style.color.replace(/\s/g, "")).toMatch(/^(#0369a1|#7dd3fc|rgb\(3,105,161\)|rgb\(125,211,252\))$/i);
+    expect(action.style.background).toBe("transparent");
+  });
+
+  it("media OCR panel uses theme-aware high-contrast colors on dark bubble", () => {
+    run(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const firstId = "true_test@c.us_MSG2";
+    const first = document.querySelector(`[data-id="${firstId}"]`) as HTMLElement;
+    first.setAttribute("data-hx-media-awaiting-id", firstId);
+    first.setAttribute("data-hx-media-msg-id", firstId);
+    first.setAttribute("data-hx-media-translation-state", "pending");
+    first.style.backgroundColor = "rgb(17, 42, 32)";
+    const prev = window.getComputedStyle.bind(window);
+    Object.defineProperty(window, "getComputedStyle", {
+      configurable: true,
+      value: (el: Element) => {
+        if (el === first || (el as HTMLElement).closest?.(`[data-id="${firstId}"]`) === first) {
+          return { backgroundColor: "rgb(17, 42, 32)" } as CSSStyleDeclaration;
+        }
+        try {
+          return prev(el);
+        } catch {
+          return { backgroundColor: "rgba(0, 0, 0, 0)" } as CSSStyleDeclaration;
+        }
+      }
+    });
+
+    run(buildApplyMediaTranslationInjection([{
+      message_id: firstId,
+      kind: "image",
+      ok: true,
+      recognized_text: "识别示例",
+      translated_text: "translated sample",
+      skipped_same_language: false
+    }]));
+
+    const panel = first.querySelector("[data-hx-media-translation-panel]") as HTMLElement;
+    const recognized = first.querySelector("[data-hx-media-recognized]") as HTMLElement;
+    const translated = panel?.querySelector("[data-hx-translated]") as HTMLElement;
+    const action = panel?.querySelector("button") as HTMLButtonElement;
+    expect(panel).toBeTruthy();
+    const norm = (c: string) => c.replace(/\s/g, "").toLowerCase();
+    expect(norm(recognized.style.color)).toMatch(/^(#f1f5f9|rgb\(241,245,249\))$/);
+    expect(norm(translated.style.color)).toMatch(/^(#4ade80|rgb\(74,222,128\))$/);
+    expect(norm(action.style.color)).toMatch(/^(#7dd3fc|rgb\(125,211,252\))$/);
   });
 
   it("recollects a manually requested translated bubble once without duplicate blocks", () => {
