@@ -3,9 +3,17 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
+import { loadConfig } from "../config.js";
 import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { getPrisma } from "../db.js";
 import { requirePermission } from "../rbac/middleware.js";
+import {
+  activityIngestSchema,
+  aggregateAppUsage,
+  ingestActivityEvents,
+  listActivityEvents,
+  purgeExpiredActivityEvents
+} from "./activity.js";
 
 const PAGE_SIZE_MAX = 100;
 const registerSchema = z.object({
@@ -20,6 +28,31 @@ const inventorySchema = z.object({
   items: z.array(z.object({ name: z.string().min(1).max(256), version: z.string().max(128).optional(), install_path: z.string().max(1024).optional(), publisher: z.string().max(256).optional(), source: z.string().max(128).optional(), process_ids: z.array(z.number().int().nonnegative()).max(1000).default([]) }).strict()).max(10_000)
 }).strict();
 const createCommandSchema = z.object({ device_id: z.string().min(1).max(64), command: z.string().min(1).max(10_000) }).strict();
+const activityQuerySchema = z.object({
+  event_type: z.string().max(64).optional(),
+  app_name: z.string().max(256).optional(),
+  date_from: z.string().optional(),
+  date_to: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(PAGE_SIZE_MAX).default(50)
+});
+const appUsageQuerySchema = z.object({
+  device_id: z.string().min(1).max(64).optional(),
+  date_from: z.string().optional(),
+  date_to: z.string().optional()
+});
+const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/**
+ * 行为上报专用 body 上限（Fastify 默认只有 1 MiB）。
+ * 一批几百条事件带上窗口标题很容易超过 1 MiB，而 413 是非 2xx → agent 永久重传、缓冲排不空。
+ */
+const ACTIVITY_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
+
+function safeDate(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
 const scanConfigSchema = z.object({ macos_paths: z.array(z.string().min(1).max(1024)).max(100), windows_paths: z.array(z.string().min(1).max(1024)).max(100) }).strict();
 const SCAN_CONFIG_KEY = "monitor.scan_config";
 const DEFAULT_SCAN_CONFIG = { macos_paths: ["/Applications", "/System/Applications"], windows_paths: ["C:\\Program Files", "C:\\Program Files (x86)"] };
@@ -100,6 +133,80 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { status: "ok" } });
   });
 
+  /**
+   * 终端行为事件上报（agent → 后端）。
+   * 2xx 语义：agent 收到任意 2xx 会清空本地缓冲，因此必须**落库成功后**才返回；
+   * 落库失败一律返非 2xx，让 agent 重试。脏数据（未知 event_type / 时间戳越界）逐条拒绝
+   * 但仍返 2xx —— 否则 agent 会拿着永远修不好的数据无限重传。
+   * tenant_id 不从请求体取，一律由设备注册记录映射。
+   */
+  app.post("/monitor/agent/activity", { bodyLimit: ACTIVITY_BODY_LIMIT_BYTES }, async (req, reply) => {
+    const parsed = activityIngestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      // 走到这里说明请求结构本身不对（缺 device_id / events 非数组 / 条数超上限），agent 重试也修不好。
+      // 必须记日志，否则现象只是"某台设备的缓冲永远排不空"，无从定位。
+      req.log.warn({ reqId: req.id, issue: parsed.error.issues[0]?.path?.join(".") }, "monitor_activity_invalid_body");
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const body = parsed.data;
+    const device = await prisma.monitorDevice.findUnique({ where: { id: body.device_id } });
+    if (!device || !agentAuthorized(req, device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+
+    const result = body.events.length
+      ? await ingestActivityEvents(prisma, device.id, device.tenantId, body.events)
+      : { received: 0, accepted: 0, duplicated: 0, rejected: 0, rejections: [] };
+
+    // 上报即视为在线，省掉 agent 额外的心跳往返。事件已落库，这一步失败（如设备被并发删除）
+    // 不能把成功的写入变成 5xx —— 否则 agent 会把已入库的数据整批重传。
+    try {
+      await prisma.monitorDevice.update({ where: { id: device.id }, data: { status: "online", lastSeenAt: new Date() } });
+    } catch (error) {
+      req.log.warn({ reqId: req.id, device_id: device.id, err: String(error) }, "monitor_activity_presence_update_failed");
+    }
+    if (result.rejected > 0) {
+      req.log.warn({ reqId: req.id, device_id: device.id, rejected: result.rejected, first: result.rejections[0] }, "monitor_activity_rejected_rows");
+    }
+    return reply.send({ ok: true, data: result });
+  });
+
+  app.get<{ Params: { id: string }; Querystring: Record<string, string> }>("/monitor/devices/:id/activity", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => {
+    const parsedQuery = activityQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const q = parsedQuery.data;
+    const tenantId = req.user!.tenant_id;
+    const device = await prisma.monitorDevice.findFirst({ where: { id: req.params.id, tenantId }, select: { id: true } });
+    if (!device) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    const { data, total } = await listActivityEvents(prisma, {
+      deviceId: device.id,
+      tenantId,
+      eventType: q.event_type,
+      appName: q.app_name,
+      dateFrom: safeDate(q.date_from),
+      dateTo: safeDate(q.date_to),
+      page: q.page,
+      pageSize: q.page_size
+    });
+    return reply.send({ ok: true, data, pagination: { page: q.page, page_size: q.page_size, returned: data.length, filtered_total: total } });
+  });
+
+  app.get<{ Querystring: Record<string, string> }>("/monitor/activity/app-usage", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => {
+    const parsedQuery = appUsageQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const q = parsedQuery.data;
+    const tenantId = req.user!.tenant_id;
+    if (q.device_id) {
+      const device = await prisma.monitorDevice.findFirst({ where: { id: q.device_id, tenantId }, select: { id: true } });
+      if (!device) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    }
+    const usage = await aggregateAppUsage(prisma, {
+      tenantId,
+      deviceId: q.device_id,
+      dateFrom: safeDate(q.date_from),
+      dateTo: safeDate(q.date_to)
+    });
+    return reply.send({ ok: true, data: usage.data, meta: { scanned: usage.scanned, truncated: usage.truncated } });
+  });
+
   app.post("/monitor/agent/software-inventory", async (req, reply) => {
     const body = inventorySchema.parse(req.body);
     const device = await prisma.monitorDevice.findUnique({ where: { id: body.device_id } });
@@ -160,4 +267,21 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
     const [total, rows] = await Promise.all([prisma.monitorCommand.count({ where }), prisma.monitorCommand.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize })]);
     return reply.send({ ok: true, data: rows.map((c) => ({ id: c.id, device_id: c.deviceId, command: c.command, status: c.status, output: c.output, exit_code: c.exitCode, created_at: c.createdAt.toISOString(), updated_at: c.updatedAt.toISOString() })), pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total } });
   });
+
+  // 行为事件保留期清理：量级远大于软件清单，不清理会无限增长。单测环境不起定时器。
+  const config = loadConfig();
+  if (config.NODE_ENV !== "test") {
+    const sweep = async () => {
+      try {
+        const deleted = await purgeExpiredActivityEvents(prisma, config.MONITOR_ACTIVITY_RETENTION_DAYS);
+        if (deleted > 0) app.log.info({ deleted, retention_days: config.MONITOR_ACTIVITY_RETENTION_DAYS }, "monitor_activity_retention_purged");
+      } catch (error) {
+        app.log.error({ err: { message: String(error) } }, "monitor_activity_retention_failed");
+      }
+    };
+    const timer = setInterval(() => { void sweep(); }, RETENTION_SWEEP_INTERVAL_MS);
+    timer.unref();
+    app.addHook("onClose", async () => { clearInterval(timer); });
+    void sweep();
+  }
 }

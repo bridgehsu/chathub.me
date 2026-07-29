@@ -154,6 +154,28 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+// Desktop metadata-only crash reports. Never store minidumps, messages, chat text or credentials here.
+model ClientCrashReport {
+  id              String   @id // client generated UUID makes retry idempotent
+  tenantId        String   @map("tenant_id")
+  userId          String   @map("user_id")
+  type            String
+  process         String
+  errorName       String?  @map("error_name")
+  stack           String?
+  reason          String?
+  exitCode        Int?     @map("exit_code")
+  appVersion      String   @map("app_version")
+  platform        String
+  electronVersion String   @map("electron_version")
+  occurredAt      DateTime @map("occurred_at")
+  receivedAt      DateTime @default(now()) @map("received_at")
+
+  @@index([tenantId, receivedAt], map: "ix_client_crash_tenant_received")
+  @@index([userId, receivedAt], map: "ix_client_crash_user_received")
+  @@map("client_crash_reports")
+}
+
 model SystemSetting {
   id             String   @id @default(cuid())
   tenantId       String   @map("tenant_id")
@@ -733,6 +755,7 @@ model MonitorDevice {
   updatedAt      DateTime @updatedAt @map("updated_at")
   commands       MonitorCommand[]
   software       MonitorSoftware[]
+  activityEvents DeviceActivityEvent[]
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
   @@index([tenantId, status], map: "ix_monitor_device_tenant_status")
@@ -770,6 +793,34 @@ model MonitorSoftware {
 
   @@index([deviceId, name], map: "ix_monitor_software_device_name")
   @@map("monitor_software")
+}
+
+// 终端行为事件流（agent 每 10s 级采集，量远大于软件清单）。
+// 与 monitor_software 的"当前快照"互补：此表是时间序列，只增不改。
+// tenantId 由 device 注册记录映射得到，不信任 agent 上报。
+//
+// 幂等只靠 eventId 一个唯一索引：
+//   agent 带 event_id（UUID）→ 直接用；未带或格式非法 → 由 (device|event_id 原文|type|ts|pid|app) 派生一个稳定 UUID 写进同一列。
+//   这样"精确一次入库"对新老 agent 都成立，而表上只维护一个唯一索引（高写入表每多一个唯一索引就多一份写成本）。
+// 主键仍用自增：随机 UUID 作主键会让这张高写入时序表的 B-tree 插入点四处跳，写放大和碎片都更差。
+model DeviceActivityEvent {
+  id           Int   @id @default(autoincrement())
+  eventId      String?  @unique(map: "uq_activity_event_id") @map("event_id") // 新行一定有值；可空只为兼容加列前的存量行
+  deviceId     String   @map("device_id")
+  tenantId     String   @map("tenant_id")
+  eventType    String   @map("event_type")   // app_focus|process_start|process_stop|user_idle|user_active
+  eventTs      DateTime @map("event_ts")     // 客户端 timestamp(ms) 转换，存在时钟漂移
+  appName      String?  @map("app_name")
+  windowTitle  String?  @map("window_title")
+  processId    BigInt?  @map("process_id")
+  detail       String?                                            // agent 自由结构，如 previous_app / previous_duration_secs
+  receivedAt   DateTime @default(now()) @map("received_at") // 服务端接收时间，时钟漂移时以此为准
+  device       MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, eventTs], map: "idx_activity_device_ts")
+  @@index([tenantId, eventTs], map: "idx_activity_tenant_ts")
+  @@index([receivedAt], map: "idx_activity_received_at") // 保留期清理按 received_at 扫描
+  @@map("device_activity_events")
 }
 
 model TakeoverSession {

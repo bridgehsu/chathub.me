@@ -100,6 +100,7 @@ import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
+import { CrashReportQueue, type CrashReportInput } from "./crash-report.js";
 import {
   buildTakeoverMaskApplyInjection,
   buildTakeoverMaskClearInjection,
@@ -177,6 +178,12 @@ let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 /** 渲染进程登录后同步过来的 access token；Send Guard 拉规则优先用它。 */
 let mainProcessAccessToken: string | null = null;
+const crashReportQueue = new CrashReportQueue({
+  userDataPath: () => app.getPath("userData"),
+  appVersion: () => app.getVersion(),
+  platform: process.platform,
+  electronVersion: process.versions.electron || "unknown"
+});
 let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
@@ -445,7 +452,72 @@ function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void 
   archiveTrace.updateAccessToken(token);
   outboundTranslationAccessToken = token;
   mainProcessAccessToken = token;
+  void crashReportQueue.flush(backendBaseUrl(), token);
   diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
+}
+
+function recordCrashReport(report: CrashReportInput): void {
+  crashReportQueue.record(report);
+  const token = (mainProcessAccessToken || backendAccessToken || "").trim();
+  if (token) void crashReportQueue.flush(backendBaseUrl(), token);
+}
+
+type QaCrashTestType = "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed";
+
+/** Development builds always expose the panel; packaged QA builds are stamped in metadata. */
+function isQaCrashTestEnabled(): boolean {
+  if (!app.isPackaged) return true;
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { qaCrashTestEnabled?: unknown };
+    return packageJson.qaCrashTestEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function triggerQaCrashTest(type: QaCrashTestType): void {
+  switch (type) {
+    case "main_exception":
+      setTimeout(() => { throw new Error("QaMainException"); }, 0);
+      return;
+    case "main_rejection":
+      setTimeout(() => { void Promise.reject(new Error("QaMainRejection")); }, 0);
+      return;
+    case "renderer_crashed":
+      win?.webContents.forcefullyCrashRenderer();
+      return;
+    case "child_process_gone":
+      // A deterministic QA smoke test for the report pipeline. Release-gate testing
+      // should still force-stop a real GPU/Utility process on Windows.
+      recordCrashReport({ type, process: "QA_Utility", reason: "qa_manual_test" });
+      return;
+    case "previous_run_crashed":
+      // Exit without will-quit cleanup; the next launch must detect the active marker.
+      setTimeout(() => process.exit(1), 100);
+  }
+}
+
+const DEV_CRASH_TEST_TYPES: CrashReportInput["type"][] = [
+  "main_exception", "main_rejection", "renderer_exception", "renderer_rejection",
+  "renderer_crashed", "child_process_gone", "previous_run_crashed"
+];
+
+/** Development-only smoke test for the complete local queue and upload path. */
+function scheduleDevCrashReportTest(): void {
+  if (app.isPackaged) return;
+  const requested = (process.env.HX_CRASH_TEST_TYPES || "").split(",").map((value) => value.trim());
+  const types = requested.filter((value): value is CrashReportInput["type"] => DEV_CRASH_TEST_TYPES.includes(value as CrashReportInput["type"]));
+  if (!types.length) return;
+  setTimeout(() => {
+    for (const type of types) {
+      recordCrashReport({
+        type,
+        process: type.startsWith("renderer") ? "desktop_renderer" : type === "child_process_gone" ? "GPU" : "main",
+        error_name: type.includes("exception") || type.includes("rejection") ? "DevelopmentCrashTest" : undefined,
+        reason: "development_test"
+      });
+    }
+  }, 5_000);
 }
 
 function stopWaPresenceHeartbeat(reason?: string): void {
@@ -1965,6 +2037,12 @@ async function createWhatsAppView(
   });
   wc.on("render-process-gone", (_e, details) => {
     diagLog("wa_render_gone", { reason: details.reason });
+    recordCrashReport({
+      type: "renderer_crashed",
+      process: "whatsapp_webcontents",
+      reason: details.reason,
+      exit_code: details.exitCode
+    });
     const wasCurrent = currentWaEnvironmentHash === environmentHash;
     cachedWaViews.delete(environmentHash);
     if (wasCurrent) {
@@ -2091,6 +2169,28 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("hx:qa-crash:is-enabled", () => ({ enabled: isQaCrashTestEnabled() }));
+  ipcMain.handle("hx:qa-crash:trigger", async (_event, payload: unknown) => {
+    if (!isQaCrashTestEnabled()) return { ok: false, error: "qa_build_required" };
+    const type = (payload && typeof payload === "object" ? (payload as { type?: unknown }).type : "") as QaCrashTestType;
+    if (!["main_exception", "main_rejection", "renderer_crashed", "child_process_gone", "previous_run_crashed"].includes(type)) {
+      return { ok: false, error: "invalid_qa_crash_type" };
+    }
+    triggerQaCrashTest(type);
+    return { ok: true };
+  });
+  ipcMain.handle("hx:crash:record", async (_event, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const type = p.type;
+    if (type !== "renderer_exception" && type !== "renderer_rejection") return { ok: false, error: "invalid_crash_type" };
+    recordCrashReport({
+      type,
+      process: "desktop_renderer",
+      error_name: typeof p.error_name === "string" ? p.error_name.slice(0, 128) : undefined,
+      stack: typeof p.stack === "string" ? p.stack.slice(0, 8000) : undefined
+    });
+    return { ok: true };
+  });
   ipcMain.handle("hx:app:get-meta", () => ({
     version: app.getVersion(),
     release_platform:
@@ -4211,6 +4311,9 @@ function createWindow(): void {
       }, Number(process.env.HX_VERIFY_DELAY || (VERIFY_TARGET === "wa" ? 6000 : 900)));
     }
   });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    recordCrashReport({ type: "renderer_crashed", process: "desktop_renderer", reason: details.reason, exit_code: details.exitCode });
+  });
   win.webContents.on("did-fail-load", (_e, code, desc) => {
     console.error("[hx] renderer failed:", code, desc);
     if (VERIFY) app.exit(1);
@@ -4225,12 +4328,32 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  crashReportQueue.beginRun();
+  process.on("uncaughtException", (error) => {
+    recordCrashReport({ type: "main_exception", process: "main", error_name: error.name, stack: error.stack });
+    // The exception itself has been synchronously persisted to the local queue.
+    // Do not create an additional "previous_run_crashed" record on next launch.
+    crashReportQueue.markCleanExit();
+    // Registering this listener otherwise changes Node's default behavior and
+    // keeps a potentially corrupted main process alive.
+    app.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const error = reason instanceof Error ? reason : undefined;
+    recordCrashReport({ type: "main_rejection", process: "main", error_name: error?.name || "UnhandledRejection", stack: error?.stack });
+  });
+  app.on("child-process-gone", (_event, details) => {
+    recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });
+  });
   registerIpc();
   createWindow();
+  scheduleDevCrashReportTest();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on("will-quit", () => crashReportQueue.markCleanExit());
 
 let presenceOfflineFlushOnQuitStarted = false;
 app.on("before-quit", (e) => {

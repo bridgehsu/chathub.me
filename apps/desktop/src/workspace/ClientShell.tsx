@@ -18,6 +18,7 @@ import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import { TranslationSettingsBadge } from "./TranslationSettingsBadge";
+import { QaCrashTestPanel } from "./QaCrashTestPanel";
 import { ImPage } from "../im/ImPage";
 import { openImSocket } from "../im/imSocket";
 import type { ToolPanel } from "../state/useWorkspace";
@@ -1226,6 +1227,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <span className="hx-authbar__spacer" />
         <TranslationSettingsBadge />
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
+        <QaCrashTestPanel />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
       ) : null}

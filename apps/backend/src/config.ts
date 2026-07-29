@@ -27,7 +27,9 @@ const schema = z.object({
   SPEECH_SEGMENT_DURATION_SECONDS: z.coerce.number().optional(),
   SPEECH_SEGMENT_MAX_CONCURRENCY: z.coerce.number().optional(),
   SPEECH_MAX_DURATION_SECONDS: z.coerce.number().optional(),
-  SPEECH_MAX_FILE_SIZE_MB: z.coerce.number().optional()
+  SPEECH_MAX_FILE_SIZE_MB: z.coerce.number().optional(),
+  // 终端行为事件保留天数：超期由后台定时任务删除（行为事件量远大于软件清单，必须清理）。
+  MONITOR_ACTIVITY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90)
 });
 
 function base64Bytes(v: string): number {

@@ -150,6 +150,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       try {
+        const accessToken = apiClient.tokens.getAccess();
+        if (accessToken) void window.hx?.auth?.syncAccessToken?.(accessToken, "restore");
         const me = await getMe();
         if (!alive) return;
         setUser(normalizeAuthUser(me));

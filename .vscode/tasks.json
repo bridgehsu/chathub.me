@@ -53,20 +53,11 @@
     {
       "label": "启动: Desktop",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop dev",
+      "command": "pnpm --filter @hx/desktop run dev:electron",
       "options": {
         "cwd": "${workspaceFolder}"
       },
-      "isBackground": true,
-      "problemMatcher": {
-        "owner": "hx-desktop",
-        "pattern": { "regexp": "^$" },
-        "background": {
-          "activeOnStart": true,
-          "beginsPattern": ".",
-          "endsPattern": "(Local:|ready in|Electron)"
-        }
-      },
+      "problemMatcher": [],
       "presentation": {
         "reveal": "always",
         "panel": "dedicated",
@@ -160,6 +151,23 @@
       }
     },
     {
+      "label": "数据库: 部署 Prisma 迁移（含崩溃日志）",
+      "detail": "将所有待执行的后端 Prisma migration 部署到配置的 PostgreSQL 数据库。已有数据库需先完成迁移基线。",
+      "type": "shell",
+      "command": "pnpm --filter @hx/backend exec prisma migrate deploy",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
       "label": "部署: Admin Web (production)",
       "type": "shell",
       "command": "pnpm --filter @hx/admin-web run deploy",
@@ -192,7 +200,40 @@
       }
     },
     {
-      "label": "打包: Desktop (macOS ARM DMG)",
+      "label": "打包: Desktop 正式包 (Windows)",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run dist:win",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "打包: Desktop QA 测试包 (Windows)",
+      "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run dist:qa-win",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "打包: Desktop 正式包 (macOS ARM DMG)",
       "type": "shell",
       "command": "pnpm --filter @hx/desktop run dist:mac-arm-dmg",
       "options": {
@@ -208,9 +249,43 @@
       }
     },
     {
-      "label": "打包: Desktop (macOS Intel DMG)",
+      "label": "打包: Desktop QA 测试包 (macOS ARM DMG)",
+      "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run dist:qa-mac-arm-dmg",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "打包: Desktop 正式包 (macOS Intel DMG)",
       "type": "shell",
       "command": "bash apps/desktop/bin/build.sh mac-intel-dmg",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-package",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "打包: Desktop QA 测试包 (macOS Intel DMG)",
+      "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
+      "type": "shell",
+      "command": "pnpm --filter @hx/desktop run dist:qa-mac-intel-dmg",
       "options": {
         "cwd": "${workspaceFolder}"
       },

@@ -306,6 +306,13 @@ declare global {
         syncAccessToken(access_token: string, reason?: string): Promise<{ ok?: boolean; error?: string }>;
         onTokenStale(cb: () => void): () => void;
       };
+      crash?: {
+        record(input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }): Promise<{ ok?: boolean; error?: string }>;
+      };
+      qaCrash?: {
+        isEnabled(): Promise<{ enabled?: boolean }>;
+        trigger(type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed"): Promise<{ ok?: boolean; error?: string }>;
+      };
       takeover?: {
         getState(): Promise<{ ok?: boolean; data?: unknown }>;
         refresh(): Promise<{ ok?: boolean; data?: unknown }>;
