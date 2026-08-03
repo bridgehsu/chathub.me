@@ -188,12 +188,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
       try {
-        const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+        const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+        const targetGroupId =
+          (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null)
+          || fallbackGroupId;
         const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
         const result = await launchSession({
           user,
           sessionEnvs,
-          defaultGroupId,
+          defaultGroupId: targetGroupId,
           fingerprint,
           proxy: payload.proxy,
           protocol: payload.protocol
@@ -1008,6 +1011,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           ws.closeSessionConfig();
         }}
         mode={sessionConfigMode}
+        groups={envGroups}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
         initialProxy={editingEnvId ? proxyConfigs[editingEnvId] ?? null : null}
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
