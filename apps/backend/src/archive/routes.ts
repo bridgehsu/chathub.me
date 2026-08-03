@@ -8,6 +8,11 @@ import { requirePermission } from "../rbac/middleware.js";
 import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.js";
 import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import {
+  listBrowseConversationMessages,
+  listBrowseConversations,
+  listBrowseOperators
+} from "./browse.js";
 
 /** WhatsApp 归档：排除 IM（含历史 platform 为空 / whatsapp） */
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
@@ -938,6 +943,59 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     }
     return reply.send({ ok: true, data: { days } });
   });
+
+  // ── 浏览：有归档数据的客服卡片 ──
+  app.get(
+    "/archive/browse/operators",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const data = await listBrowseOperators({
+        tenantId: req.user!.tenant_id,
+        platformWhere: WA_PLATFORM_WHERE
+      });
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  // ── 浏览：某客服下会话列表（单聊/群聊） ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/browse/conversations",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const chatType = req.query.chat_type;
+      const operatorUserId = req.query.operator_user_id;
+      if ((chatType !== "direct" && chatType !== "group") || !operatorUserId) return bad(reply, req);
+      const data = await listBrowseConversations({
+        tenantId: req.user!.tenant_id,
+        platformWhere: WA_PLATFORM_WHERE,
+        operatorUserId,
+        chatType,
+        personFallback: "客服"
+      });
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  // ── 浏览：会话消息（向上滚动：before_sent_at + before_id） ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/browse/messages",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const operatorUserId = req.query.operator_user_id;
+      const conversationRef = req.query.conversation_ref;
+      if (!operatorUserId || !conversationRef) return bad(reply, req);
+      const data = await listBrowseConversationMessages({
+        tenantId: req.user!.tenant_id,
+        platformWhere: WA_PLATFORM_WHERE,
+        operatorUserId,
+        conversationRef,
+        limit: Number(req.query.limit) || 40,
+        beforeSentAt: req.query.before_sent_at,
+        beforeId: req.query.before_id
+      });
+      return reply.send({ ok: true, data });
+    }
+  );
 
   app.put("/archive/retention", { preHandler: [requireAuth, requirePermission("ARCHIVE_RETENTION_WRITE")] }, async (req, reply) => {
     const parsed = retentionSchema.safeParse(req.body);

@@ -1,78 +1,39 @@
 /*
- * #2 聊天归档管理页。接入 GET /archive/messages（明文）。
- * 支持：HTTP(S) 媒体链接预览/下载；兼容历史 base64。
+ * 聊天归档浏览：客服卡片 → 会话（单聊/群聊标签）→ WhatsApp 式气泡 + 向上滚动加载更早消息。
  */
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Table, Select, Input, Badge, Alert, Button, Modal } from "@hx/ui";
-import type { TableColumn } from "@hx/ui";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type UIEvent } from "react";
+import { Alert, Badge, Button, Modal, Tabs } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
-import { listArchivedMessages, listImArchivedMessages, type ArchiveFilters } from "../api/archiveApi";
-import type { ArchivedMessageRow, MsgType } from "../api/types";
-import { useAuth } from "../auth/AuthContext";
-import { can } from "../auth/rbac";
-import { useArchiveFilterOptions } from "../hooks/useArchiveFilterOptions";
-import { useImArchiveFilterOptions } from "../hooks/useImArchiveFilterOptions";
+import {
+  listArchiveBrowseConversations,
+  listArchiveBrowseMessages,
+  listArchiveBrowseOperators,
+  listImArchiveBrowseConversations,
+  listImArchiveBrowseMessages,
+  listImArchiveBrowseOperators
+} from "../api/archiveApi";
+import type {
+  ArchiveBrowseConversation,
+  ArchiveBrowseMessage,
+  ArchiveBrowseOperator,
+  MsgType
+} from "../api/types";
 import { decodeTextBytes } from "../textEncoding";
 import {
   EditHistoryToggle,
   hasEditHistory,
   MessageEditHistoryLoader
 } from "../components/MessageEditHistory";
-import { ChatArchiveExportDialog } from "./ChatArchiveExportDialog";
+import "./chatArchiveBrowse.css";
 
 export type ChatArchiveMode = "whatsapp" | "im";
 
-const CHAT_TYPE_OPTS = [
-  { value: "", label: "全部类型" },
-  { value: "direct", label: "单聊" },
-  { value: "group", label: "群聊" }
-];
-
-const DIR_OPTS = [
-  { value: "", label: "全部方向" },
-  { value: "in", label: "收到" },
-  { value: "out", label: "发送" }
-];
-
-const PAGE_SIZE = 20;
+const PAGE_LIMIT = 40;
 
 type BodyMedia =
   | { kind: "text"; text: string }
   | { kind: "image" | "audio" | "video" | "file"; src: string; mime: string; label: string; caption?: string };
-
-function looksLikeWaId(value: string | null | undefined): boolean {
-  if (!value) return false;
-  const t = value.trim();
-  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t);
-}
-
-/** 单聊：发送→客服名，收到→对方名；群聊：一律该条消息发送者名称 */
-function rowSenderName(row: ArchivedMessageRow): string {
-  if (row.chat_type === "group") {
-    if (row.direction === "out") {
-      const self = row.self_name?.trim();
-      if (self && !looksLikeWaId(self)) return self;
-      const op = row.operator_name?.trim();
-      if (op) return op;
-      return "—";
-    }
-    const peer = row.peer_name?.trim();
-    if (!peer || looksLikeWaId(peer)) return "—";
-    if (row.group_name?.trim() && peer === row.group_name.trim()) return "—";
-    return peer;
-  }
-  if (row.direction === "out") {
-    const op = row.operator_name?.trim();
-    if (op) return op;
-    const self = row.self_name?.trim();
-    if (self && !looksLikeWaId(self)) return self;
-    return "—";
-  }
-  const peer = row.peer_name?.trim();
-  if (!peer || looksLikeWaId(peer)) return "—";
-  return peer;
-}
 
 type MediaKind = Exclude<BodyMedia["kind"], "text">;
 
@@ -122,7 +83,6 @@ function mimeFromUrl(url: string, typeHint?: MsgType): string {
   if (/\.(pdf)(\b|$)/.test(path)) return "application/pdf";
   if (/\.(txt)(\b|$)/.test(path)) return "text/plain; charset=utf-8";
   if (/\.(docx?|xlsx?|pptx?|zip|rar|7z)(\b|$)/.test(path)) return "application/octet-stream";
-  // 消息类型优先：文件消息即使扩展名像图片也按文件处理
   if (typeHint === "file") return "application/octet-stream";
   if (typeHint === "video") return "video/mp4";
   if (typeHint === "voice") return "audio/ogg";
@@ -145,7 +105,6 @@ function extractHttpUrl(text: string): { url: string; caption?: string } | null 
     const caption = text.slice(url.length).trim() || undefined;
     return { url, caption };
   }
-  // 正文中任意位置的链接（兼容历史格式）
   const anywhere = /(https?:\/\/[^\s<>"']+)/i.exec(text);
   if (!anywhere) return null;
   const url = anywhere[1]!;
@@ -171,7 +130,6 @@ function filenameFromUrl(url: string): string {
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) {
-    // 无正文时按消息类型给可读占位（仍无法预览）
     if (type === "image" || type === "sticker") return { kind: "text", text: "[图片未归档]" };
     if (type === "video") return { kind: "text", text: "[视频未归档]" };
     if (type === "voice") return { kind: "text", text: "[语音未归档]" };
@@ -179,7 +137,6 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
     return { kind: "text", text: "—" };
   }
 
-  // 桌面端媒体提取失败时的占位，不误当作可点链接
   if (/^\[(image|video|file|voice|sticker)\]$/i.test(text)) {
     if (type === "image" || type === "sticker" || /^\[image\]$/i.test(text)) {
       return { kind: "text", text: "[图片未归档]" };
@@ -205,7 +162,6 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
     return { kind, src: `data:${mime};base64,${dataUrl[2].replace(/\s/g, "")}`, mime, label: mediaLabel(kind) };
   }
 
-  // 文件占位正文（无 URL / 非 base64）保留可读提示
   if (type === "file" && !looksLikeBase64(text.replace(/\s/g, ""))) {
     return { kind: "text", text: text.startsWith("[") ? text : `[文件] ${text}` };
   }
@@ -232,412 +188,328 @@ function linkStyle(extra?: CSSProperties): CSSProperties {
   };
 }
 
-/** 外发且发送前原文与最终正文不同 → 视为发生过替换，可查看原内容 */
-function hasReplacedPreSend(row: ArchivedMessageRow): boolean {
+function hasReplacedPreSend(row: ArchiveBrowseMessage): boolean {
   if (row.direction !== "out") return false;
   const pre = row.pre_send_body?.trim() || "";
-  const body = (row.body ?? row.preview ?? "").trim();
+  const body = (row.body ?? "").trim();
   if (!pre || !body) return false;
   return pre !== body;
 }
 
-function BodyCell({
-  row,
-  mode,
-  onOpen,
-  onViewOriginal
-}: {
-  row: ArchivedMessageRow;
-  mode: ChatArchiveMode;
-  onOpen: (row: ArchivedMessageRow, media: BodyMedia) => void;
-  onViewOriginal?: (row: ArchivedMessageRow) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const raw = row.body ?? row.preview ?? "";
-  const media = parseMessageBody(raw, row.type);
-  const history = hasEditHistory(row);
-  const showOriginal = mode !== "im" && hasReplacedPreSend(row);
-
-  return (
-    <div style={{ maxWidth: 420 }}>
-      <span className="hx-page-sub" style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        {row.deleted ? <Badge tone="danger">已删除</Badge> : null}
-        {row.edited || (row.edit_count ?? 0) > 0 ? (
-          <Badge tone="neutral">已编辑×{row.edit_count ?? 1}</Badge>
-        ) : null}
-        {row.deleted ? (
-          <span style={{ color: "#999" }}>[已删除]</span>
-        ) : media.kind === "text" ? (
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 280 }} title={media.text}>
-            {media.text}
-          </span>
-        ) : (
-          <>
-            {media.kind === "image" ? (
-              <img
-                src={media.src}
-                alt={media.label}
-                style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0 }}
-                onClick={() => onOpen(row, media)}
-              />
-            ) : null}
-            {media.kind === "video" ? (
-              <video
-                src={media.src}
-                muted
-                playsInline
-                preload="metadata"
-                style={{ width: 72, height: 48, objectFit: "cover", borderRadius: 4, cursor: "pointer", flexShrink: 0, background: "#111" }}
-                onClick={() => onOpen(row, media)}
-              />
-            ) : null}
-            {media.kind === "file" || media.kind === "audio" ? (
-              <Badge tone="info">
-                {media.label}
-                {media.kind === "file" ? ` · ${filenameFromUrl(media.src)}` : ""}
-              </Badge>
-            ) : null}
-            <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onOpen(row, media)}>
-              {media.kind === "file" ? "预览" : "查看详情"}
-            </button>
-            <a
-              href={media.src}
-              target="_blank"
-              rel="noreferrer"
-              download={media.kind === "file" ? filenameFromUrl(media.src) : undefined}
-              className="hx-page-sub"
-              style={linkStyle()}
-              onClick={(e) => e.stopPropagation()}
-            >
-              下载
-            </a>
-          </>
-        )}
-        {showOriginal ? (
-          <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => onViewOriginal?.(row)}>
-            查看原内容
-          </button>
-        ) : null}
-        {history ? <EditHistoryToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
-      </span>
-      <MessageEditHistoryLoader messageId={row.id} mode={mode} expanded={expanded} />
-    </div>
-  );
+function formatTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString();
 }
 
-/** txt 预览：拉字节后按 UTF-8/GB18030 解码，避免 iframe 强行 UTF-8 导致 GBK 聊天记录乱码。 */
 function TxtFilePreview({ src }: { src: string }) {
   const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
+  const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
-    setText(null);
-    setError(null);
-    void fetch(src)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`http_${res.status}`);
-        const bytes = new Uint8Array(await res.arrayBuffer());
+    (async () => {
+      try {
+        const res = await fetch(src);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
         if (cancelled) return;
-        setText(decodeTextBytes(bytes));
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : "load_failed");
-      });
+        setText(decodeTextBytes(new Uint8Array(buf)));
+      } catch (e) {
+        if (!cancelled) setErr(e instanceof Error ? e.message : "无法加载文本");
+      }
+    })();
     return () => {
       cancelled = true;
     };
   }, [src]);
-
-  if (error) {
-    return <div className="hx-page-sub">文本预览失败（{error}），请下载原文件查看。</div>;
-  }
-  if (text == null) {
-    return <div className="hx-page-sub">加载文本中…</div>;
-  }
+  if (err) return <div className="hx-page-sub">{err}</div>;
+  if (text == null) return <div className="hx-page-sub">加载中…</div>;
   return (
-    <pre
-      style={{
-        margin: 0,
-        whiteSpace: "pre-wrap",
-        wordBreak: "break-word",
-        fontSize: 13,
-        maxHeight: "40vh",
-        overflow: "auto",
-        padding: 12,
-        border: "1px solid var(--hx-border-subtle, #333)",
-        borderRadius: 6,
-        background: "var(--hx-surface-2, #111)"
-      }}
-    >
+    <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: 0, font: "inherit", maxHeight: "60vh", overflow: "auto" }}>
       {text}
     </pre>
   );
 }
 
 function MediaDetail({ media }: { media: BodyMedia }) {
-  if (media.kind === "text") {
-    return <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 13 }}>{media.text}</pre>;
+  if (media.kind === "text") return <div style={{ whiteSpace: "pre-wrap" }}>{media.text}</div>;
+  if (media.kind === "image") {
+    return <img src={media.src} alt={media.label} style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "0 auto" }} />;
   }
-  const fileName = filenameFromUrl(media.src);
-  const isPdf = media.mime.includes("pdf") || /\.pdf(\?|$)/i.test(media.src);
-  const isText = media.mime.startsWith("text/") || /\.txt(\?|$)/i.test(media.src);
+  if (media.kind === "video") {
+    return <video src={media.src} controls style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "0 auto" }} />;
+  }
+  if (media.kind === "audio") {
+    return <audio src={media.src} controls style={{ width: "100%" }} />;
+  }
+  const name = filenameFromUrl(media.src);
+  const isTxt = /\.txt(\b|$)/i.test(name) || media.mime.startsWith("text/");
+  const isPdf = /\.pdf(\b|$)/i.test(name) || media.mime.includes("pdf");
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {media.caption ? <div className="hx-page-sub">说明：{media.caption}</div> : null}
-      {media.kind === "image" ? (
-        <img
-          src={media.src}
-          alt={media.label}
-          style={{ display: "block", maxWidth: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6 }}
-        />
-      ) : null}
-      {media.kind === "audio" ? <audio src={media.src} controls style={{ width: "100%" }} /> : null}
-      {media.kind === "video" ? (
-        <video
-          src={media.src}
-          controls
-          playsInline
-          preload="metadata"
-          style={{ display: "block", width: "100%", maxHeight: "70vh", margin: "0 auto", borderRadius: 6, background: "#000" }}
-        />
-      ) : null}
-      {media.kind === "file" ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div className="hx-page-sub">
-            文件：{fileName}
-            {media.mime ? `（${media.mime}）` : ""}
-          </div>
-          {isPdf ? (
-            <iframe title={fileName} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle, #333)", borderRadius: 6 }} />
-          ) : null}
-          {isText ? <TxtFilePreview src={media.src} /> : null}
-        </div>
-      ) : null}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <a href={media.src} target="_blank" rel="noreferrer" download={fileName} className="hx-btn hx-btn--secondary">
-          下载原文件
-        </a>
-        <a href={media.src} target="_blank" rel="noreferrer" className="hx-btn hx-btn--ghost">
-          新窗口打开
-        </a>
+    <div>
+      <div className="hx-page-sub" style={{ marginBottom: 8 }}>
+        {media.label} · {name}
       </div>
-      <div className="hx-page-sub" style={{ wordBreak: "break-all" }}>
-        {media.src}
-      </div>
+      <a href={media.src} target="_blank" rel="noreferrer" download={name} style={linkStyle({ marginBottom: 12, display: "inline-block" })}>
+        下载
+      </a>
+      {isTxt ? <TxtFilePreview src={media.src} /> : null}
+      {isPdf ? <iframe title={name} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle)" }} /> : null}
     </div>
   );
 }
 
-export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
-  const isIm = mode === "im";
-  const { user, matrix } = useAuth();
-  const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
-  const waFilters = useArchiveFilterOptions();
-  const imFilters = useImArchiveFilterOptions();
-  const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
-  const envOptions = waFilters.envOptions;
-  const [filters, setFilters] = useState<ArchiveFilters>({});
-  const [page, setPage] = useState(1);
-  const [detail, setDetail] = useState<{ row: ArchivedMessageRow; media: BodyMedia } | null>(null);
-  const [originalRow, setOriginalRow] = useState<ArchivedMessageRow | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
-
-  const query = useMemo<ArchiveFilters>(() => {
-    const base = { ...filters, page, page_size: PAGE_SIZE };
-    if (isIm) delete base.env_id;
-    return base;
-  }, [filters, page, isIm]);
-  const { data, loading, error, reload } = useAsync(
-    () => (isIm ? listImArchivedMessages(query) : listArchivedMessages(query)),
-    [query, isIm]
-  );
-
-  function setFilter(patch: Partial<ArchiveFilters>) {
-    setPage(1);
-    setFilters((f) => ({ ...f, ...patch }));
-  }
-
-  const accountLabel = isIm ? "账号" : "客服";
-
-  const cols = useMemo<TableColumn<ArchivedMessageRow>[]>(
-    () => {
-      const base: TableColumn<ArchivedMessageRow>[] = [
-        { key: "sent_at", header: "消息时间", render: (r) => (r.sent_at ? new Date(r.sent_at).toLocaleString() : "—") },
-        { key: "operator_name", header: accountLabel, render: (r) => r.operator_name?.trim() || "—" }
-      ];
-      if (!isIm) {
-        base.push({ key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" });
-      }
-      base.push(
-        {
-          key: "chat_type",
-          header: "类型",
-          render: (r) => (r.chat_type === "group" ? <Badge tone="info">群聊</Badge> : <Badge tone="neutral">单聊</Badge>)
-        },
-        { key: "group_name", header: "群名称", render: (r) => (r.chat_type === "group" ? r.group_name?.trim() || "—" : "-") },
-        { key: "direction", header: "方向", render: (r) => (r.direction === "in" ? "收到" : "发送") },
-        { key: "sender_name", header: "发送者名称", render: (r) => rowSenderName(r) },
-        {
-          key: "body",
-          header: "消息内容",
-          render: (r) => (
-            <BodyCell
-              row={r}
-              mode={mode}
-              onOpen={(row, media) => setDetail({ row, media })}
-              onViewOriginal={(row) => setOriginalRow(row)}
-            />
-          )
-        }
-      );
-      return base;
-    },
-    [isIm, accountLabel, mode]
-  );
-
-  const total = data?.pagination?.filtered_total ?? 0;
-  const hasNext = page * PAGE_SIZE < total;
+function BubbleBody({
+  msg,
+  mode,
+  onOpenMedia,
+  onViewOriginal
+}: {
+  msg: ArchiveBrowseMessage;
+  mode: ChatArchiveMode;
+  onOpenMedia: (media: BodyMedia) => void;
+  onViewOriginal?: (msg: ArchiveBrowseMessage) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const media = parseMessageBody(msg.body, msg.type);
+  const history = hasEditHistory(msg);
+  const showOriginal = mode !== "im" && hasReplacedPreSend(msg);
 
   return (
     <div>
-      <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
-      <Alert tone="info">
-        {isIm
-          ? "只读 · 内部 IM 消息归档；编辑/删除为同一条，可展开查看详情；媒体链接可预览/下载。"
-          : "只读 · 消息内容为实际发出内容；若发送前被敏感词/关键词替换，可点「查看原内容」；编辑/删除为同一条，可展开查看详情。"}
-      </Alert>
-
-      <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
-        <Select
-          options={CHAT_TYPE_OPTS}
-          value={filters.chat_type ?? ""}
-          onChange={(e) => setFilter({ chat_type: (e.target.value as ArchiveFilters["chat_type"]) || undefined })}
-        />
-        <Select
-          options={DIR_OPTS}
-          value={filters.direction ?? ""}
-          onChange={(e) => setFilter({ direction: (e.target.value as ArchiveFilters["direction"]) || undefined })}
-        />
-        <Select
-          options={accountOptions}
-          value={filters.operator_user_id ?? ""}
-          onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
-        />
-        {!isIm ? (
-          <Select
-            options={envOptions}
-            value={filters.env_id ?? ""}
-            onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
-          />
-        ) : null}
-        <Input type="date" value={filters.date_from ?? ""} onChange={(e) => setFilter({ date_from: e.target.value || undefined })} />
-        <Input type="date" value={filters.date_to ?? ""} onChange={(e) => setFilter({ date_to: e.target.value || undefined })} />
-        <Button variant="ghost" onClick={reload}>
-          刷新
-        </Button>
-        {canExport ? (
-          <Button variant="primary" onClick={() => setExportOpen(true)}>
-            导出
-          </Button>
-        ) : null}
-      </div>
-
-      <div style={{ marginTop: "var(--hx-space-3)" }}>
-        <AsyncView
-          loading={loading}
-          error={error}
-          data={data}
-          onRetry={reload}
-          isEmpty={(d) => (d.data ?? []).length === 0}
-          emptyTitle="暂无归档记录"
-        >
-          {(d) => (
-            <>
-              <Table columns={cols} rows={d.data ?? []} rowKey={(r) => r.id} />
-              <div className="hx-row" style={{ gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)", alignItems: "center" }}>
-                <Button variant="ghost" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                  上一页
-                </Button>
-                <span className="hx-page-sub">
-                  第 {page} 页 · 共 {total} 条
-                </span>
-                <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-                  下一页
-                </Button>
+      {msg.deleted ? (
+        <span style={{ opacity: 0.65 }}>[已删除]</span>
+      ) : media.kind === "text" ? (
+        <div className="hx-wa-bubble__body">{media.text}</div>
+      ) : (
+        <div className="hx-wa-bubble__body">
+          {media.kind === "image" ? (
+            <img src={media.src} alt={media.label} onClick={() => onOpenMedia(media)} />
+          ) : null}
+          {media.kind === "video" ? (
+            <video src={media.src} muted playsInline preload="metadata" onClick={() => onOpenMedia(media)} />
+          ) : null}
+          {media.kind === "audio" ? <audio src={media.src} controls style={{ maxWidth: "100%", marginTop: 4 }} /> : null}
+          {media.kind === "file" ? (
+            <div className="hx-wa-file">
+              <div className="hx-wa-file__name">{media.label} · {filenameFromUrl(media.src)}</div>
+              <div className="hx-wa-file__actions">
+                <button type="button" onClick={() => onOpenMedia(media)}>
+                  预览
+                </button>
+                <a href={media.src} target="_blank" rel="noreferrer" download={filenameFromUrl(media.src)}>
+                  下载
+                </a>
               </div>
-            </>
-          )}
-        </AsyncView>
+            </div>
+          ) : null}
+          {media.caption ? <div style={{ marginTop: 4 }}>{media.caption}</div> : null}
+        </div>
+      )}
+      <div className="hx-wa-bubble__meta">
+        <span className="hx-wa-bubble__flags">
+          {msg.deleted ? <Badge tone="danger">已删除</Badge> : null}
+          {msg.edited || (msg.edit_count ?? 0) > 0 ? <Badge tone="neutral">已编辑×{msg.edit_count ?? 1}</Badge> : null}
+          {showOriginal ? (
+            <button type="button" style={linkStyle({ color: "#53bdeb", fontSize: 11 })} onClick={() => onViewOriginal?.(msg)}>
+              原内容
+            </button>
+          ) : null}
+          {history ? <EditHistoryToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
+        </span>
+        <span>{formatTime(msg.sent_at || msg.captured_at)}</span>
       </div>
+      <MessageEditHistoryLoader messageId={msg.id} mode={mode} expanded={expanded} />
+    </div>
+  );
+}
 
-      <ChatArchiveExportDialog
-        open={exportOpen}
-        onClose={() => setExportOpen(false)}
-        mode={isIm ? "im" : "whatsapp"}
-      />
+function ConversationChat({
+  mode,
+  operator,
+  conversation,
+  onBack,
+  personLabel
+}: {
+  mode: ChatArchiveMode;
+  operator: ArchiveBrowseOperator;
+  conversation: ArchiveBrowseConversation;
+  onBack: () => void;
+  personLabel: string;
+}) {
+  const isIm = mode === "im";
+  const [messages, setMessages] = useState<ArchiveBrowseMessage[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [cursor, setCursor] = useState<{ before_sent_at: string; before_id: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [detailMedia, setDetailMedia] = useState<BodyMedia | null>(null);
+  const [originalMsg, setOriginalMsg] = useState<ArchiveBrowseMessage | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const loadingMoreRef = useRef(false);
+  const stickBottomRef = useRef(true);
+
+  const fetchPage = useCallback(
+    async (before?: { before_sent_at: string; before_id: string } | null) => {
+      const input = {
+        operator_user_id: operator.operator_user_id,
+        conversation_ref: conversation.conversation_ref,
+        limit: PAGE_LIMIT,
+        before_sent_at: before?.before_sent_at,
+        before_id: before?.before_id
+      };
+      return isIm ? listImArchiveBrowseMessages(input) : listArchiveBrowseMessages(input);
+    },
+    [conversation.conversation_ref, isIm, operator.operator_user_id]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setMessages([]);
+    setCursor(null);
+    setHasMore(false);
+    stickBottomRef.current = true;
+    (async () => {
+      try {
+        const res = await fetchPage(null);
+        if (cancelled) return;
+        setMessages(res.messages);
+        setHasMore(res.has_more);
+        setCursor(
+          res.next_before_sent_at && res.next_before_id
+            ? { before_sent_at: res.next_before_sent_at, before_id: res.next_before_id }
+            : null
+        );
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "加载失败");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchPage]);
+
+  useEffect(() => {
+    if (loading || !stickBottomRef.current) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [loading, messages.length]);
+
+  async function loadOlder() {
+    if (!hasMore || !cursor || loadingMoreRef.current) return;
+    const el = bodyRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    stickBottomRef.current = false;
+    try {
+      const res = await fetchPage(cursor);
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const older = res.messages.filter((m) => !seen.has(m.id));
+        return [...older, ...prev];
+      });
+      setHasMore(res.has_more);
+      setCursor(
+        res.next_before_sent_at && res.next_before_id
+          ? { before_sent_at: res.next_before_sent_at, before_id: res.next_before_id }
+          : null
+      );
+      requestAnimationFrame(() => {
+        const node = bodyRef.current;
+        if (!node) return;
+        node.scrollTop = node.scrollHeight - prevHeight + prevTop;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载更早消息失败");
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }
+
+  function onScroll(e: UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    if (el.scrollTop < 48) void loadOlder();
+  }
+
+  return (
+    <>
+      <div className="hx-wa-chat">
+        <div className="hx-wa-chat__header">
+          <div>
+            <div className="hx-wa-chat__title">{conversation.title}</div>
+            <div className="hx-wa-chat__sub">
+              {personLabel}：{operator.operator_name?.trim() || "—"} ·{" "}
+              {conversation.chat_type === "group" ? "群聊" : "单聊"} · {conversation.message_count} 条
+            </div>
+          </div>
+          <Button variant="ghost" onClick={onBack}>
+            返回会话列表
+          </Button>
+        </div>
+        <div className="hx-wa-chat__body" ref={bodyRef} onScroll={onScroll}>
+          {loading ? <div className="hx-wa-chat__hint">加载中…</div> : null}
+          {!loading && error ? <div className="hx-wa-chat__hint">{error}</div> : null}
+          {!loading && !error && hasMore ? (
+            <div className="hx-wa-chat__hint">{loadingMore ? "加载更早消息…" : "向上滚动加载更早消息"}</div>
+          ) : null}
+          {!loading && !error && !hasMore && messages.length > 0 ? (
+            <div className="hx-wa-chat__hint">已到最早消息</div>
+          ) : null}
+          {!loading && !error && messages.length === 0 ? <div className="hx-wa-chat__hint">暂无消息</div> : null}
+          {messages.map((msg) => (
+            <div key={msg.id} className={`hx-wa-row ${msg.direction === "out" ? "is-out" : "is-in"}`}>
+              <div className="hx-wa-bubble">
+                {msg.chat_type === "group" || msg.direction === "in" ? (
+                  <div className="hx-wa-bubble__name">{msg.sender_name?.trim() || (msg.direction === "out" ? personLabel : "对方")}</div>
+                ) : null}
+                <BubbleBody
+                  msg={msg}
+                  mode={mode}
+                  onOpenMedia={setDetailMedia}
+                  onViewOriginal={setOriginalMsg}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
 
       <Modal
-        open={!!detail}
-        title={detail && detail.media.kind !== "text" ? `消息详情 · ${detail.media.label}` : "消息详情"}
-        onClose={() => setDetail(null)}
+        open={!!detailMedia}
+        title={detailMedia && detailMedia.kind !== "text" ? `消息详情 · ${detailMedia.label}` : "消息详情"}
+        onClose={() => setDetailMedia(null)}
         footer={
-          <Button variant="ghost" onClick={() => setDetail(null)}>
+          <Button variant="ghost" onClick={() => setDetailMedia(null)}>
             关闭
           </Button>
         }
       >
-        {detail ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="hx-page-sub" style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
-              <span>{accountLabel}</span>
-              <span>{detail.row.operator_name?.trim() || "—"}</span>
-              {!isIm ? (
-                <>
-                  <span>环境</span>
-                  <span>{detail.row.env_id ?? "—"}</span>
-                </>
-              ) : null}
-              <span>消息类型</span>
-              <span>{detail.row.type}</span>
-              <span>方向</span>
-              <span>{detail.row.direction === "in" ? "收到" : "发送"}</span>
-              <span>发送者名称</span>
-              <span>{rowSenderName(detail.row)}</span>
-              {detail.row.chat_type === "group" ? (
-                <>
-                  <span>群名称</span>
-                  <span>{detail.row.group_name?.trim() || "—"}</span>
-                </>
-              ) : null}
-              <span>消息时间</span>
-              <span>{detail.row.sent_at ? new Date(detail.row.sent_at).toLocaleString() : "—"}</span>
-            </div>
-            <MediaDetail media={detail.media} />
-            {!isIm && hasReplacedPreSend(detail.row) ? (
-              <div>
-                <button type="button" className="hx-page-sub" style={linkStyle()} onClick={() => setOriginalRow(detail.row)}>
-                  查看原内容
-                </button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        {detailMedia ? <MediaDetail media={detailMedia} /> : null}
       </Modal>
 
       <Modal
-        open={!!originalRow}
+        open={!!originalMsg}
         title="发送前原内容"
-        onClose={() => setOriginalRow(null)}
+        onClose={() => setOriginalMsg(null)}
         footer={
-          <Button variant="ghost" onClick={() => setOriginalRow(null)}>
+          <Button variant="ghost" onClick={() => setOriginalMsg(null)}>
             关闭
           </Button>
         }
       >
-        {originalRow ? (
+        {originalMsg ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="hx-page-sub">以下为敏感词/关键词替换前的内容；列表「消息内容」为实际发出内容。</div>
+            <div className="hx-page-sub">以下为敏感词/关键词替换前的内容；气泡内为实际发出内容。</div>
             <div
               style={{
                 background: "var(--hx-bg-space-700)",
@@ -647,7 +519,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
                 wordBreak: "break-word"
               }}
             >
-              {originalRow.pre_send_body?.trim() || "—"}
+              {originalMsg.pre_send_body?.trim() || "—"}
             </div>
             <div>
               <div className="hx-field-label">实际发出</div>
@@ -661,10 +533,172 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
                   color: "var(--hx-text-secondary)"
                 }}
               >
-                {(originalRow.body ?? originalRow.preview ?? "").trim() || "—"}
+                {(originalMsg.body ?? "").trim() || "—"}
               </div>
             </div>
           </div>
+        ) : null}
+      </Modal>
+    </>
+  );
+}
+
+function SessionsPanel({
+  mode,
+  operator,
+  personLabel,
+  onClose
+}: {
+  mode: ChatArchiveMode;
+  operator: ArchiveBrowseOperator;
+  personLabel: string;
+  onClose: () => void;
+}) {
+  const isIm = mode === "im";
+  const [chatType, setChatType] = useState<"direct" | "group">("direct");
+  const [active, setActive] = useState<ArchiveBrowseConversation | null>(null);
+
+  const { data, loading, error, reload } = useAsync(
+    () =>
+      isIm
+        ? listImArchiveBrowseConversations(chatType, operator.operator_user_id)
+        : listArchiveBrowseConversations(chatType, operator.operator_user_id),
+    [chatType, isIm, operator.operator_user_id]
+  );
+
+  if (active) {
+    return (
+      <ConversationChat
+        mode={mode}
+        operator={operator}
+        conversation={active}
+        personLabel={personLabel}
+        onBack={() => setActive(null)}
+      />
+    );
+  }
+
+  return (
+    <div>
+      <div className="hx-page-sub" style={{ marginBottom: 8 }}>
+        {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count} 个会话 ·{" "}
+        {operator.message_count} 条消息
+      </div>
+      <Tabs
+        items={[
+          { key: "direct", label: "单聊" },
+          { key: "group", label: "群聊" }
+        ]}
+        value={chatType}
+        onChange={(key) => setChatType(key === "group" ? "group" : "direct")}
+      />
+      <AsyncView
+        loading={loading}
+        error={error}
+        data={data}
+        onRetry={reload}
+        isEmpty={(d) => (d ?? []).length === 0}
+        emptyTitle={chatType === "group" ? "暂无群聊会话" : "暂无单聊会话"}
+      >
+        {(rows) => (
+          <div className="hx-archive-browse-sessions">
+            {(rows ?? []).map((c) => (
+              <button
+                key={c.conversation_ref}
+                type="button"
+                className="hx-archive-browse-session"
+                onClick={() => setActive(c)}
+              >
+                <div>
+                  <div className="hx-archive-browse-session__title">{c.title}</div>
+                  <div className="hx-archive-browse-session__sub">
+                    {c.subtitle?.trim() || (c.chat_type === "group" ? "群聊" : "单聊")}
+                  </div>
+                </div>
+                <div className="hx-archive-browse-session__meta">
+                  <div>{c.message_count} 条</div>
+                  <div>{c.last_at ? formatTime(c.last_at) : "—"}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </AsyncView>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+        <Button variant="ghost" onClick={onClose}>
+          关闭
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
+  const isIm = mode === "im";
+  const personLabel = isIm ? "账号" : "客服";
+  const [selected, setSelected] = useState<ArchiveBrowseOperator | null>(null);
+
+  const { data, loading, error, reload } = useAsync(
+    () => (isIm ? listImArchiveBrowseOperators() : listArchiveBrowseOperators()),
+    [isIm]
+  );
+
+  return (
+    <div>
+      <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
+      <Alert tone="info">
+        {isIm
+          ? "只读 · 按账号浏览内部 IM 归档；点击账号查看会话，再进入聊天记录。"
+          : "只读 · 按客服浏览 WhatsApp 归档；客服消息在右侧，对方消息在左侧；向上滚动加载更早消息。"}
+      </Alert>
+
+      <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
+        <Button variant="ghost" onClick={reload}>
+          刷新
+        </Button>
+      </div>
+
+      <AsyncView
+        loading={loading}
+        error={error}
+        data={data}
+        onRetry={reload}
+        isEmpty={(d) => (d ?? []).length === 0}
+        emptyTitle={isIm ? "暂无 IM 归档账号" : "暂无归档客服"}
+      >
+        {(ops) => (
+          <div className="hx-archive-browse-grid">
+            {(ops ?? []).map((op) => (
+              <button
+                key={op.operator_user_id}
+                type="button"
+                className="hx-archive-browse-card"
+                onClick={() => setSelected(op)}
+              >
+                <div className="hx-archive-browse-card__name">{op.operator_name?.trim() || "未命名"}</div>
+                <div className="hx-archive-browse-card__meta">
+                  <span>{op.conversation_count} 个会话</span>
+                  <span>{op.message_count} 条消息</span>
+                  <span>最近：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </AsyncView>
+
+      <Modal
+        open={!!selected}
+        title={selected ? `${personLabel}会话 · ${selected.operator_name?.trim() || "—"}` : personLabel}
+        onClose={() => setSelected(null)}
+      >
+        {selected ? (
+          <SessionsPanel
+            mode={mode}
+            operator={selected}
+            personLabel={personLabel}
+            onClose={() => setSelected(null)}
+          />
         ) : null}
       </Modal>
     </div>

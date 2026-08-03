@@ -9,6 +9,13 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import {
+  listBrowseConversationMessages,
+  listBrowseConversations,
+  listBrowseOperators
+} from "./browse.js";
+
+const imWhere = { platform: ARCHIVE_PLATFORM_IM };
 
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
 const bad = (reply: FastifyReply, req: FastifyRequest) =>
@@ -40,7 +47,6 @@ const dec = (v: string | null): string | null => {
 
 export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
-  const imWhere = { platform: ARCHIVE_PLATFORM_IM };
 
   // 账号下拉（无环境）
   app.get(
@@ -573,6 +579,57 @@ export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
           messages
         }
       });
+    }
+  );
+
+  // ── IM 浏览：账号卡片 ──
+  app.get(
+    "/archive/im/browse/operators",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const data = await listBrowseOperators({
+        tenantId: req.user!.tenant_id,
+        platformWhere: imWhere
+      });
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/im/browse/conversations",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const chatType = req.query.chat_type;
+      const operatorUserId = req.query.operator_user_id;
+      if ((chatType !== "direct" && chatType !== "group") || !operatorUserId) return bad(reply, req);
+      const data = await listBrowseConversations({
+        tenantId: req.user!.tenant_id,
+        platformWhere: imWhere,
+        operatorUserId,
+        chatType,
+        personFallback: "账号"
+      });
+      return reply.send({ ok: true, data });
+    }
+  );
+
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    "/archive/im/browse/messages",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const operatorUserId = req.query.operator_user_id;
+      const conversationRef = req.query.conversation_ref;
+      if (!operatorUserId || !conversationRef) return bad(reply, req);
+      const data = await listBrowseConversationMessages({
+        tenantId: req.user!.tenant_id,
+        platformWhere: imWhere,
+        operatorUserId,
+        conversationRef,
+        limit: Number(req.query.limit) || 40,
+        beforeSentAt: req.query.before_sent_at,
+        beforeId: req.query.before_id
+      });
+      return reply.send({ ok: true, data });
     }
   );
 }

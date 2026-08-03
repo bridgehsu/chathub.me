@@ -1,5 +1,8 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type {
+  ArchiveBrowseConversation,
+  ArchiveBrowseMessagesResult,
+  ArchiveBrowseOperator,
   ArchiveExportConversation,
   ArchiveExportOperator,
   ArchiveExportPayload,
@@ -186,4 +189,75 @@ export function exportImArchiveConversation(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportPayload> {
   return client.post<ArchiveExportPayload>("/archive/im/export", input);
+}
+
+/** 聊天归档浏览（ARCHIVE_READ，无导出审计） */
+export function listArchiveBrowseOperators(client: ApiClient = apiClient): Promise<ArchiveBrowseOperator[]> {
+  return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators");
+}
+
+export function listArchiveBrowseConversations(
+  chatType: "direct" | "group",
+  operatorUserId: string,
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseConversation[]> {
+  return client.get<ArchiveBrowseConversation[]>("/archive/browse/conversations", {
+    query: { chat_type: chatType, operator_user_id: operatorUserId }
+  });
+}
+
+export function listArchiveBrowseMessages(
+  input: {
+    operator_user_id: string;
+    conversation_ref: string;
+    limit?: number;
+    before_sent_at?: string;
+    before_id?: string;
+  },
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseMessagesResult> {
+  return client.get<ArchiveBrowseMessagesResult>("/archive/browse/messages", {
+    query: {
+      operator_user_id: input.operator_user_id,
+      conversation_ref: input.conversation_ref,
+      limit: input.limit,
+      before_sent_at: input.before_sent_at,
+      before_id: input.before_id
+    }
+  });
+}
+
+export function listImArchiveBrowseOperators(client: ApiClient = apiClient): Promise<ArchiveBrowseOperator[]> {
+  return client.get<ArchiveBrowseOperator[]>("/archive/im/browse/operators");
+}
+
+export function listImArchiveBrowseConversations(
+  chatType: "direct" | "group",
+  operatorUserId: string,
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseConversation[]> {
+  return client.get<ArchiveBrowseConversation[]>("/archive/im/browse/conversations", {
+    query: { chat_type: chatType, operator_user_id: operatorUserId }
+  });
+}
+
+export function listImArchiveBrowseMessages(
+  input: {
+    operator_user_id: string;
+    conversation_ref: string;
+    limit?: number;
+    before_sent_at?: string;
+    before_id?: string;
+  },
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseMessagesResult> {
+  return client.get<ArchiveBrowseMessagesResult>("/archive/im/browse/messages", {
+    query: {
+      operator_user_id: input.operator_user_id,
+      conversation_ref: input.conversation_ref,
+      limit: input.limit,
+      before_sent_at: input.before_sent_at,
+      before_id: input.before_id
+    }
+  });
 }
