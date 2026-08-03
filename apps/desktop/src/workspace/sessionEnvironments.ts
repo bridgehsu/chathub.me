@@ -226,7 +226,8 @@ export function loadSessionEnvironments(user: AuthUser): SessionEnv[] {
 export function createLocalSessionEnvironment(
   user: AuthUser,
   existing: SessionEnv[],
-  groupId?: string
+  groupId?: string,
+  platform: "whatsapp" | "telegram" = "whatsapp"
 ): SessionEnv {
   const randomId =
     typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -237,11 +238,12 @@ export function createLocalSessionEnvironment(
     loadCachedGroups(user).find((g) => g.isDefault)?.id ||
     loadCachedGroups(user)[0]?.id ||
     "g-default";
+  const tag = platform === "telegram" ? "TG-NEW" : "WA-NEW";
   return {
     id: `env-local-${randomId}`,
     groupId: defaultGroupId,
-    name: `环境${existing.length + 1} · WA-NEW`,
-    platform: "whatsapp",
+    name: `环境${existing.length + 1} · ${tag}`,
+    platform,
     owner: user.username,
     nickname: resolveAccountNickname(user),
     loginStatus: "offline",
@@ -488,15 +490,16 @@ export async function createEnvironmentRemote(
   user: AuthUser,
   existing: SessionEnv[],
   groupId?: string,
-  fingerprint?: FingerprintConfig
+  fingerprint?: FingerprintConfig,
+  platform: "whatsapp" | "telegram" = "whatsapp"
 ): Promise<SessionEnv> {
-  const draft = createLocalSessionEnvironment(user, existing, groupId);
+  const draft = createLocalSessionEnvironment(user, existing, groupId, platform);
   try {
     const dto = await createSessionEnvironment({
       id: draft.id,
       name: draft.name,
       group_id: draft.groupId,
-      platform: "whatsapp",
+      platform,
       fingerprint
     });
     return envFromDto(dto, user, draft);

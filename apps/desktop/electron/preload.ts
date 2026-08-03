@@ -135,12 +135,24 @@ const materials = {
     access_token?: string;
     api_base_url?: string;
     account_env_id?: string;
-  }) => ipcRenderer.invoke("hx:materials:send-remote-to-wa", input)
+  }) => ipcRenderer.invoke("hx:materials:send-remote-to-wa", input),
+  sendRemoteToTelegram: (input: {
+    media_id: string;
+    type: string;
+    name: string;
+    mime_type: string;
+    file_url?: string;
+    access_token?: string;
+    api_base_url?: string;
+    account_env_id?: string;
+  }) => ipcRenderer.invoke("hx:materials:send-remote-to-tg", input)
 };
 
 const tts = {
   sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string; clear_compose?: boolean }) =>
     ipcRenderer.invoke("hx:tts:send-audio-url", input),
+  sendAudioToTelegram: (input: { audio_url: string; account_env_id?: string; clear_compose?: boolean }) =>
+    ipcRenderer.invoke("hx:tts:send-audio-url-tg", input),
   onProgress: (cb: (p: { phase: string; percent: number }) => void) => {
     const handler = (_e: unknown, p: { phase: string; percent: number }) => cb(p);
     ipcRenderer.on("hx:tts:progress", handler);
@@ -194,11 +206,83 @@ const presence = {
   }
 };
 
+/** Telegram Phase 1：登录容器 + 入站翻译（无 Send Guard / 归档） */
+const tg = {
+  openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:open-environment", env),
+  closeEnvironment: (input?: { account_env_id?: string }) => ipcRenderer.invoke("hx:tg:close-environment", input || {}),
+  setBounds: (r: Bounds) => ipcRenderer.send("hx:tg:set-bounds", r),
+  setVisible: (v: boolean) => ipcRenderer.send("hx:tg:set-visible", v),
+  reload: () => ipcRenderer.send("hx:tg:reload"),
+  getStatus: () => ipcRenderer.invoke("hx:tg:get-status"),
+  enabled: () => ipcRenderer.invoke("hx:tg:enabled"),
+  onStatus: (cb: (s: WaStatus & { platform?: string }) => void) => {
+    const handler = (_e: unknown, s: WaStatus & { platform?: string }) => cb(s);
+    ipcRenderer.on("hx:tg:status", handler);
+    return () => ipcRenderer.removeListener("hx:tg:status", handler);
+  },
+  translation: {
+    collectVisible: (input: { target_lang?: string; source_lang?: string; limit?: number }) =>
+      ipcRenderer.invoke("hx:tg:translation-collect-visible", input),
+    applyResults: (results: unknown[]) => ipcRenderer.invoke("hx:tg:translation-apply-results", { results }),
+    restore: () => ipcRenderer.invoke("hx:tg:translation-restore"),
+    status: () => ipcRenderer.invoke("hx:tg:translation-status"),
+    configureOutbound: (input: { enabled?: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) =>
+      ipcRenderer.invoke("hx:tg:configure-outbound", input),
+    drainMediaRequests: () => ipcRenderer.invoke("hx:tg:translation-media-drain"),
+    drainMediaCancels: () => ipcRenderer.invoke("hx:tg:translation-media-cancels"),
+    setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) =>
+      ipcRenderer.invoke("hx:tg:translation-media-busy", input),
+    applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:tg:translation-media-apply", { results }),
+    resetStuckMedia: () => ipcRenderer.invoke("hx:tg:translation-media-reset-stuck"),
+    ensureMediaButtons: () => ipcRenderer.invoke("hx:tg:translation-media-ensure")
+  },
+  sendGuard: {
+    enable: (input?: { target_lang?: string; source_lang?: string }) =>
+      ipcRenderer.invoke("hx:tg:sendguard-enable", input || {}),
+    disable: () => ipcRenderer.invoke("hx:tg:sendguard-disable"),
+    status: () => ipcRenderer.invoke("hx:tg:sendguard-status")
+  },
+  recentDlp: {
+    enable: () => ipcRenderer.invoke("hx:tg:recentdlp-enable"),
+    disable: () => ipcRenderer.invoke("hx:tg:recentdlp-disable"),
+    status: () => ipcRenderer.invoke("hx:tg:recentdlp-status"),
+    unlock: () => ipcRenderer.invoke("hx:tg:recentdlp-unlock")
+  },
+  redaction: {
+    enable: () => ipcRenderer.invoke("hx:tg:redaction-enable"),
+    disable: () => ipcRenderer.invoke("hx:tg:redaction-disable")
+  },
+  archiveTrace: {
+    start: (input: {
+      tenant_id: string;
+      user_id: string;
+      role?: string;
+      account_env_id: string;
+      access_token: string;
+      api_base_url?: string;
+    }) => ipcRenderer.invoke("hx:tg:archive-trace-start", input),
+    stop: () => ipcRenderer.invoke("hx:tg:archive-trace-stop"),
+    status: () => ipcRenderer.invoke("hx:tg:archive-trace-status")
+  },
+  presence: {
+    start: (input: { account_env_id: string; access_token: string; api_base_url?: string }) =>
+      ipcRenderer.invoke("hx:tg:presence-heartbeat-start", input)
+  },
+  onOutboundTranslatePreview: (cb: (p: { text: string; error?: string }) => void) => {
+    const handler = (_e: unknown, p: { text: string; error?: string }) => cb(p);
+    ipcRenderer.on("hx:tg:outbound-translate-preview", handler);
+    return () => ipcRenderer.removeListener("hx:tg:outbound-translate-preview", handler);
+  },
+  sendTranslatedText: (input: { text: string; original_text?: string }) =>
+    ipcRenderer.invoke("hx:tg:send-translated-text", input)
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
   platform: process.platform,
   wa,
+  tg,
   materials,
   tts,
   updates,

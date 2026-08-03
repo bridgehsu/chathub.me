@@ -198,8 +198,6 @@ export function WhatsAppHost({
 }: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
-  const [expandEdgeHot, setExpandEdgeHot] = useState(false);
-  const [showExpandTip, setShowExpandTip] = useState(false);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
   const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
@@ -210,6 +208,8 @@ export function WhatsAppHost({
   );
   /** 工具条手风琴：默认收起，给 WhatsApp 更大可视区域 */
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [expandEdgeHot, setExpandEdgeHot] = useState(false);
+  const [showExpandTip, setShowExpandTip] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probe, setProbe] = useState<FingerprintProbe | null>(null);
@@ -743,8 +743,21 @@ export function WhatsAppHost({
         >
           重新加载
         </Button>
-        <Button variant="secondary" onClick={() => void runFingerprintProbe()} disabled={!wa || status.state === "loading"}>
-          指纹检测
+        <Button
+          variant="secondary"
+          onClick={() => void runFingerprintProbe()}
+          disabled={!wa || probeLoading || status.state === "disabled" || status.state === "error"}
+          title={
+            !wa
+              ? "WhatsApp 桥未就绪"
+              : status.state === "disabled" || status.state === "error"
+                ? "请先成功加载 WhatsApp 后再检测"
+                : probeLoading
+                  ? "检测中…"
+                  : "检测当前环境实际指纹"
+          }
+        >
+          {probeLoading ? "检测中…" : "指纹检测"}
         </Button>
         <Button variant={showDiag ? "primary" : "ghost"} onClick={showDiag ? () => setShowDiag(false) : runDiagnostic}>
           {showDiag ? "关闭诊断" : "运行诊断"}
