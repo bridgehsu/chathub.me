@@ -25,29 +25,50 @@ export function buildTgPresenceSnapshotInjection(): string {
   const w = window;
   const MAX_CHATS = 40;
   const selfAccount = () => {
+    const asTg = (id) => {
+      const n = Math.abs(Number(id));
+      if (!Number.isFinite(n) || n < 1000) return "";
+      return "tg:" + String(n);
+    };
     try {
-      const auth = w.appImManager?.apiManager?.userAuth
-        || w.appUsersManager?.getSelf?.()
-        || null;
-      const id = auth?.id || auth?.userId || auth?.user_id;
-      if (id != null && String(id)) return { account: "tg:" + String(id), name: "" };
+      const myId = w.rootScope?.myId || w.appImManager?.myId || w.myId;
+      const a = asTg(myId);
+      if (a) return { account: a, name: "" };
     } catch (e) {}
     try {
-      const me = w.appUsersManager?.getSelf?.();
-      if (me && (me.id || me.user_id)) {
+      const auth = w.appImManager?.apiManager?.userAuth
+        || w.appImManager?.apiManager?.getUserAuth?.()
+        || w.appUsersManager?.getSelf?.()
+        || null;
+      const id = auth?.id || auth?.userId || auth?.user_id || auth?.dcID;
+      const a = asTg(id);
+      if (a) {
         return {
-          account: "tg:" + String(me.id || me.user_id),
-          name: String(me.first_name || me.firstName || me.username || "").slice(0, 64)
+          account: a,
+          name: String(auth?.first_name || auth?.firstName || auth?.username || "").slice(0, 64)
         };
+      }
+    } catch (e) {}
+    try {
+      const me = w.appUsersManager?.getSelf?.() || w.appUsersManager?.getUser?.(w.rootScope?.myId);
+      if (me && (me.id || me.user_id)) {
+        const a = asTg(me.id || me.user_id);
+        if (a) {
+          return {
+            account: a,
+            name: String(me.first_name || me.firstName || me.username || "").slice(0, 64)
+          };
+        }
       }
     } catch (e) {}
     try {
       const raw = localStorage.getItem("user_auth") || localStorage.getItem("user") || "";
       if (raw) {
         const parsed = JSON.parse(raw);
-        const id = parsed?.id || parsed?.userId || parsed?.user_id || parsed?.dcID;
-        if (id != null && String(id) && String(id).length < 32) {
-          return { account: "tg:" + String(id), name: String(parsed?.first_name || parsed?.username || "").slice(0, 64) };
+        const id = parsed?.id || parsed?.userId || parsed?.user_id;
+        const a = asTg(id);
+        if (a) {
+          return { account: a, name: String(parsed?.first_name || parsed?.username || "").slice(0, 64) };
         }
       }
     } catch (e) {}
@@ -55,11 +76,23 @@ export function buildTgPresenceSnapshotInjection(): string {
       const keys = Object.keys(localStorage);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
-        if (!/user_auth|account|userid/i.test(k)) continue;
+        if (!/user_auth|account|userid|user_id/i.test(k)) continue;
         const v = localStorage.getItem(k) || "";
         const m = v.match(/"id"\s*:\s*"?(\d{5,})"?/);
-        if (m) return { account: "tg:" + m[1], name: "" };
+        if (m) {
+          const a = asTg(m[1]);
+          if (a) return { account: a, name: "" };
+        }
       }
+    } catch (e) {}
+    try {
+      // tweb 偶发把 uid 写在 cookie / dataset
+      const uid =
+        document.documentElement.getAttribute("data-user-id")
+        || document.body?.getAttribute("data-user-id")
+        || "";
+      const a = asTg(uid);
+      if (a) return { account: a, name: "" };
     } catch (e) {}
     const el = document.querySelector(".profile-name, .my-profile .peer-title, .AccountTab .peer-title, .sidebar-tools-button .peer-title");
     const name = (el?.textContent || "").trim().slice(0, 64);
@@ -69,7 +102,7 @@ export function buildTgPresenceSnapshotInjection(): string {
   const readChatlist = () => {
     const chats = [];
     const cells = document.querySelectorAll(
-      ".chatlist-chat, #column-left .chatlist a, .chatlist .ListItem, .chatlist-chat-wrap"
+      ".chatlist-chat, #column-left .chatlist a, .chatlist .ListItem, .chatlist-chat-wrap, .chatlist .chatlist-chat"
     );
     const seen = {};
     for (let i = 0; i < cells.length && chats.length < MAX_CHATS; i++) {
