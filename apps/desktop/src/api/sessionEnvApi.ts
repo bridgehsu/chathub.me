@@ -108,6 +108,10 @@ export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient)
   return client.del<{ deleted: boolean }>(`/session-env/groups/${encodeURIComponent(id)}`);
 }
 
+export function deleteSessionEnvironment(id: string, client: ApiClient = apiClient): Promise<{ deleted: boolean }> {
+  return client.del<{ deleted: boolean }>(`/session-env/environments/${encodeURIComponent(id)}`);
+}
+
 export function createSessionEnvironment(
   input: {
     id?: string;

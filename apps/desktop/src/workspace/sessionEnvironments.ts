@@ -5,6 +5,8 @@ import type { FingerprintConfig, SessionEnvBootstrap, SessionEnvGroupDto, Sessio
 import {
   createSessionEnvironment,
   createSessionEnvGroup,
+  deleteSessionEnvironment,
+  deleteSessionEnvGroup,
   fetchSessionEnvBootstrap,
   patchSessionEnvironment,
   renameSessionEnvGroup
@@ -397,6 +399,77 @@ export async function renameGroupRemote(user: AuthUser, groupId: string, name: s
   const groups = loadCachedGroups(user).map((g) => (g.id === group.id ? group : g));
   saveCachedGroups(user, groups);
   return group;
+}
+
+export async function deleteGroupRemote(
+  user: AuthUser,
+  groupId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await deleteSessionEnvGroup(groupId);
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 400 || e.reasonCode === "default_group_forbidden")) {
+      return { ok: false, error: e.message || "默认分组不可删除" };
+    }
+    // 离线/本地分组：继续清本地缓存
+  }
+  const all = loadSessionEnvironments(user);
+  const remaining = all.filter((e) => e.groupId !== groupId);
+  const removed = all.filter((e) => e.groupId === groupId);
+  const groups = loadCachedGroups(user).filter((g) => g.id !== groupId);
+  saveCachedGroups(user, groups);
+  saveLocalSessionEnvironments(user, remaining);
+  for (const env of removed) removeLocalEnvExtras(user, env.id);
+  return { ok: true };
+}
+
+export async function deleteEnvironmentRemote(
+  user: AuthUser,
+  envId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await deleteSessionEnvironment(envId);
+  } catch {
+    // 离线时仍清本地
+  }
+  const remaining = loadSessionEnvironments(user).filter((e) => e.id !== envId);
+  saveLocalSessionEnvironments(user, remaining);
+  removeLocalEnvExtras(user, envId);
+  return { ok: true };
+}
+
+function removeLocalEnvExtras(user: AuthUser, envId: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const fp = loadFingerprintConfigs(user);
+    if (envId in fp) {
+      delete fp[envId];
+      localStorage.setItem(fingerprintStorageKey(user), JSON.stringify(fp));
+    }
+  } catch {
+    /* ignore */
+  }
+  clearFingerprintDirty(user, envId);
+  try {
+    const proxyKey = `hx_desktop_proxies:${user.tenant_id}:${user.user_id}`;
+    const proxy = JSON.parse(localStorage.getItem(proxyKey) || "{}") as Record<string, unknown>;
+    if (envId in proxy) {
+      delete proxy[envId];
+      localStorage.setItem(proxyKey, JSON.stringify(proxy));
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const protocolKey = `hx_desktop_protocols:${user.tenant_id}:${user.user_id}`;
+    const protocol = JSON.parse(localStorage.getItem(protocolKey) || "{}") as Record<string, unknown>;
+    if (envId in protocol) {
+      delete protocol[envId];
+      localStorage.setItem(protocolKey, JSON.stringify(protocol));
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 export async function createEnvironmentRemote(

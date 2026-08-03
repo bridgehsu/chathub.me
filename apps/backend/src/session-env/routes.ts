@@ -7,6 +7,7 @@ import {
   bootstrapSessionEnv,
   createEnvironment,
   createGroup,
+  deleteEnvironment,
   deleteGroup,
   fingerprintAuditMetadata,
   patchEnvironment,
@@ -212,5 +213,16 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       });
     }
     return reply.send({ ok: true, data: result.env });
+  });
+
+  app.delete("/session-env/environments/:id", { preHandler: [requireAuth] }, async (req, reply) => {
+    const id = z.string().min(1).max(128).safeParse((req.params as { id?: string }).id);
+    if (!id.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const result = await deleteEnvironment(prisma, u.tenant_id, u.sub, id.data);
+    if (result === "not_found") return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    return reply.send({ ok: true, data: { deleted: true } });
   });
 }

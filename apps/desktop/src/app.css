@@ -341,7 +341,9 @@ html, body, #root { height: 100%; margin: 0; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hx-env__group-edit {
+.hx-env__group-edit,
+.hx-env__group-delete,
+.hx-env__item-delete {
   border: none;
   background: transparent;
   color: var(--hx-text-muted);
@@ -349,8 +351,32 @@ html, body, #root { height: 100%; margin: 0; }
   padding: 0 4px;
   opacity: 0;
   font-size: 12px;
+  line-height: 1;
+  flex-shrink: 0;
 }
-.hx-env__group-title:hover .hx-env__group-edit { opacity: 1; }
+.hx-env__group-title:hover .hx-env__group-edit,
+.hx-env__group-title:hover .hx-env__group-delete,
+.hx-env__item:hover .hx-env__item-delete {
+  opacity: 1;
+}
+.hx-env__group-delete:hover,
+.hx-env__item-delete:hover {
+  color: var(--hx-danger, #f87171);
+}
+.hx-env__item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--hx-space-2);
+  font-size: var(--hx-fs-14);
+  min-width: 0;
+}
+.hx-env__item-name-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .hx-env__rename-input {
   flex: 1;
   min-width: 0;
@@ -383,7 +409,6 @@ html, body, #root { height: 100%; margin: 0; }
 }
 .hx-env__item:hover { background: var(--hx-bg-space-700); }
 .hx-env__item--selected { background: var(--hx-bg-space-700); border-left-color: var(--hx-accent-green-500); }
-.hx-env__item-name { display: flex; align-items: center; gap: var(--hx-space-2); font-size: var(--hx-fs-14); }
 .hx-env__item-meta { display: flex; flex-wrap: wrap; gap: 4px; }
 .hx-env__fingerprint-button {
   display: inline-flex;
