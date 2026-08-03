@@ -442,7 +442,7 @@ export async function deleteEnvironmentRemote(
   try {
     await deleteSessionEnvironment(envId);
   } catch {
-    // 离线时仍清本地
+    // 旧后端无路由 / 仅本地会话 / 网络异常：仍清本地，不阻断删除
   }
   const remaining = loadSessionEnvironments(user).filter((e) => e.id !== envId);
   saveLocalSessionEnvironments(user, remaining);

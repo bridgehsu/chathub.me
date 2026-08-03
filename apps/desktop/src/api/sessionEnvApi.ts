@@ -109,7 +109,8 @@ export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient)
 }
 
 export function deleteSessionEnvironment(id: string, client: ApiClient = apiClient): Promise<{ deleted: boolean }> {
-  return client.del<{ deleted: boolean }>(`/session-env/environments/${encodeURIComponent(id)}`);
+  // 优先 POST：部分网关对 DELETE /session-env/environments/:id 会直接 404
+  return client.post<{ deleted: boolean }>(`/session-env/environments/${encodeURIComponent(id)}/delete`);
 }
 
 export function createSessionEnvironment(
