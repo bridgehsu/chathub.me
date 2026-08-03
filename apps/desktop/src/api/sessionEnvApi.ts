@@ -28,7 +28,12 @@ export interface SessionEnvironmentDto {
 export interface FingerprintConfig {
   enabled: boolean;
   browser: string; os: string; user_agent: string; cpu_cores: CpuCores; memory: MemoryGb;
-  webgl_metadata: string; webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
+  webgl_metadata: string;
+  /** 自定义 WebGL Vendor；空字符串表示启动时读系统真实值 */
+  webgl_vendor?: string | null;
+  /** 自定义 WebGL Renderer；空字符串表示启动时读系统真实值 */
+  webgl_renderer?: string | null;
+  webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
   battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
   allowed_port_range: string;
   snapshot: FingerprintSnapshot;
