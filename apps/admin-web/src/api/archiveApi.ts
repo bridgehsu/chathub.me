@@ -206,18 +206,26 @@ export function exportImArchiveConversation(
   return client.post<ArchiveExportPayload>("/archive/im/export", input);
 }
 
-/** 聊天归档浏览（ARCHIVE_READ，无导出审计） */
-export function listArchiveBrowseOperators(client: ApiClient = apiClient): Promise<ArchiveBrowseOperator[]> {
-  return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators");
+/** 聊天归档浏览（ARCHIVE_READ，无导出审计）；platform 区分 WhatsApp / Telegram */
+export type ExternalArchivePlatform = "whatsapp" | "telegram";
+
+export function listArchiveBrowseOperators(
+  platform: ExternalArchivePlatform = "whatsapp",
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseOperator[]> {
+  return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators", {
+    query: { platform }
+  });
 }
 
 export function listArchiveBrowseConversations(
   chatType: "direct" | "group",
   operatorUserId: string,
+  platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchiveBrowseConversation[]> {
   return client.get<ArchiveBrowseConversation[]>("/archive/browse/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId }
+    query: { chat_type: chatType, operator_user_id: operatorUserId, platform }
   });
 }
 
@@ -225,6 +233,7 @@ export function listArchiveBrowseMessages(
   input: {
     operator_user_id: string;
     conversation_ref: string;
+    platform?: ExternalArchivePlatform;
     limit?: number;
     before_sent_at?: string;
     before_id?: string;
@@ -235,6 +244,7 @@ export function listArchiveBrowseMessages(
     query: {
       operator_user_id: input.operator_user_id,
       conversation_ref: input.conversation_ref,
+      platform: input.platform ?? "whatsapp",
       limit: input.limit,
       before_sent_at: input.before_sent_at,
       before_id: input.before_id

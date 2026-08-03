@@ -421,6 +421,8 @@ export type MsgType = "text" | "image" | "video" | "file" | "voice" | "emoji" | 
 export interface ArchiveExportOperator {
   operator_user_id: string;
   operator_name: string | null;
+  /** 外联归档：whatsapp | telegram；IM 浏览为 im 或 null */
+  platform?: string | null;
   message_count: number;
   conversation_count: number;
   last_captured_at: string | null;
@@ -435,6 +437,7 @@ export interface ArchiveExportConversation {
   title: string;
   operator_user_id?: string;
   operator_name?: string | null;
+  platform?: string | null;
   self_name: string | null;
   peer_name: string | null;
   self_account: string | null;
@@ -453,6 +456,7 @@ export interface ArchiveBrowseMessage {
   operator_user_id: string | null;
   operator_name?: string | null;
   env_id: string | null;
+  platform?: string | null;
   chat_type: ChatType;
   direction: MsgDir;
   type: MsgType;

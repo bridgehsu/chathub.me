@@ -41,6 +41,8 @@ export type BrowsePlatformWhere = { platform: string } | { platform: { not: stri
 export async function listBrowseOperators(input: {
   tenantId: string;
   platformWhere: BrowsePlatformWhere;
+  /** 写入返回卡片，便于管理端区分 WA/TG */
+  platformLabel?: string;
 }) {
   const grouped = await getPrisma().archivedMessage.groupBy({
     by: ["operatorUserId", "conversationRef"],
@@ -62,10 +64,13 @@ export async function listBrowseOperators(input: {
     byOp.set(id, cur);
   }
   const names = await nameMap(input.tenantId, [...byOp.keys()]);
+  const platform =
+    typeof input.platformWhere.platform === "string" ? input.platformWhere.platform : input.platformLabel || null;
   return [...byOp.entries()]
     .map(([operator_user_id, v]) => ({
       operator_user_id,
       operator_name: names.get(operator_user_id) ?? null,
+      platform,
       message_count: v.message_count,
       conversation_count: v.conversation_count,
       last_captured_at: v.last ? v.last.toISOString() : null
@@ -143,6 +148,8 @@ export async function listBrowseConversations(input: {
           ? displayPersonLabel(groupName, "群聊")
           : peerLabel;
       const lastAt = g._max.sentAt || g._max.capturedAt;
+      const platform =
+        typeof input.platformWhere.platform === "string" ? input.platformWhere.platform : null;
       return {
         conversation_ref: g.conversationRef,
         chat_type: input.chatType,
@@ -153,6 +160,7 @@ export async function listBrowseConversations(input: {
             : `${csLabel} · 单聊`,
         operator_user_id: input.operatorUserId,
         operator_name: operatorName,
+        platform,
         self_name: selfName,
         peer_name: peerName,
         self_account: selfAccount,
@@ -241,6 +249,7 @@ export async function listBrowseConversationMessages(input: {
       operator_user_id: m.operatorUserId,
       operator_name: opName,
       env_id: m.envId,
+      platform: m.platform,
       chat_type: m.chatType,
       direction: m.direction,
       type: m.type,
