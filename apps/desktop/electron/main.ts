@@ -859,13 +859,21 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
   const cfg = tgPresenceHeartbeatConfig;
   if (!cfg) return;
   const wc = getActiveTelegramWebContents();
-  if (!wc) return;
+  if (!wc) {
+    diagLog("tg_presence_heartbeat_skip", {
+      reason: "no_webcontents",
+      account_env_id: cfg.accountEnvId,
+      no_chat_text_logged: true
+    });
+    return;
+  }
   tgPresenceHeartbeatInFlight = true;
   try {
     const raw = (await wc.executeJavaScript(buildTgPresenceSnapshotInjection(), true)) as TgPresenceSnapshot;
     if (!raw?.ok || !raw.self_account) {
       diagLog("tg_presence_heartbeat_skip", {
         reason: raw?.reason || "no_self",
+        chats: Array.isArray(raw?.chats) ? raw.chats.length : 0,
         no_chat_text_logged: true
       });
       return;
@@ -889,24 +897,32 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       body: JSON.stringify(body)
     });
     let res = resTg;
+    let via = "tg";
     // 旧后端无 TG 路由时，回退到 WA 心跳（账号仍为 tg:…，接管页可按前缀识别）
     if (resTg.status === 404) {
       diagLog("tg_presence_heartbeat_fallback_wa", { no_chat_text_logged: true });
+      via = "wa_fallback";
       res = await fetch(`${cfg.baseUrl}/presence/wa/heartbeat`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${cfg.accessToken}`,
           "Content-Type": "application/json"
         },
+        // 兼容新旧 schema：wa_accounts（现网）+ accounts（泛化）+ tg_accounts
         body: JSON.stringify({
           fingerprint: body.fingerprint,
-          accounts: body.tg_accounts
+          wa_accounts: body.tg_accounts,
+          accounts: body.tg_accounts,
+          tg_accounts: body.tg_accounts
         })
       });
     }
     if (!res.ok) {
       diagLog("tg_presence_heartbeat_http_error", {
         status: res.status,
+        via,
+        self_prefix: String(raw.self_account || "").slice(0, 8),
+        chat_count: body.tg_accounts[0]?.chats?.length ?? 0,
         no_chat_text_logged: true
       });
       if (res.status === 401) {
@@ -919,8 +935,9 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       return;
     }
     diagLog("tg_presence_heartbeat_ok", {
-      chats: Array.isArray(raw.chats) ? raw.chats.length : 0,
-      via: resTg.status === 404 ? "wa_fallback" : "tg",
+      via,
+      chat_count: body.tg_accounts[0]?.chats?.length ?? 0,
+      self_prefix: String(raw.self_account || "").slice(0, 8),
       no_chat_text_logged: true
     });
     const syncedAt = new Date();
@@ -934,7 +951,10 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       /* ignore */
     }
   } catch (e) {
-    diagLog("tg_presence_heartbeat_error", { error: String(e), no_chat_text_logged: true });
+    diagLog("tg_presence_heartbeat_error", {
+      error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
+      no_chat_text_logged: true
+    });
   } finally {
     tgPresenceHeartbeatInFlight = false;
   }

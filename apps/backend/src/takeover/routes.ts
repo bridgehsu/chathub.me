@@ -600,31 +600,40 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
 
     function chatsForUser(userId: string): FlatChat[] {
       const live = liveByUser.get(userId) ?? [];
-      if (live.length > 0) {
-        return live.map((r) => {
-          const wa_account = dec(r.waAccountEnc);
-          const peer_account = dec(r.peerAccountEnc);
-          return {
-            wa_account_hash: r.waAccountHash,
-            wa_account,
-            conversation_ref: r.conversationRef,
-            chat_type: r.chatType,
-            peer_name: dec(r.peerNameEnc),
-            peer_account,
-            env_id: r.envId,
-            source: "live" as const,
-            last_seen_at: r.lastSeenAt.toISOString(),
-            platform: inferPlatform(wa_account, peer_account)
-          };
-        });
-      }
-      const p = presenceByUser.get(userId);
-      // 显式离线 / 无近期在线：不用归档兜底，避免关客户端后会话长时间幽灵残留
-      if (!p || p.status === "offline" || p.lastSeenAt.getTime() < liveCutoff.getTime()) {
-        return [];
-      }
       const seen = new Set<string>();
       const out: FlatChat[] = [];
+
+      for (const r of live) {
+        const key = chatKey(r.waAccountHash, r.conversationRef);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const wa_account = dec(r.waAccountEnc);
+        const peer_account = dec(r.peerAccountEnc);
+        out.push({
+          wa_account_hash: r.waAccountHash,
+          wa_account,
+          conversation_ref: r.conversationRef,
+          chat_type: r.chatType,
+          peer_name: dec(r.peerNameEnc),
+          peer_account,
+          env_id: r.envId,
+          source: "live",
+          last_seen_at: r.lastSeenAt.toISOString(),
+          platform: inferPlatform(wa_account, peer_account)
+        });
+      }
+
+      const p = presenceByUser.get(userId);
+      const liveFresh = live.length > 0;
+      // 显式离线 / 无近期在线且无 live：不用归档兜底，避免关客户端后会话长时间幽灵残留
+      if (
+        !liveFresh &&
+        (!p || p.status === "offline" || p.lastSeenAt.getTime() < liveCutoff.getTime())
+      ) {
+        return out;
+      }
+
+      // live 优先，再合并归档中尚未出现的会话（避免仅有 WA live 时把 TG 归档会话整段丢掉）
       for (const m of archiveRows) {
         if (m.operatorUserId !== userId || !m.selfAccountHash) continue;
         const key = chatKey(m.selfAccountHash, m.conversationRef);
