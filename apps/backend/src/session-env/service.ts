@@ -304,9 +304,10 @@ export async function deleteEnvironment(
   tenantId: string,
   userId: string,
   envId: string
-): Promise<"ok" | "not_found"> {
+): Promise<"ok"> {
   const existing = await assertAccessibleEnv(prisma, tenantId, userId, envId);
-  if (!existing || existing.status === "deleted") return "not_found";
+  // 幂等：本地-only / 已删 / 不存在 → 视为成功，避免桌面端清本地后被 404 干扰
+  if (!existing || existing.status === "deleted") return "ok";
   await prisma.accountEnv.update({
     where: { id: existing.id },
     data: { status: "deleted" }

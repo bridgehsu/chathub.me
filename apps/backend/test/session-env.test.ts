@@ -216,4 +216,37 @@ describe("session-env groups & environments", () => {
     });
     expect(r.statusCode).toBe(400);
   });
+
+  it("delete environment via POST /delete is idempotent", async () => {
+    const boot = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    const defaultId = boot.json().data.groups.find((g: { is_default: boolean }) => g.is_default).id as string;
+    const envId = "env-local-delete-me-001";
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/session-env/environments",
+      headers: auth(),
+      payload: { id: envId, name: "待删会话", group_id: defaultId, platform: "whatsapp" }
+    });
+    expect(created.statusCode).toBe(201);
+
+    const del1 = await app.inject({
+      method: "POST",
+      url: `/session-env/environments/${envId}/delete`,
+      headers: auth()
+    });
+    expect(del1.statusCode).toBe(200);
+    expect(del1.json().data.deleted).toBe(true);
+
+    const boot2 = await app.inject({ method: "GET", url: "/session-env/bootstrap", headers: auth() });
+    expect(boot2.json().data.environments.some((e: { id: string }) => e.id === envId)).toBe(false);
+
+    const del2 = await app.inject({
+      method: "POST",
+      url: `/session-env/environments/${envId}/delete`,
+      headers: auth()
+    });
+    expect(del2.statusCode).toBe(200);
+    expect(del2.json().data.deleted).toBe(true);
+  });
 });
