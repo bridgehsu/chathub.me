@@ -52,6 +52,7 @@ const wa = {
   closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
+  /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
   setChromeExpanded: (v: boolean) => ipcRenderer.send("hx:wa:set-chrome-expanded", !!v),
   onExitExpand: (cb: () => void) => {
     const handler = () => cb();

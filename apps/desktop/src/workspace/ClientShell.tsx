@@ -52,6 +52,8 @@ import {
   moveEnvironmentRemote,
   renameEnvironmentRemote,
   renameGroupRemote,
+  deleteEnvironmentRemote,
+  deleteGroupRemote,
   saveCachedGroups,
   saveCollapsedGroupIds,
   saveLocalSessionEnvironments,
@@ -110,6 +112,13 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [collapsedGroupIds, setCollapsedGroupIds] = useState(() => loadCollapsedGroupIds(user));
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("新分组");
+  const [deleteConfirm, setDeleteConfirm] = useState<
+    | { kind: "group"; id: string; name: string; sessionCount: number }
+    | { kind: "env"; id: string; name: string }
+    | null
+  >(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
   const [waExpanded, setWaExpanded] = useState(false);
@@ -237,12 +246,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
       try {
-        const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+        const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+        const targetGroupId =
+          (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null)
+          || fallbackGroupId;
         const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
         const result = await launchSession({
           user,
           sessionEnvs,
-          defaultGroupId,
+          defaultGroupId: targetGroupId,
           fingerprint,
           proxy: payload.proxy,
           protocol: payload.protocol
@@ -427,6 +439,77 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     })();
   };
 
+  const requestDeleteGroup = (groupId: string) => {
+    const group = envGroups.find((g) => g.id === groupId);
+    if (!group || group.isDefault) return;
+    hideNativeViewForOverlay();
+    setDeleteError(null);
+    setDeleteConfirm({
+      kind: "group",
+      id: group.id,
+      name: group.name,
+      sessionCount: sessionEnvs.filter((e) => e.groupId === group.id).length
+    });
+  };
+
+  const requestDeleteEnv = (envId: string) => {
+    const env = sessionEnvs.find((e) => e.id === envId);
+    if (!env) return;
+    hideNativeViewForOverlay();
+    setDeleteError(null);
+    setDeleteConfirm({ kind: "env", id: env.id, name: env.name });
+  };
+
+  const closeDeleteConfirm = () => {
+    if (deleteBusy) return;
+    setDeleteConfirm(null);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = () => {
+    if (!deleteConfirm || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    void (async () => {
+      try {
+        if (deleteConfirm.kind === "group") {
+          const result = await deleteGroupRemote(user, deleteConfirm.id);
+          if (!result.ok) {
+            setDeleteError(result.error);
+            return;
+          }
+          const nextGroups = envGroups.filter((g) => g.id !== deleteConfirm.id);
+          const nextEnvs = sessionEnvs.filter((e) => e.groupId !== deleteConfirm.id);
+          setEnvGroups(nextGroups);
+          setSessionEnvs(nextEnvs);
+          setFingerprintConfigs(loadFingerprintConfigs(user));
+          setProxyConfigs(loadProxyConfigs(user));
+          setProtocolConfigs(loadProtocolConfigs(user));
+          if (!nextEnvs.some((e) => e.id === ws.selectedEnvId)) {
+            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+          }
+        } else {
+          const result = await deleteEnvironmentRemote(user, deleteConfirm.id);
+          if (!result.ok) {
+            setDeleteError(result.error);
+            return;
+          }
+          const nextEnvs = sessionEnvs.filter((e) => e.id !== deleteConfirm.id);
+          setSessionEnvs(nextEnvs);
+          setFingerprintConfigs(loadFingerprintConfigs(user));
+          setProxyConfigs(loadProxyConfigs(user));
+          setProtocolConfigs(loadProtocolConfigs(user));
+          if (ws.selectedEnvId === deleteConfirm.id) {
+            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+          }
+        }
+        setDeleteConfirm(null);
+      } finally {
+        setDeleteBusy(false);
+      }
+    })();
+  };
+
   const handleToggleGroupCollapsed = (groupId: string) => {
     setCollapsedGroupIds((prev) => {
       const next = new Set(prev);
@@ -451,6 +534,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const overlayOpen =
     imOpen ||
     newGroupOpen ||
+    deleteConfirm !== null ||
     fingerprintInfoEnvId !== null ||
     ws.activePanel !== null ||
     ws.sessionConfigOpen ||
@@ -1314,6 +1398,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             onRenameGroup={handleRenameGroup}
             onRenameEnv={handleRenameEnv}
             onMoveEnv={handleMoveEnv}
+            onRequestDeleteGroup={requestDeleteGroup}
+            onRequestDeleteEnv={requestDeleteEnv}
             onEditFingerprint={openEditFingerprint}
             onViewFingerprint={viewFingerprintInfo}
             collapsedGroupIds={collapsedGroupIds}
@@ -1402,6 +1488,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           ws.closeSessionConfig();
         }}
         mode={sessionConfigMode}
+        groups={envGroups}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
         initialProxy={editingEnvId ? proxyConfigs[editingEnvId] ?? null : null}
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
@@ -1452,6 +1539,35 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             if (e.key === "Enter" && newGroupName.trim()) submitNewGroup();
           }}
         />
+      </Modal>
+
+      <Modal
+        open={deleteConfirm !== null}
+        title={deleteConfirm?.kind === "group" ? "删除分组" : "删除会话"}
+        onClose={closeDeleteConfirm}
+        footer={
+          <>
+            <Button variant="ghost" disabled={deleteBusy} onClick={closeDeleteConfirm}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={deleteBusy} onClick={confirmDelete}>
+              {deleteBusy ? "删除中…" : "确认删除"}
+            </Button>
+          </>
+        }
+      >
+        {deleteConfirm?.kind === "group" ? (
+          <div>
+            当前分组有{deleteConfirm.sessionCount}个会话,删除后不可恢复,确认删除吗?
+          </div>
+        ) : deleteConfirm?.kind === "env" ? (
+          <div>当前会话删除后不可恢复,确认删除吗?</div>
+        ) : null}
+        {deleteError ? (
+          <div className="hx-page-sub" style={{ marginTop: 12, color: "var(--hx-danger, #f87171)" }}>
+            {deleteError}
+          </div>
+        ) : null}
       </Modal>
 
       <TranslateConfirmModal

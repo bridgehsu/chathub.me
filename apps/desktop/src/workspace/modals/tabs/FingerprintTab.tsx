@@ -18,8 +18,8 @@ export async function resolveFingerprintInstance(config: FingerprintConfig): Pro
   const ua = config.user_agent.trim() || `Mozilla/5.0 (${config.os === "Windows" ? "Windows NT 10.0; Win64; x64" : "Macintosh; Intel Mac OS X 10_15_7"}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
 
   // WebGL：优先使用用户配置的 vendor/renderer，否则读取真实 canvas 值
-  let webgl_vendor: string | null = config.webgl_vendor.trim() || null;
-  let webgl_renderer: string | null = config.webgl_renderer.trim() || null;
+  let webgl_vendor: string | null = String(config.webgl_vendor ?? "").trim() || null;
+  let webgl_renderer: string | null = String(config.webgl_renderer ?? "").trim() || null;
   if (webgl_vendor === null || webgl_renderer === null) {
     try {
       const gl = document.createElement("canvas").getContext("webgl");
@@ -128,7 +128,10 @@ export function FingerprintTab({ value, onChange }: { value: FingerprintConfig; 
       if (value.speech_voices === "system_default") next.speech_voices = "restrict";
     } else if (os === "macOS") {
       // Clear WebGL if it still holds Windows defaults
-      if (value.webgl_vendor === WINDOWS_WEBGL_DEFAULTS.webgl_vendor && value.webgl_renderer === WINDOWS_WEBGL_DEFAULTS.webgl_renderer) {
+      if (
+        (value.webgl_vendor ?? "") === WINDOWS_WEBGL_DEFAULTS.webgl_vendor
+        && (value.webgl_renderer ?? "") === WINDOWS_WEBGL_DEFAULTS.webgl_renderer
+      ) {
         next.webgl_vendor = "";
         next.webgl_renderer = "";
       }
@@ -145,6 +148,8 @@ export function FingerprintTab({ value, onChange }: { value: FingerprintConfig; 
     <Select key={key} label={label} value={val} options={[option]} disabled />;
   const showWebglCustom = value.webgl_metadata !== "software_renderer";
   const webglMetaConflict = showWebglCustom && value.os === "Windows" && !value.webgl_vendor && !value.webgl_renderer;
+  const webglVendor = value.webgl_vendor ?? "";
+  const webglRenderer = value.webgl_renderer ?? "";
   const speechVoicesConflict = value.os === "Windows" && value.speech_voices === "system_default";
   return <div className="hx-modal-scroll">
     <div className="hx-panel-row"><span>指纹开关</span><Switch checked={value.enabled} onChange={(enabled) => update("enabled", enabled)} label="指纹开关" /></div>
@@ -161,8 +166,8 @@ export function FingerprintTab({ value, onChange }: { value: FingerprintConfig; 
       <Select label="WebGL 元数据" value={value.webgl_metadata} options={[{ value: "system_default", label: "系统默认值" }, { value: "software_renderer", label: "软件渲染" }]} onChange={(event) => setWebglMetadata(event.currentTarget.value)} />
       {graphicsControl("webgpu", "WebGPU", value.webgpu, value.webgpu === "disabled" ? { value: "disabled", label: "禁用（软件渲染联动）" } : { value: "system_default", label: "系统默认值（WebGL 联动）" })}
       {graphicsControl("webgl_image", "WebGL 图像", value.webgl_image, { value: "system_default", label: "系统默认值（WebGL 联动）" })}
-      {showWebglCustom && <Input label="WebGL Vendor" value={value.webgl_vendor} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_vendor", event.currentTarget.value)} />}
-      {showWebglCustom && <Input label="WebGL Renderer" value={value.webgl_renderer} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_renderer", event.currentTarget.value)} />}
+      {showWebglCustom && <Input label="WebGL Vendor" value={webglVendor} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_vendor", event.currentTarget.value)} />}
+      {showWebglCustom && <Input label="WebGL Renderer" value={webglRenderer} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_renderer", event.currentTarget.value)} />}
     </div>
     {webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-color-warning, #f59e0b)", marginTop: "var(--hx-space-2)" }}>⚠ 操作系统为 Windows 但 WebGL 留空，将回退读取本机真实 GPU（可能暴露 macOS 身份）。</div>}
     {!webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)", marginTop: "var(--hx-space-2)" }}>可选择系统默认值，或手动选择固定硬件档位。</div>}

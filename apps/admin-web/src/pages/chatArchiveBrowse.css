@@ -1,0 +1,253 @@
+/* 聊天归档浏览：客服卡片 → 会话 → WhatsApp 式气泡 */
+
+.hx-modal:has(.hx-wa-chat),
+.hx-modal:has(.hx-archive-browse-sessions) {
+  width: min(720px, calc(100vw - 32px));
+}
+
+.hx-modal:has(.hx-wa-chat) .hx-modal__body {
+  overflow: hidden;
+  padding-top: var(--hx-space-3, 12px);
+}
+
+.hx-archive-browse-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--hx-space-3, 16px);
+  margin-top: var(--hx-space-3, 16px);
+}
+
+.hx-archive-browse-card {
+  text-align: left;
+  border: 1px solid var(--hx-border-subtle, #2a3140);
+  background: var(--hx-bg-space-800, #141820);
+  border-radius: 12px;
+  padding: 18px 16px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.hx-archive-browse-card:hover {
+  border-color: var(--hx-accent, #3b82f6);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.hx-archive-browse-card__name {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+
+.hx-archive-browse-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--hx-text-muted, #9aa3b5);
+}
+
+.hx-archive-browse-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(56vh, 480px);
+  overflow: auto;
+  margin-top: 12px;
+}
+
+.hx-archive-browse-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--hx-border-subtle, #2a3140);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 8px;
+  padding: 12px 14px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.hx-archive-browse-session:hover {
+  border-color: var(--hx-accent, #3b82f6);
+}
+
+.hx-archive-browse-session__title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.hx-archive-browse-session__sub {
+  font-size: 12px;
+  color: var(--hx-text-muted, #9aa3b5);
+}
+
+.hx-archive-browse-session__meta {
+  font-size: 12px;
+  color: var(--hx-text-muted, #9aa3b5);
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* WhatsApp 式会话窗 */
+.hx-wa-chat {
+  display: flex;
+  flex-direction: column;
+  height: min(72vh, 640px);
+  background: #0b141a;
+  border-radius: 8px;
+  overflow: hidden;
+  color: #e9edef;
+}
+
+.hx-wa-chat__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #202c33;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.hx-wa-chat__title {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.hx-wa-chat__sub {
+  font-size: 12px;
+  opacity: 0.7;
+  margin-top: 2px;
+}
+
+.hx-wa-chat__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 20px;
+  background:
+    radial-gradient(circle at 20% 10%, rgba(255, 255, 255, 0.03), transparent 40%),
+    #0b141a;
+}
+
+.hx-wa-chat__hint {
+  text-align: center;
+  font-size: 12px;
+  color: rgba(233, 237, 239, 0.45);
+  padding: 8px 0 12px;
+}
+
+.hx-wa-row {
+  display: flex;
+  margin: 4px 0;
+}
+
+.hx-wa-row.is-out {
+  justify-content: flex-end;
+}
+
+.hx-wa-row.is-in {
+  justify-content: flex-start;
+}
+
+.hx-wa-bubble {
+  max-width: min(72%, 420px);
+  border-radius: 8px;
+  padding: 6px 9px 4px;
+  box-shadow: 0 1px 0.5px rgba(0, 0, 0, 0.13);
+  word-break: break-word;
+}
+
+.hx-wa-row.is-out .hx-wa-bubble {
+  background: #005c4b;
+  border-top-right-radius: 2px;
+}
+
+.hx-wa-row.is-in .hx-wa-bubble {
+  background: #202c33;
+  border-top-left-radius: 2px;
+}
+
+.hx-wa-bubble__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #53bdeb;
+  margin-bottom: 2px;
+}
+
+.hx-wa-bubble__body {
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+
+.hx-wa-bubble__body img,
+.hx-wa-bubble__body video {
+  display: block;
+  max-width: 240px;
+  max-height: 200px;
+  border-radius: 6px;
+  margin-top: 4px;
+  cursor: pointer;
+}
+
+.hx-wa-bubble__meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: rgba(233, 237, 239, 0.55);
+}
+
+.hx-wa-bubble__flags {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.hx-wa-file {
+  margin-top: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  padding: 8px 10px;
+  max-width: 280px;
+}
+
+.hx-wa-file__name {
+  font-size: 13px;
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+
+.hx-wa-file__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.hx-wa-file__actions a,
+.hx-wa-file__actions button {
+  color: #53bdeb;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: none;
+}
+
+.hx-wa-file__actions a:hover,
+.hx-wa-file__actions button:hover {
+  text-decoration: underline;
+}

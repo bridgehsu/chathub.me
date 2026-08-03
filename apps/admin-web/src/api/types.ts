@@ -441,6 +441,9 @@ export interface ArchiveExportOperator {
   last_captured_at: string | null;
 }
 
+/** 聊天归档浏览：客服/账号卡片（与导出运营商字段兼容） */
+export type ArchiveBrowseOperator = ArchiveExportOperator;
+
 export interface ArchiveExportConversation {
   conversation_ref: string;
   chat_type: ChatType;
@@ -454,6 +457,40 @@ export interface ArchiveExportConversation {
   group_name: string | null;
   message_count: number;
   last_at: string | null;
+}
+
+export interface ArchiveBrowseConversation extends ArchiveExportConversation {
+  subtitle?: string | null;
+}
+
+export interface ArchiveBrowseMessage {
+  id: string;
+  operator_user_id: string | null;
+  operator_name?: string | null;
+  env_id: string | null;
+  chat_type: ChatType;
+  direction: MsgDir;
+  type: MsgType;
+  self_account: string | null;
+  self_name: string | null;
+  peer_account: string | null;
+  peer_name: string | null;
+  group_name: string | null;
+  sender_name: string | null;
+  body: string | null;
+  pre_send_body?: string | null;
+  edited: boolean;
+  edit_count: number;
+  deleted: boolean;
+  sent_at: string | null;
+  captured_at: string;
+}
+
+export interface ArchiveBrowseMessagesResult {
+  messages: ArchiveBrowseMessage[];
+  has_more: boolean;
+  next_before_sent_at: string | null;
+  next_before_id: string | null;
 }
 
 export interface ArchiveExportRevision {

@@ -288,14 +288,29 @@ export async function deleteGroup(
   });
   if (!row) return "not_found";
   if (row.isDefault) return "default_forbidden";
-  const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
+  // 删除分组时同步软删组内会话（与「删除后不可恢复」确认文案一致）
   await prisma.$transaction([
     prisma.accountEnv.updateMany({
-      where: { tenantId, groupId: row.id },
-      data: { groupId: defaultGroup.id }
+      where: { tenantId, groupId: row.id, status: { not: "deleted" } },
+      data: { status: "deleted", groupId: null }
     }),
     prisma.sessionEnvGroup.delete({ where: { id: row.id } })
   ]);
+  return "ok";
+}
+
+export async function deleteEnvironment(
+  prisma: PrismaClient,
+  tenantId: string,
+  userId: string,
+  envId: string
+): Promise<"ok" | "not_found"> {
+  const existing = await assertAccessibleEnv(prisma, tenantId, userId, envId);
+  if (!existing || existing.status === "deleted") return "not_found";
+  await prisma.accountEnv.update({
+    where: { id: existing.id },
+    data: { status: "deleted" }
+  });
   return "ok";
 }
 

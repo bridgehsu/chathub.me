@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Modal, Tabs, Button } from "@hx/ui";
+import { useEffect, useMemo, useState } from "react";
+import { Modal, Tabs, Button, Select } from "@hx/ui";
+import type { Group } from "@hx/shared-types";
 import { FingerprintTab, createFingerprintConfig, type FingerprintConfig } from "./tabs/FingerprintTab";
 import { ProxyTab, createProxyConfig, type ProxyConfig } from "./tabs/ProxyTab";
 import { ProtocolLoginTab, createProtocolConfig, type ProtocolConfig } from "./tabs/ProtocolLoginTab";
@@ -8,12 +9,15 @@ export type SessionLaunchPayload = {
   fingerprint: FingerprintConfig;
   proxy: ProxyConfig;
   protocol: ProtocolConfig;
+  /** 新建会话所属分组；编辑模式可省略 */
+  groupId?: string;
 };
 
 export interface SessionConfigModalProps {
   open: boolean;
   onClose: () => void;
   mode?: "create" | "edit";
+  groups?: Group[];
   initialFingerprint?: FingerprintConfig | null;
   initialProxy?: ProxyConfig | null;
   initialProtocol?: ProtocolConfig | null;
@@ -22,10 +26,15 @@ export interface SessionConfigModalProps {
   onTestProxy?: (proxy: ProxyConfig) => Promise<{ ok: boolean; ms?: number; error?: string }>;
 }
 
+function defaultGroupId(groups: Group[]): string {
+  return groups.find((g) => g.isDefault)?.id || groups[0]?.id || "";
+}
+
 export function SessionConfigModal({
   open,
   onClose,
   mode = "create",
+  groups = [],
   initialFingerprint = null,
   initialProxy = null,
   initialProtocol = null,
@@ -37,7 +46,13 @@ export function SessionConfigModal({
   const [fingerprint, setFingerprint] = useState<FingerprintConfig>(createFingerprintConfig);
   const [proxy, setProxy] = useState<ProxyConfig>(createProxyConfig);
   const [protocol, setProtocol] = useState<ProtocolConfig>(createProtocolConfig);
+  const [groupId, setGroupId] = useState("");
   const isEdit = mode === "edit";
+
+  const groupOptions = useMemo(
+    () => groups.map((g) => ({ value: g.id, label: g.isDefault ? `${g.name}（默认）` : g.name })),
+    [groups]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -45,9 +60,15 @@ export function SessionConfigModal({
     setFingerprint(isEdit && initialFingerprint ? initialFingerprint : createFingerprintConfig());
     setProxy(isEdit && initialProxy ? initialProxy : createProxyConfig());
     setProtocol(isEdit && initialProtocol ? initialProtocol : createProtocolConfig());
-  }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol]);
+    setGroupId(defaultGroupId(groups));
+  }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol, groups]);
 
-  const payload = (): SessionLaunchPayload => ({ fingerprint, proxy, protocol });
+  const payload = (): SessionLaunchPayload => ({
+    fingerprint,
+    proxy,
+    protocol,
+    groupId: groupId || defaultGroupId(groups) || undefined
+  });
 
   return (
     <Modal
@@ -81,6 +102,16 @@ export function SessionConfigModal({
         </>
       }
     >
+      {!isEdit ? (
+        <div style={{ marginBottom: "var(--hx-space-3)" }}>
+          <Select
+            label="所属分组"
+            options={groupOptions.length > 0 ? groupOptions : [{ value: "", label: "默认分组" }]}
+            value={groupId}
+            onChange={(e) => setGroupId(e.target.value)}
+          />
+        </div>
+      ) : null}
       <Tabs
         value={tab}
         onChange={setTab}

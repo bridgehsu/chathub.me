@@ -39,6 +39,8 @@ export interface EnvSidebarProps {
   onRenameGroup: (groupId: string, name: string) => void;
   onRenameEnv: (envId: string, name: string) => void;
   onMoveEnv: (envId: string, groupId: string) => void;
+  onRequestDeleteGroup: (groupId: string) => void;
+  onRequestDeleteEnv: (envId: string) => void;
   onEditFingerprint?: (envId: string) => void;
   onViewFingerprint?: (envId: string) => void;
   collapsedGroupIds: Set<string>;
@@ -62,6 +64,8 @@ export function EnvSidebar({
   onRenameGroup,
   onRenameEnv,
   onMoveEnv,
+  onRequestDeleteGroup,
+  onRequestDeleteEnv,
   onEditFingerprint,
   onViewFingerprint,
   collapsedGroupIds,
@@ -242,6 +246,19 @@ export function EnvSidebar({
                 >
                   ✎
                 </button>
+                {!g.isDefault ? (
+                  <button
+                    type="button"
+                    className="hx-env__group-delete"
+                    title="删除分组"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onRequestDeleteGroup(g.id);
+                    }}
+                  >
+                    🗑
+                  </button>
+                ) : null}
               </div>
               {!isCollapsed
                 ? envs.map((e) => (
@@ -292,7 +309,18 @@ export function EnvSidebar({
                       ) : (
                         <span className="hx-env__item-name">
                           <StatusDot status={loginDot(e.loginStatus)} label={e.loginStatus} />
-                          {e.name}
+                          <span className="hx-env__item-name-text">{e.name}</span>
+                          <button
+                            type="button"
+                            className="hx-env__item-delete"
+                            title="删除会话"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              onRequestDeleteEnv(e.id);
+                            }}
+                          >
+                            🗑
+                          </button>
                         </span>
                       )}
                       <span className="hx-env__item-meta">
