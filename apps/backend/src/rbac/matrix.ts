@@ -1,7 +1,7 @@
 export type Role = "Admin" | "Manager" | "Agent";
 export type Capability =
   | "USERS_READ" | "USERS_CREATE" | "USERS_UPDATE" | "USERS_DISABLE"
-  | "PERMISSIONS_READ" | "AUDIT_READ" | "SETTINGS_READ" | "SETTINGS_UPDATE"
+  | "PERMISSIONS_READ" | "PERMISSIONS_WRITE" | "AUDIT_READ" | "SETTINGS_READ" | "SETTINGS_UPDATE"
   | "SENSITIVE_VIEW" | "ACCOUNT_ENV_ASSIGN" | "BUBBLE_REPLACEMENT_CONTROL"
   | "DLP_POLICY_READ" | "DLP_POLICY_WRITE" | "DLP_ALERT_READ" | "DLP_ALERT_ACK"
   // MVP5.6 翻译质量 / 术语表 / 保护词 / 黑名单词
@@ -31,6 +31,7 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   USERS_UPDATE:              { Admin: true,  Manager: false, Agent: false },
   USERS_DISABLE:             { Admin: true,  Manager: false, Agent: false },
   PERMISSIONS_READ:          { Admin: true,  Manager: true,  Agent: true },
+  PERMISSIONS_WRITE:         { Admin: true,  Manager: false, Agent: false },
   AUDIT_READ:                { Admin: true,  Manager: true,  Agent: true },  // 作用域 M4.6 细化
   SETTINGS_READ:             { Admin: true,  Manager: true,  Agent: true },
   SETTINGS_UPDATE:           { Admin: true,  Manager: false, Agent: false },

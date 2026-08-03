@@ -27,6 +27,7 @@ export type LaunchInput = {
   fingerprint: FingerprintConfig;
   proxy: ProxyConfig;
   protocol: ProtocolConfig;
+  platform?: "whatsapp" | "telegram";
 };
 
 export type LaunchResult = {
@@ -94,15 +95,17 @@ const uid = () =>
 export const createLocalEnv = (
   user: AuthUser,
   existing: SessionEnv[],
-  groupId?: string
+  groupId?: string,
+  platform: "whatsapp" | "telegram" = "whatsapp"
 ): SessionEnv => {
   const groups = loadGroups(user);
   const gid = groupId || groups.find((g) => g.isDefault)?.id || groups[0]?.id || "g-default";
+  const tag = platform === "telegram" ? "TG-NEW" : "WA-NEW";
   return {
     id: `env-local-${uid()}`,
     groupId: gid,
-    name: `环境${existing.length + 1} · WA-NEW`,
-    platform: "whatsapp",
+    name: `环境${existing.length + 1} · ${tag}`,
+    platform,
     owner: user.username,
     nickname: nick(user),
     loginStatus: "offline",
@@ -118,19 +121,24 @@ export const createEnv = async (
   defaultGroupId: string | undefined,
   fingerprint: FingerprintConfig,
   proxy: ProxyConfig,
-  protocol: ProtocolConfig
+  protocol: ProtocolConfig,
+  platform: "whatsapp" | "telegram" = "whatsapp"
 ): Promise<SessionEnv> => {
-  const draft = createLocalEnv(user, sessionEnvs, defaultGroupId);
-  const dto = await createSessionEnvironment({
-    id: draft.id,
-    name: draft.name,
-    group_id: draft.groupId,
-    platform: "whatsapp",
-    fingerprint,
-    proxy,
-    protocol
-  });
-  return fromDto(dto, user, draft, proxy);
+  const draft = createLocalEnv(user, sessionEnvs, defaultGroupId, platform);
+  try {
+    const dto = await createSessionEnvironment({
+      id: draft.id,
+      name: draft.name,
+      group_id: draft.groupId,
+      platform,
+      fingerprint,
+      proxy,
+      protocol
+    });
+    return fromDto(dto, user, draft, proxy);
+  } catch {
+    return { ...draft, proxyOn: proxy.enabled === true };
+  }
 };
 
 const loadMap = <T,>(key: string): Record<string, T> => {
@@ -207,9 +215,18 @@ export const launchSession = async ({
   defaultGroupId,
   fingerprint,
   proxy,
-  protocol
+  protocol,
+  platform = "whatsapp"
 }: LaunchInput): Promise<LaunchResult> => {
-  const created = await createEnv(user, sessionEnvs, defaultGroupId, fingerprint, proxy, protocol);
+  const created = await createEnv(
+    user,
+    sessionEnvs,
+    defaultGroupId,
+    fingerprint,
+    proxy,
+    protocol,
+    platform
+  );
   const nextEnv = withFp(created, fingerprint, proxy);
   const nextEnvs = appendEnv(sessionEnvs, nextEnv);
   return {

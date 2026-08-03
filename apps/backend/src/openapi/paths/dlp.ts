@@ -136,7 +136,7 @@ export const dlpPaths: Record<string, Op> = {
     get: authed("DLP 统计", ["DLP · 数据防泄漏"], {
       operationId: "dlpStats",
       description: [
-        "返回当日 L1/L2/L3 命中计数、待处理告警数、按策略聚合统计。",
+        "返回今日 / 昨天 / 累计的 L1/L2/L3 命中计数、待处理告警数、按策略聚合（今日）。",
         rbac("DLP_ALERT_READ", "Admin / Manager"),
         "",
         "纯计数，不含任何聊天内容。"

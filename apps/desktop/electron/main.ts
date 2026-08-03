@@ -45,6 +45,7 @@ import {
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
   buildDrainMediaTranslationRequestsInjection,
+  buildDrainMediaCancelsInjection,
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
@@ -55,6 +56,49 @@ import {
   type TranslationApplyResult,
   type MediaTranslationApplyPayload
 } from "./translation-dom";
+import { whatsappPlugin, isPlatformEnabled as isDesktopPlatformEnabled } from "./platforms";
+import {
+  initTelegramViewModule,
+  onTelegramStatus,
+  openTelegramEnvironment,
+  setTelegramBounds,
+  setTelegramVisible,
+  getTelegramStatus,
+  reloadTelegram,
+  closeTelegramEnvironment,
+  hideAllTelegramViews,
+  tgCollectVisible,
+  tgApplyResults,
+  tgRestoreTranslation,
+  tgTranslationStatus,
+  tgEnableSendGuard,
+  tgDisableSendGuard,
+  tgConfigureOutbound,
+  tgReadCompose,
+  tgSendTranslatedText,
+  tgSendGuardStatus,
+  tgEnableRecentDlp,
+  tgDisableRecentDlp,
+  tgUnlockRecentDlp,
+  tgRecentDlpStatus,
+  tgEnableAutoRedaction,
+  tgDisableAutoRedaction,
+  isTelegramEnabled,
+  listTelegramWebContents,
+  getActiveTelegramWebContents,
+  getCurrentTgAccountEnvId,
+  tgEnsureMediaButtons,
+  tgDrainMediaRequests,
+  tgSetMediaBusy,
+  tgApplyMediaResults,
+  tgDrainMediaCancels,
+  tgResetStuckMedia,
+  tgSendText,
+  tgSendMedia
+} from "./telegram-view";
+import { TelegramArchiveTrace } from "./tg-archive-trace.js";
+import { buildTgPresenceSnapshotInjection, type TgPresenceSnapshot } from "./tg-presence-heartbeat.js";
+import { buildTgTakeoverMaskApplyInjection } from "./tg-takeover-mask.js";
 import {
   buildSendGuardEnableInjection,
   buildSendGuardDisableInjection,
@@ -99,6 +143,7 @@ import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
+import { CrashReportQueue, type CrashReportInput } from "./crash-report.js";
 import {
   buildTakeoverMaskApplyInjection,
   buildTakeoverMaskClearInjection,
@@ -113,9 +158,10 @@ import {
  */
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
-const WA_ENABLED = process.env.HX_WA_ENABLED !== "0"; // 特性开关，默认开；=0 回退 MVP 1 mock
-const WA_PARTITION_PREFIX = "persist:hx-whatsapp-";
-const WA_URL = "https://web.whatsapp.com";
+
+const WA_ENABLED = isDesktopPlatformEnabled(whatsappPlugin); // 特性开关，默认开；HX_WA_ENABLED=0 回退
+const WA_PARTITION_PREFIX = whatsappPlugin.partitionPrefix;
+const WA_URL = whatsappPlugin.url;
 
 const VERIFY = process.env.HX_VERIFY === "1";
 const VERIFY_OUT = process.env.HX_VERIFY_OUT;
@@ -162,6 +208,8 @@ let sendGuardDesired = false;
 let recentDlpDesired = false;
 /** 桌面窗口全屏（保留侧栏/顶栏）；WA 焦点下 Esc 退出 */
 let windowFullscreenDesired = false;
+/** 渲染层「聊天区全屏」：WA 焦点下 Esc 通知退出 */
+let waChromeExpanded = false;
 /**
  * 归档期望配置（与 sendGuardDesired 同模式）。
  * 扫码页 / 页面 reload 会 stop 注入，但保留 desired，登录或 sessionReady 后自动再 start。
@@ -176,6 +224,12 @@ let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 /** 渲染进程登录后同步过来的 access token；Send Guard 拉规则优先用它。 */
 let mainProcessAccessToken: string | null = null;
+const crashReportQueue = new CrashReportQueue({
+  userDataPath: () => app.getPath("userData"),
+  appVersion: () => app.getVersion(),
+  platform: process.platform,
+  electronVersion: process.versions.electron || "unknown"
+});
 let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
@@ -186,6 +240,15 @@ let sendGuardPolicyFingerprint = "";
 const SEND_GUARD_POLICY_POLL_MS = 15_000;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
 const archiveTrace = new WhatsAppArchiveTrace();
+const tgArchiveTrace = new TelegramArchiveTrace();
+let tgArchiveDesired: ArchiveTraceConfig | null = null;
+let tgPresenceHeartbeatConfig: {
+  accessToken: string;
+  accountEnvId: string;
+  baseUrl: string;
+} | null = null;
+let tgPresenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let tgPresenceHeartbeatInFlight = false;
 type ArchivePreSendDraft = {
   conversationId: string;
   finalBodyHash: string;
@@ -327,14 +390,24 @@ async function applyTakeoverMaskToWc(wc: WebContents | null | undefined): Promis
   }
 }
 
+async function applyTgTakeoverMaskToWc(wc: WebContents | null | undefined): Promise<void> {
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    await wc.executeJavaScript(buildTgTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function applyTakeoverMaskNow(): Promise<void> {
   // 所有已打开环境都注入/刷新，避免切环境或后台视图漏遮罩
   const views = [...cachedWaViews.values()];
-  if (views.length === 0 && waView) {
-    await applyTakeoverMaskToWc(waView.webContents);
-    return;
-  }
-  await Promise.all(views.map((entry) => applyTakeoverMaskToWc(entry.view.webContents)));
+  const waJobs =
+    views.length === 0 && waView
+      ? [applyTakeoverMaskToWc(waView.webContents)]
+      : views.map((entry) => applyTakeoverMaskToWc(entry.view.webContents));
+  const tgJobs = listTelegramWebContents().map((wc) => applyTgTakeoverMaskToWc(wc));
+  await Promise.all([...waJobs, ...tgJobs]);
 }
 
 function parseMaskTargetsFromState(data: Record<string, unknown> | null): TakeoverMaskTarget[] {
@@ -442,9 +515,81 @@ function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void 
     archiveTracePending = { ...archiveTracePending, accessToken: token };
   }
   archiveTrace.updateAccessToken(token);
+  if (tgArchiveDesired) {
+    tgArchiveDesired = { ...tgArchiveDesired, accessToken: token };
+  }
+  tgArchiveTrace.updateAccessToken(token);
+  if (tgPresenceHeartbeatConfig) {
+    tgPresenceHeartbeatConfig = { ...tgPresenceHeartbeatConfig, accessToken: token };
+  }
   outboundTranslationAccessToken = token;
   mainProcessAccessToken = token;
+  void crashReportQueue.flush(backendBaseUrl(), token);
   diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
+}
+
+function recordCrashReport(report: CrashReportInput): void {
+  crashReportQueue.record(report);
+  const token = (mainProcessAccessToken || backendAccessToken || "").trim();
+  if (token) void crashReportQueue.flush(backendBaseUrl(), token);
+}
+
+type QaCrashTestType = "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed";
+
+/** Development builds always expose the panel; packaged QA builds are stamped in metadata. */
+function isQaCrashTestEnabled(): boolean {
+  if (!app.isPackaged) return true;
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { qaCrashTestEnabled?: unknown };
+    return packageJson.qaCrashTestEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function triggerQaCrashTest(type: QaCrashTestType): void {
+  switch (type) {
+    case "main_exception":
+      setTimeout(() => { throw new Error("QaMainException"); }, 0);
+      return;
+    case "main_rejection":
+      setTimeout(() => { void Promise.reject(new Error("QaMainRejection")); }, 0);
+      return;
+    case "renderer_crashed":
+      win?.webContents.forcefullyCrashRenderer();
+      return;
+    case "child_process_gone":
+      // A deterministic QA smoke test for the report pipeline. Release-gate testing
+      // should still force-stop a real GPU/Utility process on Windows.
+      recordCrashReport({ type, process: "QA_Utility", reason: "qa_manual_test" });
+      return;
+    case "previous_run_crashed":
+      // Exit without will-quit cleanup; the next launch must detect the active marker.
+      setTimeout(() => process.exit(1), 100);
+  }
+}
+
+const DEV_CRASH_TEST_TYPES: CrashReportInput["type"][] = [
+  "main_exception", "main_rejection", "renderer_exception", "renderer_rejection",
+  "renderer_crashed", "child_process_gone", "previous_run_crashed"
+];
+
+/** Development-only smoke test for the complete local queue and upload path. */
+function scheduleDevCrashReportTest(): void {
+  if (app.isPackaged) return;
+  const requested = (process.env.HX_CRASH_TEST_TYPES || "").split(",").map((value) => value.trim());
+  const types = requested.filter((value): value is CrashReportInput["type"] => DEV_CRASH_TEST_TYPES.includes(value as CrashReportInput["type"]));
+  if (!types.length) return;
+  setTimeout(() => {
+    for (const type of types) {
+      recordCrashReport({
+        type,
+        process: type.startsWith("renderer") ? "desktop_renderer" : type === "child_process_gone" ? "GPU" : "main",
+        error_name: type.includes("exception") || type.includes("rejection") ? "DevelopmentCrashTest" : undefined,
+        reason: "development_test"
+      });
+    }
+  }, 5_000);
 }
 
 function stopWaPresenceHeartbeat(reason?: string): void {
@@ -707,6 +852,117 @@ function startWaPresenceHeartbeat(input: {
   });
   void tickWaPresenceHeartbeat();
   startTakeoverWatch({ accessToken, baseUrl: presenceHeartbeatConfig.baseUrl });
+}
+
+async function tickTgPresenceHeartbeat(): Promise<void> {
+  if (tgPresenceHeartbeatInFlight) return;
+  const cfg = tgPresenceHeartbeatConfig;
+  if (!cfg) return;
+  const wc = getActiveTelegramWebContents();
+  if (!wc) return;
+  tgPresenceHeartbeatInFlight = true;
+  try {
+    const raw = (await wc.executeJavaScript(buildTgPresenceSnapshotInjection(), true)) as TgPresenceSnapshot;
+    if (!raw?.ok || !raw.self_account) {
+      diagLog("tg_presence_heartbeat_skip", {
+        reason: raw?.reason || "no_self",
+        no_chat_text_logged: true
+      });
+      return;
+    }
+    const body = {
+      fingerprint: deviceFingerprint(),
+      tg_accounts: [
+        {
+          env_id: cfg.accountEnvId,
+          self_account: raw.self_account,
+          chats: Array.isArray(raw.chats) ? raw.chats : []
+        }
+      ]
+    };
+    const resTg = await fetch(`${cfg.baseUrl}/presence/tg/heartbeat`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+    let res = resTg;
+    // 旧后端无 TG 路由时，回退到 WA 心跳（账号仍为 tg:…，接管页可按前缀识别）
+    if (resTg.status === 404) {
+      diagLog("tg_presence_heartbeat_fallback_wa", { no_chat_text_logged: true });
+      res = await fetch(`${cfg.baseUrl}/presence/wa/heartbeat`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          fingerprint: body.fingerprint,
+          accounts: body.tg_accounts
+        })
+      });
+    }
+    if (!res.ok) {
+      diagLog("tg_presence_heartbeat_http_error", {
+        status: res.status,
+        no_chat_text_logged: true
+      });
+      if (res.status === 401) {
+        try {
+          win?.webContents.send("hx:auth:token-stale");
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    diagLog("tg_presence_heartbeat_ok", {
+      chats: Array.isArray(raw.chats) ? raw.chats.length : 0,
+      via: resTg.status === 404 ? "wa_fallback" : "tg",
+      no_chat_text_logged: true
+    });
+    const syncedAt = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const synced_at = `${syncedAt.getFullYear()}-${pad(syncedAt.getMonth() + 1)}-${pad(syncedAt.getDate())} ${pad(syncedAt.getHours())}:${pad(syncedAt.getMinutes())}`;
+    try {
+      win?.webContents.send("hx:presence:synced", {
+        envs: [{ env_id: cfg.accountEnvId, synced_at }]
+      });
+    } catch {
+      /* ignore */
+    }
+  } catch (e) {
+    diagLog("tg_presence_heartbeat_error", { error: String(e), no_chat_text_logged: true });
+  } finally {
+    tgPresenceHeartbeatInFlight = false;
+  }
+}
+
+function startTgPresenceHeartbeat(input: {
+  accessToken: string;
+  accountEnvId: string;
+  baseUrl?: string;
+}): void {
+  const accessToken = input.accessToken.trim();
+  const accountEnvId = input.accountEnvId.trim();
+  if (!accessToken || !accountEnvId) return;
+  tgPresenceHeartbeatConfig = {
+    accessToken,
+    accountEnvId,
+    baseUrl: (input.baseUrl || backendBaseUrl()).replace(/\/+$/, "")
+  };
+  if (tgPresenceHeartbeatTimer) clearInterval(tgPresenceHeartbeatTimer);
+  tgPresenceHeartbeatTimer = setInterval(() => {
+    void tickTgPresenceHeartbeat();
+  }, 15_000);
+  diagLog("tg_presence_heartbeat_started", {
+    account_env_id: accountEnvId,
+    no_chat_text_logged: true
+  });
+  void tickTgPresenceHeartbeat();
+  startTakeoverWatch({ accessToken, baseUrl: tgPresenceHeartbeatConfig.baseUrl });
 }
 
 /** 仅记录动作与时间，绝不写聊天正文（privacy-redaction）。 */
@@ -1964,6 +2220,12 @@ async function createWhatsAppView(
   });
   wc.on("render-process-gone", (_e, details) => {
     diagLog("wa_render_gone", { reason: details.reason });
+    recordCrashReport({
+      type: "renderer_crashed",
+      process: "whatsapp_webcontents",
+      reason: details.reason,
+      exit_code: details.exitCode
+    });
     const wasCurrent = currentWaEnvironmentHash === environmentHash;
     cachedWaViews.delete(environmentHash);
     if (wasCurrent) {
@@ -2090,6 +2352,37 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  initTelegramViewModule({
+    getMainWindow: () => win,
+    diagLog,
+    applySessionProxy: (ses, proxy) => applyWaSessionProxy(ses, proxy as EnvProxyConfig | null)
+  });
+  onTelegramStatus((status) => {
+    if (win && !win.isDestroyed()) win.webContents.send("hx:tg:status", status);
+  });
+
+  ipcMain.handle("hx:qa-crash:is-enabled", () => ({ enabled: isQaCrashTestEnabled() }));
+  ipcMain.handle("hx:qa-crash:trigger", async (_event, payload: unknown) => {
+    if (!isQaCrashTestEnabled()) return { ok: false, error: "qa_build_required" };
+    const type = (payload && typeof payload === "object" ? (payload as { type?: unknown }).type : "") as QaCrashTestType;
+    if (!["main_exception", "main_rejection", "renderer_crashed", "child_process_gone", "previous_run_crashed"].includes(type)) {
+      return { ok: false, error: "invalid_qa_crash_type" };
+    }
+    triggerQaCrashTest(type);
+    return { ok: true };
+  });
+  ipcMain.handle("hx:crash:record", async (_event, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const type = p.type;
+    if (type !== "renderer_exception" && type !== "renderer_rejection") return { ok: false, error: "invalid_crash_type" };
+    recordCrashReport({
+      type,
+      process: "desktop_renderer",
+      error_name: typeof p.error_name === "string" ? p.error_name.slice(0, 128) : undefined,
+      stack: typeof p.stack === "string" ? p.stack.slice(0, 8000) : undefined
+    });
+    return { ok: true };
+  });
   ipcMain.handle("hx:app:get-meta", () => ({
     version: app.getVersion(),
     release_platform:
@@ -2182,8 +2475,361 @@ function registerIpc(): void {
     }
   });
 
+  // ── Telegram Phase 1 IPC（与 WA 并行，互斥显示）──
+  ipcMain.handle("hx:tg:open-environment", async (_e, payload: unknown) => {
+    // 打开 TG 时隐藏 WA 视图，避免两层 WebContentsView 叠盖
+    for (const entry of cachedWaViews.values()) hideCachedWaView(entry);
+    if (waView) {
+      try {
+        waView.setVisible(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    const result = await openTelegramEnvironment(payload);
+    return {
+      opened: result.ok,
+      error: result.error,
+      platform: "telegram" as const
+    };
+  });
+  ipcMain.on("hx:tg:set-bounds", (_e, r: unknown) => {
+    const b = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
+    setTelegramBounds({
+      x: Number(b.x) || 0,
+      y: Number(b.y) || 0,
+      width: Math.max(0, Number(b.width) || 0),
+      height: Math.max(0, Number(b.height) || 0)
+    });
+  });
+  ipcMain.on("hx:tg:set-visible", (_e, v: unknown) => {
+    setTelegramVisible(v === true);
+  });
+  ipcMain.on("hx:tg:reload", () => {
+    reloadTelegram();
+  });
+  ipcMain.handle("hx:tg:get-status", async () => getTelegramStatus());
+  ipcMain.handle("hx:tg:close-environment", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : undefined;
+    return closeTelegramEnvironment(accountEnvId);
+  });
+  ipcMain.handle("hx:tg:translation-collect-visible", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const limit = typeof p.limit === "number" ? Math.max(1, Math.min(50, p.limit)) : 20;
+    const out = await tgCollectVisible(limit);
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_translation_collect_visible", {
+      targets: Array.isArray(o.targets) ? o.targets.length : -1,
+      debug_bubbles: typeof o.debug_bubbles === "number" ? o.debug_bubbles : -1,
+      debug_raw: typeof o.debug_raw === "number" ? o.debug_raw : -1,
+      debug_mid: typeof o.debug_mid === "number" ? o.debug_mid : -1,
+      debug_href: typeof o.debug_href === "string" ? o.debug_href.slice(0, 60) : "",
+      error: typeof o.error === "string" ? o.error.slice(0, 120) : "",
+      mode: typeof o.mode === "string" ? o.mode : "",
+      no_chat_text_logged: true
+    });
+    return out;
+  });
+  ipcMain.handle("hx:tg:translation-apply-results", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const results = Array.isArray(p.results) ? p.results : [];
+    const out = await tgApplyResults(results as Parameters<typeof tgApplyResults>[0]);
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_translation_apply_results", {
+      result_count: results.length,
+      applied: typeof o.applied === "number" ? o.applied : -1,
+      skipped: typeof o.skipped === "number" ? o.skipped : -1,
+      error: typeof o.error === "string" ? o.error.slice(0, 120) : "",
+      no_chat_text_logged: true
+    });
+    return out;
+  });
+  ipcMain.handle("hx:tg:translation-restore", async () => tgRestoreTranslation());
+  ipcMain.handle("hx:tg:translation-status", async () => tgTranslationStatus());
+  ipcMain.handle("hx:tg:enabled", async () => ({ enabled: isTelegramEnabled() }));
+  ipcMain.handle("hx:tg:sendguard-enable", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const out = await tgEnableSendGuard({
+      target_lang: typeof p.target_lang === "string" ? p.target_lang : undefined,
+      source_lang: typeof p.source_lang === "string" ? p.source_lang : undefined
+    });
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_sendguard_enable", {
+      ok: o.ok === true,
+      button_mounted: o.button_mounted === true,
+      has_compose: o.has_compose === true,
+      has_bridge: o.has_bridge === true,
+      error: typeof o.error === "string" ? String(o.error).slice(0, 120) : "",
+      no_chat_text_logged: true
+    });
+    return out;
+  });
+  ipcMain.handle("hx:tg:sendguard-disable", async () => tgDisableSendGuard());
+  ipcMain.handle("hx:tg:sendguard-status", async () => tgSendGuardStatus());
+  ipcMain.handle("hx:tg:configure-outbound", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    return tgConfigureOutbound({
+      target_lang: typeof p.target_lang === "string" ? p.target_lang : "en",
+      source_lang: typeof p.source_lang === "string" ? p.source_lang : "auto"
+    });
+  });
+  ipcMain.handle("hx:tg:recentdlp-enable", async () => tgEnableRecentDlp());
+  ipcMain.handle("hx:tg:recentdlp-disable", async () => tgDisableRecentDlp());
+  ipcMain.handle("hx:tg:recentdlp-status", async () => tgRecentDlpStatus());
+  ipcMain.handle("hx:tg:recentdlp-unlock", async () => tgUnlockRecentDlp());
+  ipcMain.handle("hx:tg:redaction-enable", async () => tgEnableAutoRedaction());
+  ipcMain.handle("hx:tg:redaction-disable", async () => tgDisableAutoRedaction());
+  ipcMain.on("hx:tg:outbound-translate-clicked", () => {
+    void (async () => {
+      try {
+        const read = (await tgReadCompose()) as { ok?: boolean; text?: string; error?: string };
+        const text = typeof read?.text === "string" ? read.text.trim() : "";
+        win?.webContents.send("hx:tg:outbound-translate-preview", {
+          text,
+          error: text ? undefined : (read?.error || "empty_compose")
+        });
+      } catch (e) {
+        win?.webContents.send("hx:tg:outbound-translate-preview", {
+          text: "",
+          error: e instanceof Error ? e.message : String(e)
+        });
+      }
+    })();
+  });
+  ipcMain.handle("hx:tg:send-translated-text", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const text = typeof p.text === "string" ? p.text.trim() : "";
+    if (!text) return { ok: false, error: "empty_text" };
+    try {
+      setTelegramVisible(true);
+    } catch {
+      /* ignore */
+    }
+    return tgSendTranslatedText(text);
+  });
+
+  ipcMain.handle("hx:tg:archive-trace-start", async (_e, payload: unknown) => {
+    const wc = getActiveTelegramWebContents();
+    if (!wc) return { ok: false, error: "tg_view_not_ready" };
+    const config = normalizeArchiveTraceConfig(payload);
+    if (!config) {
+      return {
+        ok: false,
+        error: "invalid_archive_trace_config",
+        missing: archiveTraceConfigMissing(payload),
+        status: tgArchiveTrace.getStatus()
+      };
+    }
+    tgArchiveDesired = config;
+    // 心跳与归档解耦：即使归档注入失败也上报接管在线
+    startTgPresenceHeartbeat({
+      accessToken: config.accessToken,
+      accountEnvId: config.accountEnvId,
+      baseUrl: config.baseUrl
+    });
+    try {
+      const status = await tgArchiveTrace.start(wc, config);
+      diagLog("tg_archive_trace_started", { account_env_id: config.accountEnvId, no_chat_text_logged: true });
+      return { ok: true, deferred: false, status };
+    } catch (error) {
+      diagLog("tg_archive_trace_start_error", { error: String(error) });
+      return { ok: false, error: String(error), status: tgArchiveTrace.getStatus() };
+    }
+  });
+  ipcMain.handle("hx:tg:presence-heartbeat-start", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const accessToken = typeof p.access_token === "string" ? p.access_token.trim() : "";
+    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id.trim() : "";
+    const baseUrl = typeof p.api_base_url === "string" ? p.api_base_url.trim() : undefined;
+    if (!accessToken || !accountEnvId) return { ok: false, error: "missing_token_or_env" };
+    startTgPresenceHeartbeat({ accessToken, accountEnvId, baseUrl });
+    return { ok: true };
+  });
+  ipcMain.handle("hx:tg:archive-trace-stop", async () => {
+    tgArchiveDesired = null;
+    const status = tgArchiveTrace.stop();
+    diagLog("tg_archive_trace_stopped", { no_chat_text_logged: true });
+    return { ok: true, status };
+  });
+  ipcMain.handle("hx:tg:archive-trace-status", async () => ({ ok: true, status: tgArchiveTrace.getStatus() }));
+
+  ipcMain.handle("hx:tg:translation-media-ensure", async () => tgEnsureMediaButtons());
+  ipcMain.handle("hx:tg:translation-media-drain", async () => {
+    await tgEnsureMediaButtons();
+    const result = await tgDrainMediaRequests();
+    const out =
+      result && typeof result === "object"
+        ? (result as {
+            requests?: Array<{
+              kind?: string;
+              mime_type?: string;
+              content_base64?: string;
+              byte_length?: number;
+              message_id?: string;
+            }>;
+            errors?: unknown[];
+          })
+        : null;
+    if (!out?.requests?.length) return result;
+    for (const req of out.requests) {
+      if (req.kind !== "audio" || typeof req.content_base64 !== "string" || !req.content_base64) continue;
+      try {
+        const raw = Buffer.from(req.content_base64, "base64");
+        if (raw.length < 64) continue;
+        const mime = String(req.mime_type || "").toLowerCase();
+        const ext =
+          mime.includes("webm") ? "webm"
+          : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
+          : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
+          : mime.includes("wav") ? "wav"
+          : "ogg";
+        const wav = await convertAnyAudioToLinear16Wav(raw, ext);
+        req.content_base64 = wav.toString("base64");
+        req.mime_type = "audio/wav";
+        req.byte_length = wav.length;
+      } catch (e) {
+        diagLog("tg_translation_media_audio_normalize_failed", {
+          message_id: req.message_id || "",
+          error: e instanceof Error ? e.message : String(e),
+          no_chat_text_logged: true
+        });
+      }
+    }
+    return out;
+  });
+  ipcMain.handle("hx:tg:translation-media-busy", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const message_id = typeof p.message_id === "string" ? p.message_id : "";
+    const kind = p.kind === "image" ? "image" : "audio";
+    const busy = p.busy === true;
+    if (!message_id) return { ok: false, error: "missing_message_id" };
+    return tgSetMediaBusy({ message_id, kind, busy });
+  });
+  ipcMain.handle("hx:tg:translation-media-apply", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const results = Array.isArray(p.results) ? p.results : [];
+    return tgApplyMediaResults(results as Parameters<typeof tgApplyMediaResults>[0]);
+  });
+  ipcMain.handle("hx:tg:translation-media-cancels", async () => tgDrainMediaCancels());
+  ipcMain.handle("hx:tg:translation-media-reset-stuck", async () => tgResetStuckMedia());
+
+  ipcMain.handle("hx:materials:send-remote-to-tg", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const mediaType = typeof p.type === "string" ? p.type : "file";
+    const fileName = typeof p.name === "string" ? p.name : "material";
+    const mimeType = typeof p.mime_type === "string" ? p.mime_type : "application/octet-stream";
+    const accessToken = typeof p.access_token === "string" ? p.access_token : "";
+    const mediaId = typeof p.media_id === "string" ? p.media_id : "";
+    const fileUrl = typeof p.file_url === "string" ? p.file_url : "";
+    const accountEnvId =
+      typeof p.account_env_id === "string" ? p.account_env_id : getCurrentTgAccountEnvId() || "unknown";
+    const apiBase = typeof p.api_base_url === "string" && p.api_base_url.trim()
+      ? p.api_base_url.trim().replace(/\/+$/, "")
+      : backendBaseUrl();
+    if (!mediaId && !fileUrl) return { ok: false, error: "missing_media_id" };
+    if (!getActiveTelegramWebContents()) return { ok: false, error: "tg_disabled", reason: "tg_not_open" };
+    try {
+      setTelegramVisible(true);
+      const headers: Record<string, string> = {};
+      if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+      const downloadUrl = mediaId
+        ? `${apiBase}/media-files/${encodeURIComponent(mediaId)}/content`
+        : resolveBackendMediaUrl(fileUrl);
+      const res = await fetch(downloadUrl, { headers });
+      if (!res.ok) {
+        if (res.status === 401) return { ok: false, error: "unauthorized", status: res.status };
+        if (res.status === 404) return { ok: false, error: "media_not_found", status: res.status };
+        return { ok: false, error: "remote_fetch_failed", status: res.status };
+      }
+      if (mediaType === "text") {
+        const text = await res.text();
+        const result = await tgSendText(text);
+        const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+        return { ok: true, sent, ...(result && typeof result === "object" ? (result as object) : {}) };
+      }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const resolvedName = ensureMaterialFileName(
+        fileName,
+        mimeType || res.headers.get("content-type") || "application/octet-stream"
+      );
+      const resolvedMime = resolveMaterialMimeType(
+        resolvedName,
+        mimeType || res.headers.get("content-type") || "application/octet-stream"
+      );
+      const result = await tgSendMedia({
+        base64: buffer.toString("base64"),
+        mimeType: resolvedMime,
+        fileName: resolvedName,
+        mediaKind:
+          mediaType === "video" ? "video"
+          : mediaType === "file" ? "file"
+          : mediaType === "audio" ? "audio"
+          : "image"
+      });
+      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      const reason =
+        result && typeof result === "object" && typeof (result as Record<string, unknown>).reason === "string"
+          ? String((result as Record<string, unknown>).reason).slice(0, 80)
+          : "";
+      diagLog("tg_remote_material_send", {
+        media_id: mediaId,
+        media_type: mediaType,
+        account_env_id: accountEnvId,
+        sent,
+        reason,
+        popup_seen:
+          result && typeof result === "object"
+            ? Boolean((result as Record<string, unknown>).popup_seen)
+            : false,
+        no_chat_text_logged: true
+      });
+      return { ok: true, sent, ...(result && typeof result === "object" ? (result as object) : {}) };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle("hx:tts:send-audio-url-tg", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const audioUrl = typeof p.audio_url === "string" ? p.audio_url : "";
+    const accountEnvId =
+      typeof p.account_env_id === "string" ? p.account_env_id : getCurrentTgAccountEnvId() || "unknown";
+    if (!audioUrl) return { ok: false, error: "missing_audio_url" };
+    if (!getActiveTelegramWebContents()) return { ok: false, error: "tg_disabled", reason: "tg_not_open" };
+    try {
+      setTelegramVisible(true);
+      const downloadUrl = resolveBackendMediaUrl(audioUrl);
+      const res = await fetch(downloadUrl);
+      if (!res.ok) return { ok: false, error: "audio_download_failed", status: res.status };
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const fileName = audioUrl.split("/").pop()?.split("?")[0] || "tts-output.mp3";
+      const result = await tgSendMedia({
+        base64: buffer.toString("base64"),
+        mimeType: "audio/mpeg",
+        fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`,
+        mediaKind: "audio"
+      });
+      const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      diagLog("tg_tts_audio_send", {
+        account_env_id: accountEnvId,
+        sent,
+        no_chat_text_logged: true
+      });
+      return {
+        ok: true,
+        sent,
+        send_mode: "file_attach",
+        ...(result && typeof result === "object" ? (result as object) : {})
+      };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
+    hideAllTelegramViews();
     const env = normalizeEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment" };
     const nextDigest = fingerprintConfigDigest(env.fingerprint);
@@ -2638,7 +3284,8 @@ function registerIpc(): void {
       for (const fb of out.capture_fallbacks) {
         const messageId = typeof fb.message_id === "string" ? fb.message_id : "";
         const preferViewer = fb.prefer_viewer === true;
-        const minBytes = preferViewer ? 2500 : 800;
+        // 贴纸/素材图原文件常 <2.5KB；大图模式也允许 800B 起
+        const minBytes = preferViewer ? 800 : 800;
         const altBytes = Math.max(0, Math.floor(Number(fb.alt_bytes) || 0));
         const altBase64 = typeof fb.alt_base64 === "string" && fb.alt_base64 ? fb.alt_base64 : null;
         const altMime = typeof fb.alt_mime === "string" && fb.alt_mime ? fb.alt_mime : "image/jpeg";
@@ -2652,15 +3299,18 @@ function registerIpc(): void {
           try {
             const buf = Buffer.from(altBase64, "base64");
             const meta = scoreImageBuffer(buf);
-            if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 200)) {
-              // 大图模式：原文件/blob 抽取优先于屏幕截图（截图像素常被 CSS 缩放/压缩）
-              const extractBonus = preferViewer ? meta.score * 2.5 : 0;
+            // 大图模式：原文件即使方差偏低也保留（贴纸深色底常见），只要有像素
+            const acceptExtract = preferViewer
+              ? (meta.width >= 48 || meta.height >= 48 || meta.score > 0)
+              : meta.score > 0;
+            if (acceptExtract && !(preferViewer && Math.max(meta.width, meta.height) > 0 && Math.max(meta.width, meta.height) < 64)) {
+              const extractBonus = preferViewer ? Math.max(meta.score, 1) * 2.5 : 0;
               cands.push({
                 base64: altBase64,
                 mime: altMime,
                 bytes: altBytes,
                 source: "extract",
-                score: meta.score + extractBonus + Math.min(altBytes / 50, 80_000)
+                score: Math.max(meta.score, 1) + extractBonus + Math.min(altBytes / 50, 80_000)
               });
             }
           } catch { /* ignore */ }
@@ -2684,13 +3334,17 @@ function registerIpc(): void {
             const jpeg = shot.toJPEG(95);
             if (jpeg && jpeg.length >= minBytes) {
               const meta = scoreImageBuffer(jpeg);
-              if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 240)) {
+              // 大图截屏：深色底贴纸方差可能偏低，仍接受足够大的截帧
+              const acceptCapture = preferViewer
+                ? (Math.max(meta.width, meta.height) >= 160 || meta.score > 0)
+                : meta.score > 0;
+              if (acceptCapture && !(preferViewer && Math.max(meta.width, meta.height) < 120)) {
                 cands.push({
                   base64: jpeg.toString("base64"),
                   mime: "image/jpeg",
                   bytes: jpeg.length,
                   source: "capture",
-                  score: meta.score
+                  score: Math.max(meta.score, 1) + (preferViewer ? width * height * 0.001 : 0)
                 });
               }
             }
@@ -2708,7 +3362,7 @@ function registerIpc(): void {
 
         cands.sort((a, b) => b.score - a.score);
         let chosen: Cand | null = cands[0] ?? null;
-        // 大图模式：拒绝过小图（典型缩略 1–3KB）
+        // 大图模式：拒绝过小图（典型缩略 1–3KB 糊图）；贴纸原文件可低于旧阈值
         if (chosen && preferViewer && chosen.bytes < minBytes) chosen = null;
         if (!chosen) {
           out.errors.push({
@@ -2787,6 +3441,12 @@ function registerIpc(): void {
     const busy = p.busy === true;
     if (!messageId) return { ok: false };
     return execWA(buildSetMediaButtonBusyInjection(messageId, kind, busy));
+  });
+  ipcMain.handle("hx:wa:translation-media-cancels", async () => {
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { cancels: [] };
+    }
+    return execWA(buildDrainMediaCancelsInjection());
   });
   ipcMain.handle("hx:wa:translation-media-apply", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -3714,6 +4374,18 @@ function createWindow(): void {
     }
   });
 
+  // 用户用系统方式退出全屏（如部分环境 Esc/F11）时，同步退出聊天全屏态
+  win.on("leave-full-screen", () => {
+    if (!waChromeExpanded) return;
+    waChromeExpanded = false;
+    try {
+      win?.setMenuBarVisibility(true);
+      win?.webContents.send("hx:wa:exit-expand");
+    } catch {
+      /* ignore */
+    }
+  });
+
   win.webContents.on("did-finish-load", () => {
     console.log("[hx] renderer loaded:", win!.webContents.getURL());
     if (VERIFY) {
@@ -4195,6 +4867,9 @@ function createWindow(): void {
       }, Number(process.env.HX_VERIFY_DELAY || (VERIFY_TARGET === "wa" ? 6000 : 900)));
     }
   });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    recordCrashReport({ type: "renderer_crashed", process: "desktop_renderer", reason: details.reason, exit_code: details.exitCode });
+  });
   win.webContents.on("did-fail-load", (_e, code, desc) => {
     console.error("[hx] renderer failed:", code, desc);
     if (VERIFY) app.exit(1);
@@ -4209,12 +4884,32 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  crashReportQueue.beginRun();
+  process.on("uncaughtException", (error) => {
+    recordCrashReport({ type: "main_exception", process: "main", error_name: error.name, stack: error.stack });
+    // The exception itself has been synchronously persisted to the local queue.
+    // Do not create an additional "previous_run_crashed" record on next launch.
+    crashReportQueue.markCleanExit();
+    // Registering this listener otherwise changes Node's default behavior and
+    // keeps a potentially corrupted main process alive.
+    app.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const error = reason instanceof Error ? reason : undefined;
+    recordCrashReport({ type: "main_rejection", process: "main", error_name: error?.name || "UnhandledRejection", stack: error?.stack });
+  });
+  app.on("child-process-gone", (_event, details) => {
+    recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });
+  });
   registerIpc();
   createWindow();
+  scheduleDevCrashReportTest();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on("will-quit", () => crashReportQueue.markCleanExit());
 
 let presenceOfflineFlushOnQuitStarted = false;
 app.on("before-quit", (e) => {

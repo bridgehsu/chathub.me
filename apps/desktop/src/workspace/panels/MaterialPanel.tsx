@@ -9,6 +9,9 @@ import type { MediaFile, MediaFileType } from "../../api/types";
 export interface MaterialPanelProps {
   waMode: boolean;
   accountEnvId: string;
+  platform?: "whatsapp" | "telegram";
+  /** TG 素材仅附加、需手动点发送时回调（用于关闭抽屉露出聊天区） */
+  onNeedManualConfirm?: () => void;
 }
 
 const TAB_ITEMS = [
@@ -92,7 +95,12 @@ function MaterialThumb({ item }: { item: MediaFile }) {
   );
 }
 
-export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
+export function MaterialPanel({
+  waMode,
+  accountEnvId,
+  platform = "whatsapp",
+  onNeedManualConfirm
+}: MaterialPanelProps) {
   const materialsApi = typeof window !== "undefined" ? window.hx?.materials : undefined;
   const [activeTab, setActiveTab] = useState<TabKey>("image");
   const [keyword, setKeyword] = useState("");
@@ -138,7 +146,9 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
   }, [activeTab, searchKw]);
 
   const sendMaterial = async (item: MediaFile) => {
-    if (!materialsApi?.sendRemoteToWhatsApp) {
+    const toTg = platform === "telegram";
+    const sendFn = toTg ? materialsApi?.sendRemoteToTelegram : materialsApi?.sendRemoteToWhatsApp;
+    if (!sendFn) {
       setError("素材发送接口不可用，请使用 Electron 桌面端。");
       return;
     }
@@ -146,8 +156,13 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
     setError(null);
     setNotice(null);
     try {
+      // TG：侧栏打开时 WebContentsView 会被藏掉，注入点发送会失败。先关抽屉再发。
+      if (toTg) {
+        onNeedManualConfirm?.();
+        await new Promise((r) => window.setTimeout(r, 280));
+      }
       const access = apiClient.tokens.getAccess() ?? undefined;
-      const res = await materialsApi.sendRemoteToWhatsApp({
+      const res = await sendFn({
         media_id: item.id,
         type: item.type,
         name: item.name,
@@ -160,6 +175,7 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
         const platformErr = typeof (res as { platform_error?: string }).platform_error === "string"
           ? (res as { platform_error?: string }).platform_error
           : undefined;
+        const platformLabel = toTg ? "Telegram" : "WhatsApp";
         const msg =
           res.error === "unauthorized"
             ? "登录态已失效，请重新登录。"
@@ -168,9 +184,9 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
               : res.error === "remote_fetch_failed"
                 ? `素材下载失败（HTTP ${(res as { status?: number }).status ?? "?"}），请确认后端已部署最新版本。`
                 : res.error === "platform_send_failed" || res.reason === "platform_send_failed"
-                  ? `WhatsApp 发送失败${platformErr ? `：${platformErr}` : "，请检查文件格式与大小后重试。"}`
+                  ? `${platformLabel} 发送失败${platformErr ? `：${platformErr}` : "，请检查文件格式与大小后重试。"}`
                   : res.reason === "message_ack_failed" || res.reason === "message_ack_timeout"
-                    ? "WhatsApp 未确认发送成功，请检查网络或文件大小后重试。"
+                    ? `${platformLabel} 未确认发送成功，请检查网络或文件大小后重试。`
                     : res.reason ?? res.error ?? "发送失败";
         setError(msg);
         return;
@@ -178,7 +194,10 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
       if (res.sent) {
         setNotice(item.type === "text" ? "文字已发送" : `已发送：${item.name}`);
       } else {
-        setNotice(`素材已附加到 WhatsApp，请手动确认发送（${res.reason ?? "等待发送按钮"}）`);
+        setNotice(
+          `素材已附加到 ${toTg ? "Telegram" : "WhatsApp"}，请手动确认发送（${res.reason ?? "等待发送按钮"}）`
+        );
+        if (toTg) onNeedManualConfirm?.();
       }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -187,10 +206,13 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
     }
   };
 
+  const platformLabel = platform === "telegram" ? "Telegram" : "WhatsApp";
+
   return (
     <div className="hx-stack">
       <SafetyNotice>
-        素材来自后台线上素材库。点击素材将<b>直接发送到当前 WhatsApp 会话</b>（仅内存拉取，不保存到本地），发送前请确认聊天对象正确。
+        素材来自后台线上素材库。点击素材将<b>直接发送到当前 {platformLabel} 会话</b>
+        （仅内存拉取，不保存到本地），发送前请确认聊天对象正确。
       </SafetyNotice>
 
       <Tabs
@@ -215,7 +237,7 @@ export function MaterialPanel({ waMode, accountEnvId }: MaterialPanelProps) {
       </div>
 
       {!waMode && (
-        <Alert tone="warning">当前未进入 WhatsApp 容器模式，发送功能不可用。请使用 Electron 并打开 WhatsApp 会话。</Alert>
+        <Alert tone="warning">当前未进入 IM 容器模式，发送功能不可用。请使用 Electron 并打开 WhatsApp / Telegram 会话。</Alert>
       )}
 
       {error && <Alert tone="danger">{error}</Alert>}

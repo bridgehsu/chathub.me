@@ -75,6 +75,7 @@ export interface NavCaps {
   releases: boolean;
   mediaFiles: boolean;
   terminalMonitor: boolean;
+  crashReports: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -101,6 +102,9 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     mediaFiles: can(matrix, role, "MEDIA_READ"),
     // 终端监控是本次新增模块。兼容尚未刷新权限矩阵的后端：Admin/Manager
     // 仍应先看到入口；接口层继续由后端 MONITOR_* 权限强制校验。
-    terminalMonitor: can(matrix, role, "MONITOR_READ") || role === "Admin" || role === "Manager"
+    terminalMonitor: can(matrix, role, "MONITOR_READ") || role === "Admin" || role === "Manager",
+    // 崩溃日志与设备管理一样，在旧后端未返回完整权限矩阵、或矩阵加载失败时，
+    // Admin/Manager 仍保留入口；服务端查询接口继续强制 AUDIT_READ。
+    crashReports: can(matrix, role, "AUDIT_READ") || role === "Admin" || role === "Manager"
   };
 }

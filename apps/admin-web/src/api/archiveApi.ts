@@ -7,6 +7,7 @@ import type {
   ArchiveExportOperator,
   ArchiveExportPayload,
   ArchivedGroupEventRow,
+  ArchivedGroupMembersPayload,
   ArchivedGroupRow,
   ArchivedMessageRow,
   GroupArchiveStatus,
@@ -136,6 +137,20 @@ export function getArchivedGroupEvents(
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupEventRow[]> {
   return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`);
+}
+
+export function getArchivedGroupMembers(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupMembersPayload> {
+  return client.get<ArchivedGroupMembersPayload>(`/archive/groups/${id}/members`);
+}
+
+export function getImArchivedGroupMembers(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<ArchivedGroupMembersPayload> {
+  return client.get<ArchivedGroupMembersPayload>(`/archive/im/groups/${id}/members`);
 }
 
 export function listArchiveExportOperators(

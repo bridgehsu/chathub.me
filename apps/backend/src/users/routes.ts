@@ -6,7 +6,8 @@ import { encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { CAPABILITY_MATRIX, canManageUserRole } from "../rbac/matrix.js";
+import { ALL_CAPABILITIES, canManageUserRole, type Capability } from "../rbac/matrix.js";
+import { loadPermissionMatrix, setRoleCapability } from "../rbac/permissions.js";
 
 /** 昵称：1–8 个可见字符（中英文均按字计量）。 */
 const nicknameSchema = z
@@ -255,8 +256,60 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: toSafe(updated) });
   });
 
-  // GET /permissions — 所有认证角色只读
+  // GET /permissions — 从 DB 读矩阵（Admin 列固定为代码默认）
   app.get("/permissions", { preHandler: [requireAuth, requirePermission("PERMISSIONS_READ")] }, async (_req, reply) => {
-    return reply.send({ ok: true, data: { matrix: CAPABILITY_MATRIX } });
+    const prisma = getPrisma();
+    const matrix = await loadPermissionMatrix(prisma);
+    return reply.send({ ok: true, data: { matrix } });
+  });
+
+  // PATCH /permissions — 仅 Admin：改 Manager/Agent 的允许/禁止；Admin 列不可改
+  app.patch("/permissions", { preHandler: [requireAuth, requirePermission("PERMISSIONS_WRITE")] }, async (req, reply) => {
+    const parsed = z
+      .object({
+        role: z.enum(["Manager", "Agent"]),
+        capability: z.string().min(1).max(64),
+        allowed: z.boolean()
+      })
+      .strict()
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    }
+    const u = req.user!;
+    const { role, capability, allowed } = parsed.data;
+    if (!ALL_CAPABILITIES.includes(capability as Capability)) {
+      return reply.status(400).send({ ok: false, error: "unknown_capability", reqId: req.id });
+    }
+    const prisma = getPrisma();
+    try {
+      const result = await setRoleCapability({
+        prisma,
+        role,
+        capability: capability as Capability,
+        allowed
+      });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "PERMISSION_MATRIX_UPDATED",
+        reasonCode: "PERMISSION_TOGGLE",
+        resourceType: "permission",
+        resourceId: `${role}:${capability}`,
+        metadata: {
+          success: true,
+          action: allowed ? "allow" : "deny",
+          counts: { users_bumped: result.users_bumped }
+        },
+        ip: req.ip,
+        userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      const matrix = await loadPermissionMatrix(prisma);
+      return reply.send({ ok: true, data: { ...result, matrix } });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "update_failed";
+      return reply.status(400).send({ ok: false, error: msg, reqId: req.id });
+    }
   });
 }

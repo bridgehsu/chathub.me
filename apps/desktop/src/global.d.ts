@@ -78,6 +78,7 @@ interface HxWaBridge {
   setBounds(r: { x: number; y: number; width: number; height: number }): void;
   setVisible(v: boolean): void;
   /** 桌面窗口全屏（保留侧栏/顶栏）；WA 焦点下主进程拦 Esc 并通知退出 */
+  /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
   setChromeExpanded?(expanded: boolean): void;
   onExitExpand?(cb: () => void): () => void;
   reload(): void;
@@ -144,9 +145,13 @@ interface HxWaBridge {
         byte_length: number;
       }>;
       errors?: Array<{ message_id: string; kind: string; error: string }>;
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
       deferred_login?: boolean;
       error?: string;
     }>;
+    drainMediaCancels(): Promise<{
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
+    } | { error: string }>;
     setMediaBusy(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
     applyMediaResults(results: Array<{
       message_id: string;
@@ -157,6 +162,7 @@ interface HxWaBridge {
       skipped_same_language?: boolean;
       error_safe_message?: string;
       error_code?: string;
+      quiet?: boolean;
     }>): Promise<Record<string, unknown> | { error: string }>;
     resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
     showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
@@ -207,6 +213,16 @@ interface HxMaterialsBridge {
     api_base_url?: string;
     account_env_id?: string;
   }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; status?: number }>;
+  sendRemoteToTelegram?(input: {
+    media_id: string;
+    type: string;
+    name: string;
+    mime_type: string;
+    file_url?: string;
+    access_token?: string;
+    api_base_url?: string;
+    account_env_id?: string;
+  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; status?: number }>;
 }
 
 interface HxUpdatesBridge {
@@ -216,6 +232,11 @@ interface HxUpdatesBridge {
 
 interface HxTtsBridge {
   sendAudioToWhatsApp(input: {
+    audio_url: string;
+    account_env_id?: string;
+    clear_compose?: boolean;
+  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; send_mode?: string }>;
+  sendAudioToTelegram?(input: {
     audio_url: string;
     account_env_id?: string;
     clear_compose?: boolean;
@@ -288,18 +309,128 @@ declare global {
     lock_guards_installed?: boolean;
     local_queue_total?: number;
   }
+  interface HxTgBridge {
+    openEnvironment(env: {
+      tenant_id: string;
+      user_id: string;
+      role?: string;
+      account_env_id?: string;
+      access_token?: string;
+      api_base_url?: string;
+      fingerprint?: object;
+      proxy?: object;
+    }): Promise<{ opened: boolean; error?: string; platform?: string }>;
+    closeEnvironment(input?: { account_env_id?: string }): Promise<{ ok?: boolean }>;
+    setBounds(r: { x: number; y: number; width: number; height: number }): void;
+    setVisible(v: boolean): void;
+    reload(): void;
+    getStatus(): Promise<{
+      state: string;
+      urlHost: string;
+      title: string;
+      errorCode?: number;
+      errorDesc?: string;
+      proxyConfigured?: boolean;
+      platform?: string;
+    }>;
+    enabled(): Promise<{ enabled?: boolean }>;
+    onStatus(cb: (s: {
+      state: string;
+      urlHost: string;
+      title: string;
+      errorCode?: number;
+      errorDesc?: string;
+      platform?: string;
+    }) => void): () => void;
+    translation: {
+      collectVisible(input: { target_lang?: string; source_lang?: string; limit?: number }): Promise<{
+        targets?: Array<{
+          trace_id: string;
+          message_id: string;
+          redacted_text: string;
+          direction?: string;
+          conversation_fingerprint_hash: string;
+          message_fingerprint_hash: string;
+          redacted_char_count: number;
+          unsafe?: boolean;
+          locked?: boolean;
+        }>;
+        requested?: number;
+        skipped?: number;
+      }>;
+      applyResults(results: unknown[]): Promise<Record<string, unknown> | { error: string }>;
+      restore(): Promise<Record<string, unknown> | { error: string }>;
+      status(): Promise<Record<string, unknown> | { error: string }>;
+      configureOutbound?(input: {
+        enabled?: boolean;
+        target_lang?: string;
+        source_lang?: string;
+        access_token?: string | null;
+      }): Promise<Record<string, unknown> | { error: string }>;
+      drainMediaRequests?(): Promise<Record<string, unknown> | { error: string }>;
+      drainMediaCancels?(): Promise<Record<string, unknown> | { error: string }>;
+      setMediaBusy?(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
+      applyMediaResults?(results: unknown[]): Promise<Record<string, unknown> | { error: string }>;
+      resetStuckMedia?(): Promise<Record<string, unknown> | { error: string }>;
+      ensureMediaButtons?(): Promise<Record<string, unknown> | { error: string }>;
+    };
+    sendGuard?: {
+      enable(input?: { target_lang?: string; source_lang?: string }): Promise<Record<string, unknown>>;
+      disable(): Promise<Record<string, unknown>>;
+      status(): Promise<Record<string, unknown>>;
+    };
+    recentDlp?: {
+      enable(): Promise<Record<string, unknown>>;
+      disable(): Promise<Record<string, unknown>>;
+      status(): Promise<Record<string, unknown>>;
+      unlock(): Promise<Record<string, unknown>>;
+    };
+    redaction?: {
+      enable(): Promise<Record<string, unknown>>;
+      disable(): Promise<Record<string, unknown>>;
+    };
+    archiveTrace?: {
+      start(input: {
+        tenant_id: string;
+        user_id: string;
+        role?: string;
+        account_env_id: string;
+        access_token: string;
+        api_base_url?: string;
+      }): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+      stop(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+      status(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+    };
+    presence?: {
+      start(input: {
+        account_env_id: string;
+        access_token: string;
+        api_base_url?: string;
+      }): Promise<{ ok?: boolean; error?: string }>;
+    };
+    onOutboundTranslatePreview?(cb: (p: { text: string; error?: string }) => void): () => void;
+    sendTranslatedText?(input: { text: string; original_text?: string }): Promise<Record<string, unknown>>;
+  }
   interface Window {
     hx?: {
       appName: string;
       stage: string;
       platform: string;
       wa: HxWaBridge;
+      tg?: HxTgBridge;
       materials?: HxMaterialsBridge;
       tts?: HxTtsBridge;
       updates?: HxUpdatesBridge;
       auth?: {
         syncAccessToken(access_token: string, reason?: string): Promise<{ ok?: boolean; error?: string }>;
         onTokenStale(cb: () => void): () => void;
+      };
+      crash?: {
+        record(input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }): Promise<{ ok?: boolean; error?: string }>;
+      };
+      qaCrash?: {
+        isEnabled(): Promise<{ enabled?: boolean }>;
+        trigger(type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed"): Promise<{ ok?: boolean; error?: string }>;
       };
       takeover?: {
         getState(): Promise<{ ok?: boolean; data?: unknown }>;

@@ -5,6 +5,7 @@ import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./WhatsAppHost";
+import { TelegramHost } from "./TelegramHost";
 import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
@@ -19,6 +20,7 @@ import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import { TranslationSettingsBadge } from "./TranslationSettingsBadge";
+import { QaCrashTestPanel } from "./QaCrashTestPanel";
 import { ImPage } from "../im/ImPage";
 import { openImSocket } from "../im/imSocket";
 import type { ToolPanel } from "../state/useWorkspace";
@@ -27,6 +29,10 @@ import type { AuditSyncStatus } from "../api/auditApi";
 import { apiClient } from "../api/apiClient";
 import { recordDesktopAudit, desktopAuditMetadataForUser } from "../api/auditApi";
 import { retranslateVisibleTargets, recognizeAndTranslateMedia } from "../api/translationApi";
+import { createSpeechTask, getSpeechTask, cancelSpeechTask } from "../api/speechTaskApi";
+import { openSpeechTaskStream } from "../hooks/useSpeechTaskStream";
+import { createTypewriterController } from "../hooks/useTypewriterQueue";
+import { langsEquivalent, looksLikeTargetLanguage } from "../api/translationLang";
 import { ApiError } from "../api/errors";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
 import {
@@ -128,7 +134,62 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
+  const autoReceiveTgTranslationRunningRef = useRef(false);
   const mediaTranslationRunningRef = useRef(false);
+  /** 进行中的图片/语音识别任务（按 message_id），用于清除结果 / 重新识别时中断 */
+  const mediaJobsRef = useRef(
+    new Map<
+      string,
+      {
+        generation: number;
+        abort: AbortController;
+        taskId?: string;
+        kind: "image" | "audio";
+      }
+    >()
+  );
+
+  const abortMediaJob = (messageId: string) => {
+    const id = String(messageId || "").trim();
+    if (!id) return;
+    const job = mediaJobsRef.current.get(id);
+    if (!job) return;
+    job.abort.abort();
+    const taskId = job.taskId;
+    mediaJobsRef.current.delete(id);
+    if (taskId) {
+      void cancelSpeechTask(taskId).catch(() => undefined);
+    }
+  };
+
+  const beginMediaJob = (messageId: string, kind: "image" | "audio") => {
+    const id = String(messageId || "").trim();
+    const prev = mediaJobsRef.current.get(id);
+    if (prev) {
+      prev.abort.abort();
+      if (prev.taskId) void cancelSpeechTask(prev.taskId).catch(() => undefined);
+    }
+    const generation = (prev?.generation ?? 0) + 1;
+    const abort = new AbortController();
+    mediaJobsRef.current.set(id, { generation, abort, kind });
+    return { generation, abort };
+  };
+
+  const isMediaJobActive = (messageId: string, generation: number) => {
+    const job = mediaJobsRef.current.get(String(messageId || "").trim());
+    return Boolean(job && job.generation === generation);
+  };
+
+  const finishMediaJob = (messageId: string, generation: number) => {
+    const id = String(messageId || "").trim();
+    const job = mediaJobsRef.current.get(id);
+    if (job && job.generation === generation) mediaJobsRef.current.delete(id);
+  };
+
+  const bindSpeechTaskId = (messageId: string, generation: number, taskId: string) => {
+    const job = mediaJobsRef.current.get(String(messageId || "").trim());
+    if (job && job.generation === generation) job.taskId = taskId;
+  };
   useEffect(() => {
     const next = loadSessionEnvironments(user);
     setSessionEnvs(next);
@@ -183,8 +244,22 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     });
   }, [user]);
 
-  const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
+  const activePlatform = ws.selectedPlatform === "telegram" ? "telegram" : "whatsapp";
+  const platformEnvs = sessionEnvs.filter((e) =>
+    activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
+  );
+  const env = platformEnvs.find((e) => e.id === ws.selectedEnvId) || platformEnvs[0];
   const envLoggedOut = env?.loginStatus === "logged_out";
+
+  // 切换平台栏时：选中该平台下第一个环境
+  useEffect(() => {
+    const envs = sessionEnvs.filter((e) =>
+      activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
+    );
+    if (envs.some((e) => e.id === ws.selectedEnvId)) return;
+    ws.setSelectedEnvId(envs[0]?.id ?? "");
+  }, [activePlatform, sessionEnvs, ws.selectedEnvId, ws]);
+
   const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
       try {
@@ -199,7 +274,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           defaultGroupId: targetGroupId,
           fingerprint,
           proxy: payload.proxy,
-          protocol: payload.protocol
+          protocol: payload.protocol,
+          platform: activePlatform
         });
         setSessionEnvs(result.nextEnvs);
         setFingerprintConfigs(result.fingerprintConfigs);
@@ -486,18 +562,29 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.ttsGenerateOpen ||
     ws.ttsVoiceSampleOpen;
 
-  // Mac：抽屉一开就同步藏原生 WA（只走 setVisible→主进程 offscreen hide）
+  // Mac：抽屉一开就同步藏原生 IM 视图（只走 setVisible→主进程 offscreen hide）
   useLayoutEffect(() => {
     if (!waMode) return;
-    const bridge = window.hx?.wa;
-    if (!bridge?.setVisible) return;
-    if (overlayOpen) {
-      bridge.setVisible(false);
+    if (!overlayOpen) return;
+    if (activePlatform === "telegram") {
+      window.hx?.tg?.setVisible?.(false);
+    } else {
+      window.hx?.wa?.setVisible?.(false);
     }
-  }, [waMode, overlayOpen]);
+  }, [waMode, overlayOpen, activePlatform]);
+
+  // 平台互斥：切到 TG 时强制藏 WA（反之亦然），避免残留 WebContentsView 盖住对方
+  useLayoutEffect(() => {
+    if (!waMode || overlayOpen) return;
+    if (activePlatform === "telegram") {
+      window.hx?.wa?.setVisible?.(false);
+    } else {
+      window.hx?.tg?.setVisible?.(false);
+    }
+  }, [waMode, activePlatform, overlayOpen]);
 
   useEffect(() => {
-    if (!waMode) return;
+    if (!waMode || activePlatform !== "whatsapp") return;
     let cancelled = false;
     void (async () => {
       const bridge = window.hx?.wa;
@@ -517,7 +604,35 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, waMode, ws.selectedEnvId]);
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+
+  // Telegram Phase 2：Send Guard + 译发配置
+  useEffect(() => {
+    if (!waMode || activePlatform !== "telegram") return;
+    let cancelled = false;
+    void (async () => {
+      const bridge = window.hx?.tg;
+      const settings = readGlobalLanguageSettings();
+      try {
+        await bridge?.sendGuard?.enable?.({
+          target_lang: settings.send_target_lang,
+          source_lang: settings.source_lang
+        });
+        if (cancelled) return;
+        await bridge?.translation?.configureOutbound?.({
+          enabled: false,
+          target_lang: settings.send_target_lang,
+          source_lang: settings.source_lang,
+          access_token: apiClient.tokens.getAccess()
+        });
+        await bridge?.redaction?.enable?.();
+        await bridge?.recentDlp?.enable?.();
+      } catch {
+        /* fail-closed in page guards */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
 
   // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
   useEffect(() => {
@@ -538,19 +653,29 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, user.user_id]);
 
-  // WA「译发」按钮 → 打开预览弹窗
+  // WA / TG「译发」按钮 → 打开预览弹窗
   useEffect(() => {
     if (!waMode) return;
-    const off = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
+    const offWa = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
+      if (activePlatform !== "whatsapp") return;
       const text = String(payload?.text || "").trim();
       if (!text) return;
       setOutboundPreview({ original: text });
     });
-    return () => { off?.(); };
-  }, [waMode]);
+    const offTg = window.hx?.tg?.onOutboundTranslatePreview?.((payload) => {
+      if (activePlatform !== "telegram") return;
+      const text = String(payload?.text || "").trim();
+      if (!text) return;
+      setOutboundPreview({ original: text });
+    });
+    return () => {
+      offWa?.();
+      offTg?.();
+    };
+  }, [waMode, activePlatform]);
 
   useEffect(() => {
-    if (!waMode || !defaultTranslationSettings.recvOn) return;
+    if (!waMode || activePlatform !== "whatsapp" || !defaultTranslationSettings.recvOn) return;
     let cancelled = false;
     const tick = () => {
       if (autoReceiveTranslationRunningRef.current) return;
@@ -602,7 +727,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             fallbackProvider: policy.fallback_provider,
             retryCountLimit: policy.retry_limit,
             direction: "inbound",
-            maxConcurrency: 2
+            maxConcurrency: 2,
+            platform: "whatsapp"
           });
           if (cancelled) return;
           await bridge.applyResults(translated.results);
@@ -616,6 +742,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               failed_count: translated.stats.failed,
               skipped_count: translated.stats.skipped,
               cache_hit: translated.stats.cache_hit,
+              platform: "whatsapp",
               no_chat_text_logged: true
             }
           });
@@ -641,7 +768,111 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       window.clearInterval(interval);
       autoReceiveTranslationRunningRef.current = false;
     };
-  }, [user.user_id, waMode, ws.selectedEnvId]);
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+
+  // Telegram 入站自动翻译（Phase 1）
+  useEffect(() => {
+    if (!waMode || activePlatform !== "telegram" || !defaultTranslationSettings.recvOn) return;
+    let cancelled = false;
+    const tick = () => {
+      if (autoReceiveTgTranslationRunningRef.current) return;
+      autoReceiveTgTranslationRunningRef.current = true;
+      void (async () => {
+        try {
+          if (!readTranslationToggles().recv_on) return;
+          const bridge = window.hx?.tg?.translation;
+          if (!bridge) return;
+          const settings = readGlobalLanguageSettings();
+          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+            source_lang: settings.source_lang,
+            target_lang: settings.target_lang
+          });
+          if (!policy.translation_allowed) return;
+          const collected = await bridge.collectVisible({
+            target_lang: policy.target_lang,
+            source_lang: policy.source_lang,
+            limit: 30
+          });
+          if (collected && typeof collected === "object" && (collected as { error?: string }).error) {
+            return;
+          }
+          const targets = (collected.targets ?? []).map((t) => ({
+            ...t,
+            target_lang: policy.target_lang,
+            source_lang: policy.source_lang,
+            unsafe: Boolean(t.unsafe),
+            locked: Boolean(t.locked)
+          }));
+          if (cancelled || targets.length === 0) return;
+          const translated = await retranslateVisibleTargets(targets, {
+            accountEnvId: ws.selectedEnvId,
+            provider: policy.request_provider,
+            fallbackProvider: policy.fallback_provider,
+            retryCountLimit: policy.retry_limit,
+            direction: "inbound",
+            maxConcurrency: 2,
+            platform: "telegram"
+          });
+          if (cancelled) return;
+          await bridge.applyResults(translated.results);
+        } catch {
+          /* ignore transient TG DOM / network errors */
+        } finally {
+          autoReceiveTgTranslationRunningRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setTimeout(tick, 600);
+    const interval = window.setInterval(tick, 2200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      autoReceiveTgTranslationRunningRef.current = false;
+    };
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+
+  // 清除结果 / 重新识别：独立快轮询，长语音进行中也能立刻中断
+  useEffect(() => {
+    if (!waMode) return;
+    let stopped = false;
+    const tickCancels = () => {
+      void (async () => {
+        try {
+          const bridge =
+            activePlatform === "telegram"
+              ? window.hx?.tg?.translation
+              : window.hx?.wa?.translation;
+          if (!bridge?.drainMediaCancels) return;
+          const out = await bridge.drainMediaCancels();
+          if (stopped) return;
+          const cancels =
+            out && typeof out === "object" && Array.isArray((out as { cancels?: unknown }).cancels)
+              ? (out as { cancels: Array<{ message_id: string; kind: "image" | "audio" }> }).cancels
+              : [];
+          for (const c of cancels) {
+            const messageId = String(c.message_id || "").trim();
+            if (!messageId) continue;
+            abortMediaJob(messageId);
+            await bridge.setMediaBusy?.({
+              message_id: messageId,
+              kind: c.kind === "image" ? "image" : "audio",
+              busy: false
+            });
+          }
+        } catch {
+          /* ignore */
+        }
+      })();
+    };
+    tickCancels();
+    const interval = window.setInterval(tickCancels, 350);
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+    };
+  }, [waMode, activePlatform]);
 
   // 图片/语音翻译：独立轮询（不依赖文本自动翻译开关拦截后的早退），失败弹 toast
   useEffect(() => {
@@ -650,6 +881,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
       void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
     };
+    const mediaPlatform = activePlatform === "telegram" ? "telegram" : "whatsapp";
     const mediaErrorMessage = (e: unknown): string => {
       if (e instanceof ApiError) {
         const reason = e.reasonCode || "";
@@ -701,22 +933,48 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       mediaTranslationRunningRef.current = true;
       void (async () => {
         try {
-          const bridge = window.hx?.wa?.translation;
+          const bridge =
+            mediaPlatform === "telegram"
+              ? window.hx?.tg?.translation
+              : window.hx?.wa?.translation;
           if (!bridge?.drainMediaRequests) return;
-          const drained = await bridge.drainMediaRequests();
+          if (mediaPlatform === "telegram") {
+            await window.hx?.tg?.translation?.ensureMediaButtons?.();
+          }
+          const drainedRaw = await bridge.drainMediaRequests();
           if (cancelled) return;
-          if (drained?.deferred_login) {
+          const drained = (drainedRaw && typeof drainedRaw === "object" ? drainedRaw : {}) as {
+            deferred_login?: boolean;
+            error?: string;
+            requests?: Array<{
+              message_id: string;
+              kind: "image" | "audio";
+              mime_type: string;
+              content_base64: string;
+              media_fingerprint_hash: string;
+              message_fingerprint_hash: string;
+              byte_length: number;
+            }>;
+            errors?: Array<{ message_id?: string; kind?: string; error?: string }>;
+          };
+          if (drained.deferred_login) {
             await bridge.resetStuckMedia?.();
-            toast("WhatsApp 未就绪，请完成登录后再试识别翻译", "danger", 3600);
+            toast(
+              mediaPlatform === "telegram"
+                ? "Telegram 未就绪，请完成登录后再试识别翻译"
+                : "WhatsApp 未就绪，请完成登录后再试识别翻译",
+              "danger",
+              3600
+            );
             return;
           }
-          if (drained?.error) {
+          if (drained.error) {
             await bridge.resetStuckMedia?.();
             toast("读取媒体失败，请稍后重试", "danger", 3600);
             return;
           }
-          const mediaReqs = drained?.requests ?? [];
-          const mediaErrors = drained?.errors ?? [];
+          const mediaReqs = drained.requests ?? [];
+          const mediaErrors = drained.errors ?? [];
           if (!mediaReqs.length && !mediaErrors.length) return;
 
           const settings = readGlobalLanguageSettings();
@@ -728,7 +986,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
           if (mediaErrors.length) {
             const mapped = mediaErrors.map((err) => ({
-              message_id: err.message_id,
+              message_id: String(err.message_id || ""),
               kind: (err.kind === "audio" ? "audio" : "image") as "image" | "audio",
               ok: false as const,
               error_code: err.error,
@@ -737,8 +995,10 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   ? "读取媒体超时，请确保预览已显示后再试"
                   : err.error === "viewer_image_not_ready"
                     ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
-                  : err.error === "media_extract_failed"
-                    ? "无法读取图片内容，请点开大图加载完成后再试"
+                  : err.error === "media_extract_failed" || err.error === "media_url_missing"
+                    ? "无法读取图片/语音内容，请点开预览加载完成后再试"
+                  : err.error === "bubble_not_found"
+                    ? "找不到对应消息气泡，请滚动到该消息后再试"
                     : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);
@@ -748,9 +1008,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
           for (const req of mediaReqs) {
             if (cancelled) break;
+            // 重新识别时先掐断同气泡旧任务，再开新 generation
+            const { generation, abort: jobAbort } = beginMediaJob(req.message_id, req.kind);
             await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: true });
+            if (!isMediaJobActive(req.message_id, generation)) {
+              await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+              continue;
+            }
             if (!policy.translation_allowed) {
               const msg = policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译";
+              finishMediaJob(req.message_id, generation);
               await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
                 kind: req.kind,
@@ -763,6 +1030,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             if (!backendOnline) {
               const msg = "后端离线，无法识别翻译";
+              finishMediaJob(req.message_id, generation);
               await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
                 kind: req.kind,
@@ -775,24 +1043,379 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
             try {
               toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              // 长语音（约 >55s）：走后端分段 + SSE 流式展示；短语音保持同步 recognize
+              if (req.kind === "audio") {
+                const { estimateWavDurationMsFromBase64, LONG_SPEECH_THRESHOLD_MS: threshold } = await import("../speech/constants");
+                const estMs = estimateWavDurationMsFromBase64(req.content_base64);
+                if (estMs >= threshold) {
+                  if (!isMediaJobActive(req.message_id, generation)) continue;
+                  const raw = req.content_base64.includes("base64,")
+                    ? req.content_base64.slice(req.content_base64.indexOf("base64,") + 7)
+                    : req.content_base64;
+                  const bin = Uint8Array.from(atob(raw), (c) => c.charCodeAt(0));
+                  const blob = new Blob([bin], { type: req.mime_type || "audio/wav" });
+                  const created = await createSpeechTask({
+                    file: blob,
+                    filename: "voice.wav",
+                    messageId: req.message_id,
+                    conversationId: req.message_fingerprint_hash || req.message_id,
+                    sourceLanguage: "auto",
+                    targetLanguage: policy.target_lang,
+                    accountEnvId: ws.selectedEnvId
+                  });
+                  if (!isMediaJobActive(req.message_id, generation) || jobAbort.signal.aborted) {
+                    void cancelSpeechTask(created.taskId).catch(() => undefined);
+                    continue;
+                  }
+                  bindSpeechTaskId(req.message_id, generation, created.taskId);
+                  toast(`长语音处理中…（约 ${Math.round(estMs / 1000)}s）`, "info", 2200);
+
+                  // confirmed*：识别过程中累加原文；译文仅在全部识别+整篇翻译后写入
+                  let sourceConfirmed = "";
+                  let translatedConfirmed = "";
+                  let sourceShown = "";
+                  let translatedShown = "";
+                  let lastProgress = 0;
+                  let totalSegments = 0;
+                  let statusHint = "准备识别…";
+                  let failedHint = "";
+                  let finished = false;
+                  let recognitionDone = false;
+                  let skippedSameLang = false;
+                  let userCancelled = false;
+                  const targetLang = policy.target_lang;
+                  const stillActive = () =>
+                    isMediaJobActive(req.message_id, generation) && !jobAbort.signal.aborted;
+
+                  const applyPartial = async (opts?: { final?: boolean }) => {
+                    if (!stillActive() && !opts?.final) return;
+                    if (!stillActive() && opts?.final) return;
+                    const isFinal = Boolean(opts?.final) || finished;
+                    const recog =
+                      sourceConfirmed || sourceShown || (isFinal ? (failedHint || "未识别到文字") : (failedHint || statusHint || "识别中…"));
+                    let trans: string;
+                    if (isFinal && (translatedConfirmed || translatedShown)) {
+                      trans = translatedConfirmed || translatedShown;
+                    } else if (isFinal && (sourceConfirmed || sourceShown)) {
+                      const src = sourceConfirmed || sourceShown;
+                      if (skippedSameLang || looksLikeTargetLanguage(src, targetLang)) {
+                        trans = src;
+                        skippedSameLang = true;
+                      } else {
+                        trans = "译文生成失败，请重试";
+                      }
+                    } else if (recognitionDone) {
+                      // 识别已全部完成：进度条消失，译文区只提示「正在翻译」
+                      trans = statusHint || "正在翻译…";
+                    } else if (lastProgress > 0 || statusHint) {
+                      // 识别进行中：进度只放在译文行，不覆盖已识别原文
+                      trans = lastProgress > 0
+                        ? `${statusHint || "识别中"} ${lastProgress}%`
+                        : (statusHint || "等待识别…");
+                    } else {
+                      trans = "等待识别…";
+                    }
+                    await bridge.applyMediaResults?.([{
+                      message_id: req.message_id,
+                      kind: "audio",
+                      ok: true,
+                      recognized_text: recog,
+                      translated_text: trans,
+                      skipped_same_language: skippedSameLang,
+                      // 流式中间态与 settle 阶段都不弹 toast；结束时统一弹一次
+                      quiet: true
+                    }]);
+                  };
+
+                  const sourceTw = createTypewriterController((t) => {
+                    sourceShown = t;
+                    void applyPartial();
+                  });
+                  const translatedTw = createTypewriterController((t) => {
+                    translatedShown = t;
+                    void applyPartial();
+                  });
+
+                  const ac = jobAbort;
+                  const finishWithSnapshot = async () => {
+                    try {
+                      const snap = await getSpeechTask(created.taskId);
+                      if (snap.recognizedText) {
+                        sourceConfirmed = snap.recognizedText;
+                        sourceTw.flush();
+                        sourceShown = snap.recognizedText;
+                      }
+                      if (snap.translatedText) {
+                        translatedConfirmed = snap.translatedText;
+                        translatedTw.flush();
+                        translatedShown = snap.translatedText;
+                      } else if (sourceConfirmed && looksLikeTargetLanguage(sourceConfirmed, targetLang)) {
+                        translatedConfirmed = sourceConfirmed;
+                        translatedShown = sourceConfirmed;
+                        skippedSameLang = true;
+                      }
+                      if (snap.progress > lastProgress) lastProgress = snap.progress;
+                    } catch {
+                      /* ignore */
+                    }
+                  };
+
+                  const snapTimer = window.setInterval(() => {
+                    if (finished || !stillActive()) return;
+                    void getSpeechTask(created.taskId)
+                      .then((snap) => {
+                        if (!stillActive()) return;
+                        if (snap.progress > lastProgress) lastProgress = snap.progress;
+                        if (snap.segmentCount) totalSegments = snap.segmentCount;
+                        if (snap.recognizedText && snap.recognizedText.length > sourceConfirmed.length) {
+                          sourceConfirmed = snap.recognizedText;
+                          sourceTw.flush();
+                          sourceShown = snap.recognizedText;
+                        }
+                        // 仅在识别完成后才采纳快照中的译文，避免边识别边译
+                        if (
+                          recognitionDone &&
+                          snap.translatedText &&
+                          snap.translatedText.length > translatedConfirmed.length
+                        ) {
+                          translatedConfirmed = snap.translatedText;
+                          translatedTw.flush();
+                          translatedShown = snap.translatedText;
+                        }
+                        if (!sourceConfirmed && snap.status === "processing") {
+                          statusHint = totalSegments
+                            ? `正在识别（共 ${totalSegments} 段）…`
+                            : "正在识别…";
+                        }
+                        void applyPartial();
+                        if (["completed", "partially_completed", "failed", "cancelled"].includes(snap.status)) {
+                          window.clearInterval(snapTimer);
+                          finished = true;
+                          recognitionDone = true;
+                          statusHint = "完成";
+                          if (snap.status === "cancelled") userCancelled = true;
+                          else void applyPartial({ final: true });
+                        }
+                      })
+                      .catch(() => undefined);
+                  }, 8000);
+
+                  const done = new Promise<void>((resolve, reject) => {
+                    let settled = false;
+                    const settleOk = async () => {
+                      if (settled) return;
+                      settled = true;
+                      finished = true;
+                      recognitionDone = true;
+                      window.clearInterval(snapTimer);
+                      sourceTw.flush();
+                      translatedTw.flush();
+                      if (!stillActive()) {
+                        userCancelled = true;
+                        resolve();
+                        return;
+                      }
+                      if (!sourceConfirmed || !translatedConfirmed) await finishWithSnapshot();
+                      statusHint = "完成";
+                      await applyPartial({ final: true });
+                      resolve();
+                    };
+                    const settleCancelled = () => {
+                      if (settled) return;
+                      settled = true;
+                      finished = true;
+                      userCancelled = true;
+                      window.clearInterval(snapTimer);
+                      resolve();
+                    };
+                    const settleErr = (e: unknown) => {
+                      if (settled) return;
+                      settled = true;
+                      window.clearInterval(snapTimer);
+                      if (!stillActive() || ac.signal.aborted) {
+                        userCancelled = true;
+                        resolve();
+                        return;
+                      }
+                      reject(e);
+                    };
+
+                    const onAbort = () => settleCancelled();
+                    ac.signal.addEventListener("abort", onAbort, { once: true });
+                    if (ac.signal.aborted) {
+                      settleCancelled();
+                      return;
+                    }
+
+                    void openSpeechTaskStream({
+                      taskId: created.taskId,
+                      signal: ac.signal,
+                      onEvent: (event, payload) => {
+                        if (!stillActive() && event !== "task.cancelled") return;
+                        if (event === "audio.metadata") {
+                          totalSegments = Number(payload.segmentCount || 0);
+                          statusHint = totalSegments > 0 ? `已切片 ${totalSegments} 段，开始识别…` : "开始识别…";
+                          void applyPartial();
+                        } else if (event === "transcript.segment") {
+                          const piece = String(payload.text || "");
+                          if (piece) {
+                            sourceConfirmed += piece;
+                            sourceTw.append(piece);
+                          }
+                          void applyPartial();
+                        } else if (event === "recognition.completed") {
+                          recognitionDone = true;
+                          const rec = String(payload.recognizedText || "");
+                          if (rec) {
+                            sourceConfirmed = rec;
+                            sourceTw.flush();
+                            sourceShown = rec;
+                          }
+                          statusHint = "识别完成，正在翻译…";
+                          lastProgress = 0;
+                          void applyPartial();
+                        } else if (event === "translation.segment") {
+                          // 后端改为整篇一次翻译；此处覆盖为全文，不再按段拼接
+                          const full = String(payload.translatedText || "");
+                          if (payload.skippedSameLanguage) skippedSameLang = true;
+                          if (full) {
+                            translatedConfirmed = full;
+                            translatedTw.flush();
+                            translatedShown = full;
+                            if (
+                              langsEquivalent(String(payload.sourceLanguage || ""), targetLang) ||
+                              looksLikeTargetLanguage(String(payload.sourceText || full), targetLang)
+                            ) {
+                              skippedSameLang = true;
+                            }
+                          }
+                          statusHint = "翻译完成";
+                          void applyPartial();
+                        } else if (event === "task.progress") {
+                          if (finished || !stillActive()) return;
+                          const stage = String(payload.stage || "");
+                          if (stage === "translate" || stage === "finalize" || recognitionDone) {
+                            recognitionDone = true;
+                            lastProgress = 0;
+                            statusHint = payload.message
+                              ? String(payload.message)
+                              : stage === "finalize"
+                                ? "整理结果…"
+                                : "识别完成，正在翻译…";
+                          } else {
+                            lastProgress = Math.max(lastProgress, Number(payload.progress || 0));
+                            const idx = payload.recognizingIndex != null ? Number(payload.recognizingIndex) + 1 : null;
+                            const total = Number(payload.totalSegments || totalSegments || 0);
+                            if (payload.message) statusHint = String(payload.message);
+                            else if (idx && total) statusHint = `正在识别 ${idx}/${total}`;
+                            else if (stage === "recognize") statusHint = "正在识别…";
+                            else if (stage === "segment") statusHint = "正在切片…";
+                          }
+                          void applyPartial();
+                        } else if (event === "segment.failed") {
+                          const idx = Number(payload.segmentIndex || 0) + 1;
+                          const stage = String(payload.stage || "recognition");
+                          failedHint = stage === "translation"
+                            ? "翻译失败，请重试"
+                            : (idx > 0 ? `第 ${idx} 段识别失败，继续处理…` : "部分识别失败，继续处理…");
+                          void applyPartial();
+                        } else if (event === "task.completed") {
+                          const rec = String(payload.recognizedText || "");
+                          const tr = String(payload.translatedText || "");
+                          if (rec) {
+                            sourceConfirmed = rec;
+                            sourceTw.flush();
+                            sourceShown = rec;
+                          }
+                          if (tr) {
+                            translatedConfirmed = tr;
+                            translatedTw.flush();
+                            translatedShown = tr;
+                          } else if (sourceConfirmed && looksLikeTargetLanguage(sourceConfirmed, targetLang)) {
+                            translatedConfirmed = sourceConfirmed;
+                            translatedShown = sourceConfirmed;
+                            skippedSameLang = true;
+                          }
+                          void settleOk();
+                        } else if (event === "task.cancelled") {
+                          settleCancelled();
+                        } else if (event === "task.failed") {
+                          settleErr(new Error(String(payload.message || payload.errorCode || "speech_task_failed")));
+                        }
+                      }
+                    }).then(() => {
+                      // 流结束但可能已在 task.completed settle；否则用快照收尾
+                      if (!stillActive()) settleCancelled();
+                      else void settleOk();
+                    }).catch((e) => {
+                      settleErr(e);
+                    });
+                  });
+
+                  try {
+                    await withTimeout(done, 12 * 60_000, "long_speech_timeout");
+                  } finally {
+                    window.clearInterval(snapTimer);
+                  }
+                  if (userCancelled || !isMediaJobActive(req.message_id, generation)) {
+                    finishMediaJob(req.message_id, generation);
+                    await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+                    continue;
+                  }
+                  sourceTw.flush();
+                  translatedTw.flush();
+                  finished = true;
+                  recognitionDone = true;
+                  if (!sourceConfirmed) sourceConfirmed = sourceShown;
+                  if (!translatedConfirmed) {
+                    translatedConfirmed = translatedShown || (
+                      looksLikeTargetLanguage(sourceConfirmed, targetLang) ? sourceConfirmed : translatedShown
+                    );
+                    if (translatedConfirmed === sourceConfirmed && sourceConfirmed) skippedSameLang = true;
+                  }
+                  await bridge.applyMediaResults?.([{
+                    message_id: req.message_id,
+                    kind: "audio",
+                    ok: true,
+                    recognized_text: sourceConfirmed || failedHint || "未识别到文字",
+                    translated_text: translatedConfirmed || sourceConfirmed || "",
+                    skipped_same_language: skippedSameLang,
+                    quiet: false
+                  }]);
+                  finishMediaJob(req.message_id, generation);
+                  continue;
+                }
+              }
+
               // 语音：抽媒体+转 WAV+上传+Speech（40s 音频常需 40–90s），桌面墙钟须大于后端 STT 超时
               const recognizeBudgetMs = req.kind === "audio" ? 150_000 : 60_000;
-              const recognized = await withTimeout(
-                recognizeAndTranslateMedia({
-                  kind: req.kind,
-                  mime_type: req.mime_type,
-                  content_base64: req.content_base64,
-                  media_fingerprint_hash: req.media_fingerprint_hash,
-                  message_fingerprint_hash: req.message_fingerprint_hash,
-                  target_lang: policy.target_lang,
-                  source_lang: "auto",
-                  platform: "whatsapp",
-                  account_env_id: ws.selectedEnvId,
-                  fallback_provider: policy.fallback_provider
-                }),
-                recognizeBudgetMs,
-                "media_recognize_timeout"
-              );
+              const recognized = await Promise.race([
+                withTimeout(
+                  recognizeAndTranslateMedia({
+                    kind: req.kind,
+                    mime_type: req.mime_type,
+                    content_base64: req.content_base64,
+                    media_fingerprint_hash: req.media_fingerprint_hash,
+                    message_fingerprint_hash: req.message_fingerprint_hash,
+                    target_lang: policy.target_lang,
+                    source_lang: "auto",
+                    platform: mediaPlatform,
+                    account_env_id: ws.selectedEnvId,
+                    fallback_provider: policy.fallback_provider
+                  }),
+                  recognizeBudgetMs,
+                  "media_recognize_timeout"
+                ),
+                new Promise<never>((_, reject) => {
+                  const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+                  if (jobAbort.signal.aborted) onAbort();
+                  else jobAbort.signal.addEventListener("abort", onAbort, { once: true });
+                })
+              ]);
+              if (!isMediaJobActive(req.message_id, generation)) {
+                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+                continue;
+              }
               const applyOut = await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
                 kind: req.kind,
@@ -801,6 +1424,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 translated_text: recognized.translated_text,
                 skipped_same_language: recognized.skipped_same_language
               }]);
+              finishMediaJob(req.message_id, generation);
               const stashed = Number((applyOut as { stashed?: number } | undefined)?.stashed || 0);
               const skipped = Number((applyOut as { skipped?: number } | undefined)?.skipped || 0);
               if (stashed > 0) {
@@ -811,6 +1435,16 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 toast("识别完成，但未找到对应气泡，请滚回该消息查看", "danger", 3600);
               }
             } catch (e) {
+              const aborted =
+                !isMediaJobActive(req.message_id, generation) ||
+                jobAbort.signal.aborted ||
+                (e instanceof DOMException && e.name === "AbortError") ||
+                (e instanceof Error && /abort/i.test(e.message));
+              finishMediaJob(req.message_id, generation);
+              if (aborted) {
+                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+                continue;
+              }
               const msg = mediaErrorMessage(e);
               const applyOut = await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
@@ -827,7 +1461,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           }
         } catch (e) {
           try {
-            await window.hx?.wa?.translation?.resetStuckMedia?.();
+            if (mediaPlatform === "telegram") {
+              await window.hx?.tg?.translation?.resetStuckMedia?.();
+            } else {
+              await window.hx?.wa?.translation?.resetStuckMedia?.();
+            }
           } catch {
             /* ignore */
           }
@@ -845,7 +1483,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       window.clearInterval(interval);
       mediaTranslationRunningRef.current = false;
     };
-  }, [waMode, ws.selectedEnvId, backendOnline]);
+  }, [waMode, ws.selectedEnvId, backendOnline, activePlatform]);
 
   const exitWindowFullscreen = () => setWindowFullscreen(false);
   const toggleWindowFullscreen = () => {
@@ -896,6 +1534,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <span className="hx-authbar__spacer" />
         <TranslationSettingsBadge />
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
+        <QaCrashTestPanel />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
       <div
@@ -912,9 +1551,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         </div>
         <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
           <EnvSidebar
-            sessionEnvs={sessionEnvs}
+            sessionEnvs={platformEnvs}
             groups={envGroups}
-            selectedEnvId={ws.selectedEnvId}
+            selectedEnvId={env?.id || ws.selectedEnvId}
             onSelectEnv={ws.setSelectedEnvId}
             onNewSession={() => {
               hideNativeViewForOverlay();
@@ -937,28 +1576,39 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           />
         </div>
         {waMode ? (
-          <div className="hx-shell__col" aria-label="WhatsApp 容器">
-            <WhatsAppHost
-              active={!overlayOpen}
-              role={user.role}
-              user={user}
-              accountEnvId={ws.selectedEnvId}
-              fingerprint={fingerprintConfigs[ws.selectedEnvId]}
-              proxy={proxyConfigs[ws.selectedEnvId]}
-              backendOnline={backendOnline}
-              onOpenTts={ws.openTtsGenerate}
-              onOpenVoiceSample={ws.openTtsVoiceSample}
-              onPermissionDenied={onPermissionDenied}
-              onFingerprintSnapshot={(snapshot) => {
-                const envId = ws.selectedEnvId;
-                const current = fingerprintConfigs[envId];
-                if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
-                const next = { ...current, snapshot };
-                saveFingerprintConfig(user, envId, next);
-                setFingerprintConfigs(loadFingerprintConfigs(user));
-                void patchSessionEnvironment(envId, { fingerprint: next }).catch(() => markFingerprintDirty(user, envId));
-              }}
-            />
+          <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
+            {activePlatform === "telegram" ? (
+              <TelegramHost
+                active={!overlayOpen}
+                user={user}
+                accountEnvId={env?.id || ws.selectedEnvId}
+                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
+                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                backendOnline={backendOnline}
+              />
+            ) : (
+              <WhatsAppHost
+                active={!overlayOpen}
+                role={user.role}
+                user={user}
+                accountEnvId={env?.id || ws.selectedEnvId}
+                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
+                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                backendOnline={backendOnline}
+                onOpenTts={ws.openTtsGenerate}
+                onOpenVoiceSample={ws.openTtsVoiceSample}
+                onPermissionDenied={onPermissionDenied}
+                onFingerprintSnapshot={(snapshot) => {
+                  const envId = env?.id || ws.selectedEnvId;
+                  const current = fingerprintConfigs[envId];
+                  if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
+                  const next = { ...current, snapshot };
+                  saveFingerprintConfig(user, envId, next);
+                  setFingerprintConfigs(loadFingerprintConfigs(user));
+                  void patchSessionEnvironment(envId, { fingerprint: next }).catch(() => markFingerprintDirty(user, envId));
+                }}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -996,11 +1646,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}
 
       <Drawer open={ws.activePanel !== null} title={PANEL_TITLE[ws.activePanel ?? "translation"]} onClose={ws.closePanel}>
-        {ws.activePanel === "translation" && <TranslationPanel accountEnvId={ws.selectedEnvId} />}
+        {ws.activePanel === "translation" && (
+          <TranslationPanel accountEnvId={ws.selectedEnvId} platform={activePlatform} />
+        )}
         {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
         {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
-        {ws.activePanel === "material" && <MaterialPanel waMode={waMode} accountEnvId={ws.selectedEnvId} />}
+        {ws.activePanel === "material" && (
+          <MaterialPanel
+            waMode={waMode}
+            accountEnvId={ws.selectedEnvId}
+            platform={activePlatform}
+            onNeedManualConfirm={() => {
+              ws.closePanel();
+              window.hx?.tg?.setVisible?.(true);
+            }}
+          />
+        )}
       </Drawer>
 
       <SessionConfigModal
@@ -1096,14 +1758,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       <TranslateConfirmModal
         open={Boolean(outboundPreview) || ws.translateConfirmOpen}
         original={outboundPreview?.original ?? ws.composer}
-        accountEnvId={ws.selectedEnvId}
+        accountEnvId={env?.id || ws.selectedEnvId}
+        platform={activePlatform}
         onCancel={() => {
           setOutboundSending(false);
           setOutboundPreview(null);
           ws.closeTranslateConfirm();
         }}
         onBeforeSend={() => {
-          // 先露出 WA，再写回译文（WebContentsView 隐藏时 DOM/原生写入都会失败）
+          // 先露出对应平台 WebContentsView，再写回译文
           setOutboundSending(true);
         }}
         onSent={() => {
@@ -1117,6 +1780,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         open={ws.ttsGenerateOpen}
         accountEnvId={ws.selectedEnvId}
         waMode={waMode}
+        platform={activePlatform}
         backendOnline={backendOnline}
         initialText={ws.composer}
         presetTemplateId={presetTtsTemplateId}

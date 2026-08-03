@@ -11,48 +11,71 @@ import { ARCHIVE_PLATFORM_IM } from "../archive/platform.js";
 
 /*
  * MVP8 管理员接管（会话级）：
- * - 桌面心跳 POST /presence/wa/heartbeat 上报 WA 账号 + 进行中会话
- * - Admin GET /takeover/workspace 组装树；同 WA + 同会话可发起接管
- * - 无 live 时用最近 30 分钟归档消息兜底
+ * - 桌面心跳 POST /presence/wa/heartbeat 或 /presence/tg/heartbeat（及 /presence/:platform/heartbeat）
+ * - Admin GET /takeover/workspace 组装树；同账号 hash + 同会话可发起接管
+ * - 无 live 时用最近 30 分钟归档消息兜底（含 telegram platform）
+ * - live 表字段仍名 waAccountHash，语义为 account_hash（WA JID 或 tg:userId）
  */
 
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 const LIVE_TTL_MS = 90_000;
 const ARCHIVE_FALLBACK_MS = 30 * 60 * 1000;
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
-/** 桌面上报账号壳（无进行中会话时仍能在工作台展示 WA 号） */
+/** 桌面上报账号壳（无进行中会话时仍能在工作台展示账号） */
 const WA_ACCOUNT_PLACEHOLDER = "__wa_account__";
+const TG_ACCOUNT_PLACEHOLDER = "__tg_account__";
+
+type PresenceAccountInput = {
+  env_id?: string;
+  self_account: string;
+  chats: Array<{
+    conversation_id: string;
+    chat_type?: "direct" | "group";
+    peer_account?: string;
+    peer_name?: string;
+  }>;
+};
 
 const qrSchema = z
   .object({ fingerprint: z.string().min(1).max(256), name: z.string().max(128).optional(), platform: z.enum(["mac", "win"]).optional() })
   .strict();
 const bindSchema = z.object({ token: z.string().min(1).max(128), reason_code: z.string().max(64).optional() }).strict();
 
+const presenceAccountSchema = z.object({
+  env_id: z.string().max(64).optional(),
+  self_account: z.string().min(1).max(256),
+  chats: z
+    .array(
+      z.object({
+        conversation_id: z.string().min(1).max(256),
+        chat_type: z.enum(["direct", "group"]).optional(),
+        peer_account: z.string().max(256).optional(),
+        peer_name: z.string().max(256).optional()
+      })
+    )
+    .max(200)
+    .default([])
+});
+
 const heartbeatSchema = z
   .object({
     fingerprint: z.string().min(1).max(256).optional(),
-    wa_accounts: z
-      .array(
-        z.object({
-          env_id: z.string().max(64).optional(),
-          self_account: z.string().min(1).max(256),
-          chats: z
-            .array(
-              z.object({
-                conversation_id: z.string().min(1).max(256),
-                chat_type: z.enum(["direct", "group"]).optional(),
-                peer_account: z.string().max(256).optional(),
-                peer_name: z.string().max(256).optional()
-              })
-            )
-            .max(200)
-            .default([])
-        })
-      )
-      .max(20)
-      .default([])
+    /** WA 兼容字段 */
+    wa_accounts: z.array(presenceAccountSchema).max(20).optional(),
+    /** TG / 泛化字段 */
+    tg_accounts: z.array(presenceAccountSchema).max(20).optional(),
+    accounts: z.array(presenceAccountSchema).max(20).optional()
   })
-  .strict();
+  .strict()
+  .transform((d) => {
+    const accounts: PresenceAccountInput[] =
+      d.accounts?.length
+        ? d.accounts
+        : d.tg_accounts?.length
+          ? d.tg_accounts
+          : d.wa_accounts ?? [];
+    return { fingerprint: d.fingerprint, accounts };
+  });
 
 const offlineSchema = z
   .object({
@@ -275,13 +298,17 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // ── 桌面心跳：上报 WA 账号 + 进行中会话 ──
-  app.post("/presence/wa/heartbeat", { preHandler: [requireAuth] }, async (req, reply) => {
+  const applyPresenceHeartbeat = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    opts: { accountPlaceholder: string; platform: "whatsapp" | "telegram" | string }
+  ) => {
     const parsed = heartbeatSchema.safeParse(req.body);
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
     const now = new Date();
     const keepKeys = new Set<string>();
+    const touchedHashes = new Set<string>();
     const rows: Array<{
       tenantId: string;
       userId: string;
@@ -296,12 +323,13 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       lastSeenAt: Date;
     }> = [];
 
-    for (const acct of parsed.data.wa_accounts) {
+    for (const acct of parsed.data.accounts) {
       const waAccountHash = hashForLookup(acct.self_account);
       const waAccountEnc = enc(acct.self_account);
+      touchedHashes.add(waAccountHash);
 
-      // 账号壳：即使 chats 为空也保留 WA 号，避免工作台只见归档兜底。
-      const accountRef = hashForLookup(WA_ACCOUNT_PLACEHOLDER);
+      // 账号壳：即使 chats 为空也保留账号，避免工作台只见归档兜底。
+      const accountRef = hashForLookup(opts.accountPlaceholder);
       keepKeys.add(chatKey(waAccountHash, accountRef));
       rows.push({
         tenantId: u.tenant_id,
@@ -318,7 +346,12 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       });
 
       for (const chat of acct.chats) {
-        if (chat.conversation_id === WA_ACCOUNT_PLACEHOLDER) continue;
+        if (
+          chat.conversation_id === WA_ACCOUNT_PLACEHOLDER
+          || chat.conversation_id === TG_ACCOUNT_PLACEHOLDER
+        ) {
+          continue;
+        }
         const conversationRef = hashForLookup(chat.conversation_id);
         keepKeys.add(chatKey(waAccountHash, conversationRef));
         rows.push({
@@ -374,26 +407,37 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
-      const existing = await tx.waLivePresence.findMany({
-        where: { tenantId: u.tenant_id, userId: u.sub },
-        select: { id: true, waAccountHash: true, conversationRef: true }
-      });
-      const staleIds = existing
-        .filter((e) => !keepKeys.has(chatKey(e.waAccountHash, e.conversationRef)))
-        .map((e) => e.id);
-      if (staleIds.length) {
-        await tx.waLivePresence.deleteMany({ where: { id: { in: staleIds } } });
+      // 仅清理本请求触及的账号 hash，避免 WA/TG 心跳互相抹掉对方 live
+      if (touchedHashes.size) {
+        const existing = await tx.waLivePresence.findMany({
+          where: {
+            tenantId: u.tenant_id,
+            userId: u.sub,
+            waAccountHash: { in: [...touchedHashes] }
+          },
+          select: { id: true, waAccountHash: true, conversationRef: true }
+        });
+        const staleIds = existing
+          .filter((e) => !keepKeys.has(chatKey(e.waAccountHash, e.conversationRef)))
+          .map((e) => e.id);
+        if (staleIds.length) {
+          await tx.waLivePresence.deleteMany({ where: { id: { in: staleIds } } });
+        }
       }
     });
 
     return reply.send({
       ok: true,
-      data: { accepted: rows.length, accounts: parsed.data.wa_accounts.length, at: now.toISOString() }
+      data: {
+        accepted: rows.length,
+        accounts: parsed.data.accounts.length,
+        platform: opts.platform,
+        at: now.toISOString()
+      }
     });
-  });
+  };
 
-  // ── 桌面离线：关闭客户端 / WA 退出账号时立刻清 live + 标离线 ──
-  app.post("/presence/wa/offline", { preHandler: [requireAuth] }, async (req, reply) => {
+  const applyPresenceOffline = async (req: FastifyRequest, reply: FastifyReply) => {
     const parsed = offlineSchema.safeParse(req.body ?? {});
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
@@ -441,6 +485,34 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       ok: true,
       data: { cleared: deleted, env_id: envId, at: now.toISOString() }
     });
+  };
+
+  // ── 桌面心跳 / 离线（WA 别名 + TG + 泛化 platform）──
+  app.post("/presence/wa/heartbeat", { preHandler: [requireAuth] }, async (req, reply) =>
+    applyPresenceHeartbeat(req, reply, { accountPlaceholder: WA_ACCOUNT_PLACEHOLDER, platform: "whatsapp" })
+  );
+  app.post("/presence/tg/heartbeat", { preHandler: [requireAuth] }, async (req, reply) =>
+    applyPresenceHeartbeat(req, reply, { accountPlaceholder: TG_ACCOUNT_PLACEHOLDER, platform: "telegram" })
+  );
+  app.post("/presence/:platform/heartbeat", { preHandler: [requireAuth] }, async (req, reply) => {
+    const platform = String((req.params as { platform?: string }).platform || "").toLowerCase();
+    if (platform !== "whatsapp" && platform !== "telegram" && platform !== "wa" && platform !== "tg") {
+      return reply.status(404).send({ ok: false, error: "unknown_platform", reqId: req.id });
+    }
+    const normalized = platform === "wa" || platform === "whatsapp" ? "whatsapp" : "telegram";
+    return applyPresenceHeartbeat(req, reply, {
+      accountPlaceholder: normalized === "whatsapp" ? WA_ACCOUNT_PLACEHOLDER : TG_ACCOUNT_PLACEHOLDER,
+      platform: normalized
+    });
+  });
+  app.post("/presence/wa/offline", { preHandler: [requireAuth] }, async (req, reply) => applyPresenceOffline(req, reply));
+  app.post("/presence/tg/offline", { preHandler: [requireAuth] }, async (req, reply) => applyPresenceOffline(req, reply));
+  app.post("/presence/:platform/offline", { preHandler: [requireAuth] }, async (req, reply) => {
+    const platform = String((req.params as { platform?: string }).platform || "").toLowerCase();
+    if (platform !== "whatsapp" && platform !== "telegram" && platform !== "wa" && platform !== "tg") {
+      return reply.status(404).send({ ok: false, error: "unknown_platform", reqId: req.id });
+    }
+    return applyPresenceOffline(req, reply);
   });
 
   // ── Admin 工作台：在线账号树 + 可接管会话 ──
@@ -500,22 +572,51 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       env_id: string | null;
       source: "live" | "archive";
       last_seen_at: string;
+      platform: "whatsapp" | "telegram";
+    };
+
+    const inferPlatform = (
+      account: string | null | undefined,
+      peer?: string | null,
+      archivePlatform?: string | null
+    ): "whatsapp" | "telegram" => {
+      if ((archivePlatform || "").toLowerCase() === "telegram") return "telegram";
+      const a = (account || "").toLowerCase();
+      const p = (peer || "").toLowerCase();
+      if (
+        a.startsWith("tg:") ||
+        a.startsWith("tg_peer:") ||
+        a.startsWith("tg_name:") ||
+        p.startsWith("tg:") ||
+        p.startsWith("tg_peer:") ||
+        p.startsWith("tg_name:") ||
+        a.includes("telegram") ||
+        p.includes("telegram")
+      ) {
+        return "telegram";
+      }
+      return "whatsapp";
     };
 
     function chatsForUser(userId: string): FlatChat[] {
       const live = liveByUser.get(userId) ?? [];
       if (live.length > 0) {
-        return live.map((r) => ({
-          wa_account_hash: r.waAccountHash,
-          wa_account: dec(r.waAccountEnc),
-          conversation_ref: r.conversationRef,
-          chat_type: r.chatType,
-          peer_name: dec(r.peerNameEnc),
-          peer_account: dec(r.peerAccountEnc),
-          env_id: r.envId,
-          source: "live" as const,
-          last_seen_at: r.lastSeenAt.toISOString()
-        }));
+        return live.map((r) => {
+          const wa_account = dec(r.waAccountEnc);
+          const peer_account = dec(r.peerAccountEnc);
+          return {
+            wa_account_hash: r.waAccountHash,
+            wa_account,
+            conversation_ref: r.conversationRef,
+            chat_type: r.chatType,
+            peer_name: dec(r.peerNameEnc),
+            peer_account,
+            env_id: r.envId,
+            source: "live" as const,
+            last_seen_at: r.lastSeenAt.toISOString(),
+            platform: inferPlatform(wa_account, peer_account)
+          };
+        });
       }
       const p = presenceByUser.get(userId);
       // 显式离线 / 无近期在线：不用归档兜底，避免关客户端后会话长时间幽灵残留
@@ -529,16 +630,19 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
         const key = chatKey(m.selfAccountHash, m.conversationRef);
         if (seen.has(key)) continue;
         seen.add(key);
+        const wa_account = dec(m.selfAccountEnc);
+        const peer_account = dec(m.peerAccountEnc);
         out.push({
           wa_account_hash: m.selfAccountHash,
-          wa_account: dec(m.selfAccountEnc),
+          wa_account,
           conversation_ref: m.conversationRef,
           chat_type: m.chatType,
           peer_name: dec(m.peerNameEnc),
-          peer_account: dec(m.peerAccountEnc),
+          peer_account,
           env_id: m.envId,
           source: "archive",
-          last_seen_at: m.capturedAt.toISOString()
+          last_seen_at: m.capturedAt.toISOString(),
+          platform: inferPlatform(wa_account, peer_account, m.platform)
         });
       }
       return out;
@@ -570,6 +674,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           wa_account_hash: string;
           wa_account: string | null;
           env_id: string | null;
+          platform: "whatsapp" | "telegram";
           chats: Array<{
             conversation_ref: string;
             chat_type: string;
@@ -579,12 +684,13 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
             last_seen_at: string;
             can_takeover: boolean;
             takeover_session_id: string | null;
+            platform: "whatsapp" | "telegram";
           }>;
         }
       >();
 
       for (const c of chats) {
-        // 按桌面环境维度拆分：env + WA 号（一个环境 ≈ 一个 WA 账号会话）
+        // 按桌面环境维度拆分：env + 账号 hash
         const acctKey = `${c.env_id || "default"}::${c.wa_account_hash}`;
         let acct = accountsMap.get(acctKey);
         if (!acct) {
@@ -592,11 +698,14 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
             wa_account_hash: c.wa_account_hash,
             wa_account: c.wa_account,
             env_id: c.env_id,
+            platform: c.platform,
             chats: []
           };
           accountsMap.set(acctKey, acct);
+        } else if (c.platform === "telegram") {
+          acct.platform = "telegram";
         }
-        // 账号壳只用于挂 WA 号，不进入可接管会话列表
+        // 账号壳只用于挂号，不进入可接管会话列表
         if (c.chat_type === "account") continue;
         const isSelf = usr.id === u.sub;
         const matchAdmin = adminKeys.has(chatKey(c.wa_account_hash, c.conversation_ref));
@@ -609,7 +718,8 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           source: c.source,
           last_seen_at: c.last_seen_at,
           can_takeover: !isSelf && matchAdmin && !existing,
-          takeover_session_id: existing?.id ?? null
+          takeover_session_id: existing?.id ?? null,
+          platform: c.platform
         });
       }
 

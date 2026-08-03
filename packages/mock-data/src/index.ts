@@ -9,10 +9,10 @@ import type {
   MockAiSuggestion
 } from "@hx/shared-types";
 
-/** 左侧平台栏：仅 whatsapp active，其余占位（对应 UI_REFERENCE §1.2）。 */
+/** 左侧平台栏：WhatsApp + Telegram active，其余占位（Telegram Phase 1）。 */
 export const platforms: PlatformMeta[] = [
   { key: "whatsapp", label: "WhatsApp", status: "active" },
-  { key: "telegram", label: "Telegram", status: "placeholder" },
+  { key: "telegram", label: "Telegram", status: "active" },
   { key: "line", label: "LINE", status: "placeholder" },
   { key: "messenger", label: "Messenger", status: "placeholder" },
   { key: "instagram", label: "Instagram", status: "placeholder" },
@@ -205,6 +205,7 @@ export const adminNavFull: NavItem[] = [
   { key: "ws-protocol", label: "WS 协议号", status: "planned" },
   { key: "materials", label: "素材管理", status: "active" },
   { key: "device-management", label: "设备管理", status: "active" },
+  { key: "crash-reports", label: "崩溃日志", status: "active" },
   { key: "command-management", label: "指令管理", status: "active" },
   { key: "ws-group", label: "WS 群管理", status: "planned" },
   { key: "rules", label: "规则与记录", status: "planned" },

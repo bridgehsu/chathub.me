@@ -65,12 +65,24 @@ export const usersPaths: Record<string, Op> = {
     get: authed("RBAC 权限矩阵", ["Users · 用户管理"], {
       operationId: "permissionsMatrix",
       description: [
-        "返回 Admin / Manager / Agent 三角色对各 capability 的布尔权限矩阵。",
+        "返回 Admin / Manager / Agent 三角色对各 capability 的布尔权限矩阵（DB；Admin 列取代码默认）。",
         rbac("PERMISSIONS_READ", "所有已认证角色可读"),
         "",
         "供 admin-web 侧栏渲染与前端 RBAC 判断；服务端仍以 middleware 为准。"
       ].join("\n"),
-      ...ok200("权限矩阵 `{ matrix: CAPABILITY_MATRIX }`")
+      ...ok200("权限矩阵 `{ matrix }`")
+    }),
+    patch: authed("修改角色权限", ["Users · 用户管理"], {
+      operationId: "permissionsPatch",
+      description: [
+        "仅 Admin：将 Manager 或 Agent 的某 capability 设为允许/禁止。",
+        "Admin 角色权限不可修改。变更后递增该角色全部用户的 permission_version（需重新登录）。",
+        rbac("PERMISSIONS_WRITE", "仅 Admin"),
+        "",
+        "Body: `{ role: Manager|Agent, capability: string, allowed: boolean }`"
+      ].join("\n"),
+      ...jsonBody("#/components/schemas/PermissionPatch", "角色权限变更"),
+      ...ok200("更新结果 + 最新矩阵")
     })
   }
 };
