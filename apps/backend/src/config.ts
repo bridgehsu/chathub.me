@@ -21,7 +21,15 @@ const schema = z.object({
   MINIO_REGION: z.string().default("us-east-1"),
   MINIO_USE_SSL: z.string().default("false"),
   // 文件公开访问时使用的外部 URL（与 MINIO_ENDPOINT 可不同，如 CDN/公网地址）
-  MINIO_PUBLIC_URL: z.string().optional()
+  MINIO_PUBLIC_URL: z.string().optional(),
+  // 长语音任务（可选 Redis；未配置则进程内队列）
+  REDIS_URL: z.string().optional(),
+  SPEECH_SEGMENT_DURATION_SECONDS: z.coerce.number().optional(),
+  SPEECH_SEGMENT_MAX_CONCURRENCY: z.coerce.number().optional(),
+  SPEECH_MAX_DURATION_SECONDS: z.coerce.number().optional(),
+  SPEECH_MAX_FILE_SIZE_MB: z.coerce.number().optional(),
+  // 终端行为事件保留天数：超期由后台定时任务删除（行为事件量远大于软件清单，必须清理）。
+  MONITOR_ACTIVITY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90)
 });
 
 function base64Bytes(v: string): number {

@@ -151,6 +151,28 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+// Desktop metadata-only crash reports. Never store minidumps, messages, chat text or credentials here.
+model ClientCrashReport {
+  id              String   @id // client generated UUID makes retry idempotent
+  tenantId        String   @map("tenant_id")
+  userId          String   @map("user_id")
+  type            String
+  process         String
+  errorName       String?  @map("error_name")
+  stack           String?
+  reason          String?
+  exitCode        Int?     @map("exit_code")
+  appVersion      String   @map("app_version")
+  platform        String
+  electronVersion String   @map("electron_version")
+  occurredAt      DateTime @map("occurred_at")
+  receivedAt      DateTime @default(now()) @map("received_at")
+
+  @@index([tenantId, receivedAt], map: "ix_client_crash_tenant_received")
+  @@index([userId, receivedAt], map: "ix_client_crash_user_received")
+  @@map("client_crash_reports")
+}
+
 model SystemSetting {
   id             String   @id @default(cuid())
   tenantId       String   @map("tenant_id")
@@ -641,6 +663,28 @@ model ArchivedGroup {
   @@map("archived_groups")
 }
 
+// 群成员快照：WA 由桌面端上报；IM 可由镜像/导出时从 ImMembership 同步。
+// 敏感字段加密；member_ref 仅幂等，不返回给管理端。
+model ArchivedGroupMember {
+  id               String    @id @default(cuid())
+  tenantId         String    @map("tenant_id")
+  archivedGroupId  String    @map("archived_group_id")
+  memberRef        String    @map("member_ref")           // HMAC(account)
+  accountEnc       String?   @map("account_enc")          // WA id / IM userId
+  phoneEnc         String?   @map("phone_enc")            // 尽量解析出的电话
+  displayNameEnc   String?   @map("display_name_enc")     // 昵称/推送名
+  role             String?                                 // owner|admin|member 等
+  isAdmin          Boolean   @default(false) @map("is_admin")
+  joinedAt         DateTime? @map("joined_at")
+  leftAt           DateTime? @map("left_at")
+  capturedAt       DateTime  @default(now()) @map("captured_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  @@unique([archivedGroupId, memberRef], map: "uq_group_member_ref")
+  @@index([tenantId, archivedGroupId], map: "ix_group_member_group")
+  @@map("archived_group_members")
+}
+
 // 群生命周期事件流水：建/改标题/人数变化/解散各一行，用于全量留痕与人数趋势。
 model ArchivedGroupEvent {
   id             String   @id @default(cuid())
@@ -708,6 +752,7 @@ model MonitorDevice {
   updatedAt      DateTime @updatedAt @map("updated_at")
   commands       MonitorCommand[]
   software       MonitorSoftware[]
+  activityEvents DeviceActivityEvent[]
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
   @@index([tenantId, status], map: "ix_monitor_device_tenant_status")
@@ -745,6 +790,34 @@ model MonitorSoftware {
 
   @@index([deviceId, name], map: "ix_monitor_software_device_name")
   @@map("monitor_software")
+}
+
+// 终端行为事件流（agent 每 10s 级采集，量远大于软件清单）。
+// 与 monitor_software 的"当前快照"互补：此表是时间序列，只增不改。
+// tenantId 由 device 注册记录映射得到，不信任 agent 上报。
+//
+// 幂等只靠 eventId 一个唯一索引：
+//   agent 带 event_id（UUID）→ 直接用；未带或格式非法 → 由 (device|event_id 原文|type|ts|pid|app) 派生一个稳定 UUID 写进同一列。
+//   这样"精确一次入库"对新老 agent 都成立，而表上只维护一个唯一索引（高写入表每多一个唯一索引就多一份写成本）。
+// 主键仍用自增：随机 UUID 作主键会让这张高写入时序表的 B-tree 插入点四处跳，写放大和碎片都更差。
+model DeviceActivityEvent {
+  id           BigInt   @id @default(autoincrement())
+  eventId      String?  @unique(map: "uq_activity_event_id") @map("event_id") @db.Uuid // 新行一定有值；可空只为兼容加列前的存量行
+  deviceId     String   @map("device_id")
+  tenantId     String   @map("tenant_id")
+  eventType    String   @map("event_type")   // app_focus|process_start|process_stop|user_idle|user_active
+  eventTs      DateTime @map("event_ts") @db.Timestamptz(3)     // 客户端 timestamp(ms) 转换，存在时钟漂移
+  appName      String?  @map("app_name")
+  windowTitle  String?  @map("window_title")
+  processId    BigInt?  @map("process_id")
+  detail       Json?                                            // agent 自由结构，如 previous_app / previous_duration_secs
+  receivedAt   DateTime @default(now()) @map("received_at") @db.Timestamptz(3) // 服务端接收时间，时钟漂移时以此为准
+  device       MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, eventTs], map: "idx_activity_device_ts")
+  @@index([tenantId, eventTs], map: "idx_activity_tenant_ts")
+  @@index([receivedAt], map: "idx_activity_received_at") // 保留期清理按 received_at 扫描
+  @@map("device_activity_events")
 }
 
 model TakeoverSession {
@@ -933,4 +1006,107 @@ model TtsGenerateLog {
   @@index([accountId, createdAt], map: "ix_tts_generate_log_account_created")
   @@index([apiKeyId, createdAt], map: "ix_tts_generate_log_api_key_created")
   @@map("tts_generate_logs")
+}
+
+// ── 长语音分段识别 + 流式翻译（SSE）──
+model SpeechTask {
+  id                     String    @id @default(cuid())
+  taskId                 String    @unique @map("task_id")
+  tenantId               String    @map("tenant_id")
+  userId                 String    @map("user_id")
+  messageId              String    @map("message_id")
+  conversationId         String    @map("conversation_id")
+  accountEnvId           String?   @map("account_env_id")
+
+  sourceLanguage         String    @map("source_language")
+  targetLanguage         String    @map("target_language")
+
+  originalFileUrl        String    @map("original_file_url")
+  originalObjectKey      String    @map("original_object_key")
+  normalizedFileUrl      String?   @map("normalized_file_url")
+  normalizedObjectKey    String?   @map("normalized_object_key")
+
+  durationMs             BigInt    @default(0) @map("duration_ms")
+  fileSize               BigInt    @default(0) @map("file_size")
+  segmentCount           Int       @default(0) @map("segment_count")
+  completedSegmentCount  Int       @default(0) @map("completed_segment_count")
+  recognizedSegmentCount Int       @default(0) @map("recognized_segment_count")
+  translatedSegmentCount Int       @default(0) @map("translated_segment_count")
+
+  status                 String
+  progress               Int       @default(0)
+  cancelRequested        Boolean   @default(false) @map("cancel_requested")
+
+  recognizedText         String?   @map("recognized_text") @db.Text
+  translatedText         String?   @map("translated_text") @db.Text
+
+  errorCode              String?   @map("error_code")
+  errorMessage           String?   @map("error_message")
+
+  startedAt              DateTime? @map("started_at")
+  completedAt            DateTime? @map("completed_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  segments SpeechSegment[]
+  events   SpeechTaskEvent[]
+
+  @@index([messageId], map: "idx_speech_tasks_message_id")
+  @@index([conversationId], map: "idx_speech_tasks_conversation_id")
+  @@index([userId], map: "idx_speech_tasks_user_id")
+  @@index([tenantId, status], map: "idx_speech_tasks_tenant_status")
+  @@map("speech_tasks")
+}
+
+model SpeechSegment {
+  id                     String   @id @default(cuid())
+  taskId                 String   @map("task_id")
+  segmentId              String   @unique @map("segment_id")
+  segmentIndex           Int      @map("segment_index")
+
+  startMs                BigInt   @map("start_ms")
+  endMs                  BigInt   @map("end_ms")
+  durationMs             BigInt   @map("duration_ms")
+
+  fileUrl                String?  @map("file_url")
+  objectKey              String?  @map("object_key")
+  localPath              String?  @map("local_path")
+
+  rawSourceText          String?  @map("raw_source_text") @db.Text
+  sourceText             String?  @map("source_text") @db.Text
+  translatedText         String?  @map("translated_text") @db.Text
+
+  recognitionConfidence  Decimal? @map("recognition_confidence") @db.Decimal(6, 5)
+
+  status                 String
+  retryCount             Int      @default(0) @map("retry_count")
+
+  errorCode              String?  @map("error_code")
+  errorMessage           String?  @map("error_message")
+
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  task SpeechTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+
+  @@unique([taskId, segmentIndex], map: "uk_task_segment_index")
+  @@index([taskId], map: "idx_speech_segments_task_id")
+  @@index([status], map: "idx_speech_segments_status")
+  @@map("speech_segments")
+}
+
+model SpeechTaskEvent {
+  id        String   @id @default(cuid())
+  eventId   String   @unique @map("event_id")
+  taskId    String   @map("task_id")
+  sequence  BigInt
+  eventType String   @map("event_type")
+  payload   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  task SpeechTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+
+  @@unique([taskId, sequence], map: "uk_task_sequence")
+  @@index([taskId], map: "idx_speech_event_task_id")
+  @@map("speech_task_events")
 }

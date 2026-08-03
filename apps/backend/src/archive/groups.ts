@@ -6,15 +6,30 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import { listStoredGroupMembers, replaceArchivedGroupMembers } from "./group-members.js";
+import { resolveIncomingGroupTitle } from "./group-title.js";
 
 /*
  * MVP9 群聊创建/解散留痕。复用 ARCHIVE_INGEST（上报）/ ARCHIVE_READ（查看）能力。
- * 群档案按 group_ref 幂等 upsert；每次变更追加 ArchivedGroupEvent（人数/标题趋势）。
- * 群 id/创建人敏感 → HMAC + 加密；operator 从 token 写。
+ * 群档案按 group_ref 幂等 upsert；仅真实标题/人数变化追加 ArchivedGroupEvent。
+ * 无变化的重复同步（多客服登录查看）不写流水。
+ * 档案上的操作客服仅在「创建」时写入，后续更新不抢写（流水事件仍记实际上报人）。
  */
 
 /** WhatsApp 群归档：排除 IM */
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
+
+const memberSchema = z
+  .object({
+    account: z.string().min(1).max(256),
+    display_name: z.string().max(256).optional(),
+    phone: z.string().max(64).optional(),
+    role: z.string().max(64).optional(),
+    is_admin: z.boolean().optional(),
+    joined_at: z.string().datetime().optional(),
+    left_at: z.string().datetime().optional()
+  })
+  .strict();
 
 const upsertSchema = z
   .object({
@@ -25,6 +40,7 @@ const upsertSchema = z
     creator: z.string().max(256).optional(),
     creator_name: z.string().max(256).optional(),
     member_count: z.number().int().min(0).max(1_000_000).optional(),
+    members: z.array(memberSchema).max(2000).optional(),
     event: z.enum(["created", "updated"]).default("updated"),
     created_at: z.string().datetime().optional(),
     updated_at: z.string().datetime().optional()
@@ -74,6 +90,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
 
     let event: string | null;
     let groupId: string;
+    let acceptedTitle: string | null = null;
     if (!existing) {
       event = "created";
       const g = await prisma.archivedGroup.create({
@@ -88,39 +105,89 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       groupId = g.id;
     } else {
       const prevCount = existing.memberCount;
-      // 仅正数→正数且变化：视为踢人/加人；null→首次获知人数只更新档案不记流水
+      const titleRes = resolveIncomingGroupTitle(d.title, dec(existing.titleEnc));
+      acceptedTitle = titleRes.accept;
+      const rosterLen = Array.isArray(d.members) ? d.members.length : 0;
+      // 有成员名单时以名单为准（踢人后 Store.size 常滞后偏高，勿用 max）
+      const bestIncoming = (rosterLen > 0 ? rosterLen : incomingCount) || null;
       const memberChanged =
-        incomingCount != null
+        bestIncoming != null
         && prevCount != null
         && prevCount > 0
-        && incomingCount !== prevCount;
-      const titleChanged = d.title != null && d.title !== "" && d.title !== dec(existing.titleEnc);
+        && bestIncoming !== prevCount;
       if (memberChanged) event = "member_count_changed";
-      else if (titleChanged) event = "title_changed";
-      else event = null; // 无意义「更新」不写事件流水
+      else if (titleRes.changed) event = "title_changed";
+      else event = null; // 查看/重复同步：不写流水
 
+      // 无真实变更时：可补成员快照与首次人数；档案客服永不被后续上报抢写
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
-          operatorUserId: u.sub,
-          titleEnc: d.title != null && d.title !== "" ? enc(d.title) : existing.titleEnc,
-          memberCount: incomingCount != null ? incomingCount : existing.memberCount,
+          titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
+          memberCount: bestIncoming != null ? bestIncoming : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
           creatorHash: d.creator != null ? hashForLookup(d.creator) : existing.creatorHash,
           creatorNameEnc: d.creator_name != null ? enc(d.creator_name) : existing.creatorNameEnc,
-          updatedAtSrc: when
+          ...(event ? { updatedAtSrc: when } : {})
         }
       });
       groupId = g.id;
     }
     if (event) {
+      const rosterLen = Array.isArray(d.members) ? d.members.length : 0;
+      const eventCount = (rosterLen > 0 ? rosterLen : incomingCount) || existing?.memberCount || null;
       await prisma.archivedGroupEvent.create({
         data: {
           tenantId: u.tenant_id, groupId, event, operatorUserId: u.sub,
-          titleEnc: (d.title != null && d.title !== "" ? enc(d.title) : null) ?? existing?.titleEnc ?? null,
-          memberCount: incomingCount ?? existing?.memberCount ?? null, occurredAt: when
+          titleEnc:
+            event === "title_changed" && acceptedTitle != null
+              ? enc(acceptedTitle)
+              : (existing?.titleEnc ?? enc(d.title) ?? null),
+          memberCount: eventCount,
+          occurredAt: when
         }
       });
+    }
+    let memberSynced = 0;
+    if (d.members && d.members.length > 0) {
+      memberSynced = await replaceArchivedGroupMembers({
+        tenantId: u.tenant_id,
+        archivedGroupId: groupId,
+        members: d.members
+      });
+      // 有名单时以快照人数为准（勿与滞后 size 取 max）
+      const bestCount = memberSynced > 0 ? memberSynced : (incomingCount ?? 0);
+      if (bestCount > 0) {
+        const prev = existing?.memberCount ?? null;
+        if (prev == null || prev !== bestCount) {
+          await prisma.archivedGroup.update({
+            where: { id: groupId },
+            data: {
+              memberCount: bestCount,
+              ...(event ? { updatedAtSrc: when } : { updatedAtSrc: when })
+            }
+          });
+          // 仅名单变长/变短且尚未记人数事件时补一条人数变更
+          if (existing && prev != null && prev > 0 && prev !== bestCount && event !== "member_count_changed") {
+            event = "member_count_changed";
+            await prisma.archivedGroupEvent.create({
+              data: {
+                tenantId: u.tenant_id,
+                groupId,
+                event: "member_count_changed",
+                operatorUserId: u.sub,
+                titleEnc: existing.titleEnc,
+                memberCount: bestCount,
+                occurredAt: when
+              }
+            });
+            await prisma.archivedGroup.update({
+              where: { id: groupId },
+              data: { updatedAtSrc: when }
+            });
+          }
+        }
+      }
     }
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_UPSERTED",
@@ -129,11 +196,17 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         success: true,
         action: existing ? (event ?? "silent_upsert") : "created",
         platform: d.platform ?? "whatsapp",
-        counts: incomingCount != null ? { members: incomingCount } : undefined
+        counts: {
+          ...(incomingCount != null ? { members: incomingCount } : {}),
+          ...(memberSynced > 0 ? { member_snapshots: memberSynced } : {})
+        }
       },
       ip: req.ip, userAgent: ua(req)
     });
-    return reply.status(existing ? 200 : 201).send({ ok: true, data: { id: groupId, event: event ?? "noop", existed: !!existing } });
+    return reply.status(existing ? 200 : 201).send({
+      ok: true,
+      data: { id: groupId, event: event ?? "noop", existed: !!existing, member_synced: memberSynced }
+    });
   });
 
   // ── 标记群解散 ──
@@ -245,6 +318,30 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
           member_count: e.memberCount,
           title: dec(e.titleEnc), occurred_at: e.occurredAt.toISOString(), captured_at: e.capturedAt.toISOString()
         }))
+      });
+    }
+  );
+
+  // ── 群成员列表（可读字段；不含 hash） ──
+  app.get<{ Params: { id: string } }>(
+    "/archive/groups/:id/members",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const g = await prisma.archivedGroup.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        select: { id: true, titleEnc: true, memberCount: true }
+      });
+      if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const members = await listStoredGroupMembers({ tenantId: u.tenant_id, archivedGroupId: g.id });
+      return reply.send({
+        ok: true,
+        data: {
+          group_id: g.id,
+          title: dec(g.titleEnc),
+          member_count: g.memberCount ?? members.length,
+          members
+        }
       });
     }
   );

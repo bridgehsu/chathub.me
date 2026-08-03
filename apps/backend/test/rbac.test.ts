@@ -115,6 +115,82 @@ describe("RBAC + users", () => {
     expect(r.json().data.matrix.USERS_CREATE.Admin).toBe(true);
     expect(r.json().data.matrix.USERS_CREATE.Agent).toBe(false);
   });
+  it("13b. Admin PATCH Manager/Agent capability; Admin role rejected", async () => {
+    const deny = await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Manager", capability: "ARCHIVE_READ", allowed: false }
+    });
+    expect(deny.statusCode).toBe(200);
+    expect(deny.json().data.allowed).toBe(false);
+    expect(deny.json().data.matrix.ARCHIVE_READ.Manager).toBe(false);
+    expect(deny.json().data.matrix.ARCHIVE_READ.Admin).toBe(true);
+
+    const badAdmin = await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Admin", capability: "ARCHIVE_READ", allowed: false }
+    });
+    expect(badAdmin.statusCode).toBe(400);
+
+    const allow = await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Agent", capability: "SENSITIVE_VIEW", allowed: true }
+    });
+    expect(allow.statusCode).toBe(200);
+    expect(allow.json().data.matrix.SENSITIVE_VIEW.Agent).toBe(true);
+    expect(allow.json().data.matrix.PERMISSIONS_WRITE.Admin).toBe(true);
+    expect(allow.json().data.matrix.PERMISSIONS_WRITE.Manager).toBe(false);
+
+    const audits = await prisma.auditLog.findMany({ where: { actionType: "PERMISSION_MATRIX_UPDATED" } });
+    expect(audits.length).toBeGreaterThan(0);
+  });
+  it("13c. Manager cannot PATCH permissions", async () => {
+    tok.manager = await login("manager");
+    const r = await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.manager),
+      payload: { role: "Agent", capability: "ARCHIVE_READ", allowed: true }
+    });
+    expect(r.statusCode).toBe(403);
+  });
+  it("13d. denied Manager capability enforced; old token becomes stale", async () => {
+    const staleTok = tok.manager;
+    await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Manager", capability: "AUDIT_READ", allowed: false }
+    });
+    const stale = await app.inject({ method: "GET", url: "/users", headers: auth(staleTok) });
+    expect(stale.statusCode).toBe(401);
+    expect(stale.json().error).toBe("token_stale");
+
+    tok.manager = await login("manager");
+    const denied = await app.inject({ method: "GET", url: "/archive/messages", headers: auth(tok.manager) });
+    expect(denied.statusCode).toBe(403);
+
+    // 恢复默认，避免影响后续用例
+    await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Manager", capability: "ARCHIVE_READ", allowed: true }
+    });
+    await app.inject({
+      method: "PATCH",
+      url: "/permissions",
+      headers: auth(tok.admin),
+      payload: { role: "Manager", capability: "AUDIT_READ", allowed: true }
+    });
+    tok.manager = await login("manager");
+    tok.agent = await login("agent");
+  });
   it("14. no token -> 401", async () => {
     expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
   });

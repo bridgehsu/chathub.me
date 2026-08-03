@@ -9,6 +9,7 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import { listAndSyncImGroupMembers, listStoredGroupMembers } from "./group-members.js";
 
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
 const bad = (reply: FastifyReply, req: FastifyRequest) =>
@@ -309,6 +310,40 @@ export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
           occurred_at: e.occurredAt.toISOString(),
           captured_at: e.capturedAt.toISOString()
         }))
+      });
+    }
+  );
+
+  // 群成员：优先从 IM 会话成员同步可读昵称/进群时间；解散后回落到快照
+  app.get<{ Params: { id: string } }>(
+    "/archive/im/groups/:id/members",
+    { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const g = await prisma.archivedGroup.findFirst({
+        where: { id: req.params.id, tenantId: u.tenant_id, ...imWhere }
+      });
+      if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      const conversationId = dec(g.groupIdEnc);
+      let members =
+        conversationId
+          ? await listAndSyncImGroupMembers({
+              tenantId: u.tenant_id,
+              archivedGroupId: g.id,
+              conversationId
+            }).catch(() => [])
+          : [];
+      if (!members.length) {
+        members = await listStoredGroupMembers({ tenantId: u.tenant_id, archivedGroupId: g.id });
+      }
+      return reply.send({
+        ok: true,
+        data: {
+          group_id: g.id,
+          title: dec(g.titleEnc),
+          member_count: g.memberCount ?? members.length,
+          members
+        }
       });
     }
   );

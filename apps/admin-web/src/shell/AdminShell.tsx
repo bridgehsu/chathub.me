@@ -23,6 +23,8 @@ import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
 import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
+import { MonitorActivityPage } from "../pages/MonitorActivityPage";
+import { CrashReportsPage } from "../pages/CrashReportsPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -49,6 +51,8 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "releases": "releases",
   "materials": "mediaFiles",
   "device-management": "terminalMonitor",
+  "device-activity": "terminalMonitor",
+  "crash-reports": "crashReports",
 };
 
 export function AdminShell() {
@@ -116,6 +120,8 @@ export function AdminShell() {
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
           {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
+          {nav.active === "device-activity" && caps.terminalMonitor && <MonitorActivityPage />}
+          {nav.active === "crash-reports" && caps.crashReports && <CrashReportsPage />}
         </div>
       </main>
     </div>

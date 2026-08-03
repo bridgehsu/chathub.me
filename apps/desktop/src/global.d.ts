@@ -77,6 +77,9 @@ interface HxWaBridge {
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
   setBounds(r: { x: number; y: number; width: number; height: number }): void;
   setVisible(v: boolean): void;
+  /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
+  setChromeExpanded?(expanded: boolean): void;
+  onExitExpand?(cb: () => void): () => void;
   reload(): void;
   openDevTools(): void;
   clearSession(): Promise<{ cleared: boolean; need_reopen?: boolean; error?: string }>;
@@ -141,9 +144,13 @@ interface HxWaBridge {
         byte_length: number;
       }>;
       errors?: Array<{ message_id: string; kind: string; error: string }>;
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
       deferred_login?: boolean;
       error?: string;
     }>;
+    drainMediaCancels(): Promise<{
+      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
+    } | { error: string }>;
     setMediaBusy(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
     applyMediaResults(results: Array<{
       message_id: string;
@@ -154,6 +161,7 @@ interface HxWaBridge {
       skipped_same_language?: boolean;
       error_safe_message?: string;
       error_code?: string;
+      quiet?: boolean;
     }>): Promise<Record<string, unknown> | { error: string }>;
     resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
     showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
@@ -297,6 +305,13 @@ declare global {
       auth?: {
         syncAccessToken(access_token: string, reason?: string): Promise<{ ok?: boolean; error?: string }>;
         onTokenStale(cb: () => void): () => void;
+      };
+      crash?: {
+        record(input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }): Promise<{ ok?: boolean; error?: string }>;
+      };
+      qaCrash?: {
+        isEnabled(): Promise<{ enabled?: boolean }>;
+        trigger(type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed"): Promise<{ ok?: boolean; error?: string }>;
       };
       takeover?: {
         getState(): Promise<{ ok?: boolean; data?: unknown }>;

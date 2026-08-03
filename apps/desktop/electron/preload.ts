@@ -52,6 +52,12 @@ const wa = {
   closeEnvironment: (reason = "renderer_request") => ipcRenderer.invoke("hx:wa:close-environment", { reason }),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:wa:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
+  setChromeExpanded: (v: boolean) => ipcRenderer.send("hx:wa:set-chrome-expanded", !!v),
+  onExitExpand: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:wa:exit-expand", handler);
+    return () => ipcRenderer.removeListener("hx:wa:exit-expand", handler);
+  },
   reload: () => ipcRenderer.send("hx:wa:reload"),
   openDevTools: () => ipcRenderer.send("hx:wa:open-devtools"),
   clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
@@ -70,6 +76,7 @@ const wa = {
     restore: () => ipcRenderer.invoke("hx:wa:translation-restore"),
     status: () => ipcRenderer.invoke("hx:wa:translation-status"),
     drainMediaRequests: () => ipcRenderer.invoke("hx:wa:translation-media-drain"),
+    drainMediaCancels: () => ipcRenderer.invoke("hx:wa:translation-media-cancels"),
     setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) => ipcRenderer.invoke("hx:wa:translation-media-busy", input),
     applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-media-apply", { results }),
     resetStuckMedia: () => ipcRenderer.invoke("hx:wa:translation-media-reset-stuck"),
@@ -157,6 +164,17 @@ const auth = {
   }
 };
 
+const crash = {
+  record: (input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }) =>
+    ipcRenderer.invoke("hx:crash:record", input)
+};
+
+const qaCrash = {
+  isEnabled: () => ipcRenderer.invoke("hx:qa-crash:is-enabled"),
+  trigger: (type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed") =>
+    ipcRenderer.invoke("hx:qa-crash:trigger", { type })
+};
+
 const takeover = {
   getState: () => ipcRenderer.invoke("hx:takeover:state"),
   refresh: () => ipcRenderer.invoke("hx:takeover:refresh"),
@@ -184,6 +202,8 @@ contextBridge.exposeInMainWorld("hx", {
   tts,
   updates,
   auth,
+  crash,
+  qaCrash,
   takeover,
   presence
 });

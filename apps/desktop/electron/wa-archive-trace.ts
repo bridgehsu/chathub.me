@@ -59,6 +59,14 @@ type RawTraceGroup = {
   createdAt?: string;
   updatedAt?: string;
   dissolvedAt?: string;
+  members?: Array<{
+    account?: string;
+    displayName?: string;
+    phone?: string;
+    role?: string;
+    isAdmin?: boolean;
+    joinedAt?: string;
+  }>;
 };
 
 type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
@@ -73,10 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v21") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v33") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
-  const state = { version: "mvp7-archive-v21", queue: [], mediaById: {}, groupSnapshots: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
+  const state = { version: "mvp7-archive-v33", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -103,20 +112,46 @@ const TRACE_INJECTION = String.raw`
   const readNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const readBoolean = (value) => value === true;
   const getSelf = () => {
-    let conn = w.Store?.Conn;
-    if (!conn) {
+    let account = "";
+    let phoneAccount = "";
+    let name = "";
+    try {
+      if (typeof w.require === "function") {
+        const userPrefs = w.require("WAWebUserPrefsMeUser");
+        // LID 时代 getMeUser 常为 @lid；电话在 getMaybeMePnUser / getMePNandLIDWids
+        const meLid =
+          (typeof userPrefs.getMaybeMeLidUser === "function" && userPrefs.getMaybeMeLidUser())
+          || (typeof userPrefs.getMeUser === "function" && userPrefs.getMeUser())
+          || (typeof userPrefs.getMaybeMeUser === "function" && userPrefs.getMaybeMeUser())
+          || null;
+        const mePn =
+          (typeof userPrefs.getMaybeMePnUser === "function" && userPrefs.getMaybeMePnUser())
+          || (typeof userPrefs.getMePnUserOrThrow === "function" && userPrefs.getMePnUserOrThrow())
+          || null;
+        try {
+          const pair = typeof userPrefs.getMePNandLIDWids === "function" ? userPrefs.getMePNandLIDWids() : null;
+          if (Array.isArray(pair)) {
+            if (!mePn && pair[0]) phoneAccount = serializedId(pair[0]);
+            if (!meLid && pair[1]) account = serializedId(pair[1]);
+          }
+        } catch (e) {}
+        account = account || serializedId(meLid) || serializedId(mePn) || "";
+        phoneAccount = phoneAccount || serializedId(mePn) || "";
+        name = readString(userPrefs.getPushname?.()) || readString(userPrefs.getMaybeMeDisplayName?.()) || "";
+      }
+    } catch (e) {}
+    if (!account) {
       try {
-        if (typeof w.require === "function") {
-          const userPrefs = w.require('WAWebUserPrefsMeUser');
-          conn = { wid: userPrefs.getMeUser(), pushname: userPrefs.getPushname() };
-        }
+        const conn = w.Store?.Conn || {};
+        account = serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user);
+        name = name || readString(conn.pushname) || readString(conn.name);
       } catch (e) {}
     }
-    conn = conn || {};
-    return {
-      account: serializedId(conn.wid) || serializedId(conn.me) || readString(conn.user),
-      name: readString(conn.pushname) || readString(conn.name)
-    };
+    return { account, phoneAccount, name };
+  };
+  const getSelfPhoneDigits = () => {
+    const self = getSelf();
+    return phoneFromAny(self.phoneAccount) || phoneFromAny(self.account) || "";
   };
   const groupIdFromMessageId = (messageId) => {
     const match = String(messageId || "").match(/_(\d+@g\.us)(?:_|$)/);
@@ -208,24 +243,304 @@ const TRACE_INJECTION = String.raw`
     }
     return undefined;
   };
+  const toIsoFromUnix = (ts) => {
+    if (typeof ts !== "number" || !(ts > 0)) return "";
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    try { return new Date(ms).toISOString(); } catch (e) { return ""; }
+  };
+  /**
+   * WA 成员对象无进群时间。规则：
+   * - 首批成员（建群 / 首次非空快照）：进群时间 = 群创建时间
+   * - 相对上次快照新增的成员：进群时间 = 捕获当下
+   * - 已记录过的账号：沿用本地 groupJoinTs，避免被空值冲掉
+   */
+  const applyMemberJoinTimes = (groupId, members, creationIso) => {
+    if (!groupId || !Array.isArray(members) || !members.length) return members || [];
+    if (!state.groupJoinTs[groupId]) state.groupJoinTs[groupId] = {};
+    const joinMap = state.groupJoinTs[groupId];
+    const prev = state.groupSnapshots[groupId] || {};
+    const prevAccounts = {};
+    String(prev.accountKey || "").split(",").forEach((a) => { if (a) prevAccounts[a] = true; });
+    const hadRoster = !!prev.initialSealed;
+    const createIso = creationIso || prev.creationIso || "";
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      if (!m || !m.account) continue;
+      if (joinMap[m.account]) {
+        m.joinedAt = joinMap[m.account];
+        continue;
+      }
+      let iso = "";
+      if (!hadRoster) {
+        iso = createIso || nowIso;
+      } else if (!prevAccounts[m.account]) {
+        iso = nowIso;
+      }
+      if (iso) {
+        joinMap[m.account] = iso;
+        m.joinedAt = iso;
+      }
+    }
+    return members;
+  };
   /** 未命名群：用成员昵称拼展示名（与 WhatsApp 侧栏类似） */
-  const titleFromParticipants = (meta) => {
+  const digitsOnlyPhone = (raw) => {
+    const d = String(raw || "").replace(/[^0-9]/g, "");
+    return (d.length >= 8 && d.length <= 15) ? d : "";
+  };
+  /** 从 Wid / 字符串抽出电话数字；@lid 不是电话 */
+  const phoneFromAny = (value) => {
+    if (value == null || value === "") return "";
+    if (typeof value === "object") {
+      const sid = serializedId(value);
+      if (sid && sid.indexOf("@lid") < 0) {
+        const before = sid.includes("@") ? sid.slice(0, sid.indexOf("@")) : sid;
+        const fromSid = digitsOnlyPhone(before);
+        if (fromSid) return fromSid;
+      }
+      const user = digitsOnlyPhone(readString(value.user) || readString(value._serialized));
+      if (user) return user;
+      return digitsOnlyPhone(readString(value));
+    }
+    const s = String(value);
+    if (s.indexOf("@lid") >= 0) return "";
+    if (s.includes("@")) return digitsOnlyPhone(s.slice(0, s.indexOf("@")));
+    return digitsOnlyPhone(s);
+  };
+  /** @lid 成员常见无 phoneNumber：优先本人 PN / ApiContact / lidPnCache / Contact */
+  const resolveMemberPhone = (p, account) => {
+    try {
+      const acc = String(account || "");
+      const self = getSelf();
+      if (
+        (acc && (acc === self.account || acc === self.phoneAccount
+          || (self.account && acc.split("@")[0] === self.account.split("@")[0])
+          || (self.phoneAccount && acc.split("@")[0] === self.phoneAccount.split("@")[0])))
+        || p?.isMe === true
+        || p?.contact?.isMe === true
+      ) {
+        const mePhone = getSelfPhoneDigits();
+        if (mePhone) return mePhone;
+      }
+      const direct =
+        phoneFromAny(p?.pn)
+        || phoneFromAny(p?.__x_pn)
+        || phoneFromAny(p?.contact?.phoneNumber)
+        || phoneFromAny(p?.contact?.phone)
+        || phoneFromAny(p?.phoneNumber)
+        || phoneFromAny(p?.contact?.userid)
+        || phoneFromAny(p?.userid);
+      if (direct) return direct;
+      if (acc && acc.indexOf("@lid") < 0) {
+        const fromAcc = phoneFromAny(acc);
+        if (fromAcc) return fromAcc;
+      }
+      let Contact = null;
+      let ApiContact = null;
+      let lidPnCache = null;
+      let WidFactory = null;
+      let ContactGetters = null;
+      try { Contact = w.require("WAWebCollections").Contact; } catch (e) {}
+      try {
+        ApiContact = w.require("WAWebApiContact");
+        lidPnCache = ApiContact?.lidPnCache || null;
+      } catch (e) {}
+      try {
+        if (!lidPnCache) {
+          const mod = w.require("WAWebLidPnCache") || w.require("WAWebLidPnMapping") || null;
+          lidPnCache = mod?.lidPnCache || mod || null;
+        }
+      } catch (e) {}
+      try { WidFactory = w.require("WAWebWidFactory"); } catch (e) {}
+      try { ContactGetters = w.require("WAWebContactGetters"); } catch (e) {}
+      const asWid = (id) => {
+        if (!id) return null;
+        if (typeof id === "object" && (id.user != null || id._serialized || id.server)) return id;
+        try {
+          if (WidFactory?.createWid) return WidFactory.createWid(String(id));
+        } catch (e) {}
+        return id;
+      };
+      const phoneFromLidApis = (id) => {
+        if (!id) return "";
+        const wid = asWid(id);
+        const tryGet = (fn) => {
+          if (typeof fn !== "function") return "";
+          try {
+            return phoneFromAny(fn(wid));
+          } catch (e) {
+            return "";
+          }
+        };
+        let fromCache = "";
+        try {
+          const entry = lidPnCache?.getLidEntry?.(wid);
+          fromCache = phoneFromAny(entry?.phoneNumber) || phoneFromAny(entry?.pn);
+        } catch (e) {}
+        return (
+          fromCache
+          || tryGet(ApiContact?.getPhoneNumber)
+          || tryGet(lidPnCache?.getPhoneNumber)
+          || tryGet(ApiContact?.getPnIfLidIsLatestMapping)
+          || tryGet(ApiContact?.getAlternateUserWid)
+        );
+      };
+      const fromLid =
+        phoneFromLidApis(account)
+        || phoneFromLidApis(p?.id)
+        || phoneFromLidApis(p?.wid)
+        || phoneFromLidApis(p?.contact?.id)
+        || phoneFromLidApis(serializedId(p?.id))
+        || phoneFromLidApis(serializedId(p?.contact?.id));
+      if (fromLid) return fromLid;
+      const tryContact = (id) => {
+        if (!id || !Contact) return "";
+        let c = null;
+        try {
+          const wid = asWid(id);
+          c = Contact.get?.(wid) || Contact.get?.(id);
+        } catch (e) {}
+        if (!c && typeof Contact.findContact === "function") {
+          try { c = Contact.findContact(id); } catch (e) {}
+        }
+        if (!c) return "";
+        let fromGetter = "";
+        try {
+          fromGetter =
+            phoneFromAny(ContactGetters?.getUserid?.(c))
+            || phoneFromAny(ContactGetters?.getPhoneNumber?.(c));
+        } catch (e) {}
+        return (
+          fromGetter
+          || phoneFromAny(c.phoneNumber)
+          || phoneFromAny(c.phone)
+          || phoneFromAny(c.userid)
+          || phoneFromAny(c.pn)
+          || phoneFromAny(c.id)
+        );
+      };
+      return (
+        tryContact(account)
+        || tryContact(serializedId(p?.id))
+        || tryContact(serializedId(p?.contact?.id))
+        || tryContact(serializedId(p?.wid))
+        || ""
+      );
+    } catch (e) {}
+    return "";
+  };
+  /**
+   * LID→PN 常需先 queryWidExists 才写入缓存（与 wwebjs enforceLidAndPnRetrieval 一致）。
+   * 注意：query 返回的 wid 仍可能是 @lid，不能当电话；应再读 getPhoneNumber / lidPnCache。
+   */
+  const resolvePhoneByAccountAsync = async (account) => {
+    const acc = String(account || "").trim();
+    if (!acc) return "";
+    const self = getSelf();
+    if (
+      isSameWaAccount(acc, self.account)
+      || isSameWaAccount(acc, self.phoneAccount)
+    ) {
+      const mePhone = getSelfPhoneDigits();
+      if (mePhone) return mePhone;
+    }
+    const sync = resolveMemberPhone(null, acc);
+    if (sync) return sync;
+    try {
+      if (typeof w.WWebJS?.enforceLidAndPnRetrieval === "function") {
+        const pair = await w.WWebJS.enforceLidAndPnRetrieval(acc);
+        const fromPair = phoneFromAny(pair?.phone) || phoneFromAny(pair?.pn);
+        if (fromPair) return fromPair;
+      }
+    } catch (e) {}
+    try {
+      const WidFactory = w.require("WAWebWidFactory");
+      const ApiContact = w.require("WAWebApiContact");
+      const lidPnCache = ApiContact?.lidPnCache || null;
+      const wid = WidFactory.createWid(acc);
+      const isLid = (wid && (wid.server === "lid" || (typeof wid.isLid === "function" && wid.isLid()))) || acc.indexOf("@lid") >= 0;
+      const readPn = () =>
+        phoneFromAny(ApiContact.getPhoneNumber?.(wid))
+        || phoneFromAny(lidPnCache?.getPhoneNumber?.(wid))
+        || phoneFromAny(lidPnCache?.getLidEntry?.(wid)?.phoneNumber)
+        || phoneFromAny(ApiContact.getPnIfLidIsLatestMapping?.(wid))
+        || phoneFromAny(ApiContact.getAlternateUserWid?.(wid));
+      if (!isLid) {
+        return phoneFromAny(wid) || phoneFromAny(acc) || readPn() || "";
+      }
+      let phone = readPn();
+      if (phone) return phone;
+      try {
+        await w.require("WAWebQueryExistsJob").queryWidExists(wid);
+      } catch (e) {}
+      phone = readPn();
+      if (phone) return phone;
+      // 部分版本 query 后映射写在 Contact.phoneNumber
+      try {
+        const Contact = w.require("WAWebCollections").Contact;
+        const c = Contact.get?.(wid) || Contact.get?.(acc);
+        phone =
+          phoneFromAny(c?.phoneNumber)
+          || phoneFromAny(c?.userid)
+          || phoneFromAny(c?.pn);
+        if (phone) return phone;
+      } catch (e) {}
+    } catch (e) {}
+    return "";
+  };
+  const enrichMembersPhones = async (members) => {
+    const list = Array.isArray(members) ? members.slice() : [];
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i] || {};
+      if (String(m.phone || "").trim()) continue;
+      if (!m.account) continue;
+      try {
+        const phone = await resolvePhoneByAccountAsync(m.account);
+        if (phone) list[i] = Object.assign({}, m, { phone });
+      } catch (e) {}
+    }
+    return list;
+  };
+  const listParticipants = (meta) => {
+    const out = [];
     try {
       let arr = [];
       if (typeof meta.participants?.getModelsArray === "function") arr = meta.participants.getModelsArray() || [];
       else if (typeof meta.participants?.getModels === "function") arr = meta.participants.getModels() || [];
       else if (Array.isArray(meta.participants)) arr = meta.participants;
       else if (Array.isArray(meta.participants?.models)) arr = meta.participants.models;
-      const names = [];
-      for (let i = 0; i < arr.length && names.length < 4; i++) {
+      for (let i = 0; i < arr.length && out.length < 2000; i++) {
         const p = arr[i];
-        const n =
+        const account =
+          serializedId(p?.id)
+          || serializedId(p?.wid)
+          || serializedId(p?.contact?.id)
+          || serializedId(p?.contact)
+          || "";
+        if (!account) continue;
+        const displayName =
           readString(p?.contact?.pushname)
           || readString(p?.contact?.name)
           || readString(p?.contact?.formattedName)
           || readString(p?.pushname)
           || readString(p?.name)
-          || readString(p?.formattedName);
+          || readString(p?.formattedName)
+          || "";
+        const isAdmin = !!(p?.isAdmin || p?.isSuperAdmin || p?.__x_isAdmin || p?.__x_isSuperAdmin);
+        const role = p?.isSuperAdmin || p?.__x_isSuperAdmin ? "owner" : isAdmin ? "admin" : "member";
+        const phone = resolveMemberPhone(p, account);
+        out.push({ account, displayName, phone, role, isAdmin, joinedAt: "" });
+      }
+    } catch (e) {}
+    return out;
+  };
+  const titleFromParticipants = (meta) => {
+    try {
+      const arr = listParticipants(meta);
+      const names = [];
+      for (let i = 0; i < arr.length && names.length < 4; i++) {
+        const n = arr[i].displayName;
         if (n && names.indexOf(n) < 0) names.push(n);
       }
       return names.length ? names.join("、") : "";
@@ -233,23 +548,43 @@ const TRACE_INJECTION = String.raw`
       return "";
     }
   };
+  const isWeakGroupTitle = (t) => {
+    const s = String(t || "").trim();
+    if (!s) return true;
+    if (/\*{2,}/.test(s) && /\d/.test(s)) return true;
+    // 成员昵称拼接（如「A、B」）不是正式群名
+    if (/[、,]/.test(s) && s.split(/[、,]/).filter((p) => p.trim()).length >= 2) return true;
+    const compact = s.replace(/\s/g, "");
+    const digits = compact.replace(/\D/g, "");
+    if (digits.length >= 8 && digits.length >= Math.ceil(compact.length * 0.6)) return true;
+    return false;
+  };
+  const pickStrongTitle = (candidates) => {
+    let weak = "";
+    for (let i = 0; i < candidates.length; i++) {
+      const t = String(candidates[i] || "").trim();
+      if (!t) continue;
+      if (!isWeakGroupTitle(t)) return t;
+      if (!weak) weak = t;
+    }
+    return weak;
+  };
   const readGroupTitle = (chatId, chat, meta) => {
     const attrs = chat && chat.attributes && typeof chat.attributes === "object" ? chat.attributes : {};
-    const candidates = [
-      // 正式群名优先
+    // 只认正式 subject，避免 formattedTitle/联系人名在多端间抖动成「标题变更」
+    const subject = pickStrongTitle([
       readString(meta.subject),
-      readString(meta.__x_subject),
+      readString(meta.__x_subject)
+    ]);
+    if (subject) return subject;
+    const fallbacks = [
       readString(chat?.formattedTitle),
       readString(chat?.__x_formattedTitle),
       readString(attrs.formattedTitle),
       readString(chat?.name),
       readString(chat?.__x_name),
-      readString(attrs.name),
-      readString(chat?.contact?.name),
-      readString(chat?.contact?.formattedName),
-      readString(chat?.contact?.pushname)
+      readString(attrs.name)
     ];
-    // Chat 未挂上时，仍可从 Contact / GroupMetadata 取名
     try {
       let Contact = w.Store?.Contact;
       if (!Contact && typeof w.require === "function") {
@@ -261,7 +596,7 @@ const TRACE_INJECTION = String.raw`
           try { c = Contact.get(w.require("WAWebWidFactory").createWid(chatId)); } catch (e) {}
         }
         if (c) {
-          candidates.push(
+          fallbacks.push(
             readString(c.name),
             readString(c.formattedName),
             readString(c.displayName),
@@ -271,11 +606,9 @@ const TRACE_INJECTION = String.raw`
         }
       }
     } catch (e) {}
-    for (let i = 0; i < candidates.length; i++) {
-      const t = (candidates[i] || "").trim();
-      if (t) return t;
-    }
-    return titleFromParticipants(meta) || "";
+    const picked = pickStrongTitle(fallbacks);
+    // 不用成员昵称拼接当标题，避免建群瞬间刷出「A、B」标题变更
+    return picked || "";
   };
   const readChat = (chatId) => {
     let chat;
@@ -320,8 +653,17 @@ const TRACE_INJECTION = String.raw`
       title: readGroupTitle(chatId, chat, meta),
       memberCount: readMemberCount(chatId, chat, meta),
       creator: creatorId,
-      creatorName
+      creatorName,
+      creationIso: toIsoFromUnix(readNumber(meta.creation) || readNumber(meta.__x_creation)),
+      members: listParticipants(meta)
     };
+  };
+  /** 有成员名单时以名单为准；Store.size 加人滞后偏低、踢人滞后偏高，勿盲目取 max */
+  const effectiveMemberCount = (declared, members) => {
+    const listLen = Array.isArray(members) ? members.length : 0;
+    if (listLen > 0) return listLen;
+    const n = typeof declared === "number" && declared > 0 ? declared : 0;
+    return n > 0 ? n : undefined;
   };
   const enqueue = (event) => {
     // 媒体二进制只放 mediaById，队列里只留轻量字段
@@ -606,13 +948,17 @@ const TRACE_INJECTION = String.raw`
     if (!message.id || String(message.id).startsWith("tmp:")) return;
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
+    // 自己在群内发言时也补采成员电话（静默更新，不刷标题/人数流水）
+    if (message.isGroup && message.fromMe === true && message.chatId) {
+      try { schedulePhoneEnrich(message.chatId); } catch (e) {}
+    }
     const type = (message.type || "").toLowerCase();
     const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
     if (mediaTypes.includes(type)) {
       // 先立刻入队轻量事件；媒体异步写入 mediaById，不阻塞、不塞进 drain 载荷
       message.hasMedia = true;
       enqueue({ kind: "message", event: "created", message: { ...message } });
-      enqueueGroupFromMessage(message);
+      enqueueGroupFromMessage(message, data || msg);
       void (async () => {
         let media = null;
         for (let i = 0; i < 10; i++) {
@@ -633,7 +979,7 @@ const TRACE_INJECTION = String.raw`
       return;
     }
     enqueue({ kind: "message", event: "created", message });
-    enqueueGroupFromMessage(message);
+    enqueueGroupFromMessage(message, data || msg);
   };
   const enqueueDeletedMessage = (msg) => {
     const message = normalizeMessage(msg);
@@ -656,20 +1002,58 @@ const TRACE_INJECTION = String.raw`
     message.type = "revoked";
     enqueue({ kind: "message", event: "deleted", message });
   };
-  /** 仅在创建/解散，或标题/正数人数相对上次快照有变化时上报 */
+  /** 仅在创建/解散，或标题/正数人数/成员名单相对上次快照有变化时上报 */
   const emitGroupIfChanged = (groupId, info, event) => {
     if (!groupId || !groupId.endsWith("@g.us")) return;
-    const title = (info.title || "").trim();
-    const count = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
     const prev = state.groupSnapshots[groupId] || {};
+    let title = (info.title || "").trim();
+    // 本地已有正式标题时，忽略电话类弱标题，避免多客服端互相刷「标题变更」
+    if (title && isWeakGroupTitle(title) && prev.title && !isWeakGroupTitle(prev.title)) {
+      title = prev.title;
+    } else if (!title && prev.title) {
+      title = prev.title;
+    }
+    const countRaw = typeof info.memberCount === "number" && info.memberCount > 0 ? info.memberCount : undefined;
+    const creationIso = info.creationIso || prev.creationIso || "";
+    const members = applyMemberJoinTimes(
+      groupId,
+      Array.isArray(info.members) ? info.members.map((m) => ({ ...m })) : [],
+      creationIso
+    );
+    const count = effectiveMemberCount(countRaw, members);
+    const accountKey = members
+      .map((m) => String((m && m.account) || ""))
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const memberKey = members
+      .map((m) => String((m && m.account) || "") + "|" + String((m && m.joinedAt) || ""))
+      .filter((s) => s && s !== "|")
+      .sort()
+      .join(",");
+    // 电话后填（LID→PN 异步可见）时也要再上报，否则后台一直空号
+    const phoneKey = members
+      .map((m) => String((m && m.account) || "") + "|" + String((m && m.phone) || ""))
+      .filter((s) => s && s !== "|")
+      .sort()
+      .join(",");
     const force = event === "created" || event === "dissolved";
     const titleChanged = !!title && title !== (prev.title || "");
     const countChanged = count != null && prev.memberCount != null && count !== prev.memberCount;
     const firstCount = count != null && prev.memberCount == null;
-    if (!force && !titleChanged && !countChanged && !firstCount) return;
+    const membersChanged = (!!accountKey && accountKey !== (prev.accountKey || ""))
+      || (!!memberKey && memberKey !== (prev.memberKey || ""))
+      || (!!phoneKey && phoneKey !== (prev.phoneKey || ""));
+    if (!force && !titleChanged && !countChanged && !firstCount && !membersChanged) return;
     state.groupSnapshots[groupId] = {
       title: title || prev.title || "",
-      memberCount: count != null ? count : prev.memberCount
+      memberCount: count != null ? count : prev.memberCount,
+      accountKey: accountKey || prev.accountKey || "",
+      memberKey: memberKey || prev.memberKey || "",
+      phoneKey: phoneKey || prev.phoneKey || "",
+      creationIso: creationIso || prev.creationIso || "",
+      // 首次出现非空成员名单后封板：之后新增账号按「添加当下」记进群时间
+      initialSealed: !!(prev.initialSealed || accountKey)
     };
     const now = new Date().toISOString();
     enqueue({
@@ -681,21 +1065,115 @@ const TRACE_INJECTION = String.raw`
         creator: info.creator || "",
         creatorName: info.creatorName || "",
         memberCount: count,
-        createdAt: event === "created" ? now : undefined,
+        members,
+        createdAt: event === "created" ? (creationIso || now) : undefined,
         updatedAt: event === "dissolved" ? undefined : now,
         dissolvedAt: event === "dissolved" ? (info.dissolvedAt || now) : undefined
       }
     });
   };
-  const enqueueGroupFromMessage = (message) => {
-    if (!message.isGroup || !message.chatId) return;
-    const chat = readChat(message.chatId);
-    emitGroupIfChanged(message.chatId, {
-      title: chat.title || message.groupName || "",
-      creator: chat.creator || "",
-      creatorName: chat.creatorName || "",
-      memberCount: chat.memberCount
-    }, "updated");
+  const accountUserKey = (id) => {
+    const s = String(id || "");
+    if (!s) return "";
+    return s.includes("@") ? s.slice(0, s.indexOf("@")) : s;
+  };
+  const isSameWaAccount = (a, b) => {
+    if (!a || !b) return false;
+    if (String(a) === String(b)) return true;
+    const ua = accountUserKey(a);
+    const ub = accountUserKey(b);
+    return !!ua && !!ub && ua === ub;
+  };
+  const isLocalGroupOwner = (creatorId) => {
+    const self = getSelf();
+    return isSameWaAccount(self.account, creatorId) || isSameWaAccount(self.phoneAccount, creatorId);
+  };
+  /** 仅本地主动群操作（建群/改名/加踢等 fromMe 通知）才上报；被动看到别人操作不上报 */
+  const isActiveGroupOpMessage = (message, raw) => {
+    if (!message || message.isGroup !== true || message.fromMe !== true) return false;
+    const type = String(message.type || "").toLowerCase();
+    const subtype = String(
+      readString(raw?.subtype)
+      || readString(raw?.protocolMessageType)
+      || readString(message.subtype)
+      || ""
+    ).toLowerCase();
+    if (type === "gp2" || type === "notification_template" || type === "e2e_notification" || type === "notification") {
+      return true;
+    }
+    if (subtype && /subject|add|remove|invite|create|modify|promote|demote|leave|delete|picture|description/.test(subtype)) {
+      return true;
+    }
+    return false;
+  };
+  const pendingGroupReports = {};
+  /** 主动上报后异步 queryWidExists 补电话；此前若同步为空会直接跳过导致永远无号 */
+  const schedulePhoneEnrich = (groupId) => {
+    if (!groupId || !groupId.endsWith("@g.us")) return;
+    const delays = [1500, 5000, 15000, 30000];
+    for (let i = 0; i < delays.length; i++) {
+      w.setTimeout(async () => {
+        try {
+          const chat = readChat(groupId);
+          let members = chat.members || [];
+          if (!members.length) return;
+          members = await enrichMembersPhones(members);
+          const phoneCount = members.filter((m) => m && String(m.phone || "").trim()).length;
+          if (!phoneCount) return;
+          const prev = state.groupSnapshots[groupId] || {};
+          const phoneKey = members
+            .map((m) => String((m && m.account) || "") + "|" + String((m && m.phone) || ""))
+            .filter((s) => s && s !== "|")
+            .sort()
+            .join(",");
+          if (!phoneKey || phoneKey === (prev.phoneKey || "")) return;
+          emitGroupIfChanged(groupId, {
+            title: chat.title || prev.title || "",
+            creator: chat.creator || "",
+            creatorName: chat.creatorName || "",
+            creationIso: chat.creationIso || prev.creationIso || "",
+            memberCount: chat.memberCount,
+            members
+          }, "updated");
+        } catch (e) {}
+      }, delays[i]);
+    }
+  };
+  const reportActiveGroup = (groupId, event, delayMs, retries) => {
+    if (!groupId || !groupId.endsWith("@g.us")) return;
+    const prev = pendingGroupReports[groupId];
+    if (prev) {
+      try { w.clearTimeout(prev); } catch (e) {}
+    }
+    const attempt = typeof retries === "number" ? retries : 0;
+    pendingGroupReports[groupId] = w.setTimeout(async () => {
+      delete pendingGroupReports[groupId];
+      const chat = readChat(groupId);
+      // 无正式标题时先不报，等 subject 就绪（避免中间名刷流水）
+      if (event === "created" && isWeakGroupTitle(chat.title) && attempt < 5) {
+        reportActiveGroup(groupId, "created", 1500, attempt + 1);
+        return;
+      }
+      let members = chat.members || [];
+      try { members = await enrichMembersPhones(members); } catch (e) {}
+      emitGroupIfChanged(groupId, {
+        title: chat.title || "",
+        creator: chat.creator || "",
+        creatorName: chat.creatorName || "",
+        creationIso: chat.creationIso || "",
+        memberCount: chat.memberCount,
+        members
+      }, event || "updated");
+      schedulePhoneEnrich(groupId);
+    }, typeof delayMs === "number" ? delayMs : 600);
+  };
+  const enqueueGroupFromMessage = (message, raw) => {
+    if (!isActiveGroupOpMessage(message, raw)) return;
+    // 建群通知：记 created；其余主动操作记 updated
+    const type = String(message.type || "").toLowerCase();
+    const subtype = String(readString(raw?.subtype) || "").toLowerCase();
+    const isCreate = subtype.includes("create") || (type === "gp2" && subtype === "create");
+    reportActiveGroup(message.chatId, isCreate ? "created" : "updated", isCreate ? 1800 : 800);
   };
   const attach = () => {
     if (state.attached) return true;
@@ -757,59 +1235,33 @@ const TRACE_INJECTION = String.raw`
       } catch (e) { /* ignore */ }
     }
     if (storeChat && typeof storeChat.on === "function") {
-      const emitGroup = (chat, event) => {
+      // 仅本地群主建群时上报；被动看到别人拉群 / 打开已有群不上报
+      storeChat.on("add", (chat) => {
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
-        const c = readChat(groupId);
-        emitGroupIfChanged(groupId, {
-          title: c.title,
-          creator: c.creator,
-          creatorName: c.creatorName,
-          memberCount: c.memberCount
-        }, event || "updated");
-      };
-      storeChat.on("add", (chat) => {
-        emitGroup(chat, "created");
-        // 建群瞬间 subject/participants 常未就绪，延迟补报（无变化则不上报）
-        w.setTimeout(() => emitGroup(chat, "updated"), 1200);
-        w.setTimeout(() => emitGroup(chat, "updated"), 3500);
-        w.setTimeout(() => emitGroup(chat, "updated"), 8000);
+        const tryCreate = (attempt) => {
+          const c = readChat(groupId);
+          if (isLocalGroupOwner(c.creator)) {
+            reportActiveGroup(groupId, "created", 1800);
+            return;
+          }
+          if (attempt < 5) w.setTimeout(() => tryCreate(attempt + 1), 700);
+        };
+        tryCreate(0);
       });
-      // 标题 / 成员变化；不监听宽泛的 groupMetadata（噪声大、易刷「更新」）
-      storeChat.on("change:name", (chat) => emitGroup(chat, "updated"));
-      storeChat.on("change:participants", (chat) => emitGroup(chat, "updated"));
-      try {
-        let GM = w.Store?.GroupMetadata;
-        if (!GM && typeof w.require === "function") {
-          try { GM = w.require("WAWebCollections").GroupMetadata; } catch (e) {}
-        }
-        if (GM && typeof GM.on === "function") {
-          const emitFromMeta = (gm) => {
-            const groupId = serializedId(gm?.id) || readString(gm?.id);
-            if (!groupId.endsWith("@g.us")) return;
-            const c = readChat(groupId);
-            emitGroupIfChanged(groupId, {
-              title: c.title || readString(gm.subject),
-              creator: c.creator,
-              creatorName: c.creatorName,
-              memberCount: c.memberCount
-            }, "updated");
-          };
-          // 仅成员集合 / 人数 / 群名变化（加人踢人、改群名）
-          GM.on("change:participants", emitFromMeta);
-          GM.on("change:size", emitFromMeta);
-          GM.on("change:subject", emitFromMeta);
-        }
-      } catch (e) {}
+      // 仅本地群主会话被移除时记解散；被动丢会话不上报
       storeChat.on("remove", (chat) => {
         const groupId = serializedId(chat?.id) || readString(chat?.id);
         if (!groupId.endsWith("@g.us")) return;
         const c = readChat(groupId);
+        if (!isLocalGroupOwner(c.creator) && !isLocalGroupOwner(serializedId(chat?.owner))) return;
         emitGroupIfChanged(groupId, {
           title: c.title,
           creator: c.creator,
           creatorName: c.creatorName,
+          creationIso: c.creationIso || "",
           memberCount: c.memberCount,
+          members: c.members || [],
           dissolvedAt: new Date().toISOString()
         }, "dissolved");
       });
@@ -1494,7 +1946,28 @@ export class WhatsAppArchiveTrace {
   private async syncGroup(event: "created" | "updated" | "dissolved", group: RawTraceGroup): Promise<void> {
     const config = this.config;
     if (!config || !group.groupId) return;
-    const key = `${group.groupId}:${group.title || ""}:${group.memberCount ?? ""}:${event}`;
+    const members = Array.isArray(group.members) ? group.members : [];
+    const memberSig = members
+      .map((m) => {
+        const acc = String((m && m.account) || "").trim();
+        if (!acc) return "";
+        return acc + "|" + String((m && m.phone) || "").trim();
+      })
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const rosterCount = members.filter((m) => m && typeof m.account === "string" && m.account.trim()).length;
+    const phoneFilled = members.filter((m) => m && String(m.phone || "").trim()).length;
+    if (rosterCount > 0) {
+      console.info(
+        `[archive-trace] group ${group.groupId} members=${rosterCount} phones=${phoneFilled} event=${event}`
+      );
+    }
+    const declared =
+      typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : 0;
+    const effectiveCount = (rosterCount > 0 ? rosterCount : declared) || undefined;
+    // 必须含成员名单指纹：仅人数字段滞后时仍能在加人后再次上报
+    const key = `${group.groupId}:${group.title || ""}:${effectiveCount ?? ""}:${memberSig}:${event}`;
     if (this.syncedGroupRefs.get(group.groupId) === key) return;
     const occurredAt = group.dissolvedAt || group.updatedAt || group.createdAt || new Date().toISOString();
 
@@ -1506,8 +1979,21 @@ export class WhatsAppArchiveTrace {
       title: group.title || undefined,
       creator: group.creator || undefined,
       creator_name: group.creatorName || undefined,
-      // 0 多为未加载，不覆盖后端已有人数
-      member_count: typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : undefined,
+      // 0 多为未加载，不覆盖后端已有人数；名单长度优先于滞后的 Store.size
+      member_count: effectiveCount,
+      members: rosterCount
+        ? members
+            .filter((m) => m && typeof m.account === "string" && m.account.trim())
+            .slice(0, 2000)
+            .map((m) => ({
+              account: String(m.account).trim(),
+              display_name: m.displayName || undefined,
+              phone: m.phone || undefined,
+              role: m.role || undefined,
+              is_admin: m.isAdmin === true,
+              joined_at: m.joinedAt || undefined
+            }))
+        : undefined,
       event: event === "created" ? "created" : "updated",
       created_at: group.createdAt || (event === "created" ? occurredAt : undefined),
       updated_at: group.updatedAt || occurredAt

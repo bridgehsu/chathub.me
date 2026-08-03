@@ -132,7 +132,10 @@ describe("M3.11 DLP alerts + stats (metadata-only)", () => {
   it("stats returns counts (no plaintext)", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/stats", headers: auth(tok.admin) });
     expect(r.statusCode).toBe(200);
-    expect(typeof r.json().data.today_level1_locks).toBe("number");
-    expect(typeof r.json().data.pending_alerts).toBe("number");
+    const d = r.json().data;
+    expect(typeof d.today_level1_locks).toBe("number");
+    expect(typeof d.yesterday_level1_locks).toBe("number");
+    expect(typeof d.total_level1_locks).toBe("number");
+    expect(typeof d.pending_alerts).toBe("number");
   });
 });

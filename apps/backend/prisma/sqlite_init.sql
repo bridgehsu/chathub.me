@@ -1,4 +1,4 @@
-﻿-- CreateTable
+-- CreateTable
 CREATE TABLE "tenants" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "name" TEXT NOT NULL,
@@ -93,6 +93,24 @@ CREATE TABLE "audit_logs" (
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "audit_logs_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "audit_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "client_crash_reports" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "type" TEXT NOT NULL,
+    "process" TEXT NOT NULL,
+    "error_name" TEXT,
+    "stack" TEXT,
+    "reason" TEXT,
+    "exit_code" INTEGER,
+    "app_version" TEXT NOT NULL,
+    "platform" TEXT NOT NULL,
+    "electron_version" TEXT NOT NULL,
+    "occurred_at" DATETIME NOT NULL,
+    "received_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -502,6 +520,24 @@ CREATE TABLE "archived_groups" (
 );
 
 -- CreateTable
+CREATE TABLE "archived_group_members" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "archived_group_id" TEXT NOT NULL,
+    "member_ref" TEXT NOT NULL,
+    "account_enc" TEXT,
+    "phone_enc" TEXT,
+    "display_name_enc" TEXT,
+    "role" TEXT,
+    "is_admin" BOOLEAN NOT NULL DEFAULT false,
+    "joined_at" DATETIME,
+    "left_at" DATETIME,
+    "captured_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
+);
+
+-- CreateTable
 CREATE TABLE "archived_group_events" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -585,6 +621,22 @@ CREATE TABLE "monitor_software" (
     "process_ids" TEXT NOT NULL DEFAULT '[]',
     "updated_at" DATETIME NOT NULL,
     CONSTRAINT "monitor_software_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "device_activity_events" (
+    "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    "event_id" TEXT,
+    "device_id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "event_type" TEXT NOT NULL,
+    "event_ts" DATETIME NOT NULL,
+    "app_name" TEXT,
+    "window_title" TEXT,
+    "process_id" BIGINT,
+    "detail" TEXT,
+    "received_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "device_activity_events_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -738,6 +790,77 @@ CREATE TABLE "tts_generate_logs" (
     CONSTRAINT "tts_generate_logs_api_key_id_fkey" FOREIGN KEY ("api_key_id") REFERENCES "tts_api_keys" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
+-- CreateTable
+CREATE TABLE "speech_tasks" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "task_id" TEXT NOT NULL,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "conversation_id" TEXT NOT NULL,
+    "account_env_id" TEXT,
+    "source_language" TEXT NOT NULL,
+    "target_language" TEXT NOT NULL,
+    "original_file_url" TEXT NOT NULL,
+    "original_object_key" TEXT NOT NULL,
+    "normalized_file_url" TEXT,
+    "normalized_object_key" TEXT,
+    "duration_ms" BIGINT NOT NULL DEFAULT 0,
+    "file_size" BIGINT NOT NULL DEFAULT 0,
+    "segment_count" INTEGER NOT NULL DEFAULT 0,
+    "completed_segment_count" INTEGER NOT NULL DEFAULT 0,
+    "recognized_segment_count" INTEGER NOT NULL DEFAULT 0,
+    "translated_segment_count" INTEGER NOT NULL DEFAULT 0,
+    "status" TEXT NOT NULL,
+    "progress" INTEGER NOT NULL DEFAULT 0,
+    "cancel_requested" BOOLEAN NOT NULL DEFAULT false,
+    "recognized_text" TEXT,
+    "translated_text" TEXT,
+    "error_code" TEXT,
+    "error_message" TEXT,
+    "started_at" DATETIME,
+    "completed_at" DATETIME,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
+);
+
+-- CreateTable
+CREATE TABLE "speech_segments" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "task_id" TEXT NOT NULL,
+    "segment_id" TEXT NOT NULL,
+    "segment_index" INTEGER NOT NULL,
+    "start_ms" BIGINT NOT NULL,
+    "end_ms" BIGINT NOT NULL,
+    "duration_ms" BIGINT NOT NULL,
+    "file_url" TEXT,
+    "object_key" TEXT,
+    "local_path" TEXT,
+    "raw_source_text" TEXT,
+    "source_text" TEXT,
+    "translated_text" TEXT,
+    "recognition_confidence" REAL,
+    "status" TEXT NOT NULL,
+    "retry_count" INTEGER NOT NULL DEFAULT 0,
+    "error_code" TEXT,
+    "error_message" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "speech_segments_task_id_fkey" FOREIGN KEY ("task_id") REFERENCES "speech_tasks" ("task_id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "speech_task_events" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "event_id" TEXT NOT NULL,
+    "task_id" TEXT NOT NULL,
+    "sequence" BIGINT NOT NULL,
+    "event_type" TEXT NOT NULL,
+    "payload" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "speech_task_events_task_id_fkey" FOREIGN KEY ("task_id") REFERENCES "speech_tasks" ("task_id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
 -- CreateIndex
 CREATE INDEX "ix_user_tenant_emailhash" ON "users"("tenant_id", "email_hash");
 
@@ -779,6 +902,12 @@ CREATE INDEX "ix_audit_user_created" ON "audit_logs"("user_id", "created_at");
 
 -- CreateIndex
 CREATE INDEX "ix_audit_action" ON "audit_logs"("action_type");
+
+-- CreateIndex
+CREATE INDEX "ix_client_crash_tenant_received" ON "client_crash_reports"("tenant_id", "received_at");
+
+-- CreateIndex
+CREATE INDEX "ix_client_crash_user_received" ON "client_crash_reports"("user_id", "received_at");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "uq_setting_tenant_key" ON "system_settings"("tenant_id", "key");
@@ -922,6 +1051,12 @@ CREATE INDEX "ix_group_operator" ON "archived_groups"("tenant_id", "operator_use
 CREATE UNIQUE INDEX "uq_group_ref" ON "archived_groups"("tenant_id", "group_ref");
 
 -- CreateIndex
+CREATE INDEX "ix_group_member_group" ON "archived_group_members"("tenant_id", "archived_group_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_group_member_ref" ON "archived_group_members"("archived_group_id", "member_ref");
+
+-- CreateIndex
 CREATE INDEX "ix_group_event" ON "archived_group_events"("tenant_id", "group_id", "occurred_at");
 
 -- CreateIndex
@@ -947,6 +1082,18 @@ CREATE INDEX "ix_monitor_command_device_status" ON "monitor_commands"("device_id
 
 -- CreateIndex
 CREATE INDEX "ix_monitor_software_device_name" ON "monitor_software"("device_id", "name");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_activity_event_id" ON "device_activity_events"("event_id");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_device_ts" ON "device_activity_events"("device_id", "event_ts");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_tenant_ts" ON "device_activity_events"("tenant_id", "event_ts");
+
+-- CreateIndex
+CREATE INDEX "idx_activity_received_at" ON "device_activity_events"("received_at");
 
 -- CreateIndex
 CREATE INDEX "ix_takeover_target" ON "takeover_sessions"("tenant_id", "target_user_id", "status");
@@ -1001,4 +1148,40 @@ CREATE INDEX "ix_tts_generate_log_account_created" ON "tts_generate_logs"("accou
 
 -- CreateIndex
 CREATE INDEX "ix_tts_generate_log_api_key_created" ON "tts_generate_logs"("api_key_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "speech_tasks_task_id_key" ON "speech_tasks"("task_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_tasks_message_id" ON "speech_tasks"("message_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_tasks_conversation_id" ON "speech_tasks"("conversation_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_tasks_user_id" ON "speech_tasks"("user_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_tasks_tenant_status" ON "speech_tasks"("tenant_id", "status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "speech_segments_segment_id_key" ON "speech_segments"("segment_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_segments_task_id" ON "speech_segments"("task_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_segments_status" ON "speech_segments"("status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uk_task_segment_index" ON "speech_segments"("task_id", "segment_index");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "speech_task_events_event_id_key" ON "speech_task_events"("event_id");
+
+-- CreateIndex
+CREATE INDEX "idx_speech_event_task_id" ON "speech_task_events"("task_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uk_task_sequence" ON "speech_task_events"("task_id", "sequence");
 

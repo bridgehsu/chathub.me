@@ -32,6 +32,7 @@ import { ttsAdminRoutes, ttsClientRoutes } from "./tts/index.js";
 import { mediaRoutes } from "./media/routes.js";
 import { monitorRoutes } from "./monitor/routes.js";
 import { sessionEnvRoutes } from "./session-env/routes.js";
+import { clientCrashReportRoutes } from "./client-crash-reports/routes.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
@@ -50,7 +51,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   // CORS：允许所有来源
   app.addHook("onRequest", async (req, reply) => {
     reply.header("access-control-allow-origin", "*");
-    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id");
+    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id,last-event-id");
     reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     reply.header("access-control-max-age", "600");
     if (req.method === "OPTIONS") {
@@ -82,6 +83,14 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
     reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
   });
 
+  // @fastify/multipart registers a process-wide content-type parser and must
+  // only be installed once. Endpoint-specific limits remain enforced in their
+  // respective handlers (IM/media/speech/release); 512MB covers archive and
+  // installer streaming uploads at the parser layer.
+  await app.register(fastifyMultipart, {
+    limits: { fileSize: 512 * 1024 * 1024, files: 5 }
+  });
+
   void app.register(healthRoutes);
   void app.register(authRoutes);
   void app.register(userRoutes);
@@ -97,29 +106,11 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(imRoutes);
   void app.register(assignmentRoutes);
 
-  // 内部 IM 附件上传（视频最大 200MB）
-  await app.register(async function imAttachmentScope(scope) {
-    await scope.register(fastifyMultipart, {
-      limits: { fileSize: 200 * 1024 * 1024, files: 1 }
-    });
-    await scope.register(imAttachmentRoutes);
-  });
-
-  // 安装包上传需更大 multipart 限制（512MB）
-  await app.register(async function releaseArtifactScope(scope) {
-    await scope.register(fastifyMultipart, {
-      limits: { fileSize: 512 * 1024 * 1024, files: 1 }
-    });
-    await scope.register(releaseArtifactRoutes);
-  });
+  void app.register(imAttachmentRoutes);
+  void app.register(releaseArtifactRoutes);
 
   void app.register(releaseRoutes);
-  await app.register(async function archiveScope(scope) {
-    await scope.register(fastifyMultipart, {
-      limits: { fileSize: 512 * 1024 * 1024, files: 1 }
-    });
-    await scope.register(archiveRoutes);
-  });
+  void app.register(archiveRoutes);
   void app.register(archiveGroupRoutes);
   void app.register(archiveImRoutes);
   void app.register(takeoverRoutes);
@@ -129,18 +120,16 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(realtimeRoutes);
   void app.register(updateStreamRoutes);
 
-  await app.register(fastifyMultipart, {
-    limits: {
-      fileSize: 10 * 1024 * 1024,
-      files: 5
-    }
-  });
-
   void app.register(ttsAdminRoutes);
   void app.register(ttsClientRoutes);
   void app.register(mediaRoutes);
   void app.register(monitorRoutes);
   void app.register(sessionEnvRoutes);
+  void app.register(clientCrashReportRoutes);
+
+  // 长语音分段识别 + SSE（复用根 multipart；上传大小由 speech handler 校验）
+  const { speechRoutes } = await import("./speech/index.js");
+  void app.register(speechRoutes);
 
   // TTS 音频静态文件（本地存储；生产可换 OSS + CDN）
   const mediaRoot = path.dirname(ttsStorageRoot());

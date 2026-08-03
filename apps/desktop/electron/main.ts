@@ -45,6 +45,7 @@ import {
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
   buildDrainMediaTranslationRequestsInjection,
+  buildDrainMediaCancelsInjection,
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
@@ -99,6 +100,7 @@ import { buildReadComposeTextInjection } from "./wa-compose-read.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
+import { CrashReportQueue, type CrashReportInput } from "./crash-report.js";
 import {
   buildTakeoverMaskApplyInjection,
   buildTakeoverMaskClearInjection,
@@ -160,6 +162,8 @@ const cachedWaViews = new Map<string, CachedWaView>();
 const inflightWaCreates = new Map<string, Promise<CachedWaView | null>>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/** 渲染层「聊天区全屏」：WA 焦点下 Esc 通知退出 */
+let waChromeExpanded = false;
 /**
  * 归档期望配置（与 sendGuardDesired 同模式）。
  * 扫码页 / 页面 reload 会 stop 注入，但保留 desired，登录或 sessionReady 后自动再 start。
@@ -174,6 +178,12 @@ let sendGuardPolicyCache: SendGuardPolicyRule[] = [];
 let backendAccessToken: string | null = null;
 /** 渲染进程登录后同步过来的 access token；Send Guard 拉规则优先用它。 */
 let mainProcessAccessToken: string | null = null;
+const crashReportQueue = new CrashReportQueue({
+  userDataPath: () => app.getPath("userData"),
+  appVersion: () => app.getVersion(),
+  platform: process.platform,
+  electronVersion: process.versions.electron || "unknown"
+});
 let outboundTranslationAccessToken: string | null = null;
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
@@ -442,7 +452,72 @@ function syncMainProcessAccessToken(accessToken: string, reason = "sync"): void 
   archiveTrace.updateAccessToken(token);
   outboundTranslationAccessToken = token;
   mainProcessAccessToken = token;
+  void crashReportQueue.flush(backendBaseUrl(), token);
   diagLog("wa_auth_token_synced", { reason, no_chat_text_logged: true });
+}
+
+function recordCrashReport(report: CrashReportInput): void {
+  crashReportQueue.record(report);
+  const token = (mainProcessAccessToken || backendAccessToken || "").trim();
+  if (token) void crashReportQueue.flush(backendBaseUrl(), token);
+}
+
+type QaCrashTestType = "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed";
+
+/** Development builds always expose the panel; packaged QA builds are stamped in metadata. */
+function isQaCrashTestEnabled(): boolean {
+  if (!app.isPackaged) return true;
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { qaCrashTestEnabled?: unknown };
+    return packageJson.qaCrashTestEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function triggerQaCrashTest(type: QaCrashTestType): void {
+  switch (type) {
+    case "main_exception":
+      setTimeout(() => { throw new Error("QaMainException"); }, 0);
+      return;
+    case "main_rejection":
+      setTimeout(() => { void Promise.reject(new Error("QaMainRejection")); }, 0);
+      return;
+    case "renderer_crashed":
+      win?.webContents.forcefullyCrashRenderer();
+      return;
+    case "child_process_gone":
+      // A deterministic QA smoke test for the report pipeline. Release-gate testing
+      // should still force-stop a real GPU/Utility process on Windows.
+      recordCrashReport({ type, process: "QA_Utility", reason: "qa_manual_test" });
+      return;
+    case "previous_run_crashed":
+      // Exit without will-quit cleanup; the next launch must detect the active marker.
+      setTimeout(() => process.exit(1), 100);
+  }
+}
+
+const DEV_CRASH_TEST_TYPES: CrashReportInput["type"][] = [
+  "main_exception", "main_rejection", "renderer_exception", "renderer_rejection",
+  "renderer_crashed", "child_process_gone", "previous_run_crashed"
+];
+
+/** Development-only smoke test for the complete local queue and upload path. */
+function scheduleDevCrashReportTest(): void {
+  if (app.isPackaged) return;
+  const requested = (process.env.HX_CRASH_TEST_TYPES || "").split(",").map((value) => value.trim());
+  const types = requested.filter((value): value is CrashReportInput["type"] => DEV_CRASH_TEST_TYPES.includes(value as CrashReportInput["type"]));
+  if (!types.length) return;
+  setTimeout(() => {
+    for (const type of types) {
+      recordCrashReport({
+        type,
+        process: type.startsWith("renderer") ? "desktop_renderer" : type === "child_process_gone" ? "GPU" : "main",
+        error_name: type.includes("exception") || type.includes("rejection") ? "DevelopmentCrashTest" : undefined,
+        reason: "development_test"
+      });
+    }
+  }, 5_000);
 }
 
 function stopWaPresenceHeartbeat(reason?: string): void {
@@ -1041,6 +1116,21 @@ function openUrlInSystemBrowser(url: string, reason: string): boolean {
       })
   );
   return true;
+}
+
+/** 聊天区全屏时：WA 焦点下 Esc → 通知渲染进程退出（渲染层 keydown 收不到） */
+function installWaExpandEscapeHandler(wc: WebContents): void {
+  wc.on("before-input-event", (event, input) => {
+    if (!waChromeExpanded) return;
+    if (input.type !== "keyDown") return;
+    if (input.key !== "Escape") return;
+    event.preventDefault();
+    try {
+      win?.webContents.send("hx:wa:exit-expand");
+    } catch {
+      /* ignore */
+    }
+  });
 }
 
 /** 聊天链接：禁止 Electron 弹窗，改走系统默认浏览器。 */
@@ -1765,6 +1855,7 @@ async function createWhatsAppView(
 
   const wc = view.webContents;
   installWaExternalLinkHandlers(wc);
+  installWaExpandEscapeHandler(wc);
   const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
   const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
   const injectFingerprintPolicies = (): void => {
@@ -1946,6 +2037,12 @@ async function createWhatsAppView(
   });
   wc.on("render-process-gone", (_e, details) => {
     diagLog("wa_render_gone", { reason: details.reason });
+    recordCrashReport({
+      type: "renderer_crashed",
+      process: "whatsapp_webcontents",
+      reason: details.reason,
+      exit_code: details.exitCode
+    });
     const wasCurrent = currentWaEnvironmentHash === environmentHash;
     cachedWaViews.delete(environmentHash);
     if (wasCurrent) {
@@ -2072,6 +2169,28 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("hx:qa-crash:is-enabled", () => ({ enabled: isQaCrashTestEnabled() }));
+  ipcMain.handle("hx:qa-crash:trigger", async (_event, payload: unknown) => {
+    if (!isQaCrashTestEnabled()) return { ok: false, error: "qa_build_required" };
+    const type = (payload && typeof payload === "object" ? (payload as { type?: unknown }).type : "") as QaCrashTestType;
+    if (!["main_exception", "main_rejection", "renderer_crashed", "child_process_gone", "previous_run_crashed"].includes(type)) {
+      return { ok: false, error: "invalid_qa_crash_type" };
+    }
+    triggerQaCrashTest(type);
+    return { ok: true };
+  });
+  ipcMain.handle("hx:crash:record", async (_event, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const type = p.type;
+    if (type !== "renderer_exception" && type !== "renderer_rejection") return { ok: false, error: "invalid_crash_type" };
+    recordCrashReport({
+      type,
+      process: "desktop_renderer",
+      error_name: typeof p.error_name === "string" ? p.error_name.slice(0, 128) : undefined,
+      stack: typeof p.stack === "string" ? p.stack.slice(0, 8000) : undefined
+    });
+    return { ok: true };
+  });
   ipcMain.handle("hx:app:get-meta", () => ({
     version: app.getVersion(),
     release_platform:
@@ -2344,6 +2463,18 @@ function registerIpc(): void {
         width,
         height
       });
+    }
+  });
+
+  ipcMain.on("hx:wa:set-chrome-expanded", (_e, expanded: unknown) => {
+    waChromeExpanded = expanded === true;
+    if (!win || win.isDestroyed()) return;
+    try {
+      // 真正全屏：隐藏 Windows 任务栏与窗口标题栏/菜单（类 F11）
+      win.setFullScreen(waChromeExpanded);
+      win.setMenuBarVisibility(!waChromeExpanded);
+    } catch {
+      /* ignore */
     }
   });
 
@@ -2645,7 +2776,8 @@ function registerIpc(): void {
       for (const fb of out.capture_fallbacks) {
         const messageId = typeof fb.message_id === "string" ? fb.message_id : "";
         const preferViewer = fb.prefer_viewer === true;
-        const minBytes = preferViewer ? 2500 : 800;
+        // 贴纸/素材图原文件常 <2.5KB；大图模式也允许 800B 起
+        const minBytes = preferViewer ? 800 : 800;
         const altBytes = Math.max(0, Math.floor(Number(fb.alt_bytes) || 0));
         const altBase64 = typeof fb.alt_base64 === "string" && fb.alt_base64 ? fb.alt_base64 : null;
         const altMime = typeof fb.alt_mime === "string" && fb.alt_mime ? fb.alt_mime : "image/jpeg";
@@ -2659,15 +2791,18 @@ function registerIpc(): void {
           try {
             const buf = Buffer.from(altBase64, "base64");
             const meta = scoreImageBuffer(buf);
-            if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 200)) {
-              // 大图模式：原文件/blob 抽取优先于屏幕截图（截图像素常被 CSS 缩放/压缩）
-              const extractBonus = preferViewer ? meta.score * 2.5 : 0;
+            // 大图模式：原文件即使方差偏低也保留（贴纸深色底常见），只要有像素
+            const acceptExtract = preferViewer
+              ? (meta.width >= 48 || meta.height >= 48 || meta.score > 0)
+              : meta.score > 0;
+            if (acceptExtract && !(preferViewer && Math.max(meta.width, meta.height) > 0 && Math.max(meta.width, meta.height) < 64)) {
+              const extractBonus = preferViewer ? Math.max(meta.score, 1) * 2.5 : 0;
               cands.push({
                 base64: altBase64,
                 mime: altMime,
                 bytes: altBytes,
                 source: "extract",
-                score: meta.score + extractBonus + Math.min(altBytes / 50, 80_000)
+                score: Math.max(meta.score, 1) + extractBonus + Math.min(altBytes / 50, 80_000)
               });
             }
           } catch { /* ignore */ }
@@ -2691,13 +2826,17 @@ function registerIpc(): void {
             const jpeg = shot.toJPEG(95);
             if (jpeg && jpeg.length >= minBytes) {
               const meta = scoreImageBuffer(jpeg);
-              if (meta.score > 0 && !(preferViewer && Math.max(meta.width, meta.height) < 240)) {
+              // 大图截屏：深色底贴纸方差可能偏低，仍接受足够大的截帧
+              const acceptCapture = preferViewer
+                ? (Math.max(meta.width, meta.height) >= 160 || meta.score > 0)
+                : meta.score > 0;
+              if (acceptCapture && !(preferViewer && Math.max(meta.width, meta.height) < 120)) {
                 cands.push({
                   base64: jpeg.toString("base64"),
                   mime: "image/jpeg",
                   bytes: jpeg.length,
                   source: "capture",
-                  score: meta.score
+                  score: Math.max(meta.score, 1) + (preferViewer ? width * height * 0.001 : 0)
                 });
               }
             }
@@ -2715,7 +2854,7 @@ function registerIpc(): void {
 
         cands.sort((a, b) => b.score - a.score);
         let chosen: Cand | null = cands[0] ?? null;
-        // 大图模式：拒绝过小图（典型缩略 1–3KB）
+        // 大图模式：拒绝过小图（典型缩略 1–3KB 糊图）；贴纸原文件可低于旧阈值
         if (chosen && preferViewer && chosen.bytes < minBytes) chosen = null;
         if (!chosen) {
           out.errors.push({
@@ -2794,6 +2933,12 @@ function registerIpc(): void {
     const busy = p.busy === true;
     if (!messageId) return { ok: false };
     return execWA(buildSetMediaButtonBusyInjection(messageId, kind, busy));
+  });
+  ipcMain.handle("hx:wa:translation-media-cancels", async () => {
+    if (await probeWaLoginLikely(waView?.webContents)) {
+      return { cancels: [] };
+    }
+    return execWA(buildDrainMediaCancelsInjection());
   });
   ipcMain.handle("hx:wa:translation-media-apply", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -3692,6 +3837,7 @@ function createWindow(): void {
     show: !VERIFY || VERIFY_TARGET === "wa",
     backgroundColor: "#0a0e1a",
     title: "HX Translator",
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -3705,6 +3851,18 @@ function createWindow(): void {
   win.on("close", () => {
     if (presenceHeartbeatConfig) {
       void flushWaPresenceOffline("window_close");
+    }
+  });
+
+  // 用户用系统方式退出全屏（如部分环境 Esc/F11）时，同步退出聊天全屏态
+  win.on("leave-full-screen", () => {
+    if (!waChromeExpanded) return;
+    waChromeExpanded = false;
+    try {
+      win?.setMenuBarVisibility(true);
+      win?.webContents.send("hx:wa:exit-expand");
+    } catch {
+      /* ignore */
     }
   });
 
@@ -4189,6 +4347,9 @@ function createWindow(): void {
       }, Number(process.env.HX_VERIFY_DELAY || (VERIFY_TARGET === "wa" ? 6000 : 900)));
     }
   });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    recordCrashReport({ type: "renderer_crashed", process: "desktop_renderer", reason: details.reason, exit_code: details.exitCode });
+  });
   win.webContents.on("did-fail-load", (_e, code, desc) => {
     console.error("[hx] renderer failed:", code, desc);
     if (VERIFY) app.exit(1);
@@ -4203,12 +4364,32 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  crashReportQueue.beginRun();
+  process.on("uncaughtException", (error) => {
+    recordCrashReport({ type: "main_exception", process: "main", error_name: error.name, stack: error.stack });
+    // The exception itself has been synchronously persisted to the local queue.
+    // Do not create an additional "previous_run_crashed" record on next launch.
+    crashReportQueue.markCleanExit();
+    // Registering this listener otherwise changes Node's default behavior and
+    // keeps a potentially corrupted main process alive.
+    app.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const error = reason instanceof Error ? reason : undefined;
+    recordCrashReport({ type: "main_rejection", process: "main", error_name: error?.name || "UnhandledRejection", stack: error?.stack });
+  });
+  app.on("child-process-gone", (_event, details) => {
+    recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });
+  });
   registerIpc();
   createWindow();
+  scheduleDevCrashReportTest();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on("will-quit", () => crashReportQueue.markCleanExit());
 
 let presenceOfflineFlushOnQuitStarted = false;
 app.on("before-quit", (e) => {

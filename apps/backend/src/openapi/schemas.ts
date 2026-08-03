@@ -93,6 +93,16 @@ export const openApiSchemas = {
       status: { type: "string", enum: ["active", "disabled"], description: "启用或禁用账号" }
     }
   },
+  PermissionPatch: {
+    type: "object",
+    description: "修改 Manager/Agent 某 capability 的允许/禁止；Admin 列不可改",
+    required: ["role", "capability", "allowed"],
+    properties: {
+      role: { type: "string", enum: ["Manager", "Agent"], description: "目标角色（仅 Manager / Agent）" },
+      capability: { type: "string", maxLength: 64, description: "能力码，如 ARCHIVE_READ" },
+      allowed: { type: "boolean", description: "true=允许，false=禁止" }
+    }
+  },
   SafeUser: {
     type: "object",
     description: "用户安全视图（不含密码/hash）",

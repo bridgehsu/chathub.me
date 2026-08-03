@@ -65,6 +65,12 @@ export function IconBroadcast({ size = 18, ...p }: IconProps) {
 export function IconMaterial({ size = 18, ...p }: IconProps) {
   return (<svg {...base(size)} {...p}><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>);
 }
+export function IconDesktop({ size = 18, ...p }: IconProps) {
+  return (<svg {...base(size)} {...p}><rect x="3" y="4" width="18" height="13" rx="1.5" /><path d="M8 21h8M12 17v4" /></svg>);
+}
+export function IconCalendar({ size = 18, ...p }: IconProps) {
+  return (<svg {...base(size)} {...p}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4M17 3v4M3 10h18" /></svg>);
+}
 export function IconAi({ size = 18, ...p }: IconProps) {
   return (<svg {...base(size)} {...p}><path d="M12 3l1.8 4.7L18.5 9l-4.7 1.3L12 15l-1.8-4.7L5.5 9l4.7-1.3z" /><path d="M18 16l.7 1.8L20.5 18.5 18.7 19l-.7 1.8-.7-1.8L15.5 18.5l1.8-.7z" /></svg>);
 }
