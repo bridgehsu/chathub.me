@@ -156,6 +156,11 @@ export function MaterialPanel({
     setError(null);
     setNotice(null);
     try {
+      // TG：侧栏打开时 WebContentsView 会被藏掉，注入点发送会失败。先关抽屉再发。
+      if (toTg) {
+        onNeedManualConfirm?.();
+        await new Promise((r) => window.setTimeout(r, 280));
+      }
       const access = apiClient.tokens.getAccess() ?? undefined;
       const res = await sendFn({
         media_id: item.id,
@@ -188,15 +193,11 @@ export function MaterialPanel({
       }
       if (res.sent) {
         setNotice(item.type === "text" ? "文字已发送" : `已发送：${item.name}`);
-        if (toTg) onNeedManualConfirm?.();
       } else {
         setNotice(
           `素材已附加到 ${toTg ? "Telegram" : "WhatsApp"}，请手动确认发送（${res.reason ?? "等待发送按钮"}）`
         );
-        if (toTg) {
-          // 关掉素材抽屉，露出 TG 聊天区以便点发送
-          onNeedManualConfirm?.();
-        }
+        if (toTg) onNeedManualConfirm?.();
       }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));

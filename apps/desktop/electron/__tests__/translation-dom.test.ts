@@ -7,7 +7,6 @@ import {
   buildCollectTranslationTargetsInjection,
   buildRestoreTranslationInjection,
   buildTranslationDomStatusInjection,
-  buildConfigureBlockedTermsInjection,
   type TranslationApplyResult,
   type TranslationTarget
 } from "../translation-dom";
@@ -88,7 +87,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(quoteSlot?.hasAttribute("data-hx-quote-translation-slot")).toBe(true);
     expect(quoteSlot.querySelector("[data-hx-translated]")?.textContent).toBe("引用译文占位");
     expect(quote.querySelector(".selectable-text")?.querySelector("[data-hx-translated]")).toBeNull();
-    expect(body.querySelector(":scope > [data-hx-translated]")?.textContent).toBe("正文译文占位");
+    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("正文译文占位");
     expect(quoteSlot.querySelector("[data-hx-retranslate-button]")).toBeNull();
     expect(body.querySelector("[data-hx-retranslate-button]")).toBeTruthy();
     expect(body.querySelector("[data-hx-language-low-confidence]")).toBeTruthy();
@@ -120,15 +119,16 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(document.querySelectorAll("[data-hx-translation-divider]").length).toBe(1);
     expect(document.querySelectorAll("[data-hx-language-low-confidence]").length).toBe(1);
     expect(document.querySelectorAll("[data-hx-retranslate-button]").length).toBe(1);
-    expect(document.querySelectorAll("[data-hx-translation-status-button]").length).toBe(1);
-    expect(document.querySelectorAll("[data-hx-copy-translation-button]").length).toBe(1);
+    expect(document.querySelectorAll("[data-hx-translation-status-button]").length).toBe(0);
+    expect(document.querySelectorAll("[data-hx-copy-translation-button]").length).toBe(0);
+    expect(document.querySelectorAll("[data-hx-translation-restore-button]").length).toBe(0);
     expect(second.no_overlay_translation).toBe(true);
     (evidence.cases as Record<string, unknown>).manual_retranslate_idempotent = {
       translated_node_count: document.querySelectorAll("[data-hx-translated]").length,
       divider_count: document.querySelectorAll("[data-hx-translation-divider]").length,
       scrolled_to_latest: second.scrolled_to_latest,
       low_confidence_hint_count: document.querySelectorAll("[data-hx-language-low-confidence]").length,
-      operation_button_count: document.querySelectorAll("[data-hx-retranslate-button], [data-hx-translation-status-button], [data-hx-copy-translation-button]").length,
+      operation_button_count: document.querySelectorAll("[data-hx-retranslate-button]").length,
       no_overlay_translation: second.no_overlay_translation,
       no_text_logged: true
     };
@@ -674,7 +674,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(quoteEl.querySelector("[data-hx-translated]")).toBeNull();
     expect(quoteSlot?.querySelector("[data-hx-translated]")?.textContent).toBe("quote EN");
     expect(copyable.querySelectorAll("[data-hx-translated]")).toHaveLength(2);
-    expect(copyable.querySelector(":scope > [data-hx-translated]")?.textContent).toBe("Both are fine");
+    expect(copyable.querySelector("[data-hx-translation-controls] [data-hx-translated]")?.textContent).toBe("Both are fine");
   });
 
   it("collects multi-paragraph body as one joined target", () => {
@@ -685,26 +685,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(multi!.redacted_text).toContain("第二段");
   });
 
-  it("shows a short-lived toast after copying translation", () => {
-    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
-    run(buildApplyTranslationResultsInjection([{
-      trace_id: collected.targets[0].trace_id,
-      ok: true,
-      translated_text: "安全译文占位",
-      provider: "google",
-      retry_count: 0,
-      fallback_used: false
-    }]));
-    const copyBtn = document.querySelector("[data-hx-copy-translation-button]") as HTMLButtonElement;
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async () => undefined }
-    });
-    copyBtn.click();
-    expect(document.querySelector("[data-hx-copy-toast]")?.textContent).toBe("已复制译文");
-  });
-
-  it("reserves right padding so translation controls do not cover bubble timestamp", () => {
+  it("places retranslate icon on the right of translation text", () => {
     const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
     run(buildApplyTranslationResultsInjection([{
       trace_id: collected.targets[0].trace_id,
@@ -716,16 +697,22 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     }]));
     const controls = document.querySelector("[data-hx-translation-controls]") as HTMLElement;
     const translated = document.querySelector("[data-hx-translated]") as HTMLElement;
+    const retry = controls.querySelector("[data-hx-retranslate-button]") as HTMLButtonElement;
     expect(controls).toBeTruthy();
     expect(controls.style.display).toBe("flex");
     expect(controls.style.paddingRight).toBe("88px");
     expect(controls.style.width).toBe("100%");
-    expect(translated.style.paddingRight).toBe("88px");
-    const action = controls.querySelector("[data-hx-copy-translation-button]") as HTMLButtonElement;
-    expect(action).toBeTruthy();
+    expect(translated.parentElement).toBe(controls);
+    expect(retry).toBeTruthy();
+    expect(retry.getAttribute("aria-label")).toBe("重新翻译");
+    expect(retry.querySelector("svg")).toBeTruthy();
+    expect(controls.lastElementChild).toBe(retry);
+    expect(document.querySelector("[data-hx-copy-translation-button]")).toBeNull();
+    expect(document.querySelector("[data-hx-translation-status-button]")).toBeNull();
+    expect(document.querySelector("[data-hx-translation-restore-button]")).toBeNull();
     // 浅色面：操作链用高对比蓝；深色面由 isDarkSurface 切换为浅蓝
-    expect(action.style.color.replace(/\s/g, "")).toMatch(/^(#0369a1|#7dd3fc|rgb\(3,105,161\)|rgb\(125,211,252\))$/i);
-    expect(action.style.background).toBe("transparent");
+    expect(retry.style.color.replace(/\s/g, "")).toMatch(/^(#0369a1|#7dd3fc|rgb\(3,105,161\)|rgb\(125,211,252\))$/i);
+    expect(retry.style.background).toBe("transparent");
   });
 
   it("media OCR panel uses theme-aware high-contrast colors on dark bubble", () => {
@@ -831,23 +818,8 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
       no_text_logged: true
     };
   });
-  it("查看安全状态：命中黑名单提示包含词，未命中提示不包含", () => {
+  it("text translation controls only expose retranslate icon", () => {
     const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 1));
-    run(buildConfigureBlockedTermsInjection([{ term: "货币", match_type: "contains", term_hash: "h1" }]));
-    run(buildApplyTranslationResultsInjection([{
-      trace_id: collected.targets[0].trace_id,
-      ok: false,
-      error_code: "BLOCKED_TERM_DETECTED",
-      error_safe_message: "翻译结果含有黑名单词，已拦截展示",
-      retry_count: 0,
-      blocked_terms: ["货币"]
-    }]));
-    const statusBtn = document.querySelector("[data-hx-translation-status-button]") as HTMLButtonElement | null;
-    expect(statusBtn).toBeTruthy();
-    statusBtn!.click();
-    const toast = document.querySelector("[data-hx-copy-toast]");
-    expect(toast?.textContent).toContain("包含黑名单词：货币");
-
     run(buildApplyTranslationResultsInjection([{
       trace_id: collected.targets[0].trace_id,
       ok: true,
@@ -855,8 +827,10 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
       retry_count: 0,
       blocked_terms: []
     }]));
-    (document.querySelector("[data-hx-translation-status-button]") as HTMLButtonElement).click();
-    expect(document.querySelector("[data-hx-copy-toast]")?.textContent).toContain("不包含黑名单词");
+    expect(document.querySelector("[data-hx-retranslate-button]")).toBeTruthy();
+    expect(document.querySelector("[data-hx-translation-status-button]")).toBeNull();
+    expect(document.querySelector("[data-hx-copy-translation-button]")).toBeNull();
+    expect(document.querySelector("[data-hx-translation-restore-button]")).toBeNull();
   });
 });
 

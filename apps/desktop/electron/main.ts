@@ -2515,22 +2515,53 @@ function registerIpc(): void {
   ipcMain.handle("hx:tg:translation-collect-visible", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const limit = typeof p.limit === "number" ? Math.max(1, Math.min(50, p.limit)) : 20;
-    return tgCollectVisible(limit);
+    const out = await tgCollectVisible(limit);
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_translation_collect_visible", {
+      targets: Array.isArray(o.targets) ? o.targets.length : -1,
+      debug_bubbles: typeof o.debug_bubbles === "number" ? o.debug_bubbles : -1,
+      debug_raw: typeof o.debug_raw === "number" ? o.debug_raw : -1,
+      debug_mid: typeof o.debug_mid === "number" ? o.debug_mid : -1,
+      debug_href: typeof o.debug_href === "string" ? o.debug_href.slice(0, 60) : "",
+      error: typeof o.error === "string" ? o.error.slice(0, 120) : "",
+      mode: typeof o.mode === "string" ? o.mode : "",
+      no_chat_text_logged: true
+    });
+    return out;
   });
   ipcMain.handle("hx:tg:translation-apply-results", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const results = Array.isArray(p.results) ? p.results : [];
-    return tgApplyResults(results as Parameters<typeof tgApplyResults>[0]);
+    const out = await tgApplyResults(results as Parameters<typeof tgApplyResults>[0]);
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_translation_apply_results", {
+      result_count: results.length,
+      applied: typeof o.applied === "number" ? o.applied : -1,
+      skipped: typeof o.skipped === "number" ? o.skipped : -1,
+      error: typeof o.error === "string" ? o.error.slice(0, 120) : "",
+      no_chat_text_logged: true
+    });
+    return out;
   });
   ipcMain.handle("hx:tg:translation-restore", async () => tgRestoreTranslation());
   ipcMain.handle("hx:tg:translation-status", async () => tgTranslationStatus());
   ipcMain.handle("hx:tg:enabled", async () => ({ enabled: isTelegramEnabled() }));
   ipcMain.handle("hx:tg:sendguard-enable", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-    return tgEnableSendGuard({
+    const out = await tgEnableSendGuard({
       target_lang: typeof p.target_lang === "string" ? p.target_lang : undefined,
       source_lang: typeof p.source_lang === "string" ? p.source_lang : undefined
     });
+    const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
+    diagLog("tg_sendguard_enable", {
+      ok: o.ok === true,
+      button_mounted: o.button_mounted === true,
+      has_compose: o.has_compose === true,
+      has_bridge: o.has_bridge === true,
+      error: typeof o.error === "string" ? String(o.error).slice(0, 120) : "",
+      no_chat_text_logged: true
+    });
+    return out;
   });
   ipcMain.handle("hx:tg:sendguard-disable", async () => tgDisableSendGuard());
   ipcMain.handle("hx:tg:sendguard-status", async () => tgSendGuardStatus());
@@ -2735,11 +2766,20 @@ function registerIpc(): void {
           : "image"
       });
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      const reason =
+        result && typeof result === "object" && typeof (result as Record<string, unknown>).reason === "string"
+          ? String((result as Record<string, unknown>).reason).slice(0, 80)
+          : "";
       diagLog("tg_remote_material_send", {
         media_id: mediaId,
         media_type: mediaType,
         account_env_id: accountEnvId,
         sent,
+        reason,
+        popup_seen:
+          result && typeof result === "object"
+            ? Boolean((result as Record<string, unknown>).popup_seen)
+            : false,
         no_chat_text_logged: true
       });
       return { ok: true, sent, ...(result && typeof result === "object" ? (result as object) : {}) };

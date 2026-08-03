@@ -155,7 +155,7 @@ function styleTranslationControlsRow(controls: HTMLElement): void {
   controls.style.zIndex = "0";
 }
 
-/** 操作链（重新翻译/复制等）：按气泡明暗选高对比色，避免黑夜绿气泡上黑字看不见 */
+/** 操作链（重新翻译图标）：按气泡明暗选高对比色，避免黑夜绿气泡上黑字看不见 */
 function styleTranslationActionButton(btn: HTMLElement, host?: Element | null): void {
   const p = hxThemePalette(host || btn);
   btn.style.border = "0";
@@ -170,9 +170,45 @@ function styleTranslationActionButton(btn: HTMLElement, host?: Element | null): 
   btn.style.opacity = "1";
 }
 
-function styleBubbleMetaClearance(el: HTMLElement): void {
-  el.style.boxSizing = "border-box";
-  el.style.paddingRight = WA_BUBBLE_META_CLEARANCE_PX;
+function styleRetranslateIconButton(btn: HTMLElement, host?: Element | null): void {
+  const p = hxThemePalette(host || btn);
+  btn.style.border = "0";
+  btn.style.background = "transparent";
+  btn.style.padding = "2px";
+  btn.style.margin = "0";
+  btn.style.cursor = "pointer";
+  btn.style.flex = "0 0 auto";
+  btn.style.display = "inline-flex";
+  btn.style.alignItems = "center";
+  btn.style.justifyContent = "center";
+  btn.style.color = p.action;
+  btn.style.lineHeight = "1";
+  btn.style.opacity = "0.92";
+  btn.style.textDecoration = "none";
+  btn.style.alignSelf = "flex-start";
+}
+
+const RETRANSLATE_ICON_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+
+function createRetranslateIconButton(bubble: HTMLElement, onClick: () => void): HTMLButtonElement {
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.setAttribute("data-hx-retranslate-button", "");
+  retry.setAttribute("title", "重新翻译");
+  retry.setAttribute("aria-label", "重新翻译");
+  retry.innerHTML = RETRANSLATE_ICON_SVG;
+  styleRetranslateIconButton(retry, bubble);
+  retry.addEventListener("click", (ev) => {
+    try {
+      ev.preventDefault();
+      ev.stopPropagation();
+    } catch {
+      /* */
+    }
+    onClick();
+  });
+  return retry;
 }
 
 function isEmojiOnlyText(value: string): boolean {
@@ -1187,63 +1223,6 @@ function showCopyToast(message: string, ms = 1000, tone: "info" | "danger" = "in
 
 type BlockedTermPatternInject = { term: string; match_type?: string; term_hash?: string };
 
-function getBlockedTermPatterns(): BlockedTermPatternInject[] {
-  try {
-    const w = window as Window & { __hxBlockedTermPatterns?: BlockedTermPatternInject[] };
-    return Array.isArray(w.__hxBlockedTermPatterns) ? w.__hxBlockedTermPatterns : [];
-  } catch {
-    return [];
-  }
-}
-
-function matchBlockedTermsInText(text: string, patterns: BlockedTermPatternInject[]): string[] {
-  const body = String(text || "");
-  if (!body.trim() || !patterns.length) return [];
-  const hits: string[] = [];
-  const lower = body.toLowerCase();
-  for (const p of patterns) {
-    const term = String(p.term || "").trim();
-    if (!term) continue;
-    const mt = String(p.match_type || "contains");
-    let ok = false;
-    try {
-      if (mt === "exact") ok = lower === term.toLowerCase();
-      else if (mt === "regex") ok = new RegExp(term, "i").test(body);
-      else ok = lower.includes(term.toLowerCase());
-    } catch {
-      ok = false;
-    }
-    if (ok && hits.indexOf(term) < 0) hits.push(term);
-  }
-  return hits;
-}
-
-function collectBubbleCheckText(bubble: HTMLElement): string {
-  const translated = Array.from(bubble.querySelectorAll("[data-hx-translated]"))
-    .map((n) => (n.textContent || "").trim())
-    .filter(Boolean);
-  if (translated.length) return translated.join("\n");
-  // 同源跳过时译文即原文占位；拦截失败时没有译文节点
-  const same = bubble.querySelector("[data-hx-translation-same-lang]");
-  if (same?.textContent) return (same.textContent || "").trim();
-  return "";
-}
-
-function showSafetyStatusToast(bubble: HTMLElement): void {
-  bubble.setAttribute("data-hx-safety-status-viewed", "1");
-  const stored = (bubble.getAttribute("data-hx-blocked-terms") || "")
-    .split("\u0001")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const live = matchBlockedTermsInText(collectBubbleCheckText(bubble), getBlockedTermPatterns());
-  const hits = stored.length ? stored : live;
-  if (hits.length) {
-    showCopyToast("包含黑名单词：" + hits.join("、"), 3200, "danger");
-  } else {
-    showCopyToast("不包含黑名单词", 2200, "info");
-  }
-}
-
 function configureBlockedTermsDriver(input: { terms?: BlockedTermPatternInject[] }): Record<string, unknown> {
   const terms = Array.isArray(input?.terms) ? input.terms : [];
   const cleaned: BlockedTermPatternInject[] = [];
@@ -1303,12 +1282,13 @@ function applyDriver(results: TranslationApplyResult[]) {
     };
     appendTranslationDivider(container);
     const theme = hxThemePalette(bubble);
+    let contentEl: HTMLElement | null = null;
     if (result.ok && result.skipped_same_language) {
-      container.appendChild(mk("data-hx-translation-same-lang", "已是目标语言，未调用翻译", {
+      contentEl = mk("data-hx-translation-same-lang", "已是目标语言，未调用翻译", {
         color: theme.sameLang,
         fontSize: "12px",
-        marginTop: isQuoteSegment ? "5px" : ""
-      }));
+        marginTop: ""
+      });
       bubble.setAttribute("data-hx-translation-state", "skipped_same_lang");
       bubble.setAttribute("data-hx-provider-status", "same_language");
       out.applied++;
@@ -1316,92 +1296,60 @@ function applyDriver(results: TranslationApplyResult[]) {
       if (result.low_confidence_language && !isQuoteSegment) {
         container.appendChild(mk("data-hx-language-low-confidence", "语言检测不确定，已使用 auto；可手动选择源语言", { color: theme.warning }));
       }
-      const translatedNode = mk("data-hx-translated", result.translated_text, {
+      contentEl = mk("data-hx-translated", result.translated_text, {
         color: theme.translated,
         clear: isQuoteSegment ? "both" : "",
-        marginTop: isQuoteSegment ? "5px" : "",
+        marginTop: "",
         whiteSpace: "pre-wrap",
         overflowWrap: "anywhere"
       });
-      if (!isQuoteSegment) styleBubbleMetaClearance(translatedNode);
-      container.appendChild(translatedNode);
       bubble.setAttribute("data-hx-translation-state", "translated");
       bubble.setAttribute("data-hx-provider-status", result.fallback_used ? "fallback" : "ok");
       out.applied++;
     } else {
       const safe = result.error_safe_message || "翻译失败，可重试";
       const isBlocked = result.error_code === "BLOCKED_TERM_DETECTED";
-      const failNode = mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, {
+      contentEl = mk("data-hx-translation-failure", `${safe} · ${result.error_code || "UNKNOWN_ERROR"} · retry ${result.retry_count || 0}`, {
         color: isBlocked ? theme.danger : theme.warning
       });
-      if (!isQuoteSegment) styleBubbleMetaClearance(failNode);
-      container.appendChild(failNode);
       bubble.setAttribute("data-hx-translation-state", isBlocked ? "blocked_term" : "failed");
       bubble.setAttribute("data-hx-provider-status", isBlocked ? "blocked" : "failed");
       out.failed++;
     }
-    if (isQuoteSegment) continue;
-    const controls = document.createElement("span");
-    controls.setAttribute("data-hx-translation-controls", "");
-    styleTranslationControlsRow(controls);
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.setAttribute("data-hx-retranslate-button", "");
-    retry.textContent = "重新翻译";
-    styleTranslationActionButton(retry, bubble);
-    retry.addEventListener("click", () => bubble.setAttribute("data-hx-retranslate-requested", "1"));
-    const restore = document.createElement("button");
-    restore.type = "button";
-    restore.setAttribute("data-hx-translation-restore-button", "");
-    restore.textContent = "恢复原展示";
-    styleTranslationActionButton(restore, bubble);
-    restore.addEventListener("click", () => {
-      bubble.querySelectorAll("[data-hx-translation-trace-id],[data-hx-quote-translation-slot]").forEach((node) => {
-        if ((node as HTMLElement).hasAttribute("data-hx-quote-translation-slot") && !node.hasAttribute("data-hx-translation-trace-id")) {
-          node.remove();
-          return;
+    if (isQuoteSegment) {
+      if (contentEl) {
+        if (contentEl.hasAttribute("data-hx-translated") || contentEl.hasAttribute("data-hx-translation-failure")) {
+          contentEl.style.clear = "both";
+          contentEl.style.marginTop = "5px";
+        } else {
+          contentEl.style.marginTop = "5px";
         }
-        removeExistingTranslation(node);
-        node.removeAttribute("data-hx-translation-trace-id");
-        node.removeAttribute("data-hx-translation-segment");
-        if ((node as HTMLElement).hasAttribute("data-hx-quote-translation-slot")) node.remove();
-      });
-      bubble.removeAttribute("data-hx-translation-state");
-      bubble.removeAttribute("data-hx-provider-status");
-      bubble.removeAttribute("data-hx-blocked-terms");
-    });
-    const status = document.createElement("button");
-    status.type = "button";
-    status.setAttribute("data-hx-translation-status-button", "");
-    status.textContent = "查看安全状态";
-    styleTranslationActionButton(status, bubble);
-    status.addEventListener("click", () => showSafetyStatusToast(bubble));
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.setAttribute("data-hx-copy-translation-button", "");
-    copy.textContent = "复制译文";
-    styleTranslationActionButton(copy, bubble);
-    copy.addEventListener("click", () => {
-      const texts = Array.from(bubble.querySelectorAll("[data-hx-translated]"))
-        .map((n) => (n.textContent || "").trim())
-        .filter(Boolean);
-      const text = texts.join("\n");
-      const card = text.match(/(?:\d[ -]?){13,19}/)?.[0]?.replace(/\D/g, "") || "";
-      const unsafe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\+?\d[\d\s().-]{8,}\d|0x[a-fA-F0-9]{40}|\b[a-z]{3,10}(?:\s+[a-z]{3,10}){11,}\b/i.test(text) || card.length >= 13;
-      if (!text || unsafe) {
-        bubble.setAttribute("data-hx-copy-blocked", "1");
-        showCopyToast(unsafe ? "含敏感信息，未复制" : "暂无译文可复制", 1000);
-        return;
+        container.appendChild(contentEl);
       }
-      void navigator.clipboard?.writeText(text);
-      bubble.setAttribute("data-hx-copy-translation-ok", "1");
-      showCopyToast("已复制译文", 1000);
-    });
-    controls.appendChild(retry);
-    controls.appendChild(restore);
-    controls.appendChild(status);
-    controls.appendChild(copy);
-    container.appendChild(controls);
+      continue;
+    }
+    // 译文/提示与刷新图标同一行：文案在左，图标在右
+    const row = document.createElement("span");
+    row.setAttribute("data-hx-translation-controls", "");
+    row.style.display = "flex";
+    row.style.flexWrap = "nowrap";
+    row.style.alignItems = "flex-start";
+    row.style.gap = "8px";
+    row.style.boxSizing = "border-box";
+    row.style.width = "100%";
+    row.style.marginTop = "2px";
+    row.style.paddingRight = WA_BUBBLE_META_CLEARANCE_PX;
+    row.style.position = "relative";
+    row.style.zIndex = "0";
+    if (contentEl) {
+      contentEl.style.flex = "1 1 auto";
+      contentEl.style.minWidth = "0";
+      row.appendChild(contentEl);
+    }
+    row.appendChild(
+      createRetranslateIconButton(bubble, () => bubble.setAttribute("data-hx-retranslate-requested", "1"))
+    );
+    container.appendChild(row);
   }
   if (out.applied > 0 || out.failed > 0) out.scrolled_to_latest = scrollMainToLatestMessage(main);
   out.no_overlay_translation = Array.from(document.querySelectorAll("[data-hx-translation-divider],[data-hx-translated],[data-hx-translation-failure],[data-hx-translation-controls]")).every((node) => {
@@ -2937,18 +2885,13 @@ export const buildApplyTranslationResultsInjection = (results: TranslationApplyR
   + ";var relativeLuminance=" + relativeLuminance.toString()
   + ";var isDarkSurface=" + isDarkSurface.toString()
   + ";var hxThemePalette=" + hxThemePalette.toString()
-  + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
-  + ";var styleTranslationActionButton=" + styleTranslationActionButton.toString()
-  + ";var styleBubbleMetaClearance=" + styleBubbleMetaClearance.toString()
+  + ";var RETRANSLATE_ICON_SVG=" + JSON.stringify(RETRANSLATE_ICON_SVG)
+  + ";var styleRetranslateIconButton=" + styleRetranslateIconButton.toString()
+  + ";var createRetranslateIconButton=" + createRetranslateIconButton.toString()
   + ";var removeExistingTranslation=" + removeExistingTranslation.toString()
   + ";var appendTranslationDivider=" + appendTranslationDivider.toString()
   + ";var isUserReadingHistory=" + isUserReadingHistory.toString()
   + ";var scrollMainToLatestMessage=" + scrollMainToLatestMessage.toString()
-  + ";var showCopyToast=" + showCopyToast.toString()
-  + ";var getBlockedTermPatterns=" + getBlockedTermPatterns.toString()
-  + ";var matchBlockedTermsInText=" + matchBlockedTermsInText.toString()
-  + ";var collectBubbleCheckText=" + collectBubbleCheckText.toString()
-  + ";var showSafetyStatusToast=" + showSafetyStatusToast.toString()
   + ";return (" + applyDriver.toString() + ")(" + JSON.stringify(results) + ");})()";
 
 export const buildConfigureBlockedTermsInjection = (terms: BlockedTermPatternInject[]): string =>

@@ -859,8 +859,10 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   ? "读取媒体超时，请确保预览已显示后再试"
                   : err.error === "viewer_image_not_ready"
                     ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
-                  : err.error === "media_extract_failed"
-                    ? "无法读取图片内容，请点开大图加载完成后再试"
+                  : err.error === "media_extract_failed" || err.error === "media_url_missing"
+                    ? "无法读取图片/语音内容，请点开预览加载完成后再试"
+                  : err.error === "bubble_not_found"
+                    ? "找不到对应消息气泡，请滚动到该消息后再试"
                     : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);

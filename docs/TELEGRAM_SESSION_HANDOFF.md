@@ -110,6 +110,6 @@ env -u ELECTRON_RUN_AS_NODE VITE_DEV_SERVER_URL=http://localhost:5175 pnpm --fil
 
 ## 7. 给新 Agent 的一句话
 
-> 继续 `hx-translator` Telegram 接入：Phase 0–3 代码已落地但未提交。**刚改完**：译文改为 overlay+mid 缓存（WA 气泡挂载在 TG 不可用）、译发按钮固定可见、素材发送 stub 系统文件框并对 `popup-new-media` 强制点发送。桌面已 `build:main` 重启；API 指向 `192.168.1.200:18044`。优先实机复测入站译文 / 译发 / 素材。
+> **关键根因（2026-08-03）**：TG 注入用 `Function.toString()`，tsc CommonJS 会写成 `exports.X` / `tg_adapter_1.X`，页面里直接 ReferenceError → 译文/译发全挂。已按 WA 模式补 CJS 别名；素材发送需先关侧栏再注入。验证日志应出现 `tg_sendguard_enable`（button_mounted:true）与 `tg_translation_collect_visible`（无 error）。
 
 **文档结束。**

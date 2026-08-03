@@ -3,24 +3,31 @@
  * 选择器对齐 tweb：`.bubble[data-mid]`、`.message` / `.text-content`、`.is-out`。
  */
 
-export const TG_ADAPTER_VERSION = "tg-adapter-1.2.0";
+export const TG_ADAPTER_VERSION = "tg-adapter-1.3.4";
 
 /** 会话消息列表根 */
 export const TG_CONV_ROOT_SELS = [
   "#column-center .bubbles .bubbles-inner",
+  "#column-center .bubbles-inner",
   ".bubbles .bubbles-inner",
   ".bubbles-inner",
   "#column-center .bubbles",
+  ".chat.tabs-tab.active .bubbles",
+  ".chat.active .bubbles",
   ".chat .bubbles",
-  ".bubbles"
+  ".bubbles",
+  "#column-center"
 ];
 
 /** 单条气泡（排除 service） */
 export const TG_MSG_SELS = [
+  "#column-center .bubbles-group .bubble[data-mid]",
+  "#column-center .bubble[data-mid]",
   ".bubbles-group .bubble[data-mid]",
   ".bubble[data-mid]",
   ".bubbles .bubble[data-mid]",
-  ".bubble:not(.service)"
+  ".bubble:not(.service-msg):not(.service)",
+  "[data-mid].bubble"
 ];
 
 /** 正文容器（tweb 常见结构） */
@@ -117,22 +124,43 @@ export function getTgBubbleTextContainer(bubble: Element): Element | null {
   return firstHit(bubble, TG_TEXT_SELS);
 }
 
-/** 读取气泡正文（去掉时间戳尾巴） */
-export function readTgBubbleText(bubble: Element): string {
-  const textEl = getTgBubbleTextContainer(bubble);
-  let raw = (textEl?.textContent || "").replace(/\u200b/g, "").trim();
-  if (!raw) {
-    // 有些气泡正文直接在 .bubble-content 下
-    const content = bubble.querySelector(".bubble-content");
-    if (content) {
-      const clone = content.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll(".time, .time-inner, .message-status, .reactions, [data-hx-tg-translation], [data-hx-tg-media-result]").forEach((n) => n.remove());
-      raw = (clone.textContent || "").replace(/\u200b/g, "").trim();
-    }
+/** 去掉时间戳 / undefined 等非正文尾巴（TG 气泡常把 .time 拼进 textContent） */
+export function sanitizeTgMessagePlainText(raw: string): string {
+  let s = String(raw || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  // 反复剥离：09:31 / 09:31 undefined / 09:31 未定义
+  for (let i = 0; i < 4; i++) {
+    const next = s
+      .replace(/(?:\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:undefined|未定义)?)+$/gi, "")
+      .replace(/(?:\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:undefined|未定义)?)+/gi, " ")
+      .replace(/\b(?:undefined|未定义)\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (next === s) break;
+    s = next;
   }
-  // 去掉末尾 HH:MM 时间
-  raw = raw.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*$/u, "").trim();
-  return raw;
+  return s;
+}
+
+/** 读取气泡正文（去掉时间戳 / undefined） */
+export function readTgBubbleText(bubble: Element): string {
+  const stripNoise = (root: Element): string => {
+    const clone = root.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll(
+        ".time, .time-inner, .message-status, .message-time, .reactions, .i18n, [data-hx-tg-translation], [data-hx-tg-media-result], [data-hx-tg-media-img-btn], [data-hx-tg-media-audio-btn], [data-hx-tg-retranslate-button]"
+      )
+      .forEach((n) => n.remove());
+    return (clone.textContent || "").replace(/\u200b/g, "").trim();
+  };
+
+  const textEl = getTgBubbleTextContainer(bubble);
+  let raw = textEl ? stripNoise(textEl) : "";
+  if (!raw) {
+    const content = bubble.querySelector(".bubble-content");
+    if (content) raw = stripNoise(content);
+  }
+  return sanitizeTgMessagePlainText(raw);
 }
 
 export function isTgOutgoingBubble(bubble: Element): boolean {
@@ -142,6 +170,48 @@ export function isTgOutgoingBubble(bubble: Element): boolean {
     bubble.classList.contains("out") ||
     !!bubble.closest(".is-out, .bubble.is-out")
   );
+}
+
+/**
+ * 文件 / 视频气泡：不做文本译文条，也不挂「点击翻译图片」。
+ * 语音（audio/voice）与静态图仍可翻译。
+ */
+export function isTgFileOrVideoBubble(bubble: Element): boolean {
+  // 视频（含带封面缩略图的 video）
+  if (
+    bubble.querySelector(
+      "video, .media-video, .video-time, .video-play, .media.is-video, .attachment.video, .bubble-content.is-video, .media-photo.is-video, .media.round.video"
+    )
+  ) {
+    return true;
+  }
+  if (bubble.classList.contains("video") || bubble.classList.contains("is-video")) return true;
+
+  // 文档/文件（排除语音消息）
+  const voice = bubble.querySelector("audio, .audio, .audio-time, .voice-message, .media-voice-message, .document-message.audio");
+  if (voice) return false;
+
+  if (
+    bubble.querySelector(
+      ".document-message:not(.audio), .document-container, .document-name, .document-size, .document-ico, .file-name, .attachment.document, .media-document, .document .document-message"
+    )
+  ) {
+    return true;
+  }
+  // 扩展名图标常见于文件气泡
+  if (bubble.querySelector(".document") && !bubble.querySelector(".media-photo, img.media-photo, .photo")) {
+    return true;
+  }
+  return false;
+}
+
+/** 清掉文件/视频上误挂的译文 UI */
+export function stripTgTranslationUi(bubble: Element): void {
+  bubble
+    .querySelectorAll(
+      "[data-hx-tg-translation], [data-hx-tg-media-img-btn], [data-hx-tg-media-audio-btn], [data-hx-tg-media-result], [data-hx-tg-retranslate-button]"
+    )
+    .forEach((n) => n.remove());
 }
 
 export function resolveTgMessageId(bubble: Element): string {

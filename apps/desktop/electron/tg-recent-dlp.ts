@@ -225,7 +225,11 @@ function buildDefs(): string {
     "var installTgRecentDlp=" + installTgRecentDlp.toString() + ";",
     "var uninstallTgRecentDlp=" + uninstallTgRecentDlp.toString() + ";",
     "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
-    "var getTgRecentDlpStatus=" + getTgRecentDlpStatus.toString() + ";"
+    "var getTgRecentDlpStatus=" + getTgRecentDlpStatus.toString() + ";",
+    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,TG_RECENT_DLP_VERSION:TG_RECENT_DLP_VERSION};",
+    "var wa_visible_redaction_js_1={hashStr:hashStr};",
+    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
+    "var tg_adapter_js_1={TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,TG_MSG_SELS:TG_MSG_SELS,TG_TEXT_SELS:TG_TEXT_SELS,TG_COMPOSE_SELS:TG_COMPOSE_SELS,TG_SEND_SELS:TG_SEND_SELS};"
   ].join("\n");
 }
 

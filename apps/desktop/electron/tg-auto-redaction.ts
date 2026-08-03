@@ -124,7 +124,10 @@ function buildDefs(): string {
     "var redactVisible=" + redactVisible.toString() + ";",
     "var scheduleScan=" + scheduleScan.toString() + ";",
     "var enableTgAutoRedaction=" + enableTgAutoRedaction.toString() + ";",
-    "var disableTgAutoRedaction=" + disableTgAutoRedaction.toString() + ";"
+    "var disableTgAutoRedaction=" + disableTgAutoRedaction.toString() + ";",
+    "var exports={TG_AUTO_REDACTION_VERSION:TG_AUTO_REDACTION_VERSION};",
+    "var redaction_js_1={redactText:redactText};",
+    "var tg_adapter_js_1={TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,TG_MSG_SELS:TG_MSG_SELS,TG_TEXT_SELS:TG_TEXT_SELS};"
   ].join("\n");
 }
 

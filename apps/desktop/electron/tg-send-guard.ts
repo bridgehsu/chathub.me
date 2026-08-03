@@ -156,19 +156,19 @@ function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
   btn.style.position = "fixed";
   btn.style.zIndex = "2147483646";
   btn.style.boxSizing = "border-box";
-  btn.style.height = "36px";
-  btn.style.minHeight = "36px";
-  btn.style.maxHeight = "36px";
+  btn.style.height = "34px";
+  btn.style.minHeight = "34px";
+  btn.style.maxHeight = "34px";
   btn.style.width = "auto";
-  btn.style.minWidth = "88px";
-  btn.style.maxWidth = "140px";
-  btn.style.padding = "0 14px";
+  btn.style.minWidth = "64px";
+  btn.style.maxWidth = "110px";
+  btn.style.padding = "0 10px";
   btn.style.margin = "0";
-  btn.style.borderRadius = "18px";
+  btn.style.borderRadius = "17px";
   btn.style.border = "1px solid #2f8fd6";
   btn.style.background = "#0a3a5c";
   btn.style.color = "#d7efff";
-  btn.style.font = "13px/1 system-ui,-apple-system,sans-serif";
+  btn.style.font = "12px/1 system-ui,-apple-system,sans-serif";
   btn.style.fontWeight = "700";
   btn.style.whiteSpace = "nowrap";
   btn.style.overflow = "hidden";
@@ -177,40 +177,62 @@ function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
   btn.style.display = "inline-flex";
   btn.style.alignItems = "center";
   btn.style.justifyContent = "center";
-  btn.style.boxShadow = "0 6px 18px rgba(0,0,0,.45)";
+  btn.style.boxShadow = "0 4px 12px rgba(0,0,0,.35)";
   btn.style.pointerEvents = "auto";
   btn.style.flex = "0 0 auto";
 }
 
 function positionTgOutboundButton(btn: HTMLElement): void {
-  // tweb 输入区布局多变：固定右下角，保证可视；不依赖发送钮坐标
-  btn.style.left = "auto";
-  btn.style.right = "20px";
-  btn.style.top = "auto";
-  btn.style.bottom = "88px";
+  // TG：贴在发送栏右侧（mic/send 圆钮右边），不挡会话区
   btn.style.transform = "none";
-  btn.style.width = "auto";
   btn.style.visibility = "visible";
   btn.style.opacity = "1";
   btn.style.pointerEvents = "auto";
 
-  const compose = getTgComposeEl();
-  const chatInput =
-    (document.querySelector(".chat-input") as HTMLElement | null) ||
-    (document.querySelector(".input-message-container") as HTMLElement | null) ||
-    (compose?.closest(".chat-input, .rows-wrapper, #column-center") as HTMLElement | null);
-  const anchor = chatInput || compose;
-  if (anchor && typeof anchor.getBoundingClientRect === "function") {
-    const r = anchor.getBoundingClientRect();
-    if (r.width > 40 && r.height > 20 && r.bottom > 40 && r.top < (window.innerHeight || 800)) {
-      // 贴在输入区上方右侧（仍 fixed，不进 tweb 会重绘的节点树）
-      btn.style.left = Math.round(Math.min(r.right - 8, (window.innerWidth || 800) - 16)) + "px";
-      btn.style.top = Math.round(Math.max(12, r.top - 8)) + "px";
+  const sendWrap =
+    (document.querySelector(".btn-send-container") as HTMLElement | null) ||
+    getTgSendButton() ||
+    (document.querySelector(".chat-input .btn-send") as HTMLElement | null);
+  if (sendWrap && typeof sendWrap.getBoundingClientRect === "function") {
+    const r = sendWrap.getBoundingClientRect();
+    if (r.width >= 12 && r.height >= 12 && r.bottom > 0 && r.top < (window.innerHeight || 800)) {
+      const gap = 8;
+      let left = Math.round(r.right + gap);
+      const maxLeft = (window.innerWidth || 800) - 72;
+      if (left > maxLeft) {
+        // 右侧空间不够：叠在发送钮左侧一点，仍与发送栏同行
+        left = Math.round(Math.max(8, r.left - gap - 72));
+      }
+      btn.style.left = left + "px";
+      btn.style.top = Math.round(r.top + r.height / 2) + "px";
       btn.style.right = "auto";
       btn.style.bottom = "auto";
-      btn.style.transform = "translate(-100%, -100%)";
+      btn.style.transform = "translateY(-50%)";
+      return;
     }
   }
+
+  const chatInput =
+    (document.querySelector(".chat-input") as HTMLElement | null) ||
+    (document.querySelector(".new-message-wrapper") as HTMLElement | null) ||
+    getTgComposeEl();
+  if (chatInput && typeof chatInput.getBoundingClientRect === "function") {
+    const r = chatInput.getBoundingClientRect();
+    if (r.width > 40 && r.height > 16) {
+      btn.style.left = Math.round(Math.min(r.right + 8, (window.innerWidth || 800) - 72)) + "px";
+      btn.style.top = Math.round(r.top + r.height / 2) + "px";
+      btn.style.right = "auto";
+      btn.style.bottom = "auto";
+      btn.style.transform = "translateY(-50%)";
+      return;
+    }
+  }
+
+  btn.style.left = "auto";
+  btn.style.right = "12px";
+  btn.style.top = "auto";
+  btn.style.bottom = "18px";
+  btn.style.transform = "none";
 }
 
 function ensureTgOutboundButton(store: TgSendGuardStore): void {
@@ -379,7 +401,13 @@ function buildTgSendGuardDefs(): string {
     "var configureTgOutbound=" + configureTgOutbound.toString() + ";",
     "var readTgCompose=" + readTgCompose.toString() + ";",
     "var sendTgTranslatedText=" + sendTgTranslatedText.toString() + ";",
-    "var getTgSendGuardStatus=" + getTgSendGuardStatus.toString() + ";"
+    "var getTgSendGuardStatus=" + getTgSendGuardStatus.toString() + ";",
+    // CommonJS namespace / exports 别名（与 wa-send-guard 同模式）
+    "var exports={TG_SEND_GUARD_VERSION:TG_SEND_GUARD_VERSION};",
+    "var redaction_js_1={redactText:redactText};",
+    "var wa_visible_redaction_js_1={hashStr:hashStr};",
+    "var wa_send_guard_js_1={SEND_GUARD_PLACEHOLDER:SEND_GUARD_PLACEHOLDER,detectOutboundSensitiveTypes:detectOutboundSensitiveTypes};",
+    "var tg_adapter_js_1={TG_COMPOSE_SELS:TG_COMPOSE_SELS,TG_SEND_SELS:TG_SEND_SELS};"
   ].join("\n");
 }
 
