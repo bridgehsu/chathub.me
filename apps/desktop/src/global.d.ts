@@ -77,6 +77,9 @@ interface HxWaBridge {
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
   setBounds(r: { x: number; y: number; width: number; height: number }): void;
   setVisible(v: boolean): void;
+  /** 桌面窗口全屏（保留侧栏/顶栏）；WA 焦点下主进程拦 Esc 并通知退出 */
+  setChromeExpanded?(expanded: boolean): void;
+  onExitExpand?(cb: () => void): () => void;
   reload(): void;
   openDevTools(): void;
   clearSession(): Promise<{ cleared: boolean; need_reopen?: boolean; error?: string }>;

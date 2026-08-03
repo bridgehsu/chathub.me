@@ -107,6 +107,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [newGroupName, setNewGroupName] = useState("新分组");
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
+  /** 桌面窗口全屏：保留顶栏与侧栏，仅放大工作区 */
+  const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
@@ -761,8 +763,44 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, ws.selectedEnvId, backendOnline]);
 
+  const exitWindowFullscreen = () => setWindowFullscreen(false);
+  const toggleWindowFullscreen = () => {
+    setWindowFullscreen((v) => {
+      const next = !v;
+      if (next) ws.closePanel();
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!windowFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitWindowFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    const offMain = window.hx?.wa?.onExitExpand?.(() => exitWindowFullscreen());
+    window.hx?.wa?.setChromeExpanded?.(true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offMain?.();
+      window.hx?.wa?.setChromeExpanded?.(false);
+    };
+  }, [windowFullscreen]);
+
   return (
-    <div className="hx-root hx-starfield hx-shell-wrap">
+    <div
+      className={[
+        "hx-root",
+        "hx-starfield",
+        "hx-shell-wrap",
+        windowFullscreen ? "hx-shell-wrap--window-fullscreen" : ""
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
         <span>当前版本 <b>{currentVersion}</b></span>
@@ -857,7 +895,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           </>
         )}
         <div className="hx-shell__col" aria-label="工具栏">
-          <Toolbar activePanel={ws.activePanel} role={user.role} onOpen={ws.togglePanel} onPermissionDenied={onPermissionDenied} onOpenInternalChat={() => setImOpen(true)} />
+          <Toolbar
+            activePanel={ws.activePanel}
+            role={user.role}
+            windowFullscreen={windowFullscreen}
+            onToggleFullscreen={toggleWindowFullscreen}
+            onOpen={ws.togglePanel}
+            onPermissionDenied={onPermissionDenied}
+            onOpenInternalChat={() => setImOpen(true)}
+          />
         </div>
       </div>
 
