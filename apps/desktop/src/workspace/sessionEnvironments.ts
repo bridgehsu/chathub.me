@@ -37,10 +37,22 @@ function isCurrentFingerprintConfig(value: unknown): value is FingerprintConfig 
   const config = value as { cpu_cores?: unknown; memory?: unknown };
   return (config.cpu_cores === "system_default" || [2, 4, 8, 12].includes(config.cpu_cores as number)) && (config.memory === "system_default" || [4, 8, 16, 32].includes(config.memory as number));
 }
+/** 旧本地缓存可能缺少 WebGL 字段；补空字符串以匹配当前 FingerprintConfig。 */
+function normalizeFingerprintConfig(value: FingerprintConfig): FingerprintConfig {
+  return {
+    ...value,
+    webgl_vendor: typeof value.webgl_vendor === "string" ? value.webgl_vendor : "",
+    webgl_renderer: typeof value.webgl_renderer === "string" ? value.webgl_renderer : ""
+  };
+}
 export function loadFingerprintConfigs(user: AuthUser): Record<string, FingerprintConfig> {
   try {
     const raw = JSON.parse(localStorage.getItem(fingerprintStorageKey(user)) || "{}") as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(raw).filter(([, config]) => isCurrentFingerprintConfig(config))) as Record<string, FingerprintConfig>;
+    return Object.fromEntries(
+      Object.entries(raw)
+        .filter(([, config]) => isCurrentFingerprintConfig(config))
+        .map(([id, config]) => [id, normalizeFingerprintConfig(config as FingerprintConfig)])
+    );
   } catch { return {}; }
 }
 export function saveFingerprintConfig(user: AuthUser, envId: string, fingerprint: FingerprintConfig): void {

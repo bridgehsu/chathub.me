@@ -1,16 +1,8 @@
 import { Switch, Select, Input } from "@hx/ui";
 import type { SelectOption } from "@hx/ui";
-import type { CpuCores, MemoryGb, FingerprintSnapshot } from "../../../api/sessionEnvApi";
+import type { FingerprintConfig, FingerprintSnapshot } from "../../../api/sessionEnvApi";
 
-export type FingerprintConfig = {
-  enabled: boolean;
-  browser: string; os: string; user_agent: string; cpu_cores: CpuCores; memory: MemoryGb;
-  webgl_metadata: string; webgl_vendor: string; webgl_renderer: string;
-  webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
-  battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
-  allowed_port_range: string;
-  snapshot: FingerprintSnapshot;
-};
+export type { FingerprintConfig };
 
 export function createFingerprintSnapshot(): FingerprintSnapshot {
   const instance_id = typeof crypto !== "undefined" && crypto.randomUUID
