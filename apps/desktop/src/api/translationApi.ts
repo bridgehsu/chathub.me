@@ -13,7 +13,7 @@ export interface TranslateReceivedInput {
   retry_count_limit?: number;
   direction?: "inbound" | "outbound_preview";
   trace_id?: string;
-  platform?: "whatsapp" | "desktop";
+  platform?: "whatsapp" | "telegram" | "desktop";
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
   message_fingerprint_hash?: string;
@@ -44,7 +44,7 @@ export interface TranslationMediaPreflightInput {
   media_fingerprint_hash: string;
   target_lang: string;
   source_lang?: string;
-  platform?: "whatsapp" | "desktop";
+  platform?: "whatsapp" | "telegram" | "desktop";
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
   message_fingerprint_hash?: string;
@@ -71,7 +71,7 @@ export interface TranslationMediaRecognizeInput {
   media_fingerprint_hash: string;
   target_lang: string;
   source_lang?: string;
-  platform?: "whatsapp" | "desktop";
+  platform?: "whatsapp" | "telegram" | "desktop";
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
   message_fingerprint_hash?: string;
@@ -249,7 +249,14 @@ async function worker(
   queue: TranslationRuntimeTarget[],
   out: TranslationRuntimeApplyResult[],
   stats: VisibleRetranslateResult["stats"],
-  opts: { accountEnvId: string; provider: "google" | "mock"; fallbackProvider: "mock" | "none"; retryCountLimit: number; direction: "inbound" | "outbound_preview" },
+  opts: {
+    accountEnvId: string;
+    provider: "google" | "mock";
+    fallbackProvider: "mock" | "none";
+    retryCountLimit: number;
+    direction: "inbound" | "outbound_preview";
+    platform?: "whatsapp" | "telegram" | "desktop";
+  },
   client: ApiClient,
   generation: number
 ): Promise<void> {
@@ -356,7 +363,7 @@ async function worker(
         retry_count_limit: opts.retryCountLimit,
         direction: opts.direction,
         trace_id: target.trace_id,
-        platform: "whatsapp",
+        platform: opts.platform ?? "whatsapp",
         account_env_id: opts.accountEnvId,
         conversation_fingerprint_hash: target.conversation_fingerprint_hash,
         message_fingerprint_hash: target.message_fingerprint_hash
@@ -427,7 +434,15 @@ async function worker(
 
 export async function retranslateVisibleTargets(
   targets: TranslationRuntimeTarget[],
-  opts: { accountEnvId: string; provider?: "google" | "mock"; fallbackProvider?: "mock" | "none"; retryCountLimit?: number; maxConcurrency?: number; direction?: "inbound" | "outbound_preview" },
+  opts: {
+    accountEnvId: string;
+    provider?: "google" | "mock";
+    fallbackProvider?: "mock" | "none";
+    retryCountLimit?: number;
+    maxConcurrency?: number;
+    direction?: "inbound" | "outbound_preview";
+    platform?: "whatsapp" | "telegram" | "desktop";
+  },
   client: ApiClient = apiClient
 ): Promise<VisibleRetranslateResult> {
   const queue = [...targets];
@@ -461,7 +476,8 @@ export async function retranslateVisibleTargets(
     provider: opts.provider ?? "google",
     fallbackProvider: opts.fallbackProvider ?? "mock",
     retryCountLimit: reliabilityStats.retry_count_limit,
-    direction: opts.direction ?? "inbound"
+    direction: opts.direction ?? "inbound",
+    platform: opts.platform ?? "whatsapp"
   }, client, generation)));
   return { results, stats };
 }

@@ -1,0 +1,784 @@
+/**
+ * Telegram WebContentsView 生命周期（Phase 1–3）。
+ * 与 WA 视图缓存隔离；归档 / 心跳 / 媒体译由 main 侧注入驱动。
+ */
+import { session, WebContentsView, type BrowserWindow, type Session, type WebContents } from "electron";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
+import { telegramPlugin, isPlatformEnabled, partitionFor } from "./platforms";
+import {
+  applySessionPermissionPolicy,
+  applySessionPortScanProtection,
+  buildFingerprintRuntime,
+  buildPrivacyApiInjection,
+  buildWebRtcPolicyInjection,
+  environmentUserAgent,
+  fingerprintConfigDigest,
+  type FingerprintRuntime
+} from "./wa-fingerprint-policy.js";
+import { TG_UI_PROBE_JS } from "./tg-adapter";
+import {
+  buildTgApplyTranslationResultsInjection,
+  buildTgCollectTranslationTargetsInjection,
+  buildTgRestoreTranslationInjection,
+  buildTgTranslationDomStatusInjection,
+  type TgTranslationApplyResult
+} from "./tg-translation-dom";
+import {
+  buildTgSendGuardEnableInjection,
+  buildTgSendGuardDisableInjection,
+  buildTgOutboundConfigInjection,
+  buildTgReadComposeInjection,
+  buildTgSendTranslatedTextInjection,
+  buildTgSendGuardStatusInjection
+} from "./tg-send-guard";
+import {
+  buildTgRecentDlpEnableInjection,
+  buildTgRecentDlpDisableInjection,
+  buildTgRecentDlpUnlockInjection,
+  buildTgRecentDlpStatusInjection
+} from "./tg-recent-dlp";
+import {
+  buildTgAutoRedactionEnableInjection,
+  buildTgAutoRedactionDisableInjection
+} from "./tg-auto-redaction";
+import {
+  buildTgEnsureMediaButtonsInjection,
+  buildTgDrainMediaTranslationRequestsInjection,
+  buildTgMediaBusyInjection,
+  buildTgApplyMediaResultsInjection,
+  buildTgDrainMediaCancelsInjection,
+  buildTgResetStuckMediaInjection
+} from "./tg-media-translation";
+import { buildTgSendTextInjection } from "./tg-text-send";
+import { buildTgSendMediaInjection, type TgMaterialSendPayload } from "./tg-material-send";
+
+export type TgEnvProxyConfig = {
+  enabled: boolean;
+  type: string;
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+};
+
+type CachedTgView = {
+  view: WebContentsView;
+  partition: string;
+  environmentHash: string;
+  accountEnvId: string;
+  createdAt: number;
+  lastActivatedAt: number;
+  lastLoadError: { code: number; desc: string } | null;
+  fingerprintDigest: string;
+  fingerprintRuntime: FingerprintRuntime | null;
+  proxyConfigured: boolean;
+  detachedFromHierarchy?: boolean;
+};
+
+export type TgViewStatus = {
+  state: string;
+  urlHost: string;
+  title: string;
+  errorCode?: number;
+  errorDesc?: string;
+  proxyConfigured?: boolean;
+  fingerprint_runtime?: FingerprintRuntime | null;
+  platform: "telegram";
+};
+
+type Deps = {
+  getMainWindow: () => BrowserWindow | null;
+  diagLog: (action: string, extra?: Record<string, string | number | boolean>) => void;
+  applySessionProxy: (ses: Session, proxy: TgEnvProxyConfig | null) => Promise<boolean>;
+};
+
+const cachedTgViews = new Map<string, CachedTgView>();
+const inflightTgCreates = new Map<string, Promise<CachedTgView | null>>();
+let tgView: WebContentsView | null = null;
+
+/** 与 WA sendGuardDesired 同模式：登录/重载后自动重注入 译发 */
+let tgSafetyDesired: {
+  enabled: boolean;
+  target_lang: string;
+  source_lang: string;
+} = { enabled: false, target_lang: "en", source_lang: "auto" };
+
+export function setTgSafetyDesired(opts: {
+  enabled: boolean;
+  target_lang?: string;
+  source_lang?: string;
+}): void {
+  tgSafetyDesired.enabled = opts.enabled;
+  if (typeof opts.target_lang === "string" && opts.target_lang.trim()) {
+    tgSafetyDesired.target_lang = opts.target_lang.trim();
+  }
+  if (typeof opts.source_lang === "string" && opts.source_lang.trim()) {
+    tgSafetyDesired.source_lang = opts.source_lang.trim();
+  }
+}
+
+export function getTgSafetyDesired(): typeof tgSafetyDesired {
+  return { ...tgSafetyDesired };
+}
+let currentTgEnvironmentHash: string | null = null;
+let currentTgAccountEnvId: string | null = null;
+let statusListener: ((status: TgViewStatus) => void) | null = null;
+
+function stableEnvironmentHash(parts: string[]): string {
+  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
+}
+
+function isTelegramDocumentUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && /(^|\.)telegram\.org$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function setCurrentTgView(entry: CachedTgView | null): void {
+  tgView = entry?.view ?? null;
+  currentTgEnvironmentHash = entry?.environmentHash ?? null;
+  currentTgAccountEnvId = entry?.accountEnvId ?? null;
+}
+
+function hideCachedTgView(entry: CachedTgView): void {
+  try {
+    entry.view.setVisible(false);
+  } catch {
+    /* ignore */
+  }
+  try {
+    entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+  } catch {
+    /* ignore */
+  }
+  const win = depsRef?.getMainWindow();
+  if (process.platform === "darwin" && win && !win.isDestroyed()) {
+    try {
+      win.contentView.removeChildView(entry.view);
+      entry.detachedFromHierarchy = true;
+    } catch {
+      entry.detachedFromHierarchy = true;
+    }
+  }
+}
+
+function attachCachedTgView(entry: CachedTgView): void {
+  const win = depsRef?.getMainWindow();
+  if (!win || win.isDestroyed()) return;
+  try {
+    const attached = win.contentView.children.includes(entry.view);
+    if (!attached) win.contentView.addChildView(entry.view);
+    entry.detachedFromHierarchy = false;
+  } catch {
+    /* ignore */
+  }
+}
+
+function resolveTgViewState(entry: CachedTgView, wc: WebContents): string {
+  if (entry.lastLoadError) return "error";
+  if (wc.isLoading()) return "loading";
+  const url = wc.getURL();
+  if (!isTelegramDocumentUrl(url)) return "error";
+  return "loaded";
+}
+
+function buildStatus(entry: CachedTgView | null): TgViewStatus {
+  if (!entry || entry.view.webContents.isDestroyed()) {
+    return { state: "disabled", urlHost: "", title: "", platform: "telegram" };
+  }
+  const wc = entry.view.webContents;
+  const state = resolveTgViewState(entry, wc);
+  let urlHost = "";
+  try {
+    urlHost = new URL(wc.getURL() || telegramPlugin.url).host;
+  } catch {
+    urlHost = "";
+  }
+  return {
+    state,
+    urlHost,
+    title: wc.getTitle() || "",
+    errorCode: entry.lastLoadError?.code,
+    errorDesc: entry.lastLoadError?.desc,
+    proxyConfigured: entry.proxyConfigured,
+    fingerprint_runtime: entry.fingerprintRuntime,
+    platform: "telegram"
+  };
+}
+
+function sendTgStatus(state?: string): void {
+  const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) ?? null : null;
+  const status = buildStatus(entry);
+  if (state) status.state = state;
+  statusListener?.(status);
+}
+
+let depsRef: Deps | null = null;
+
+export function initTelegramViewModule(deps: Deps): void {
+  depsRef = deps;
+}
+
+export function onTelegramStatus(listener: (status: TgViewStatus) => void): void {
+  statusListener = listener;
+}
+
+export function isTelegramEnabled(): boolean {
+  return isPlatformEnabled(telegramPlugin);
+}
+
+export function normalizeTelegramEnvironmentPayload(payload: unknown): {
+  partition: string;
+  environmentHash: string;
+  accountEnvId: string;
+  fingerprint?: Record<string, unknown>;
+  proxy?: TgEnvProxyConfig;
+} | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as Record<string, unknown>;
+  const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
+  const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
+  const accountEnvId =
+    typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
+  if (!tenantId || !userId) return null;
+  // 与 WA 区分：hash 含 platform，避免同 env id 撞分区语义
+  const environmentHash = stableEnvironmentHash([tenantId, userId, accountEnvId, "telegram"]);
+  const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
+  const proxy: TgEnvProxyConfig | undefined = proxyRaw
+    ? {
+        enabled: proxyRaw.enabled === true,
+        type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
+        host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
+        port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
+        username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
+        password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
+      }
+    : undefined;
+  return {
+    partition: partitionFor(telegramPlugin, environmentHash),
+    environmentHash,
+    accountEnvId,
+    fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
+    proxy
+  };
+}
+
+async function createTelegramView(
+  partition: string,
+  environmentHash: string,
+  accountEnvId: string,
+  fingerprint?: Record<string, unknown>,
+  proxy?: TgEnvProxyConfig
+): Promise<CachedTgView | null> {
+  if (!isTelegramEnabled() || !depsRef) return null;
+  const win = depsRef.getMainWindow();
+  if (!win || win.isDestroyed()) return null;
+
+  const existing = cachedTgViews.get(environmentHash);
+  if (existing) return existing;
+  const inflight = inflightTgCreates.get(environmentHash);
+  if (inflight) return inflight;
+
+  const createPromise = (async (): Promise<CachedTgView | null> => {
+    const raced = cachedTgViews.get(environmentHash);
+    if (raced) return raced;
+    const ses = session.fromPartition(partition);
+    const ua = environmentUserAgent(fingerprint ?? null);
+    ses.setUserAgent(ua);
+    applySessionPermissionPolicy(ses, fingerprint);
+    applySessionPortScanProtection(ses, fingerprint);
+    const digest = fingerprintConfigDigest(fingerprint);
+    const runtime = buildFingerprintRuntime({
+      partitionHash: environmentHash,
+      fingerprint,
+      uaApplied: ua,
+      rebuildRequired: false
+    });
+    const proxyConfigured = await depsRef!.applySessionProxy(ses, proxy ?? null);
+    const again = cachedTgViews.get(environmentHash);
+    if (again) return again;
+
+    const view = new WebContentsView({
+      webPreferences: {
+        session: ses,
+        preload: path.join(__dirname, telegramPlugin.preloadFileName),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+    const entry: CachedTgView = {
+      view,
+      partition,
+      environmentHash,
+      accountEnvId,
+      createdAt: Date.now(),
+      lastActivatedAt: 0,
+      lastLoadError: null,
+      fingerprintDigest: digest,
+      fingerprintRuntime: runtime,
+      proxyConfigured
+    };
+    cachedTgViews.set(environmentHash, entry);
+    win.contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    view.setVisible(false);
+    try {
+      view.setBackgroundColor("#0b1220");
+    } catch {
+      /* ignore */
+    }
+
+    const wc = view.webContents;
+    // 拒绝弹窗，避免多窗口泄漏（与 WA 同策略）
+    wc.setWindowOpenHandler(() => ({ action: "deny" }));
+    const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
+    const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
+    const injectFingerprintPolicies = (): void => {
+      if (wc.isDestroyed()) return;
+      void wc.executeJavaScript(webrtcInjection, true).catch(() => undefined);
+      void wc.executeJavaScript(privacyInjection, true).catch(() => undefined);
+    };
+    wc.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) injectFingerprintPolicies();
+    });
+    wc.on("dom-ready", () => injectFingerprintPolicies());
+
+    const sendCurrentStatus = (state: string): void => {
+      if (currentTgEnvironmentHash === environmentHash) sendTgStatus(state);
+    };
+
+    wc.on("did-start-loading", () => {
+      entry.lastLoadError = null;
+      sendCurrentStatus("loading");
+    });
+    let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
+    const clearLoginWatch = (): void => {
+      if (loginWatchTimer) {
+        clearInterval(loginWatchTimer);
+        loginWatchTimer = null;
+      }
+    };
+    const enablePostLoginSafetyIfNeeded = async (reason: string): Promise<void> => {
+      if (currentTgEnvironmentHash !== environmentHash || wc.isDestroyed()) return;
+      if (!tgSafetyDesired.enabled) {
+        // 未由渲染层显式 enable 时，仍至少装一次默认 译发（登录后）
+        try {
+          await tgEnablePostLoginSafety({
+            target_lang: tgSafetyDesired.target_lang,
+            source_lang: tgSafetyDesired.source_lang
+          });
+          tgSafetyDesired.enabled = true;
+          depsRef?.diagLog("tg_post_login_safety_enabled", { reason, no_chat_text_logged: true });
+        } catch (e) {
+          depsRef?.diagLog("tg_post_login_safety_error", {
+            reason,
+            error: String(e).slice(0, 120),
+            no_chat_text_logged: true
+          });
+        }
+        return;
+      }
+      try {
+        await tgEnablePostLoginSafety({
+          target_lang: tgSafetyDesired.target_lang,
+          source_lang: tgSafetyDesired.source_lang
+        });
+        depsRef?.diagLog("tg_post_login_safety_reenabled", { reason, no_chat_text_logged: true });
+      } catch (e) {
+        depsRef?.diagLog("tg_post_login_safety_error", {
+          reason,
+          error: String(e).slice(0, 120),
+          no_chat_text_logged: true
+        });
+      }
+    };
+    const scheduleLoginWatch = (): void => {
+      clearLoginWatch();
+      let ticks = 0;
+      loginWatchTimer = setInterval(() => {
+        ticks += 1;
+        if (wc.isDestroyed() || ticks > 180) {
+          clearLoginWatch();
+          return;
+        }
+        void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
+          const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
+          if (!p.sessionReady) return;
+          clearLoginWatch();
+          depsRef?.diagLog("tg_login_completed_enable_safety", {
+            tick: ticks,
+            hasChatlist: Boolean(p.hasChatlist),
+            hasBubbles: Boolean(p.hasBubbles),
+            no_chat_text_logged: true
+          });
+          await enablePostLoginSafetyIfNeeded("login_watch");
+        }).catch(() => undefined);
+      }, 2000);
+    };
+
+    wc.on("did-finish-load", () => {
+      const url = wc.getURL();
+      if (!isTelegramDocumentUrl(url)) {
+        if (!entry.lastLoadError) entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
+        sendCurrentStatus("error");
+        return;
+      }
+      entry.lastLoadError = null;
+      sendCurrentStatus("loaded");
+      void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
+        const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
+        depsRef?.diagLog("tg_ui_probe", {
+          loginLikely: Boolean(p.loginLikely),
+          sessionReady: Boolean(p.sessionReady),
+          hasChatlist: Boolean(p.hasChatlist),
+          hasBubbles: Boolean(p.hasBubbles),
+          hasQr: Boolean(p.hasQr),
+          no_chat_text_logged: true
+        });
+        if (p.sessionReady && currentTgEnvironmentHash === environmentHash) {
+          await enablePostLoginSafetyIfNeeded("did_finish_load");
+        } else {
+          scheduleLoginWatch();
+        }
+      }).catch(() => {
+        scheduleLoginWatch();
+      });
+    });
+    wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return;
+      entry.lastLoadError = { code, desc };
+      depsRef?.diagLog("tg_load_failed", { code, desc });
+      sendCurrentStatus("error");
+    });
+    wc.on("render-process-gone", (_e, details) => {
+      depsRef?.diagLog("tg_render_gone", { reason: details.reason });
+      const wasCurrent = currentTgEnvironmentHash === environmentHash;
+      cachedTgViews.delete(environmentHash);
+      if (wasCurrent) {
+        setCurrentTgView(null);
+        sendTgStatus("crashed");
+      }
+    });
+    wc.on("page-title-updated", () => {
+      if (currentTgEnvironmentHash !== environmentHash) return;
+      sendTgStatus(resolveTgViewState(entry, wc));
+    });
+
+    wc.setUserAgent(ua);
+    void wc.loadURL(telegramPlugin.url);
+    depsRef?.diagLog("tg_view_created", {
+      environment_hash: environmentHash,
+      fingerprint_digest: digest,
+      no_chat_text_logged: true
+    });
+    return entry;
+  })();
+
+  inflightTgCreates.set(environmentHash, createPromise);
+  try {
+    return await createPromise;
+  } finally {
+    inflightTgCreates.delete(environmentHash);
+  }
+}
+
+export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: boolean; error?: string }> {
+  if (!isTelegramEnabled()) return { ok: false, error: "telegram_disabled" };
+  const env = normalizeTelegramEnvironmentPayload(payload);
+  if (!env) return { ok: false, error: "invalid_environment" };
+
+  // 隐藏其它 TG 缓存视图
+  for (const [hash, entry] of cachedTgViews) {
+    if (hash !== env.environmentHash) hideCachedTgView(entry);
+  }
+
+  let entry = cachedTgViews.get(env.environmentHash) ?? null;
+  if (!entry) {
+    entry = await createTelegramView(
+      env.partition,
+      env.environmentHash,
+      env.accountEnvId,
+      env.fingerprint,
+      env.proxy
+    );
+  }
+  if (!entry) return { ok: false, error: "create_failed" };
+
+  attachCachedTgView(entry);
+  setCurrentTgView(entry);
+  entry.lastActivatedAt = Date.now();
+  entry.accountEnvId = env.accountEnvId;
+  sendTgStatus(resolveTgViewState(entry, entry.view.webContents));
+  return { ok: true };
+}
+
+export function setTelegramBounds(bounds: { x: number; y: number; width: number; height: number }): { ok: boolean } {
+  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
+  try {
+    tgView.setBounds(bounds);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function setTelegramVisible(visible: boolean): { ok: boolean } {
+  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
+  try {
+    if (visible) {
+      const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+      if (entry) attachCachedTgView(entry);
+      tgView.setVisible(true);
+    } else {
+      tgView.setVisible(false);
+      tgView.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
+      // darwin：卸下以免盖住 React / 其它平台
+      if (process.platform === "darwin") {
+        const win = depsRef?.getMainWindow();
+        const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+        if (win && !win.isDestroyed() && entry) {
+          try {
+            win.contentView.removeChildView(entry.view);
+            entry.detachedFromHierarchy = true;
+          } catch {
+            entry.detachedFromHierarchy = true;
+          }
+        }
+      }
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** 切换到 WA 时调用：隐藏全部 TG 视图 */
+export function hideAllTelegramViews(): void {
+  for (const entry of cachedTgViews.values()) hideCachedTgView(entry);
+  if (tgView) {
+    try {
+      tgView.setVisible(false);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function getTelegramStatus(): TgViewStatus {
+  const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) ?? null : null;
+  return buildStatus(entry);
+}
+
+export function reloadTelegram(): { ok: boolean } {
+  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
+  tgView.webContents.reload();
+  return { ok: true };
+}
+
+export function closeTelegramEnvironment(accountEnvId?: string): { ok: boolean } {
+  if (accountEnvId) {
+    for (const [hash, entry] of cachedTgViews) {
+      if (entry.accountEnvId === accountEnvId) {
+        try {
+          entry.view.webContents.close();
+        } catch {
+          /* ignore */
+        }
+        cachedTgViews.delete(hash);
+        if (currentTgEnvironmentHash === hash) setCurrentTgView(null);
+      }
+    }
+    return { ok: true };
+  }
+  if (currentTgEnvironmentHash) {
+    const entry = cachedTgViews.get(currentTgEnvironmentHash);
+    if (entry) {
+      try {
+        entry.view.webContents.close();
+      } catch {
+        /* ignore */
+      }
+      cachedTgViews.delete(currentTgEnvironmentHash);
+    }
+    setCurrentTgView(null);
+  }
+  return { ok: true };
+}
+
+async function execTg(js: string): Promise<unknown> {
+  if (!tgView || tgView.webContents.isDestroyed()) return { error: "tg_not_ready" };
+  try {
+    return await tgView.webContents.executeJavaScript(js, true);
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+export async function tgCollectVisible(limit = 20): Promise<unknown> {
+  return execTg(buildTgCollectTranslationTargetsInjection(limit));
+}
+
+export async function tgApplyResults(results: TgTranslationApplyResult[]): Promise<unknown> {
+  return execTg(buildTgApplyTranslationResultsInjection(results));
+}
+
+export async function tgRestoreTranslation(): Promise<unknown> {
+  return execTg(buildTgRestoreTranslationInjection());
+}
+
+export async function tgTranslationStatus(): Promise<unknown> {
+  return execTg(buildTgTranslationDomStatusInjection());
+}
+
+export function getCurrentTgAccountEnvId(): string | null {
+  return currentTgAccountEnvId;
+}
+
+export function getActiveTelegramWebContents(): WebContents | null {
+  if (!tgView || tgView.webContents.isDestroyed()) return null;
+  return tgView.webContents;
+}
+
+export function listTelegramWebContents(): WebContents[] {
+  const out: WebContents[] = [];
+  for (const entry of cachedTgViews.values()) {
+    if (!entry.view.webContents.isDestroyed()) out.push(entry.view.webContents);
+  }
+  if (out.length === 0 && tgView && !tgView.webContents.isDestroyed()) {
+    out.push(tgView.webContents);
+  }
+  return out;
+}
+
+export async function tgEnsureMediaButtons(): Promise<unknown> {
+  return execTg(buildTgEnsureMediaButtonsInjection());
+}
+
+export async function tgDrainMediaRequests(): Promise<unknown> {
+  return execTg(buildTgDrainMediaTranslationRequestsInjection());
+}
+
+export async function tgSetMediaBusy(input: {
+  message_id: string;
+  kind: "image" | "audio";
+  busy: boolean;
+}): Promise<unknown> {
+  return execTg(buildTgMediaBusyInjection(input));
+}
+
+export async function tgApplyMediaResults(
+  results: Array<{
+    message_id: string;
+    kind: "image" | "audio";
+    ok: boolean;
+    recognized_text?: string;
+    translated_text?: string;
+    skipped_same_language?: boolean;
+    error_safe_message?: string;
+  }>
+): Promise<unknown> {
+  return execTg(buildTgApplyMediaResultsInjection(results));
+}
+
+export async function tgDrainMediaCancels(): Promise<unknown> {
+  return execTg(buildTgDrainMediaCancelsInjection());
+}
+
+export async function tgResetStuckMedia(): Promise<unknown> {
+  return execTg(buildTgResetStuckMediaInjection());
+}
+
+export async function tgSendText(text: string): Promise<unknown> {
+  return execTg(buildTgSendTextInjection(text));
+}
+
+export async function tgSendMedia(payload: TgMaterialSendPayload): Promise<unknown> {
+  return execTg(buildTgSendMediaInjection(payload));
+}
+
+export async function tgEnableSendGuard(opts?: {
+  target_lang?: string;
+  source_lang?: string;
+}): Promise<unknown> {
+  setTgSafetyDesired({
+    enabled: true,
+    target_lang: opts?.target_lang,
+    source_lang: opts?.source_lang
+  });
+  return execTg(
+    buildTgSendGuardEnableInjection({
+      target_lang: opts?.target_lang || tgSafetyDesired.target_lang,
+      source_lang: opts?.source_lang || tgSafetyDesired.source_lang
+    })
+  );
+}
+
+export async function tgDisableSendGuard(): Promise<unknown> {
+  setTgSafetyDesired({ enabled: false });
+  return execTg(buildTgSendGuardDisableInjection());
+}
+
+export async function tgConfigureOutbound(opts: { target_lang?: string; source_lang?: string }): Promise<unknown> {
+  setTgSafetyDesired({
+    enabled: tgSafetyDesired.enabled,
+    target_lang: opts.target_lang,
+    source_lang: opts.source_lang
+  });
+  return execTg(buildTgOutboundConfigInjection(opts));
+}
+
+export async function tgReadCompose(): Promise<unknown> {
+  return execTg(buildTgReadComposeInjection());
+}
+
+export async function tgSendTranslatedText(text: string): Promise<unknown> {
+  return execTg(buildTgSendTranslatedTextInjection(text));
+}
+
+export async function tgSendGuardStatus(): Promise<unknown> {
+  return execTg(buildTgSendGuardStatusInjection());
+}
+
+export async function tgEnableRecentDlp(): Promise<unknown> {
+  return execTg(buildTgRecentDlpEnableInjection());
+}
+
+export async function tgDisableRecentDlp(): Promise<unknown> {
+  return execTg(buildTgRecentDlpDisableInjection());
+}
+
+export async function tgUnlockRecentDlp(): Promise<unknown> {
+  return execTg(buildTgRecentDlpUnlockInjection());
+}
+
+export async function tgRecentDlpStatus(): Promise<unknown> {
+  return execTg(buildTgRecentDlpStatusInjection());
+}
+
+export async function tgEnableAutoRedaction(): Promise<unknown> {
+  return execTg(buildTgAutoRedactionEnableInjection());
+}
+
+export async function tgDisableAutoRedaction(): Promise<unknown> {
+  return execTg(buildTgAutoRedactionDisableInjection());
+}
+
+/** 登录后启用 Phase 2 安全能力（Send Guard / 脱敏 / 最近消息锁） */
+export async function tgEnablePostLoginSafety(opts?: {
+  target_lang?: string;
+  source_lang?: string;
+}): Promise<void> {
+  await tgEnableSendGuard(opts);
+  await tgConfigureOutbound({
+    target_lang: opts?.target_lang || "en",
+    source_lang: opts?.source_lang || "auto"
+  });
+  await tgEnableAutoRedaction();
+  await tgEnableRecentDlp();
+}

@@ -1,9 +1,11 @@
 # Telegram 接入落地方案（基于现有 WhatsApp 架构）
 
-> 状态：方案文档（不改代码）  
-> 日期：2026-07-22  
+> 状态：方案文档；进度见 `TELEGRAM_PHASE0_PHASE1_PROGRESS.md` / `TELEGRAM_PHASE2_PROGRESS.md` / `TELEGRAM_PHASE3_PROGRESS.md`；实机清单见 `TELEGRAM_MANUAL_TEST_CHECKLIST.md`  
+> 日期：2026-07-22（进度更新 2026-08-03）  
+
+
 > 配套：`docs/ARCHITECTURE_DRAFT.md`、`docs/MILESTONES.md`、`docs/MVP2_WEB_CONTENTS_VIEW_ARCHITECTURE.md`、`docs/MVP3_DOM_ADAPTER_ARCHITECTURE.md`  
-> 前提：当前生产主链路是 **WhatsApp Web + Electron WebContentsView + DOM/Store 注入**；Telegram 仅有类型/UI 占位，无实现。
+> 前提：生产主链路仍是 WhatsApp Web + Electron WebContentsView；Telegram 已完成 Phase 0–3 桌面接入（含归档/Presence/接管遮罩/媒体点译/素材·TTS），管理端 polish 见 Phase 5。
 
 ---
 

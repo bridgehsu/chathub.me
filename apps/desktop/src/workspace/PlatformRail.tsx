@@ -13,9 +13,8 @@ const GLYPH: Record<Platform, string> = {
   chrome: "CR"
 };
 
-/** Telegram / Instagram 显示「后续接入」，其余占位平台显示「即将上线」。 */
+/** Instagram 等仍占位；Telegram 已启用不再显示「后续接入」。 */
 const NOTE: Partial<Record<Platform, string>> = {
-  telegram: "后续接入",
   instagram: "后续接入"
 };
 

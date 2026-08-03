@@ -12,8 +12,10 @@ export interface TranslateConfirmModalProps {
   open: boolean;
   original: string;
   accountEnvId: string;
+  /** 当前平台：决定译发 API 与写回哪一侧 WebContentsView */
+  platform?: "whatsapp" | "telegram";
   onCancel: () => void;
-  /** 确认发送前调用：用于先露出 WhatsApp 视图 */
+  /** 确认发送前调用：用于先露出 IM 视图 */
   onBeforeSend?: () => void;
   onSent: () => void;
 }
@@ -23,7 +25,15 @@ export interface TranslateConfirmModalProps {
  * 同源语言跳过翻译直接可发原文；敏感内容由后端/本地拒绝且不发送。
  * 黑名单词命中：标记低质量、上报统计，且不可插入输入框/发送译文。
  */
-export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, onBeforeSend, onSent }: TranslateConfirmModalProps) {
+export function TranslateConfirmModal({
+  open,
+  original,
+  accountEnvId,
+  platform = "whatsapp",
+  onCancel,
+  onBeforeSend,
+  onSent
+}: TranslateConfirmModalProps) {
   const langs = readGlobalLanguageSettings();
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -86,7 +96,7 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
           fallback_provider: policy.fallback_provider,
           retry_count_limit: policy.retry_limit,
           direction: "outbound_preview",
-          platform: "whatsapp",
+          platform,
           account_env_id: accountEnvId
         });
         if (cancelled) return;
@@ -145,11 +155,16 @@ export function TranslateConfirmModal({ open, original, accountEnvId, onCancel, 
     setError(null);
     try {
       onBeforeSend?.();
-      // 等 React 露出 WA WebContentsView
+      // 等 React 露出对应平台 WebContentsView
       await new Promise((r) => setTimeout(r, 180));
-      const res = await window.hx?.wa?.sendTranslatedText?.({ text: payload, original_text: original.trim() || undefined });
-      if (!res || res.ok === false) {
-        setError(res?.error || res?.reason || "发送失败");
+      const sender =
+        platform === "telegram"
+          ? window.hx?.tg?.sendTranslatedText
+          : window.hx?.wa?.sendTranslatedText;
+      const res = await sender?.({ text: payload, original_text: original.trim() || undefined });
+      if (!res || (res as { ok?: boolean }).ok === false) {
+        const failed = res as { error?: string; reason?: string } | undefined;
+        setError(failed?.error || failed?.reason || "发送失败");
         return;
       }
       onSent();

@@ -32,7 +32,13 @@ import {
   type TranslationPolicyLoadSource
 } from "../../api/translationPolicy";
 
-export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
+export function TranslationPanel({
+  accountEnvId,
+  platform = "whatsapp"
+}: {
+  accountEnvId: string;
+  platform?: "whatsapp" | "telegram";
+}) {
   const ts = defaultTranslationSettings;
   const { user, reportPermissionDenied } = useAuth();
   const caps = desktopCapabilities(user?.role ?? "Agent");
@@ -135,38 +141,62 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
     void (async () => {
       try {
         // Send Guard 仅做敏感拦截；发送翻译改为输入框旁「译发」按钮
-        await window.hx?.wa?.sendGuard?.enable?.();
-        if (cancelled) return;
-        await window.hx?.wa?.translation?.configureOutbound?.({
-          enabled: false,
-          target_lang: sendTargetLang,
-          source_lang: sourceLang,
-          access_token: apiClient.tokens.getAccess()
-        });
+        if (platform === "telegram") {
+          await window.hx?.tg?.sendGuard?.enable?.({
+            target_lang: sendTargetLang,
+            source_lang: sourceLang
+          });
+          if (cancelled) return;
+          await window.hx?.tg?.translation?.configureOutbound?.({
+            enabled: false,
+            target_lang: sendTargetLang,
+            source_lang: sourceLang,
+            access_token: apiClient.tokens.getAccess()
+          });
+        } else {
+          await window.hx?.wa?.sendGuard?.enable?.();
+          if (cancelled) return;
+          await window.hx?.wa?.translation?.configureOutbound?.({
+            enabled: false,
+            target_lang: sendTargetLang,
+            source_lang: sourceLang,
+            access_token: apiClient.tokens.getAccess()
+          });
+        }
       } catch (err) {
         if (!cancelled) setOperationResult(err instanceof Error ? err.message : "发送翻译配置失败");
       }
     })();
     return () => { cancelled = true; };
-  }, [policyState.policy, sendTargetLang, sourceLang]);
+  }, [platform, policyState.policy, sendTargetLang, sourceLang]);
 
   const prepareGoogleTranslationSurface = useCallback(async () => {
+    if (platform === "telegram") {
+      await window.hx?.tg?.translation?.restore?.();
+      return;
+    }
     await window.hx?.wa?.bubble?.clear?.();
     await window.hx?.wa?.translation?.restore?.();
-  }, []);
+  }, [platform]);
 
   const collectVisible = useCallback(async (prepareSurface = false) => {
-    const bridge = window.hx?.wa?.translation;
-    if (!bridge) throw new Error("WhatsApp 翻译桥不可用。");
+    const bridge =
+      platform === "telegram" ? window.hx?.tg?.translation : window.hx?.wa?.translation;
+    if (!bridge) {
+      throw new Error(platform === "telegram" ? "Telegram 翻译桥不可用。" : "WhatsApp 翻译桥不可用。");
+    }
     if (prepareSurface) await prepareGoogleTranslationSurface();
     const collected = await bridge.collectVisible({ target_lang: targetLang, source_lang: sourceLang, limit: 30 });
+    if (collected && typeof collected === "object" && "error" in collected && (collected as { error?: string }).error) {
+      throw new Error(String((collected as { error?: string }).error));
+    }
     const conversationHash = collected.targets?.[0]?.conversation_fingerprint_hash;
     if (conversationHash) saveConversationLanguageSettings(conversationHash, { source_lang: sourceLang, target_lang: targetLang, send_target_lang: sendTargetLang });
     return {
       ...collected,
       targets: collected.targets ?? []
     };
-  }, [prepareGoogleTranslationSurface, sendTargetLang, sourceLang, targetLang]);
+  }, [platform, prepareGoogleTranslationSurface, sendTargetLang, sourceLang, targetLang]);
 
   const restoreVisibleTranslations = useCallback(async (message = "已恢复原展示") => {
     setWorking(true);
@@ -222,9 +252,14 @@ export function TranslationPanel({ accountEnvId }: { accountEnvId: string }) {
         fallbackProvider: policy.fallback_provider,
         retryCountLimit: policy.retry_limit,
         direction: "inbound",
-        maxConcurrency: 2
+        maxConcurrency: 2,
+        platform
       });
-      await window.hx?.wa?.translation.applyResults(translated.results);
+      if (platform === "telegram") {
+        await window.hx?.tg?.translation?.applyResults?.(translated.results);
+      } else {
+        await window.hx?.wa?.translation.applyResults(translated.results);
+      }
       await recordDesktopAudit({
         action_type: reason === "retry" ? "TRANSLATION_RETRY_COMPLETED" : "TRANSLATION_VISIBLE_RETRANSLATE_COMPLETED",
         metadata: {

@@ -92,6 +92,7 @@ export interface TtsGenerateModalProps {
   open: boolean;
   accountEnvId: string;
   waMode: boolean;
+  platform?: "whatsapp" | "telegram";
   backendOnline: boolean;
   initialText?: string;
   presetTemplateId?: string;
@@ -102,6 +103,7 @@ export function TtsGenerateModal({
   open,
   accountEnvId,
   waMode,
+  platform = "whatsapp",
   backendOnline,
   initialText = "",
   presetTemplateId,
@@ -254,22 +256,25 @@ export function TtsGenerateModal({
         }
       });
 
+      const platformLabel = platform === "telegram" ? "Telegram" : "WhatsApp";
       if (!waMode) {
         setProgress(100);
         setPhase("done");
-        setNotice("语音已生成（mock 模式不发送到 WhatsApp）。");
+        setNotice(`语音已生成（mock 模式不发送到 ${platformLabel}）。`);
         return;
       }
 
       const ttsBridge = window.hx?.tts;
-      if (!ttsBridge?.sendAudioToWhatsApp) {
-        setNotice("语音已生成，但当前环境无法发送到 WhatsApp。");
+      const sendAudio =
+        platform === "telegram" ? ttsBridge?.sendAudioToTelegram : ttsBridge?.sendAudioToWhatsApp;
+      if (!sendAudio) {
+        setNotice(`语音已生成，但当前环境无法发送到 ${platformLabel}。`);
         return;
       }
 
       setPhase("sending");
       setProgress(55);
-      const sendRes = await ttsBridge.sendAudioToWhatsApp({
+      const sendRes = await sendAudio({
         audio_url: preview,
         account_env_id: accountEnvId,
         clear_compose: true
@@ -278,7 +283,11 @@ export function TtsGenerateModal({
       if (sendRes.sent) {
         setProgress(100);
         setPhase("done");
-        setNotice("语音已生成并自动发送到 WhatsApp（音频消息，非文字）。");
+        setNotice(
+          platform === "telegram"
+            ? "语音已生成并尝试发送到 Telegram（附件方式；若未发出请在输入区确认发送）。"
+            : "语音已生成并自动发送到 WhatsApp（音频消息，非文字）。"
+        );
         setText("");
         setTranslatedText("");
         setStep("compose");

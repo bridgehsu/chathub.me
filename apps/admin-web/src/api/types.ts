@@ -653,12 +653,14 @@ export interface TakeoverWorkspaceChat {
   last_seen_at: string;
   can_takeover: boolean;
   takeover_session_id: string | null;
+  platform?: "whatsapp" | "telegram";
 }
 
 export interface TakeoverWorkspaceAccount {
   wa_account_hash: string;
   wa_account: string | null;
   env_id: string | null;
+  platform?: "whatsapp" | "telegram";
   chats: TakeoverWorkspaceChat[];
 }
 

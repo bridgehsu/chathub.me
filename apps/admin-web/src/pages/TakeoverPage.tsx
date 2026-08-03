@@ -26,8 +26,25 @@ import type {
 
 function maskAccount(v: string | null | undefined): string {
   if (!v) return "未知号";
-  if (v.length <= 6) return v;
-  return `${v.slice(0, 3)}…${v.slice(-4)}`;
+  const cleaned = v.replace(/^(tg:|tg_peer:|tg_name:)/i, "");
+  if (cleaned.length <= 6) return cleaned;
+  return `${cleaned.slice(0, 3)}…${cleaned.slice(-4)}`;
+}
+
+function accountPlatform(acct: TakeoverWorkspaceAccount): "whatsapp" | "telegram" {
+  if (acct.platform === "telegram") return "telegram";
+  if (acct.chats.some((c) => c.platform === "telegram")) return "telegram";
+  const a = (acct.wa_account || "").toLowerCase();
+  if (a.startsWith("tg:") || a.startsWith("tg_peer:") || a.startsWith("tg_name:")) return "telegram";
+  return "whatsapp";
+}
+
+function platformBadge(platform: "whatsapp" | "telegram") {
+  return platform === "telegram" ? (
+    <Badge tone="info">TG</Badge>
+  ) : (
+    <Badge tone="success">WA</Badge>
+  );
 }
 
 function chatLabel(c: TakeoverWorkspaceChat): string {
@@ -152,14 +169,21 @@ function AgentBlock(props: {
   agent: TakeoverWorkspaceAgent;
   open: boolean;
   openWa: Set<string>;
+  platformFilter: "all" | "whatsapp" | "telegram";
   onToggleAgent: () => void;
   onToggleWa: (waHash: string) => void;
   onTakeover: (agent: TakeoverWorkspaceAgent, acct: TakeoverWorkspaceAccount, chat: TakeoverWorkspaceChat) => void;
   onStop: (sessionId: string) => void;
 }) {
-  const { agent, open, openWa, onToggleAgent, onToggleWa, onTakeover, onStop } = props;
-  const chatCount = agent.wa_accounts.reduce((n, a) => n + a.chats.length, 0);
-  const summary = `${agent.wa_accounts.length} 个 WA · ${chatCount} 个会话`;
+  const { agent, open, openWa, platformFilter, onToggleAgent, onToggleWa, onTakeover, onStop } = props;
+  const accounts = agent.wa_accounts.filter((a) => {
+    if (platformFilter === "all") return true;
+    return accountPlatform(a) === platformFilter;
+  });
+  const chatCount = accounts.reduce((n, a) => n + a.chats.length, 0);
+  const waCount = accounts.filter((a) => accountPlatform(a) === "whatsapp").length;
+  const tgCount = accounts.filter((a) => accountPlatform(a) === "telegram").length;
+  const summary = `${waCount} 个 WA · ${tgCount} 个 TG · ${chatCount} 个会话`;
 
   return (
     <div
@@ -199,10 +223,11 @@ function AgentBlock(props: {
 
       {open && (
         <div style={{ marginTop: "var(--hx-space-2)" }}>
-          {agent.wa_accounts.length === 0 ? (
-            <div className="hx-page-sub">暂无 WhatsApp 账号 / 进行中会话（需桌面心跳或近期归档）</div>
+          {accounts.length === 0 ? (
+            <div className="hx-page-sub">暂无 WhatsApp / Telegram 账号或进行中会话（需桌面心跳或近期归档）</div>
           ) : (
-            agent.wa_accounts.map((acct) => {
+            accounts.map((acct) => {
+              const plat = accountPlatform(acct);
               const waKey = `${acct.env_id || "default"}::${acct.wa_account_hash}`;
               const waOpen = openWa.has(waKey);
               return (
@@ -224,10 +249,11 @@ function AgentBlock(props: {
                     }}
                   >
                     <Chevron open={waOpen} />
-                    <span className="hx-page-sub" style={{ fontWeight: 600 }}>
+                    <span className="hx-page-sub" style={{ fontWeight: 600, display: "inline-flex", gap: 6, alignItems: "center" }}>
+                      {platformBadge(plat)}
                       环境 {acct.env_id || "default"}
                       {" · "}
-                      WA {maskAccount(acct.wa_account)}
+                      {plat === "telegram" ? "TG" : "WA"} {maskAccount(acct.wa_account)}
                       {` · ${acct.chats.length} 会话`}
                     </span>
                   </button>
@@ -299,6 +325,7 @@ export function TakeoverPage() {
   } = useAsync(() => listTakeoverSessions(), []);
 
   const [tab, setTab] = useState("workspace");
+  const [platformFilter, setPlatformFilter] = useState<"all" | "whatsapp" | "telegram">("all");
   const [actionError, setActionError] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     agent: TakeoverWorkspaceAgent;
@@ -414,7 +441,7 @@ export function TakeoverPage() {
     <div>
       <div className="hx-page-title">管理员接管</div>
       <p className="hx-page-sub" style={{ marginBottom: "var(--hx-space-3)" }}>
-        仅当后台账号与子账号登录同一 WhatsApp 号且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30 分钟归档兜底。
+        仅当后台账号与子账号登录同一 IM 账号（WhatsApp / Telegram）且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30 分钟归档兜底。
       </p>
 
       <Tabs
@@ -435,7 +462,16 @@ export function TakeoverPage() {
 
       {tab === "workspace" && (
         <div style={{ marginTop: "var(--hx-space-3)" }}>
-          <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
+          <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)", flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
+            <Tabs
+              items={[
+                { key: "all", label: "全部" },
+                { key: "whatsapp", label: "WhatsApp" },
+                { key: "telegram", label: "Telegram" }
+              ]}
+              value={platformFilter}
+              onChange={(k) => setPlatformFilter(k as "all" | "whatsapp" | "telegram")}
+            />
             <Button variant="ghost" onClick={expandAll}>
               全部展开
             </Button>
@@ -468,6 +504,7 @@ export function TakeoverPage() {
                       agent={agent}
                       open={openAgents.has(agent.user_id)}
                       openWa={waKeys}
+                      platformFilter={platformFilter}
                       onToggleAgent={() => toggleAgent(agent.user_id)}
                       onToggleWa={(waHash) => toggleWa(agent.user_id, waHash)}
                       onTakeover={(a, acct, chat) => setPending({ agent: a, acct, chat })}

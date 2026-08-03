@@ -5,6 +5,7 @@ import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./WhatsAppHost";
+import { TelegramHost } from "./TelegramHost";
 import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
@@ -109,6 +110,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
   const autoReceiveTranslationRunningRef = useRef(false);
+  const autoReceiveTgTranslationRunningRef = useRef(false);
   const mediaTranslationRunningRef = useRef(false);
   /** 进行中的图片/语音识别任务（按 message_id），用于清除结果 / 重新识别时中断 */
   const mediaJobsRef = useRef(
@@ -218,8 +220,22 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     });
   }, [user]);
 
-  const env = sessionEnvs.find((e) => e.id === ws.selectedEnvId);
+  const activePlatform = ws.selectedPlatform === "telegram" ? "telegram" : "whatsapp";
+  const platformEnvs = sessionEnvs.filter((e) =>
+    activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
+  );
+  const env = platformEnvs.find((e) => e.id === ws.selectedEnvId) || platformEnvs[0];
   const envLoggedOut = env?.loginStatus === "logged_out";
+
+  // 切换平台栏时：选中该平台下第一个环境
+  useEffect(() => {
+    const envs = sessionEnvs.filter((e) =>
+      activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
+    );
+    if (envs.some((e) => e.id === ws.selectedEnvId)) return;
+    ws.setSelectedEnvId(envs[0]?.id ?? "");
+  }, [activePlatform, sessionEnvs, ws.selectedEnvId, ws]);
+
   const launchNewSession = (payload: SessionLaunchPayload) => {
     void (async () => {
       const defaultGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
@@ -229,7 +245,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         defaultGroupId,
         fingerprint: payload.fingerprint,
         proxy: payload.proxy,
-        protocol: payload.protocol
+        protocol: payload.protocol,
+        platform: activePlatform
       });
       setSessionEnvs(result.nextEnvs);
       setFingerprintConfigs(result.fingerprintConfigs);
@@ -409,18 +426,29 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.ttsGenerateOpen ||
     ws.ttsVoiceSampleOpen;
 
-  // Mac：抽屉一开就同步藏原生 WA（只走 setVisible→主进程 offscreen hide）
+  // Mac：抽屉一开就同步藏原生 IM 视图（只走 setVisible→主进程 offscreen hide）
   useLayoutEffect(() => {
     if (!waMode) return;
-    const bridge = window.hx?.wa;
-    if (!bridge?.setVisible) return;
-    if (overlayOpen) {
-      bridge.setVisible(false);
+    if (!overlayOpen) return;
+    if (activePlatform === "telegram") {
+      window.hx?.tg?.setVisible?.(false);
+    } else {
+      window.hx?.wa?.setVisible?.(false);
     }
-  }, [waMode, overlayOpen]);
+  }, [waMode, overlayOpen, activePlatform]);
+
+  // 平台互斥：切到 TG 时强制藏 WA（反之亦然），避免残留 WebContentsView 盖住对方
+  useLayoutEffect(() => {
+    if (!waMode || overlayOpen) return;
+    if (activePlatform === "telegram") {
+      window.hx?.wa?.setVisible?.(false);
+    } else {
+      window.hx?.tg?.setVisible?.(false);
+    }
+  }, [waMode, activePlatform, overlayOpen]);
 
   useEffect(() => {
-    if (!waMode) return;
+    if (!waMode || activePlatform !== "whatsapp") return;
     let cancelled = false;
     void (async () => {
       const bridge = window.hx?.wa;
@@ -440,7 +468,35 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, waMode, ws.selectedEnvId]);
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+
+  // Telegram Phase 2：Send Guard + 译发配置
+  useEffect(() => {
+    if (!waMode || activePlatform !== "telegram") return;
+    let cancelled = false;
+    void (async () => {
+      const bridge = window.hx?.tg;
+      const settings = readGlobalLanguageSettings();
+      try {
+        await bridge?.sendGuard?.enable?.({
+          target_lang: settings.send_target_lang,
+          source_lang: settings.source_lang
+        });
+        if (cancelled) return;
+        await bridge?.translation?.configureOutbound?.({
+          enabled: false,
+          target_lang: settings.send_target_lang,
+          source_lang: settings.source_lang,
+          access_token: apiClient.tokens.getAccess()
+        });
+        await bridge?.redaction?.enable?.();
+        await bridge?.recentDlp?.enable?.();
+      } catch {
+        /* fail-closed in page guards */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
 
   // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
   useEffect(() => {
@@ -461,19 +517,29 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, user.user_id]);
 
-  // WA「译发」按钮 → 打开预览弹窗
+  // WA / TG「译发」按钮 → 打开预览弹窗
   useEffect(() => {
     if (!waMode) return;
-    const off = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
+    const offWa = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
+      if (activePlatform !== "whatsapp") return;
       const text = String(payload?.text || "").trim();
       if (!text) return;
       setOutboundPreview({ original: text });
     });
-    return () => { off?.(); };
-  }, [waMode]);
+    const offTg = window.hx?.tg?.onOutboundTranslatePreview?.((payload) => {
+      if (activePlatform !== "telegram") return;
+      const text = String(payload?.text || "").trim();
+      if (!text) return;
+      setOutboundPreview({ original: text });
+    });
+    return () => {
+      offWa?.();
+      offTg?.();
+    };
+  }, [waMode, activePlatform]);
 
   useEffect(() => {
-    if (!waMode || !defaultTranslationSettings.recvOn) return;
+    if (!waMode || activePlatform !== "whatsapp" || !defaultTranslationSettings.recvOn) return;
     let cancelled = false;
     const tick = () => {
       if (autoReceiveTranslationRunningRef.current) return;
@@ -525,7 +591,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             fallbackProvider: policy.fallback_provider,
             retryCountLimit: policy.retry_limit,
             direction: "inbound",
-            maxConcurrency: 2
+            maxConcurrency: 2,
+            platform: "whatsapp"
           });
           if (cancelled) return;
           await bridge.applyResults(translated.results);
@@ -539,6 +606,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               failed_count: translated.stats.failed,
               skipped_count: translated.stats.skipped,
               cache_hit: translated.stats.cache_hit,
+              platform: "whatsapp",
               no_chat_text_logged: true
             }
           });
@@ -564,7 +632,70 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       window.clearInterval(interval);
       autoReceiveTranslationRunningRef.current = false;
     };
-  }, [user.user_id, waMode, ws.selectedEnvId]);
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+
+  // Telegram 入站自动翻译（Phase 1）
+  useEffect(() => {
+    if (!waMode || activePlatform !== "telegram" || !defaultTranslationSettings.recvOn) return;
+    let cancelled = false;
+    const tick = () => {
+      if (autoReceiveTgTranslationRunningRef.current) return;
+      autoReceiveTgTranslationRunningRef.current = true;
+      void (async () => {
+        try {
+          if (!readTranslationToggles().recv_on) return;
+          const bridge = window.hx?.tg?.translation;
+          if (!bridge) return;
+          const settings = readGlobalLanguageSettings();
+          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+            source_lang: settings.source_lang,
+            target_lang: settings.target_lang
+          });
+          if (!policy.translation_allowed) return;
+          const collected = await bridge.collectVisible({
+            target_lang: policy.target_lang,
+            source_lang: policy.source_lang,
+            limit: 30
+          });
+          if (collected && typeof collected === "object" && (collected as { error?: string }).error) {
+            return;
+          }
+          const targets = (collected.targets ?? []).map((t) => ({
+            ...t,
+            target_lang: policy.target_lang,
+            source_lang: policy.source_lang,
+            unsafe: Boolean(t.unsafe),
+            locked: Boolean(t.locked)
+          }));
+          if (cancelled || targets.length === 0) return;
+          const translated = await retranslateVisibleTargets(targets, {
+            accountEnvId: ws.selectedEnvId,
+            provider: policy.request_provider,
+            fallbackProvider: policy.fallback_provider,
+            retryCountLimit: policy.retry_limit,
+            direction: "inbound",
+            maxConcurrency: 2,
+            platform: "telegram"
+          });
+          if (cancelled) return;
+          await bridge.applyResults(translated.results);
+        } catch {
+          /* ignore transient TG DOM / network errors */
+        } finally {
+          autoReceiveTgTranslationRunningRef.current = false;
+        }
+      })();
+    };
+    const timer = window.setTimeout(tick, 600);
+    const interval = window.setInterval(tick, 2200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      autoReceiveTgTranslationRunningRef.current = false;
+    };
+  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
 
   // 清除结果 / 重新识别：独立快轮询，长语音进行中也能立刻中断
   useEffect(() => {
@@ -573,7 +704,10 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     const tickCancels = () => {
       void (async () => {
         try {
-          const bridge = window.hx?.wa?.translation;
+          const bridge =
+            activePlatform === "telegram"
+              ? window.hx?.tg?.translation
+              : window.hx?.wa?.translation;
           if (!bridge?.drainMediaCancels) return;
           const out = await bridge.drainMediaCancels();
           if (stopped) return;
@@ -602,7 +736,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       stopped = true;
       window.clearInterval(interval);
     };
-  }, [waMode]);
+  }, [waMode, activePlatform]);
 
   // 图片/语音翻译：独立轮询（不依赖文本自动翻译开关拦截后的早退），失败弹 toast
   useEffect(() => {
@@ -611,6 +745,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
       void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
     };
+    const mediaPlatform = activePlatform === "telegram" ? "telegram" : "whatsapp";
     const mediaErrorMessage = (e: unknown): string => {
       if (e instanceof ApiError) {
         const reason = e.reasonCode || "";
@@ -662,22 +797,48 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       mediaTranslationRunningRef.current = true;
       void (async () => {
         try {
-          const bridge = window.hx?.wa?.translation;
+          const bridge =
+            mediaPlatform === "telegram"
+              ? window.hx?.tg?.translation
+              : window.hx?.wa?.translation;
           if (!bridge?.drainMediaRequests) return;
-          const drained = await bridge.drainMediaRequests();
+          if (mediaPlatform === "telegram") {
+            await window.hx?.tg?.translation?.ensureMediaButtons?.();
+          }
+          const drainedRaw = await bridge.drainMediaRequests();
           if (cancelled) return;
-          if (drained?.deferred_login) {
+          const drained = (drainedRaw && typeof drainedRaw === "object" ? drainedRaw : {}) as {
+            deferred_login?: boolean;
+            error?: string;
+            requests?: Array<{
+              message_id: string;
+              kind: "image" | "audio";
+              mime_type: string;
+              content_base64: string;
+              media_fingerprint_hash: string;
+              message_fingerprint_hash: string;
+              byte_length: number;
+            }>;
+            errors?: Array<{ message_id?: string; kind?: string; error?: string }>;
+          };
+          if (drained.deferred_login) {
             await bridge.resetStuckMedia?.();
-            toast("WhatsApp 未就绪，请完成登录后再试识别翻译", "danger", 3600);
+            toast(
+              mediaPlatform === "telegram"
+                ? "Telegram 未就绪，请完成登录后再试识别翻译"
+                : "WhatsApp 未就绪，请完成登录后再试识别翻译",
+              "danger",
+              3600
+            );
             return;
           }
-          if (drained?.error) {
+          if (drained.error) {
             await bridge.resetStuckMedia?.();
             toast("读取媒体失败，请稍后重试", "danger", 3600);
             return;
           }
-          const mediaReqs = drained?.requests ?? [];
-          const mediaErrors = drained?.errors ?? [];
+          const mediaReqs = drained.requests ?? [];
+          const mediaErrors = drained.errors ?? [];
           if (!mediaReqs.length && !mediaErrors.length) return;
 
           const settings = readGlobalLanguageSettings();
@@ -689,7 +850,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
           if (mediaErrors.length) {
             const mapped = mediaErrors.map((err) => ({
-              message_id: err.message_id,
+              message_id: String(err.message_id || ""),
               kind: (err.kind === "audio" ? "audio" : "image") as "image" | "audio",
               ok: false as const,
               error_code: err.error,
@@ -1100,7 +1261,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                     message_fingerprint_hash: req.message_fingerprint_hash,
                     target_lang: policy.target_lang,
                     source_lang: "auto",
-                    platform: "whatsapp",
+                    platform: mediaPlatform,
                     account_env_id: ws.selectedEnvId,
                     fallback_provider: policy.fallback_provider
                   }),
@@ -1162,7 +1323,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           }
         } catch (e) {
           try {
-            await window.hx?.wa?.translation?.resetStuckMedia?.();
+            if (mediaPlatform === "telegram") {
+              await window.hx?.tg?.translation?.resetStuckMedia?.();
+            } else {
+              await window.hx?.wa?.translation?.resetStuckMedia?.();
+            }
           } catch {
             /* ignore */
           }
@@ -1180,7 +1345,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       window.clearInterval(interval);
       mediaTranslationRunningRef.current = false;
     };
-  }, [waMode, ws.selectedEnvId, backendOnline]);
+  }, [waMode, ws.selectedEnvId, backendOnline, activePlatform]);
 
   const exitWaExpand = () => setWaExpanded(false);
   const toggleWaExpand = () => {
@@ -1249,9 +1414,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         {!waExpanded ? (
         <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
           <EnvSidebar
-            sessionEnvs={sessionEnvs}
+            sessionEnvs={platformEnvs}
             groups={envGroups}
-            selectedEnvId={ws.selectedEnvId}
+            selectedEnvId={env?.id || ws.selectedEnvId}
             onSelectEnv={ws.setSelectedEnvId}
             onNewSession={() => {
               setSessionConfigMode("create");
@@ -1271,21 +1436,34 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         </div>
         ) : null}
         {waMode ? (
-          <div className="hx-shell__col" aria-label="WhatsApp 容器">
-            <WhatsAppHost
-              active={!overlayOpen}
-              expanded={waExpanded}
-              onExitExpand={exitWaExpand}
-              role={user.role}
-              user={user}
-              accountEnvId={ws.selectedEnvId}
-              fingerprint={fingerprintConfigs[ws.selectedEnvId]}
-              proxy={proxyConfigs[ws.selectedEnvId]}
-              backendOnline={backendOnline}
-              onOpenTts={ws.openTtsGenerate}
-              onOpenVoiceSample={ws.openTtsVoiceSample}
-              onPermissionDenied={onPermissionDenied}
-            />
+          <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
+            {activePlatform === "telegram" ? (
+              <TelegramHost
+                active={!overlayOpen}
+                expanded={waExpanded}
+                onExitExpand={exitWaExpand}
+                user={user}
+                accountEnvId={env?.id || ws.selectedEnvId}
+                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
+                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                backendOnline={backendOnline}
+              />
+            ) : (
+              <WhatsAppHost
+                active={!overlayOpen}
+                expanded={waExpanded}
+                onExitExpand={exitWaExpand}
+                role={user.role}
+                user={user}
+                accountEnvId={env?.id || ws.selectedEnvId}
+                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
+                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                backendOnline={backendOnline}
+                onOpenTts={ws.openTtsGenerate}
+                onOpenVoiceSample={ws.openTtsVoiceSample}
+                onPermissionDenied={onPermissionDenied}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -1325,11 +1503,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}
 
       <Drawer open={ws.activePanel !== null} title={PANEL_TITLE[ws.activePanel ?? "translation"]} onClose={ws.closePanel}>
-        {ws.activePanel === "translation" && <TranslationPanel accountEnvId={ws.selectedEnvId} />}
+        {ws.activePanel === "translation" && (
+          <TranslationPanel accountEnvId={ws.selectedEnvId} platform={activePlatform} />
+        )}
         {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
         {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
-        {ws.activePanel === "material" && <MaterialPanel waMode={waMode} accountEnvId={ws.selectedEnvId} />}
+        {ws.activePanel === "material" && (
+          <MaterialPanel
+            waMode={waMode}
+            accountEnvId={ws.selectedEnvId}
+            platform={activePlatform}
+            onNeedManualConfirm={() => {
+              ws.closePanel();
+              window.hx?.tg?.setVisible?.(true);
+            }}
+          />
+        )}
       </Drawer>
 
       <SessionConfigModal
@@ -1382,14 +1572,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       <TranslateConfirmModal
         open={Boolean(outboundPreview) || ws.translateConfirmOpen}
         original={outboundPreview?.original ?? ws.composer}
-        accountEnvId={ws.selectedEnvId}
+        accountEnvId={env?.id || ws.selectedEnvId}
+        platform={activePlatform}
         onCancel={() => {
           setOutboundSending(false);
           setOutboundPreview(null);
           ws.closeTranslateConfirm();
         }}
         onBeforeSend={() => {
-          // 先露出 WA，再写回译文（WebContentsView 隐藏时 DOM/原生写入都会失败）
+          // 先露出对应平台 WebContentsView，再写回译文
           setOutboundSending(true);
         }}
         onSent={() => {
@@ -1403,6 +1594,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         open={ws.ttsGenerateOpen}
         accountEnvId={ws.selectedEnvId}
         waMode={waMode}
+        platform={activePlatform}
         backendOnline={backendOnline}
         initialText={ws.composer}
         presetTemplateId={presetTtsTemplateId}
