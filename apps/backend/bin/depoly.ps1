@@ -182,7 +182,23 @@ printf 'postgresql://%s:%s@192.168.1.200:5432/%s\n' "$U" "$P" "$D"
       Set-DotEnvValue $OutPath "DATABASE_URL" $remoteDb
     }
 
-    # Keys often only present on remote production .env (missing in local sqlite .env)
+    # Crypto secrets: ALWAYS keep remote values when present. Overwriting with local
+    # (sqlite/dev) keys makes existing ciphertext decrypt to null in admin archive UI.
+    $alwaysPreserveKeys = @("HX_MASTER_KEY", "HX_LOOKUP_KEY", "HX_JWT_SECRET")
+    foreach ($key in $alwaysPreserveKeys) {
+      $remoteVal = Get-DotEnvValue $remoteTmp $key
+      if ($remoteVal) {
+        $localVal = Get-DotEnvValue $OutPath $key
+        if ($localVal -ne $remoteVal) {
+          Write-Host ("Preserving remote {0} (refuse local overwrite)" -f $key)
+        } else {
+          Write-Host ("Keeping remote {0}" -f $key)
+        }
+        Set-DotEnvValue $OutPath $key $remoteVal
+      }
+    }
+
+    # Infra keys often only present on remote production .env (missing in local sqlite .env)
     $preserveKeys = @(
       "MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET",
       "MINIO_REGION", "MINIO_USE_SSL", "MINIO_PUBLIC_URL",
@@ -333,7 +349,7 @@ try {
   Write-Step "Upload docker-compose.yml"
   Copy-ToRemote -LocalPath $ComposeLocal -RemotePath $ComposeRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "Upload .env (sqlite DATABASE_URL will not overwrite remote postgres)"
+  Write-Step "Upload .env (preserve remote postgres URL + crypto keys)"
   $deployEnv = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-backend-env-" + [guid]::NewGuid().ToString("n"))
   try {
     New-DeployEnvFile -LocalEnvPath $EnvLocal -OutPath $deployEnv -SshBaseArgs $sshBaseArgs -RemoteEnvPath $EnvRemote

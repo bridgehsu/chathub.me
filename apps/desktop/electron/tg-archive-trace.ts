@@ -173,13 +173,37 @@ const TRACE_INJECTION = String.raw`
     return normalizePeer(fromDom);
   };
   const peerName = () => {
-    const el =
-      document.querySelector(".sidebar-header .peer-title")
-      || document.querySelector(".chat-info .peer-title")
-      || document.querySelector(".topbar .peer-title")
-      || document.querySelector("#column-center .person-name")
-      || document.querySelector(".chat .person-name");
-    return (el?.textContent || "").trim().slice(0, 120);
+    const fromDom = () => {
+      const el =
+        document.querySelector("#column-center .sidebar-header .peer-title")
+        || document.querySelector("#column-center .chat-info .peer-title")
+        || document.querySelector(".chat-info-container .peer-title")
+        || document.querySelector(".sidebar-header .peer-title")
+        || document.querySelector(".chat-info .peer-title")
+        || document.querySelector(".topbar .peer-title")
+        || document.querySelector("#column-center .person-name")
+        || document.querySelector(".chat .person-name")
+        || document.querySelector(".top .peer-title, .top .person-name");
+      return (el?.textContent || "").trim().replace(/\s+/g, " ").slice(0, 120);
+    };
+    const fromManagers = () => {
+      try {
+        const peerKey = normalizePeerNum(peerId());
+        if (peerKey == null) return "";
+        const user = w.appUsersManager?.getUser?.(peerKey);
+        if (user) {
+          const n = [user.first_name, user.last_name].filter(Boolean).join(" ").trim()
+            || (user.username ? String(user.username) : "")
+            || (user.title ? String(user.title) : "");
+          if (n) return n.slice(0, 120);
+        }
+        const chat = w.appChatsManager?.getChat?.(Math.abs(peerKey));
+        const title = chat?.title ? String(chat.title).trim() : "";
+        if (title) return title.slice(0, 120);
+      } catch (e) {}
+      return "";
+    };
+    return fromDom() || fromManagers();
   };
   const selfAccount = () => {
     try {

@@ -121,6 +121,94 @@ describe("MVP7 archive pre_send_body", () => {
     const hit = (list.json().data as Array<{ pre_send_body?: string; body: string }>).find((row) => row.body === "正常外发内容");
     expect(hit?.pre_send_body).toBe("正常外发内容");
   });
+
+  it("heals rows whose bodyEnc cannot decrypt when the same fingerprint is re-ingested", async () => {
+    const { createCipheriv, randomBytes } = await import("node:crypto");
+    const create = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:10001",
+            direction: "out",
+            type: "text",
+            self_account: "tg:1",
+            self_name: "Agent",
+            peer_account: "tg:10001",
+            peer_name: "OldNick",
+            body: "旧正文",
+            fingerprint: "tg:heal:1",
+            sent_at: "2026-08-04T02:00:00.000Z"
+          }
+        ]
+      }
+    });
+    expect(create.statusCode).toBe(201);
+    const row = await prisma.archivedMessage.findFirst({ where: { fingerprint: "tg:heal:1" } });
+    expect(row).toBeTruthy();
+
+    // Simulate ciphertext from a different master key (undecryptable with current env)
+    const wrongKey = Buffer.alloc(32, 9);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", wrongKey, iv);
+    const ct = Buffer.concat([cipher.update(Buffer.from(JSON.stringify("密文占位"), "utf8")), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    const broken = JSON.stringify({
+      v: 1,
+      iv: iv.toString("base64"),
+      tag: tag.toString("base64"),
+      ct: ct.toString("base64")
+    });
+    await prisma.archivedMessage.update({
+      where: { id: row!.id },
+      data: { bodyEnc: broken, peerNameEnc: broken }
+    });
+
+    const before = await app.inject({ method: "GET", url: "/archive/messages", headers: managerAuth() });
+    const brokenHit = (before.json().data as Array<{ fingerprint: string; body: string | null; peer_name: string | null }>).find(
+      (m) => m.fingerprint === "tg:heal:1"
+    );
+    expect(brokenHit?.body).toBeNull();
+    expect(brokenHit?.peer_name).toBeNull();
+
+    const heal = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:10001",
+            direction: "out",
+            type: "text",
+            self_account: "tg:1",
+            self_name: "Agent",
+            peer_account: "tg:10001",
+            peer_name: "新昵称",
+            body: "修复后正文",
+            fingerprint: "tg:heal:1",
+            sent_at: "2026-08-04T02:00:00.000Z"
+          }
+        ]
+      }
+    });
+    expect(heal.statusCode).toBe(201);
+
+    const after = await app.inject({ method: "GET", url: "/archive/messages", headers: managerAuth() });
+    const fixed = (after.json().data as Array<{ fingerprint: string; body: string | null; peer_name: string | null }>).find(
+      (m) => m.fingerprint === "tg:heal:1"
+    );
+    expect(fixed?.body).toBe("修复后正文");
+    expect(fixed?.peer_name).toBe("新昵称");
+  });
 });
 
 describe("archive group events: only real changes", () => {

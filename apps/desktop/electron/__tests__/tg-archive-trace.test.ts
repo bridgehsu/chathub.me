@@ -39,4 +39,11 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('ver !== "tg-archive-v5"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
+
+  it("resolves peer nickname from DOM and appUsersManager/appChatsManager", () => {
+    expect(src).toContain("fromManagers");
+    expect(src).toContain("appUsersManager?.getUser");
+    expect(src).toContain("appChatsManager?.getChat");
+    expect(src).toContain("chat-info-container .peer-title");
+  });
 });
