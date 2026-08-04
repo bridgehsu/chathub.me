@@ -138,8 +138,26 @@
     },
     {
       "label": "部署: Backend",
+      "detail": "bash 脚本（需 sshpass/rsync/Docker）",
       "type": "shell",
       "command": "pnpm --filter @hx/backend run deploy",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "部署: Backend (Windows)",
+      "detail": "PowerShell 脚本 depoly.ps1；需 Docker Desktop + OpenSSH 客户端",
+      "type": "shell",
+      "command": "pnpm --filter @hx/backend run deploy:win",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -171,6 +189,7 @@
     },
     {
       "label": "部署: Admin Web (production)",
+      "detail": "bash 脚本（需 sshpass/zip）",
       "type": "shell",
       "command": "pnpm --filter @hx/admin-web run deploy",
       "options": {
@@ -187,8 +206,43 @@
     },
     {
       "label": "部署: Admin Web (test)",
+      "detail": "bash 脚本（需 sshpass/zip）",
       "type": "shell",
       "command": "pnpm --filter @hx/admin-web run deploy:test",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "部署: Admin Web (Windows production)",
+      "detail": "PowerShell 脚本 depoly.ps1；需 pnpm + OpenSSH 客户端",
+      "type": "shell",
+      "command": "pnpm --filter @hx/admin-web run deploy:win",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "hx-deploy",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "部署: Admin Web (Windows test)",
+      "detail": "PowerShell 脚本 depoly.ps1（test 模式构建）；需 pnpm + OpenSSH 客户端",
+      "type": "shell",
+      "command": "pnpm --filter @hx/admin-web run deploy:win:test",
       "options": {
         "cwd": "${workspaceFolder}"
       },

@@ -9,9 +9,11 @@ import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.j
 import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
 import {
   ARCHIVE_PLATFORM_IM,
+  ARCHIVE_PLATFORM_TELEGRAM,
   ARCHIVE_PLATFORM_WHATSAPP,
   externalBrowsePlatformWhere,
   normalizeArchivePlatform,
+  normalizeTelegramChatType,
   parseExternalArchivePlatform
 } from "./platform.js";
 import {
@@ -121,7 +123,17 @@ type SoftSibling = {
   capturedAt: Date;
 };
 
-/** 软去重键：同一会话、同一秒、同方向、同对端 → 视为同一条消息的裂变副本 */
+/** 媒体占位正文：可被实际上传 URL / base64 升级 */
+function isMediaPlaceholderBody(body: string): boolean {
+  const t = body.trim();
+  if (/^\[(image|video|file|voice|sticker)\](\n|$)/i.test(t)) return true;
+  if (t === "__pending_disk__" || t.startsWith("__pending_disk__\n") || t.startsWith("__pending_disk__:")) {
+    return true;
+  }
+  return false;
+}
+
+/** 软去重键：同一会话、同一秒、同方向、同类型、同对端 → 视为同一条消息的裂变副本（勿把同秒文本与文件并成一条） */
 function softSiblingWhere(args: {
   tenantId: string;
   conversationRef: string;
@@ -129,6 +141,7 @@ function softSiblingWhere(args: {
   envId: string | null;
   platform: string;
   sentAt: Date | null;
+  type?: string | null;
   peerAccountHash?: string | null;
 }) {
   return {
@@ -138,6 +151,7 @@ function softSiblingWhere(args: {
     envId: args.envId,
     platform: args.platform, // 精确匹配平台；已排除用 platform=im 的镜像
     sentAt: args.sentAt,
+    ...(args.type ? { type: args.type } : {}),
     ...(args.peerAccountHash !== undefined ? { peerAccountHash: args.peerAccountHash } : {})
   };
 }
@@ -149,9 +163,10 @@ function softKeyOf(m: {
   envId: string | null;
   platform: string;
   sentAt: Date | null;
+  type?: string | null;
 }): string {
   const sent = m.sentAt ? m.sentAt.toISOString() : "null";
-  return [m.tenantId, m.conversationRef, m.direction, m.envId ?? "", m.platform, sent].join("|");
+  return [m.tenantId, m.conversationRef, m.direction, m.envId ?? "", m.platform, m.type ?? "", sent].join("|");
 }
 
 /** 选主记录：优先有编辑/有正文的，删除占位垫底 */
@@ -302,23 +317,62 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       });
       if (dup) {
         // 允许用实际上传 URL 覆盖媒体占位正文（如 [image]），否则管理端永远无法预览
-        const existingBody = dec(dup.bodyEnc)?.trim() || "";
+        const existingBodyRaw = dup.bodyEnc != null ? dec(dup.bodyEnc) : null;
+        const decryptBroken = dup.bodyEnc != null && existingBodyRaw == null;
+        const existingBody = existingBodyRaw?.trim() || "";
         const incoming = (it.body || "").trim();
-        const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+        const placeholder = isMediaPlaceholderBody(existingBody);
+        const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
+        const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
+        const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
+        const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
+        const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
         const upgrade =
-          placeholder
-          && (
-            /^https?:\/\//i.test(incoming)
-            || /^data:[\w.+/-]+;base64,/i.test(incoming)
-            || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+          (
+            placeholder
+            && (
+              /^https?:\/\//i.test(incoming)
+              || /^data:[\w.+/-]+;base64,/i.test(incoming)
+              || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+            )
+          )
+          // 已入库纯说明文字（无 URL）时，允许补成「媒体 URL + 说明」
+          || (
+            incomingMediaUrl
+            && !existingMediaUrl
+            && mediaTypes.has(String(it.type || dup.type || ""))
           );
+        // 密钥错配时密文仍在但解密为 null：允许用新上报正文/昵称重写（不覆盖已成功解密的正文）
+        const healDecrypt =
+          decryptBroken
+          && Boolean(incoming);
         const correctedPlatform = normalizeArchivePlatform(it.fingerprint, it.platform ?? dup.platform);
-        const patch: { bodyEnc?: string | null; type?: string; platform?: string } = {};
-        if (upgrade) {
+        const correctedChatType =
+          correctedPlatform === ARCHIVE_PLATFORM_TELEGRAM
+            ? normalizeTelegramChatType(it.conversation_id, it.chat_type)
+            : it.chat_type;
+        const patch: {
+          bodyEnc?: string | null;
+          type?: string;
+          platform?: string;
+          chatType?: string;
+          peerNameEnc?: string | null;
+          selfNameEnc?: string | null;
+          groupNameEnc?: string | null;
+        } = {};
+        if (upgrade || healDecrypt) {
           patch.bodyEnc = enc(it.body);
           patch.type = it.type ?? dup.type;
         }
+        if (healDecrypt) {
+          if (it.peer_name) patch.peerNameEnc = enc(it.peer_name);
+          if (it.self_name) patch.selfNameEnc = enc(it.self_name);
+          if (it.group_name) patch.groupNameEnc = enc(it.group_name);
+        } else if (it.peer_name && (dup.peerNameEnc == null || dec(dup.peerNameEnc) == null)) {
+          patch.peerNameEnc = enc(it.peer_name);
+        }
         if (dup.platform !== correctedPlatform) patch.platform = correctedPlatform;
+        if (dup.chatType !== correctedChatType) patch.chatType = correctedChatType;
         if (Object.keys(patch).length) {
           await prisma.archivedMessage.update({ where: { id: dup.id }, data: patch });
         }
@@ -328,6 +382,10 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const conversationRef = hashForLookup(it.conversation_id);
       // 指纹前缀优先（wa:/tg:/im:），避免客户端误标 platform 导致浏览串台
       const platform = normalizeArchivePlatform(it.fingerprint, it.platform);
+      const chatType =
+        platform === ARCHIVE_PLATFORM_TELEGRAM
+          ? normalizeTelegramChatType(it.conversation_id, it.chat_type)
+          : it.chat_type;
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
@@ -341,26 +399,45 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             envId: it.env_id ?? null,
             platform,
             sentAt,
+            type: it.type,
             peerAccountHash
           })
         });
         if (softDup) {
-          const existingBody = dec(softDup.bodyEnc)?.trim() || "";
+          const existingBodyRaw = softDup.bodyEnc != null ? dec(softDup.bodyEnc) : null;
+          const decryptBroken = softDup.bodyEnc != null && existingBodyRaw == null;
+          const existingBody = existingBodyRaw?.trim() || "";
           const incoming = (it.body || "").trim();
-          const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+          const placeholder = isMediaPlaceholderBody(existingBody);
+          const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
+          const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
+          const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
+          const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
+          const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
           const upgrade =
-            placeholder
-            && (
-              /^https?:\/\//i.test(incoming)
-              || /^data:[\w.+/-]+;base64,/i.test(incoming)
-              || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+            (
+              placeholder
+              && (
+                /^https?:\/\//i.test(incoming)
+                || /^data:[\w.+/-]+;base64,/i.test(incoming)
+                || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+              )
+            )
+            || (
+              incomingMediaUrl
+              && !existingMediaUrl
+              && mediaTypes.has(String(it.type || softDup.type || ""))
             );
-          if (upgrade) {
+          const healDecrypt = decryptBroken && Boolean(incoming);
+          if (upgrade || healDecrypt) {
             await prisma.archivedMessage.update({
               where: { id: softDup.id },
               data: {
                 bodyEnc: enc(it.body),
-                type: it.type ?? softDup.type
+                type: it.type ?? softDup.type,
+                ...(healDecrypt && it.peer_name ? { peerNameEnc: enc(it.peer_name) } : {}),
+                ...(healDecrypt && it.self_name ? { selfNameEnc: enc(it.self_name) } : {}),
+                ...(healDecrypt && it.group_name ? { groupNameEnc: enc(it.group_name) } : {})
               }
             });
           }
@@ -373,8 +450,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         const m = await tx.archivedMessage.create({
           data: {
             tenantId: u.tenant_id, operatorUserId: u.sub, envId: it.env_id ?? null,
-            platform, chatType: it.chat_type,
-            conversationRef, groupNameEnc: enc(it.group_name),
+            platform, chatType,
+            conversationRef, groupNameEnc: enc(chatType === "group" ? it.group_name : undefined),
             direction: it.direction, type: it.type ?? "text",
             selfAccountHash: it.self_account ? hashForLookup(it.self_account) : null, selfAccountEnc: enc(it.self_account), selfNameEnc: enc(it.self_name),
             peerAccountHash: it.peer_account ? hashForLookup(it.peer_account) : null, peerAccountEnc: enc(it.peer_account), peerNameEnc: enc(it.peer_name),
@@ -431,7 +508,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
               direction: hit.direction,
               envId: hit.envId,
               platform: hit.platform,
-              sentAt: hit.sentAt
+              sentAt: hit.sentAt,
+              type: hit.type
               // 不强制 peer：裂变副本可能一边缺对端字段
             })
           })

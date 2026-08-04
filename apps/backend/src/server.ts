@@ -49,14 +49,25 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
 
   await registerOpenApi(app);
 
-  // CORS：允许所有来源
+  // CORS：管理端 test 构建会直连 :4000（跨域）；生产经网关 /api 同源。
+  // OPTIONS 必须 return，否则会继续进鉴权路由导致预检失败。
   app.addHook("onRequest", async (req, reply) => {
-    reply.header("access-control-allow-origin", "*");
-    reply.header("access-control-allow-headers", "authorization,content-type,x-request-id,last-event-id");
-    reply.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    const origin = req.headers.origin;
+    if (typeof origin === "string" && origin.length > 0) {
+      reply.header("access-control-allow-origin", origin);
+      reply.header("vary", "Origin");
+    } else {
+      reply.header("access-control-allow-origin", "*");
+    }
+    reply.header(
+      "access-control-allow-headers",
+      "authorization,content-type,x-request-id,last-event-id,accept,cache-control"
+    );
+    reply.header("access-control-allow-methods", "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS");
+    reply.header("access-control-expose-headers", "x-request-id,content-type");
     reply.header("access-control-max-age", "600");
     if (req.method === "OPTIONS") {
-      reply.status(204).send();
+      return reply.code(204).send();
     }
   });
 

@@ -121,6 +121,94 @@ describe("MVP7 archive pre_send_body", () => {
     const hit = (list.json().data as Array<{ pre_send_body?: string; body: string }>).find((row) => row.body === "正常外发内容");
     expect(hit?.pre_send_body).toBe("正常外发内容");
   });
+
+  it("heals rows whose bodyEnc cannot decrypt when the same fingerprint is re-ingested", async () => {
+    const { createCipheriv, randomBytes } = await import("node:crypto");
+    const create = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:10001",
+            direction: "out",
+            type: "text",
+            self_account: "tg:1",
+            self_name: "Agent",
+            peer_account: "tg:10001",
+            peer_name: "OldNick",
+            body: "旧正文",
+            fingerprint: "tg:heal:1",
+            sent_at: "2026-08-04T02:00:00.000Z"
+          }
+        ]
+      }
+    });
+    expect(create.statusCode).toBe(201);
+    const row = await prisma.archivedMessage.findFirst({ where: { fingerprint: "tg:heal:1" } });
+    expect(row).toBeTruthy();
+
+    // Simulate ciphertext from a different master key (undecryptable with current env)
+    const wrongKey = Buffer.alloc(32, 9);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", wrongKey, iv);
+    const ct = Buffer.concat([cipher.update(Buffer.from(JSON.stringify("密文占位"), "utf8")), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    const broken = JSON.stringify({
+      v: 1,
+      iv: iv.toString("base64"),
+      tag: tag.toString("base64"),
+      ct: ct.toString("base64")
+    });
+    await prisma.archivedMessage.update({
+      where: { id: row!.id },
+      data: { bodyEnc: broken, peerNameEnc: broken }
+    });
+
+    const before = await app.inject({ method: "GET", url: "/archive/messages", headers: managerAuth() });
+    const brokenHit = (before.json().data as Array<{ fingerprint: string; body: string | null; peer_name: string | null }>).find(
+      (m) => m.fingerprint === "tg:heal:1"
+    );
+    expect(brokenHit?.body).toBeNull();
+    expect(brokenHit?.peer_name).toBeNull();
+
+    const heal = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:10001",
+            direction: "out",
+            type: "text",
+            self_account: "tg:1",
+            self_name: "Agent",
+            peer_account: "tg:10001",
+            peer_name: "新昵称",
+            body: "修复后正文",
+            fingerprint: "tg:heal:1",
+            sent_at: "2026-08-04T02:00:00.000Z"
+          }
+        ]
+      }
+    });
+    expect(heal.statusCode).toBe(201);
+
+    const after = await app.inject({ method: "GET", url: "/archive/messages", headers: managerAuth() });
+    const fixed = (after.json().data as Array<{ fingerprint: string; body: string | null; peer_name: string | null }>).find(
+      (m) => m.fingerprint === "tg:heal:1"
+    );
+    expect(fixed?.body).toBe("修复后正文");
+    expect(fixed?.peer_name).toBe("新昵称");
+  });
 });
 
 describe("archive group events: only real changes", () => {
@@ -222,5 +310,102 @@ describe("archive group events: only real changes", () => {
     const list = await app.inject({ method: "GET", url: "/archive/groups", headers: managerAuth() });
     expect(list.json().data[0].title).toBe("测试001");
     expect(list.json().data[0].operator_name).toBe("admin");
+  });
+});
+
+describe("MVP7 archive media pending + soft-dedupe by type", () => {
+  it("upgrades __pending_disk__ body to media URL on same fingerprint", async () => {
+    const sentAt = "2026-08-04T07:26:00.000Z";
+    const create = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:1001",
+            direction: "out",
+            type: "file",
+            peer_account: "tg:1001",
+            body: "__pending_disk__\nHX_TRANSLATOR.pdf",
+            fingerprint: "tg:pending-file-1",
+            sent_at: sentAt
+          }
+        ]
+      }
+    });
+    expect(create.statusCode).toBe(201);
+
+    const upgrade = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:1001",
+            direction: "out",
+            type: "file",
+            peer_account: "tg:1001",
+            body: "https://minio.example/hx/HX_TRANSLATOR.pdf",
+            fingerprint: "tg:pending-file-1",
+            sent_at: sentAt
+          }
+        ]
+      }
+    });
+    expect(upgrade.statusCode).toBe(201);
+    expect(upgrade.json().data.existed).toBe(1);
+
+    const rows = await prisma.archivedMessage.findMany({ where: { fingerprint: "tg:pending-file-1" } });
+    expect(rows).toHaveLength(1);
+    const { decryptJson } = await import("../src/crypto/encryption.js");
+    expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/HX_TRANSLATOR.pdf");
+  });
+
+  it("keeps same-second text and file as two rows", async () => {
+    const sentAt = "2026-08-04T07:26:48.000Z";
+    const base = {
+      env_id: "env-1",
+      platform: "telegram",
+      chat_type: "direct",
+      conversation_id: "tg:1002",
+      direction: "out" as const,
+      peer_account: "tg:1002",
+      sent_at: sentAt
+    };
+    const text = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{ ...base, type: "text", body: "看这个", fingerprint: "tg:same-sec-text" }]
+      }
+    });
+    expect(text.statusCode).toBe(201);
+    const file = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{ ...base, type: "file", body: "__pending_disk__\nHX.pdf", fingerprint: "tg:same-sec-file" }]
+      }
+    });
+    expect(file.statusCode).toBe(201);
+    expect(file.json().data.created).toBe(1);
+
+    const { hashForLookup } = await import("../src/crypto/encryption.js");
+    const rows = await prisma.archivedMessage.findMany({
+      where: { conversationRef: hashForLookup("tg:1002") },
+      orderBy: { fingerprint: "asc" }
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.type).sort()).toEqual(["file", "text"]);
   });
 });

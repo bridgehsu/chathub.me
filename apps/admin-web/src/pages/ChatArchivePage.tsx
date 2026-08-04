@@ -143,6 +143,17 @@ function filenameFromUrl(url: string): string {
   }
 }
 
+function pendingDiskLabel(type?: MsgType, filename?: string): string {
+  const name = (filename || "").trim();
+  const base =
+    type === "image" || type === "sticker" ? "图片正在落盘"
+    : type === "video" ? "视频正在落盘"
+    : type === "voice" ? "语音正在落盘"
+    : type === "file" ? "文件正在落盘"
+    : "附件正在落盘";
+  return name ? `[${base} · ${name}]` : `[${base}]`;
+}
+
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) {
@@ -153,13 +164,28 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
     return { kind: "text", text: "—" };
   }
 
-  if (/^\[(image|video|file|voice|sticker)\]$/i.test(text)) {
-    if (type === "image" || type === "sticker" || /^\[image\]$/i.test(text)) {
-      return { kind: "text", text: "[图片未归档]" };
+  // 桌面端上传排队中：先占位，避免管理端完全看不到该条消息
+  if (/^__pending_disk__(:|\n|$)/i.test(text) || text === "__pending_upload__" || text === "__pending_media__" || text === "__media_pending__") {
+    const name = text.includes("\n")
+      ? text.split(/\r?\n/).slice(1).join(" ").trim()
+      : (text.startsWith("__pending_disk__:") ? text.slice("__pending_disk__:".length).trim() : "");
+    return { kind: "text", text: pendingDiskLabel(type, name) };
+  }
+
+  if (/^\[(image|video|file|voice|sticker)\](\n|$)/i.test(text)) {
+    const name = text.includes("\n") ? text.split(/\r?\n/).slice(1).join(" ").trim() : "";
+    if (type === "image" || type === "sticker" || /^\[image\]/i.test(text)) {
+      return { kind: "text", text: name ? `[图片未归档 · ${name}]` : "[图片未归档]" };
     }
-    if (type === "video" || /^\[video\]$/i.test(text)) return { kind: "text", text: "[视频未归档]" };
-    if (type === "voice" || /^\[voice\]$/i.test(text)) return { kind: "text", text: "[语音未归档]" };
-    if (type === "file" || /^\[file\]$/i.test(text)) return { kind: "text", text: "[文件未归档]" };
+    if (type === "video" || /^\[video\]/i.test(text)) {
+      return { kind: "text", text: name ? `[视频未归档 · ${name}]` : "[视频未归档]" };
+    }
+    if (type === "voice" || /^\[voice\]/i.test(text)) {
+      return { kind: "text", text: name ? `[语音未归档 · ${name}]` : "[语音未归档]" };
+    }
+    if (type === "file" || /^\[file\]/i.test(text)) {
+      return { kind: "text", text: name ? `[文件未归档 · ${name}]` : "[文件未归档]" };
+    }
     return { kind: "text", text };
   }
 
@@ -262,6 +288,7 @@ function MediaDetail({ media }: { media: BodyMedia }) {
   const name = filenameFromUrl(media.src);
   const isTxt = /\.txt(\b|$)/i.test(name) || media.mime.startsWith("text/");
   const isPdf = /\.pdf(\b|$)/i.test(name) || media.mime.includes("pdf");
+  const canPreview = isTxt || isPdf || /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) || media.mime.startsWith("image/");
   return (
     <div>
       <div className="hx-page-sub" style={{ marginBottom: 8 }}>
@@ -270,10 +297,23 @@ function MediaDetail({ media }: { media: BodyMedia }) {
       <a href={media.src} target="_blank" rel="noreferrer" download={name} style={linkStyle({ marginBottom: 12, display: "inline-block" })}>
         下载
       </a>
+      {canPreview ? null : <div className="hx-page-sub">此文件类型暂不支持在线预览，请下载后查看。</div>}
       {isTxt ? <TxtFilePreview src={media.src} /> : null}
       {isPdf ? <iframe title={name} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle)" }} /> : null}
+      {/\.(png|jpe?g|gif|webp|bmp)$/i.test(name) || media.mime.startsWith("image/") ? (
+        <img src={media.src} alt={name} style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "12px auto 0" }} />
+      ) : null}
     </div>
   );
+}
+
+function isPreviewableFile(media: Extract<BodyMedia, { kind: "file" }>): boolean {
+  const name = filenameFromUrl(media.src);
+  const mime = (media.mime || "").toLowerCase();
+  if (mime.startsWith("text/") || mime.includes("pdf") || mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")) {
+    return true;
+  }
+  return /\.(txt|pdf|png|jpe?g|gif|webp|bmp|mp4|webm|mov|mp3|ogg|wav|m4a)$/i.test(name);
 }
 
 function BubbleBody({
@@ -301,19 +341,35 @@ function BubbleBody({
       ) : (
         <div className="hx-wa-bubble__body">
           {media.kind === "image" ? (
-            <img src={media.src} alt={media.label} onClick={() => onOpenMedia(media)} />
+            <img
+              src={media.src}
+              alt={media.label}
+              title="点击查看详情"
+              style={{ maxWidth: "100%", maxHeight: 220, borderRadius: 6, cursor: "pointer", display: "block" }}
+              onClick={() => onOpenMedia(media)}
+            />
           ) : null}
           {media.kind === "video" ? (
-            <video src={media.src} muted playsInline preload="metadata" onClick={() => onOpenMedia(media)} />
+            <video
+              src={media.src}
+              muted
+              playsInline
+              preload="metadata"
+              title="点击查看详情"
+              style={{ maxWidth: "100%", maxHeight: 220, borderRadius: 6, cursor: "pointer", display: "block" }}
+              onClick={() => onOpenMedia(media)}
+            />
           ) : null}
           {media.kind === "audio" ? <audio src={media.src} controls style={{ maxWidth: "100%", marginTop: 4 }} /> : null}
           {media.kind === "file" ? (
             <div className="hx-wa-file">
-              <div className="hx-wa-file__name">{media.label} · {filenameFromUrl(media.src)}</div>
+              <div className="hx-wa-file__name">{filenameFromUrl(media.src) || media.label}</div>
               <div className="hx-wa-file__actions">
-                <button type="button" onClick={() => onOpenMedia(media)}>
-                  预览
-                </button>
+                {isPreviewableFile(media) ? (
+                  <button type="button" onClick={() => onOpenMedia(media)}>
+                    预览
+                  </button>
+                ) : null}
                 <a href={media.src} target="_blank" rel="noreferrer" download={filenameFromUrl(media.src)}>
                   下载
                 </a>

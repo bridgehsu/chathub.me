@@ -45,4 +45,30 @@ describe("backend skeleton", () => {
     const { loadConfig } = await import("../src/config.js");
     expect(() => loadConfig({ HX_LOOKUP_KEY: "x", HX_JWT_SECRET: "x".repeat(16), DATABASE_URL: "file:./x.db" } as NodeJS.ProcessEnv)).toThrow();
   });
+
+  it("OPTIONS preflight returns 204 with CORS headers", async () => {
+    const res = await app.inject({
+      method: "OPTIONS",
+      url: "/auth/login",
+      headers: {
+        origin: "http://192.168.1.200",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization,content-type"
+      }
+    });
+    expect(res.statusCode).toBe(204);
+    expect(res.headers["access-control-allow-origin"]).toBe("http://192.168.1.200");
+    expect(String(res.headers["access-control-allow-methods"] || "")).toMatch(/POST/);
+    expect(String(res.headers["access-control-allow-headers"] || "").toLowerCase()).toMatch(/authorization/);
+  });
+
+  it("GET reflects CORS origin header", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/health",
+      headers: { origin: "http://localhost:5173" }
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+  });
 });

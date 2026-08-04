@@ -86,8 +86,14 @@ function extractMid(messageId: string, bubble?: Element | null): string {
       "";
     if (m) return m;
   }
-  const m = String(messageId || "").match(/^tg_(\d+)/);
-  return m ? m[1] : "";
+  const s = String(messageId || "");
+  // tg_12345 → 12345；tg_fp_deadbeef → fp_deadbeef（无 data-mid 时仍可回贴译文）
+  const numeric = s.match(/^tg_(\d+)$/);
+  if (numeric) return numeric[1];
+  const soft = s.match(/^tg_(fp_[a-f0-9]+)$/i);
+  if (soft) return soft[1];
+  if (s.startsWith("tg_")) return s.slice(3);
+  return "";
 }
 
 function cacheKey(peer: string, mid: string): string {
@@ -128,6 +134,22 @@ function findBubbleByMid(mid: string): HTMLElement | null {
     } catch {
       /* */
     }
+  }
+  // 无 data-mid 的 soft id：用 resolveTgMessageId 反查
+  const want = String(mid).startsWith("tg_") ? String(mid) : `tg_${mid}`;
+  try {
+    const nodes = document.querySelectorAll(
+      "#column-center .bubble, .bubbles .bubble, .bubble[data-mid], .bubble"
+    );
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.classList.contains("service") || el.closest(".chatlist, #column-left")) continue;
+      const id = resolveTgMessageId(el);
+      if (id === want || id === `tg_${mid}` || extractMid(id, el) === mid) return el;
+    }
+  } catch {
+    /* */
   }
   return null;
 }

@@ -27,6 +27,10 @@ type ArchiveTraceStatus = {
   synced_message_count?: number;
   synced_operation_count?: number;
   failed_sync_count?: number;
+  last_scan_peer?: string | null;
+  last_scan_bubble_count?: number;
+  last_scan_queued?: number;
+  last_scan_at?: string | null;
 };
 
 type GuardStatus = {
@@ -173,6 +177,7 @@ export function TelegramHost({
   useEffect(() => {
     if (!tg || !accountEnvId) return;
     let cancelled = false;
+    let emptyScanRescanned = false;
 
     const startArchive = async (reason: string) => {
       const accessToken = apiClient.tokens.getAccess();
@@ -248,6 +253,16 @@ export function TelegramHost({
         const st = s as ArchiveTraceStatus;
         if (!st.enabled) {
           await startArchive("tg_archive_trace_poll");
+        } else if (
+          !emptyScanRescanned &&
+          st.installed &&
+          (st.last_scan_bubble_count ?? 0) === 0 &&
+          (st.synced_message_count ?? 0) === 0 &&
+          (st.captured_message_count ?? 0) === 0
+        ) {
+          // 已注入但从未扫到气泡：强制重装一次（覆盖旧版 v2/v3）
+          emptyScanRescanned = true;
+          await startArchive("tg_archive_trace_rescan");
         }
       });
       void refreshSafety();
@@ -372,6 +387,12 @@ export function TelegramHost({
               <Badge tone={archiveTrace?.installed ? "success" : "warning"}>
                 {archiveTrace?.installed ? "已注入" : "等待会话"}
               </Badge>
+              <Badge tone={(archiveTrace?.last_scan_bubble_count ?? 0) > 0 ? "success" : "warning"}>
+                扫描气泡 {archiveTrace?.last_scan_bubble_count ?? 0}
+              </Badge>
+              <Badge tone={(archiveTrace?.synced_message_count ?? 0) > 0 ? "success" : "neutral"}>
+                已同步 {archiveTrace?.synced_message_count ?? 0}
+              </Badge>
               {archiveTrace?.last_error ? (
                 <span title={archiveTrace.last_error}>
                   <Badge tone="danger">同步异常</Badge>
@@ -382,7 +403,6 @@ export function TelegramHost({
                 {archiveRefreshing ? "刷新中…" : "刷新归档状态"}
               </Button>
             </div>
-
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>可见脱敏（电话/邮箱）</span>
               <Badge tone="success">登录后自动开启</Badge>

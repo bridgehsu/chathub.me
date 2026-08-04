@@ -5,8 +5,10 @@ import {
   ARCHIVE_PLATFORM_WHATSAPP,
   externalBrowsePlatformWhere,
   externalGroupPlatformWhere,
+  isTelegramGroupPeerId,
   normalizeArchivePlatform,
   normalizeExternalGroupId,
+  normalizeTelegramChatType,
   parseExternalArchivePlatform,
   platformFromFingerprint
 } from "../src/archive/platform.js";
@@ -26,9 +28,18 @@ describe("archive platform helpers", () => {
     expect(normalizeArchivePlatform("legacy")).toBe(ARCHIVE_PLATFORM_WHATSAPP);
   });
 
-  it("browse telegram only matches tg: fingerprints", () => {
+  it("browse telegram matches tg: fingerprints or platform=telegram rows", () => {
     expect(externalBrowsePlatformWhere("telegram")).toEqual({
-      fingerprint: { startsWith: "tg:" }
+      OR: [
+        { fingerprint: { startsWith: "tg:" } },
+        {
+          AND: [
+            { platform: ARCHIVE_PLATFORM_TELEGRAM },
+            { NOT: { fingerprint: { startsWith: "wa:" } } },
+            { NOT: { fingerprint: { startsWith: "im:" } } }
+          ]
+        }
+      ]
     });
   });
 
@@ -61,5 +72,15 @@ describe("archive platform helpers", () => {
     expect(normalizeExternalGroupId("telegram", "-100123")).toBe("tg:-100123");
     expect(normalizeExternalGroupId("telegram", "tg:-100123")).toBe("tg:-100123");
     expect(normalizeExternalGroupId("whatsapp", "120363@g.us")).toBe("120363@g.us");
+  });
+
+  it("distinguishes telegram user peers from group peers", () => {
+    expect(isTelegramGroupPeerId("tg:7595615665")).toBe(false);
+    expect(isTelegramGroupPeerId("7595615665")).toBe(false);
+    expect(isTelegramGroupPeerId("tg:-100123")).toBe(true);
+    expect(isTelegramGroupPeerId("-412345")).toBe(true);
+    expect(isTelegramGroupPeerId("tg:active")).toBeNull();
+    expect(normalizeTelegramChatType("tg:7595615665", "group")).toBe("direct");
+    expect(normalizeTelegramChatType("tg:-100123", "direct")).toBe("group");
   });
 });
