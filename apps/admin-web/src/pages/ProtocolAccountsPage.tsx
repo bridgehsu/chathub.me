@@ -4,7 +4,7 @@ import { Alert, Badge, Button, Input, Modal, Select, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { AsyncView } from "../components/AsyncView";
 import { useAsync } from "../hooks/useAsync";
-import { createProtocolAccount, getProtocolQr, listProtocolAccounts, revokeProtocolAccount, startProtocolPairing, startProtocolQr } from "../api/protocolAccountsApi";
+import { connectProtocolAccount, createProtocolAccount, disconnectProtocolAccount, getProtocolQr, listProtocolAccounts, revokeProtocolAccount, startProtocolPairing, startProtocolQr } from "../api/protocolAccountsApi";
 import type { ProtocolAccount } from "../api/types";
 
 const labels: Record<string, string> = { pending_authorization: "待授权", pairing: "配对中", online: "在线", offline: "离线", revoked: "已注销", failed: "失败" };
@@ -64,13 +64,25 @@ export function ProtocolAccountsPage() {
     try { const result = await startProtocolQr(item.id); setQr({ id: item.id, name: item.name, payload: result.qr }); records.reload(); }
     catch { setError("无法生成扫码二维码，请检查后端网络代理后重试。"); }
   };
+  const cancelPairing = async (item: ProtocolAccount) => {
+    if (!window.confirm(`确认终止「${item.name}」当前的配对吗？`)) return;
+    setError(null);
+    try { await disconnectProtocolAccount(item.id); setPairing(null); setQr(null); records.reload(); }
+    catch { setError("终止配对失败，请稍后重试。"); }
+  };
+  const reconnect = async (item: ProtocolAccount) => {
+    setError(null);
+    try { await connectProtocolAccount(item.id); window.setTimeout(() => records.reload(), 1_000); }
+    catch { setError("无法恢复连接，请确认该记录已完成官方扫码关联。 "); }
+  };
   const columns: TableColumn<ProtocolAccount>[] = [
     { key: "sequence", header: "序号", render: (_row, index) => index + 1 },
     { key: "name", header: "应用协议号名称" },
+    { key: "protocol_code", header: "应用协议号", render: (row) => row.protocol_code ?? "—" },
     { key: "phone", header: "关联号码", render: (row) => row.phone_masked },
     { key: "status", header: "状态", render: (row) => <Badge tone={tone(row.status)}>{labels[row.status] ?? row.status}</Badge> },
     { key: "updated", header: "更新时间", render: (row) => new Date(row.updated_at).toLocaleString() },
-    { key: "ops", header: "操作", render: (row) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void beginQr(row)}>扫码关联</Button><Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void beginPairing(row)}>配对码</Button><Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void revoke(row)}>注销</Button></span> }
+    { key: "ops", header: "操作", render: (row) => <span className="hx-row" style={{ gap: 6 }}>{row.status === "pairing" ? <><Button variant="ghost" onClick={() => void reconnect(row)}>恢复连接</Button><Button variant="ghost" onClick={() => void cancelPairing(row)}>终止配对</Button></> : <><Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void beginQr(row)}>扫码关联</Button><Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void beginPairing(row)}>配对码</Button></>}<Button variant="ghost" disabled={row.status === "revoked"} onClick={() => void revoke(row)}>注销</Button></span> }
   ];
 
   return <div>

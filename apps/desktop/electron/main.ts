@@ -200,6 +200,8 @@ interface CachedWaView {
   proxyConfigured: boolean;
   /** Mac：隐藏时从 contentView 卸下，防止仍参与合成出现「多一个容器」。 */
   detachedFromHierarchy?: boolean;
+  /** View 销毁前需清理的本地计时器（如 loginWatchTimer），在 webContents.close() 前调用，防止 use-after-free。 */
+  cleanup?: () => void;
 }
 const cachedWaViews = new Map<string, CachedWaView>();
 /** 同一 environmentHash 并发 open 时复用创建中 Promise，避免 StrictMode/连点留下孤儿 WebContentsView。 */
@@ -1827,7 +1829,11 @@ function normalizeEnvironmentPayload(payload: unknown): {
   const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
   const accountEnvId = typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
   if (!tenantId || !userId) return null;
-  const environmentHash = stableEnvironmentHash([tenantId, userId, accountEnvId]);
+  // 指定会话环境复制码时，以该 32 位随机码计算 partition，使复制的环境共享本机登录态。
+  const protocolAccountId = typeof p.protocol_account_id === "string" ? p.protocol_account_id.trim() : "";
+  const environmentHash = protocolAccountId
+    ? stableEnvironmentHash([tenantId, userId, protocolAccountId])
+    : stableEnvironmentHash([tenantId, userId, accountEnvId]);
   const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
   const proxy: EnvProxyConfig | undefined = proxyRaw
     ? {
@@ -1846,6 +1852,55 @@ function normalizeEnvironmentPayload(payload: unknown): {
     fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
     proxy
   };
+}
+
+function loginStateApiBase(raw: Record<string, unknown>): string {
+  const explicit = typeof raw.api_base_url === "string" ? raw.api_base_url.trim().replace(/\/$/, "") : "";
+  return explicit || backendBaseUrl();
+}
+
+async function restoreWhatsAppLoginState(partition: string, raw: Record<string, unknown>): Promise<boolean> {
+  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  if (!/^[a-fA-F0-9]{32}$/.test(code) || !token) return false;
+  try {
+    const res = await fetch(`${loginStateApiBase(raw)}/session-env/login-state/${encodeURIComponent(code)}`, {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) return false;
+    const body = await res.json() as { data?: { cookies?: unknown[] } };
+    const cookies = body.data?.cookies;
+    if (!Array.isArray(cookies)) return false;
+    const ses = session.fromPartition(partition);
+    for (const item of cookies) {
+      if (!item || typeof item !== "object") continue;
+      const c = item as Record<string, unknown>;
+      if (typeof c.url !== "string" || typeof c.name !== "string" || typeof c.value !== "string") continue;
+      await ses.cookies.set(c as unknown as Electron.CookiesSetDetails);
+    }
+    return cookies.length > 0;
+  } catch { return false; }
+}
+
+async function uploadWhatsAppLoginState(partition: string, raw: Record<string, unknown>): Promise<boolean> {
+  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  if (!/^[a-fA-F0-9]{32}$/.test(code) || !token) return false;
+  const cookies = await session.fromPartition(partition).cookies.get({ domain: "whatsapp.com" });
+  const snapshot = cookies.map((c) => ({
+    url: `${c.secure ? "https" : "http"}://${String(c.domain || "").replace(/^\./, "")}${c.path || "/"}`,
+    name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure,
+    httpOnly: c.httpOnly, expirationDate: c.expirationDate, sameSite: c.sameSite
+  }));
+  if (snapshot.length === 0) return false;
+  try {
+    const res = await fetch(`${loginStateApiBase(raw)}/session-env/login-state/${encodeURIComponent(code)}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ cookies: snapshot })
+    });
+    return res.ok;
+  } catch { return false; }
 }
 
 function waAuditContext(): { account_env_id: string } {
@@ -1957,6 +2012,14 @@ function applyWaViewVisibility(visible: boolean): void {
 }
 
 function destroyCachedWaView(entry: CachedWaView): void {
+  // 立刻从缓存 Map 中移除，防止并发定时器（presence heartbeat、takeover mask 等）
+  // 在 webContents.close() 异步完成前仍持有引用并调用 executeJavaScript，导致 SIGSEGV。
+  if (cachedWaViews.get(entry.environmentHash) === entry) {
+    cachedWaViews.delete(entry.environmentHash);
+  }
+  // 在 close() 前先清理所有持有此 wc 直接引用的定时器，防止回调触达正在销毁的 WebContents，导致 objc_retain use-after-free SIGSEGV。
+  entry.cleanup?.();
+  archiveTrace.stopIfTracking(entry.view.webContents);
   hideCachedWaView(entry);
   try { win?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
   try {
@@ -1977,7 +2040,8 @@ function closeAllWhatsAppViews(reason: string): void {
   sendGuardDesired = false;
   recentDlpDesired = false;
   const count = cachedWaViews.size;
-  for (const entry of cachedWaViews.values()) destroyCachedWaView(entry);
+  // 先快照 values，避免 destroyCachedWaView 内删除 Map 条目导致迭代器跳项
+  for (const entry of [...cachedWaViews.values()]) destroyCachedWaView(entry);
   cachedWaViews.clear();
   setCurrentWaView(null);
   diagLog("wa_environments_closed", { reason, closed_count: count, no_chat_text_logged: true });
@@ -2099,8 +2163,12 @@ async function createWhatsAppView(
       loginWatchTimer = null;
     }
   };
+  // destroyCachedWaView 在 close() 前先从 map 移除 entry；此检查比 isDestroyed() 更早生效，
+  // 可阻断 probeWaUi() await gap 中 view 被销毁后 callback 恢复时的 use-after-free。
+  const isWcValid = (): boolean =>
+    !wc.isDestroyed() && cachedWaViews.get(environmentHash)?.view.webContents === wc;
   const enablePostLoginSafety = (): void => {
-    if (wc.isDestroyed()) return;
+    if (!isWcValid()) return;
     // 常驻默认脱敏：仅在已进入会话壳（非扫码页）后启用，避免 privacy-gate 扫 body 把二维码区域 visibility:hidden。
     if (RESIDENT_REDACTION) {
       wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
@@ -2148,6 +2216,8 @@ async function createWhatsAppView(
         return;
       }
       void probeWaUi().then((probe) => {
+        // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
+        if (!isWcValid()) { clearLoginWatch(); return; }
         // 前约 30 秒每轮记 canvas，便于判断二维码是否渲染出来。
         if (ticks <= 15) {
           diagLog("wa_login_watch", {
@@ -2172,6 +2242,8 @@ async function createWhatsAppView(
       });
     }, 2000);
   };
+  // 将 clearLoginWatch 注册到 entry，destroyCachedWaView 在 close() 前调用，防止 loginWatchTimer 回调触达已销毁 WebContents。
+  entry.cleanup = () => clearLoginWatch();
   wc.on("did-start-loading", () => {
     entry.lastLoadError = null;
     clearLoginWatch();
@@ -2190,6 +2262,8 @@ async function createWhatsAppView(
     entry.lastLoadError = null;
     sendCurrentStatus("loaded");
     void probeWaUi().then((probe) => {
+      // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
+      if (!isWcValid()) return;
       diagLog("wa_ui_probe", {
         loginLikely: Boolean(probe.loginLikely),
         sessionReady: Boolean(probe.sessionReady),
@@ -2901,8 +2975,12 @@ function registerIpc(): void {
       .update(envProxyToRaw(env.proxy) || "off")
       .digest("hex")
       .slice(0, 12);
+    // 协议号会话：复制码相同时共享同一 environmentHash
+    // 和 Electron session partition。无需因指纹 digest 不同而 rebuild——共享会话以首次配置的指纹为准。
+    const rawPayload = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const hasProtocolAccountId = typeof rawPayload.protocol_account_id === "string" && rawPayload.protocol_account_id.trim().length > 0;
     let cached = cachedWaViews.get(env.environmentHash);
-    if (cached && cached.fingerprintDigest !== nextDigest) {
+    if (cached && cached.fingerprintDigest !== nextDigest && !hasProtocolAccountId) {
       diagLog("wa_environment_fingerprint_changed_rebuild", {
         environment_hash: env.environmentHash,
         prev_digest: cached.fingerprintDigest,
@@ -2913,6 +2991,9 @@ function registerIpc(): void {
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       cached = undefined;
     }
+    // 新设备第一次打开复制环境时，先恢复服务端的加密 Cookie 快照，再创建 WebContentsView。
+    // 失败不阻断启动，WhatsApp 会正常显示扫码页供用户重新授权。
+    if (!cached) await restoreWhatsAppLoginState(env.partition, rawPayload);
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
     const seedArchiveFromOpen = (): void => {
       const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -3096,6 +3177,14 @@ function registerIpc(): void {
       proxyConfigured: entry?.proxyConfigured ?? waProxyConfigured(),
       fingerprint_runtime: entry?.fingerprintRuntime ?? null
     };
+  });
+
+  ipcMain.handle("hx:wa:sync-login-state", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const env = normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    const saved = await uploadWhatsAppLoginState(env.partition, raw);
+    return { ok: saved };
   });
 
   ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload: unknown) => {

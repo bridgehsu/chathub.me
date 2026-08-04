@@ -102,7 +102,7 @@ export interface MonitorActivityEvent {
 }
 export interface MonitorAppUsage { app_name: string; total_seconds: number; focus_count: number; }
 export interface ClientCrashReport { id: string; occurred_at: string; received_at: string; user_id: string; type: string; process: string; error_name: string | null; reason: string | null; exit_code: number | null; app_version: string; platform: string; electron_version: string; }
-export interface ProtocolAccount { id: string; name: string; phone_masked: string; status: string; last_error_code: string | null; last_connected_at: string | null; created_at: string; updated_at: string; }
+export interface ProtocolAccount { id: string; name: string; protocol_code: string | null; phone_masked: string; status: string; last_error_code: string | null; last_connected_at: string | null; created_at: string; updated_at: string; }
 
 export interface DlpPolicy {
   id: string;

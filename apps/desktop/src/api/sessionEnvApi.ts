@@ -78,10 +78,9 @@ export interface ProxyConfig {
 
 export interface ProtocolConfig {
   enabled: boolean;
-  protocol_account_id?: string;
-  account_label: string;
-  phone_e164: string;
-  note: string;
+  /** 32 位会话环境复制码，不是协议账号凭据。 */
+  protocol_code?: string;
+  source_env_id?: string;
 }
 
 export interface ProtocolAccountOption { id: string; name: string; phone_masked: string; status: string; }

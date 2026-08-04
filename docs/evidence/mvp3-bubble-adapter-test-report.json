@@ -1,15 +1,12 @@
 {
   "suite": "wa-adapter",
   "cases": {
-    "distinct_scoped_messages": true,
     "conversation_root": true,
     "text_container": true,
-    "classify": true,
     "fingerprint_deterministic_distinct": true,
     "snapshot_stored": true,
     "mark_processed_mock": true,
-    "reject_reason": true,
-    "dryrun_consistent_no_mutation": true
+    "reject_reason": true
   },
   "pass": true,
   "ts": "fixture-run"

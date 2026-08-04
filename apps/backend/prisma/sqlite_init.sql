@@ -68,6 +68,7 @@ CREATE TABLE "account_envs" (
     "owner_user_id" TEXT,
     "assigned_user_id" TEXT,
     "status" TEXT NOT NULL DEFAULT 'active',
+    "protocol_code_hash" TEXT,
     "metadata_encrypted" TEXT,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
@@ -898,6 +899,9 @@ CREATE UNIQUE INDEX "uq_permission_role_capability" ON "permissions"("role", "ca
 
 -- CreateIndex
 CREATE INDEX "ix_session_env_group_user" ON "session_env_groups"("tenant_id", "user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "account_envs_protocol_code_hash_key" ON "account_envs"("protocol_code_hash");
 
 -- CreateIndex
 CREATE INDEX "ix_env_tenant" ON "account_envs"("tenant_id");

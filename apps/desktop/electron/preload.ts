@@ -33,6 +33,8 @@ type WaEnvironment = {
   account_env_id?: string;
   access_token?: string;
   api_base_url?: string;
+  /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
+  protocol_account_id?: string;
   fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean };
   proxy?: {
     enabled: boolean;
@@ -63,6 +65,7 @@ const wa = {
   openDevTools: () => ipcRenderer.send("hx:wa:open-devtools"),
   clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
   getStatus: () => ipcRenderer.invoke("hx:wa:get-status"),
+  syncLoginState: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-login-state", env),
   runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),
   bubble: {
     enable: () => ipcRenderer.invoke("hx:wa:bubble-enable", { confirm: true }),

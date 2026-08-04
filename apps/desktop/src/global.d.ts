@@ -22,6 +22,8 @@ interface HxWaBridge {
     account_env_id?: string;
     access_token?: string;
     api_base_url?: string;
+    /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
+    protocol_account_id?: string;
     fingerprint?: object;
     proxy?: object;
   }): Promise<{
@@ -31,6 +33,14 @@ interface HxWaBridge {
     error?: string;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
+  syncLoginState(env: {
+    tenant_id: string;
+    user_id: string;
+    account_env_id?: string;
+    access_token?: string;
+    api_base_url?: string;
+    protocol_account_id?: string;
+  }): Promise<{ ok: boolean; error?: string }>;
   rebuildEnvironment(env: {
     tenant_id: string;
     user_id: string;

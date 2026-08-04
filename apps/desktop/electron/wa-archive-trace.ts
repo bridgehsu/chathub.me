@@ -1718,6 +1718,17 @@ export class WhatsAppArchiveTrace {
     return { ...this.status, installed: this.installed, last_error: this.lastError };
   }
 
+  /**
+   * 仅当当前跟踪的 wc 与传入的 wc 相同时才 stop。
+   * 在 webContents.close() 前调用，防止 this.timer 回调触达正在销毁的 WebContents，
+   * 导致 objc_retain use-after-free SIGSEGV。
+   */
+  stopIfTracking(wc: WebContentsLike): boolean {
+    if (this.wc !== wc) return false;
+    this.stop();
+    return true;
+  }
+
   /** 刷新鉴权：心跳 / 归档 POST 与主进程共享 renderer 刷新后的 access token。 */
   updateAccessToken(accessToken: string): void {
     const token = accessToken.trim();

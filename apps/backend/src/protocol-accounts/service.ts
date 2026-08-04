@@ -4,6 +4,8 @@ import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js
 export type ProtocolAccountDto = {
   id: string;
   name: string;
+  /** 非敏感的内部识别编号，不是 WhatsApp 凭据或可导入会话。 */
+  protocol_code: string | null;
   phone_masked: string;
   status: string;
   last_error_code: string | null;
@@ -21,7 +23,10 @@ function dto(row: ProtocolAccount): ProtocolAccountDto {
   let phone = "";
   try { phone = decryptJson<{ phone: string }>(row.phoneEncrypted).phone; } catch { /* legacy/corrupt rows stay masked */ }
   return {
-    id: row.id, name: row.name, phone_masked: maskPhone(phone), status: row.status,
+    id: row.id, name: row.name,
+    // 仅在该账号至少成功上线一次后展示，避免将未授权记录误认为可使用协议号。
+    protocol_code: row.lastConnectedAt ? `APP-${row.id.slice(-10).toUpperCase()}` : null,
+    phone_masked: maskPhone(phone), status: row.status,
     last_error_code: row.lastErrorCode, last_connected_at: row.lastConnectedAt?.toISOString() ?? null,
     created_at: row.createdAt.toISOString(), updated_at: row.updatedAt.toISOString()
   };

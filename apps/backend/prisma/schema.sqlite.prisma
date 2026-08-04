@@ -116,6 +116,7 @@ model AccountEnv {
   ownerUserId       String?  @map("owner_user_id")
   assignedUserId    String?  @map("assigned_user_id")
   status            String   @default("active")
+  protocolCodeHash  String?  @unique @map("protocol_code_hash")
   metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
