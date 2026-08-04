@@ -22,6 +22,7 @@ const PATH_BY_NAV_KEY: Record<string, string> = {
   assignment: "/assignment",
   takeover: "/takeover",
   releases: "/releases",
+  "ws-protocol": "/protocol-accounts",
   materials: "/materials",
   "device-management": "/devices",
   "device-activity": "/device-activity",

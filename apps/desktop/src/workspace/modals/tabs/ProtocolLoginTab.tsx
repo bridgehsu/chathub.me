@@ -1,7 +1,10 @@
-import { Switch, Input, Alert } from "@hx/ui";
+import { useEffect, useState } from "react";
+import { Switch, Input, Alert, Select } from "@hx/ui";
+import { fetchProtocolAccountOptions, type ProtocolAccountOption } from "../../../api/sessionEnvApi.js";
 
 export type ProtocolConfig = {
   enabled: boolean;
+  protocol_account_id?: string;
   account_label: string;
   phone_e164: string;
   note: string;
@@ -9,6 +12,7 @@ export type ProtocolConfig = {
 
 export const createProtocolConfig = (): ProtocolConfig => ({
   enabled: false,
+  protocol_account_id: "",
   account_label: "",
   phone_e164: "",
   note: ""
@@ -25,8 +29,11 @@ export function ProtocolLoginTab({
   value: ProtocolConfig;
   onChange: (value: ProtocolConfig) => void;
 }) {
+  const [accounts, setAccounts] = useState<ProtocolAccountOption[]>([]);
   const update = <K extends keyof ProtocolConfig>(key: K, next: ProtocolConfig[K]) =>
     onChange({ ...value, [key]: next });
+
+  useEffect(() => { void fetchProtocolAccountOptions().then(setAccounts).catch(() => setAccounts([])); }, []);
 
   return (
     <div className="hx-modal-scroll">
@@ -38,10 +45,9 @@ export function ProtocolLoginTab({
           label="启用协议号档案"
         />
       </div>
-      <Alert tone="info">
-        可保存企业侧协议号档案（标签/号码备注）。登录仍使用 WhatsApp Web 扫码；协议引擎登录未接入本客户端。
-      </Alert>
+      <Alert tone="info">选择后台已创建且已授权的企业自有协议号；认证密钥不会写入桌面端或下发到前端。</Alert>
       <div className="hx-form-grid" style={{ marginTop: "var(--hx-space-3)", opacity: value.enabled ? 1 : 0.5 }}>
+        <Select label="后台协议号" value={value.protocol_account_id || ""} options={[{ value: "", label: accounts.length ? "请选择协议号" : "暂无可用协议号" }, ...accounts.filter((a) => a.status === "online").map((a) => ({ value: a.id, label: `${a.name} · ${a.phone_masked}` }))]} onChange={(e) => update("protocol_account_id", e.currentTarget.value)} />
         <Input
           label="档案标签"
           value={value.account_label}

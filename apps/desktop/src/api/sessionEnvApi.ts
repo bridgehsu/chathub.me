@@ -78,9 +78,18 @@ export interface ProxyConfig {
 
 export interface ProtocolConfig {
   enabled: boolean;
+  protocol_account_id?: string;
   account_label: string;
   phone_e164: string;
   note: string;
+}
+
+export interface ProtocolAccountOption { id: string; name: string; phone_masked: string; status: string; }
+export function fetchProtocolAccountOptions(client: ApiClient = apiClient): Promise<ProtocolAccountOption[]> {
+  return client.get<ProtocolAccountOption[]>("/protocol-accounts");
+}
+export function connectProtocolAccount(id: string, client: ApiClient = apiClient): Promise<{ connecting: boolean }> {
+  return client.post(`/protocol-accounts/${encodeURIComponent(id)}/connect`);
 }
 
 export interface SessionEnvBootstrap {

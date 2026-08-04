@@ -202,7 +202,7 @@ export const adminNavFull: NavItem[] = [
   { key: "takeover", label: "管理员接管", status: "active" },
   { key: "releases", label: "版本发布", status: "active" },
   { key: "proxy", label: "IP 代理管理", status: "planned" },
-  { key: "ws-protocol", label: "WS 协议号", status: "planned" },
+  { key: "ws-protocol", label: "应用协议号", status: "active" },
   { key: "materials", label: "素材管理", status: "active" },
   { key: "device-management", label: "设备管理", status: "active" },
   { key: "device-activity", label: "终端行为", status: "active" },

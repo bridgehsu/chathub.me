@@ -7,7 +7,9 @@
       "command": "pnpm --filter @hx/backend dev",
       "options": {
         "cwd": "${workspaceFolder}",
-        "env": {}
+        "env": {
+          "CI": "true"
+        }
       },
       "isBackground": true,
       "problemMatcher": {

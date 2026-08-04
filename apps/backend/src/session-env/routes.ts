@@ -68,6 +68,7 @@ const proxySchema = z
 const protocolSchema = z
   .object({
     enabled: z.boolean(),
+    protocol_account_id: z.string().max(128).optional(),
     account_label: z.string().max(64),
     phone_e164: z.string().max(20),
     note: z.string().max(200)

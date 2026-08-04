@@ -25,6 +25,7 @@ import { FilesPage } from "../pages/FilesPage";
 import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
 import { MonitorActivityPage } from "../pages/MonitorActivityPage";
 import { CrashReportsPage } from "../pages/CrashReportsPage";
+import { ProtocolAccountsPage } from "../pages/ProtocolAccountsPage";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -53,6 +54,7 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "device-management": "terminalMonitor",
   "device-activity": "terminalMonitor",
   "crash-reports": "crashReports",
+  "ws-protocol": "protocolAccounts",
 };
 
 export function AdminShell() {
@@ -122,6 +124,7 @@ export function AdminShell() {
           {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
           {nav.active === "device-activity" && caps.terminalMonitor && <MonitorActivityPage />}
           {nav.active === "crash-reports" && caps.crashReports && <CrashReportsPage />}
+          {nav.active === "ws-protocol" && caps.protocolAccounts && <ProtocolAccountsPage />}
         </div>
       </main>
     </div>

@@ -54,6 +54,7 @@ export type ProxyConfig = {
 
 export type ProtocolConfig = {
   enabled: boolean;
+  protocol_account_id?: string;
   account_label: string;
   phone_e164: string;
   note: string;

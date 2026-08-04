@@ -68,7 +68,7 @@ import {
 import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
-import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
+import { connectProtocolAccount, fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
 import type { FingerprintSnapshot } from "../api/sessionEnvApi";
 import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
@@ -280,6 +280,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         setFingerprintConfigs(result.fingerprintConfigs);
         setProxyConfigs(result.proxyConfigs);
         setProtocolConfigs(result.protocolConfigs);
+        if (payload.protocol.enabled && payload.protocol.protocol_account_id) {
+          await connectProtocolAccount(payload.protocol.protocol_account_id);
+        }
         ws.setSelectedEnvId(result.nextEnv.id);
         setSessionConfigMode("create");
         setEditingEnvId(null);
@@ -347,6 +350,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       if (!patchedOnline) {
         window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
         return;
+      }
+
+      if (protocol.enabled && protocol.protocol_account_id) {
+        try {
+          await connectProtocolAccount(protocol.protocol_account_id);
+        } catch {
+          window.alert("协议号尚未完成授权或无法连接，请在管理端完成配对后重试。");
+        }
       }
 
       const wa = window.hx?.wa;

@@ -78,6 +78,23 @@ CREATE TABLE "account_envs" (
 );
 
 -- CreateTable
+CREATE TABLE "protocol_accounts" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "phone_hash" TEXT NOT NULL,
+    "phone_encrypted" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'pending_authorization',
+    "auth_encrypted" TEXT,
+    "last_error_code" TEXT,
+    "last_connected_at" DATETIME,
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "protocol_accounts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "audit_logs" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT,
@@ -893,6 +910,12 @@ CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
 
 -- CreateIndex
 CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_protocol_account_tenant_status" ON "protocol_accounts"("tenant_id", "status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_protocol_account_phone" ON "protocol_accounts"("tenant_id", "phone_hash");
 
 -- CreateIndex
 CREATE INDEX "ix_audit_tenant_created" ON "audit_logs"("tenant_id", "created_at");
