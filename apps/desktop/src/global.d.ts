@@ -41,6 +41,10 @@ interface HxWaBridge {
     api_base_url?: string;
     protocol_account_id?: string;
   }): Promise<{ ok: boolean; error?: string }>;
+  syncPartitionSnapshot(env: {
+    tenant_id: string; user_id: string; account_env_id?: string; access_token?: string; api_base_url?: string; protocol_account_id?: string;
+  }): Promise<{ ok: boolean; error?: string }>;
+  onPartitionSnapshotStatus(cb: (value: { state: string }) => void): () => void;
   rebuildEnvironment(env: {
     tenant_id: string;
     user_id: string;

@@ -66,6 +66,8 @@ const wa = {
   clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
   getStatus: () => ipcRenderer.invoke("hx:wa:get-status"),
   syncLoginState: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-login-state", env),
+  syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-partition-snapshot", env),
+  onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
   runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),
   bubble: {
     enable: () => ipcRenderer.invoke("hx:wa:bubble-enable", { confirm: true }),

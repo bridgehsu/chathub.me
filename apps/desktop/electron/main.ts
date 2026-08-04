@@ -2,7 +2,9 @@ import "./runtime-env";
 import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, net, nativeImage, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import { createHash } from "node:crypto";
+import * as tar from "tar";
 import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
 import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
 import { buildDryRunInjection } from "./wa-adapter";
@@ -184,6 +186,7 @@ let waViewDesiredVisible = false;
 /** 递增序号：丢弃隐藏后迟到的 set-bounds，避免 Mac 上幽灵容器。 */
 let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
+let lastPartitionSnapshotError: string | undefined;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
 interface CachedWaView {
@@ -1903,6 +1906,88 @@ async function uploadWhatsAppLoginState(partition: string, raw: Record<string, u
   } catch { return false; }
 }
 
+function partitionStoragePath(partition: string): string | null {
+  const ses = session.fromPartition(partition) as Session & { getStoragePath?: () => string };
+  try {
+    const fromSession = ses.getStoragePath?.();
+    if (fromSession) return fromSession;
+  } catch { /* Electron versions may not expose getStoragePath */ }
+  // persist:<name> 的磁盘目录由 Electron 固定放在 userData/Partitions/<name>。
+  // 该回退让开发版与不暴露 getStoragePath 的 Electron 版本也能定位环境目录。
+  const name = partition.startsWith("persist:") ? partition.slice("persist:".length) : "";
+  return name ? path.join(app.getPath("userData"), "Partitions", name) : null;
+}
+
+/** 当前产品默认启用；仅显式设置 0 时关闭，避免不同桌面启动方式漏载 .env。 */
+function partitionMigrationEnabled(): boolean {
+  return process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "0";
+}
+
+async function uploadPartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
+  const report = (state: string, reason?: string) => { if (reason) lastPartitionSnapshotError = reason; win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason }); };
+  report("uploading");
+  if (!partitionMigrationEnabled()) { report("upload_failed", "experiment_disabled"); return false; }
+  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  const storage = partitionStoragePath(partition);
+  if (!storage) { report("upload_failed", "step_1_partition_path_unavailable"); return false; }
+  if (!fs.existsSync(storage)) { report("upload_failed", "step_1_partition_not_created"); return false; }
+  if (!/^[a-fA-F0-9]{32}$/.test(code)) { report("upload_failed", "invalid_protocol_code"); return false; }
+  if (!token) { report("upload_failed", "missing_access_token"); return false; }
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-")), "snapshot.tgz");
+  try {
+    report("uploading", "step_2_packing_partition");
+    // 尽量先把 Chromium 内存中的 Cookie/IndexedDB 写盘，再制作快照。
+    // active partition 中的缓存文件可能在打包时消失；这些缓存不属于登录态，跳过可提高稳定性。
+    await session.fromPartition(partition).flushStorageData();
+    await tar.c({
+      gzip: true,
+      file,
+      cwd: storage,
+      portable: true,
+      filter: (entryPath) => {
+        const normalized = entryPath.replace(/^\.\//, "");
+        return !/^(Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|GrShaderCache|GraphiteDawnCache)(\/|$)/.test(normalized)
+          && !/(^|\/)(LOCK|SingletonCookie|SingletonLock|SingletonSocket)$/.test(normalized);
+      }
+    }, ["."]);
+    const bytes = fs.readFileSync(file);
+    if (bytes.length === 0) { report("upload_failed", "step_2_empty_archive"); return false; }
+    report("uploading", `step_3_archive_ready_${bytes.length}_bytes`);
+    const form = new FormData(); form.append("platform", process.platform); form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.tgz");
+    const res = await fetch(`${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form });
+    if (res.ok) { report("synced", "step_4_upload_ok"); return true; }
+    let backendError = "unknown";
+    try {
+      const body = await res.json() as { error?: unknown; message?: unknown; reqId?: unknown };
+      backendError = String(body.error || body.message || "unknown").replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80);
+    } catch { /* non-JSON response */ }
+    report("upload_failed", `step_4_http_${res.status}_${backendError}`);
+    return false;
+  } catch (error) {
+    const detail = error instanceof Error ? `${error.name}_${error.message}` : "unknown";
+    report("upload_failed", `step_2_or_4_exception_${detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160)}`);
+    return false;
+  } finally { try { fs.rmSync(path.dirname(file), { recursive: true, force: true }); } catch { /* ignore */ } }
+}
+
+async function restorePartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
+  if (!partitionMigrationEnabled()) return false;
+  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  const storage = partitionStoragePath(partition);
+  if (!storage || !/^[a-fA-F0-9]{32}$/.test(code) || !token) return false;
+  try {
+    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "downloading" });
+    const res = await fetch(`${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) return false;
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const hash = res.headers.get("x-hx-snapshot-sha256"); if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) return false;
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-")), "snapshot.tgz");
+    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restoring" }); fs.writeFileSync(file, bytes); fs.rmSync(storage, { recursive: true, force: true }); fs.mkdirSync(storage, { recursive: true }); await tar.x({ file, cwd: storage, strict: true }); fs.rmSync(path.dirname(file), { recursive: true, force: true }); win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restored" }); return true;
+  } catch { win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed" }); return false; }
+}
+
 function waAuditContext(): { account_env_id: string } {
   return { account_env_id: currentWaAccountEnvId || "unknown" };
 }
@@ -2999,7 +3084,10 @@ function registerIpc(): void {
     }
     // 新设备第一次打开复制环境时，先恢复服务端的加密 Cookie 快照，再创建 WebContentsView。
     // 失败不阻断启动，WhatsApp 会正常显示扫码页供用户重新授权。
-    if (!cached) await restoreWhatsAppLoginState(env.partition, rawPayload);
+    if (!cached) {
+      await restorePartitionSnapshot(env.partition, rawPayload);
+      await restoreWhatsAppLoginState(env.partition, rawPayload);
+    }
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
     const seedArchiveFromOpen = (): void => {
       const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -3191,6 +3279,13 @@ function registerIpc(): void {
     if (!env) return { ok: false, error: "invalid_environment" };
     const saved = await uploadWhatsAppLoginState(env.partition, raw);
     return { ok: saved };
+  });
+  ipcMain.handle("hx:wa:sync-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const env = normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    const ok = await uploadPartitionSnapshot(env.partition, raw);
+    return { ok, error: ok ? undefined : lastPartitionSnapshotError || "snapshot_upload_failed" };
   });
 
   ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload: unknown) => {
