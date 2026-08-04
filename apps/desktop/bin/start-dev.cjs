@@ -50,7 +50,11 @@ async function main() {
   }
 
   console.log("[desktop-dev] 启动 Electron…");
-  electronProcess = run(["--filter", "@hx/desktop", "run", "start"], { VITE_DEV_SERVER_URL: viteUrl.replace(/\/$/, "") });
+  electronProcess = run(["--filter", "@hx/desktop", "run", "start"], {
+    HX_ENV: "development",
+    ELECTRON_IS_DEV: "true",
+    VITE_DEV_SERVER_URL: viteUrl.replace(/\/$/, "")
+  });
   electronProcess.on("exit", (code) => {
     if (viteProcess && !viteProcess.killed) viteProcess.kill("SIGTERM");
     process.exitCode = code || 0;

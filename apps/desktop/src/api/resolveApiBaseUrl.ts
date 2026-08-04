@@ -10,6 +10,10 @@ export function resolveElectronApiBaseUrl(): string {
 
   const proxyTarget = (import.meta.env.VITE_API_PROXY_TARGET || "").replace(/\/+$/, "");
   if (proxyTarget) {
+    // Electron 主进程不会经过 Vite dev proxy。开发环境开启 strip-prefix 时，
+    // /api 只属于渲染进程的代理入口，主进程必须直连后端根地址。
+    const stripPrefix = String(import.meta.env.VITE_API_PROXY_STRIP_PREFIX || "").toLowerCase() === "true";
+    if (stripPrefix) return proxyTarget;
     if (!rawBase || rawBase === "/api" || rawBase.endsWith("/api")) return `${proxyTarget}/api`;
     return proxyTarget;
   }

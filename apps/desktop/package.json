@@ -74,14 +74,15 @@
     }
   },
   "dependencies": {
-    "ffmpeg-static": "^5.2.0",
     "@hx/design-tokens": "workspace:*",
     "@hx/mock-data": "workspace:*",
     "@hx/shared-types": "workspace:*",
     "@hx/translation-core": "workspace:*",
     "@hx/ui": "workspace:*",
+    "ffmpeg-static": "^5.2.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "tar": "^7.5.22"
   },
   "devDependencies": {
     "@types/node": "^22.8.1",

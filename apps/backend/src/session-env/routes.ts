@@ -5,6 +5,7 @@ import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
 import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import { buildObjectKey, getObjectStream, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -170,6 +171,42 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       data: { metadataEncrypted: encryptJson({ ...meta, wa_login_state: { cookies: body.data.cookies, updated_at: new Date().toISOString() } }) }
     });
     return reply.send({ ok: true, data: { saved: true } });
+  });
+
+  // 完整 Chromium partition 快照：仅实验开关启用，二进制存对象存储；数据库只保存加密 metadata 索引。
+  app.post("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
+    if (process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "1") return reply.status(404).send({ ok: false, error: "experiment_disabled", reqId: req.id });
+    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
+    const file = await req.file();
+    if (!code.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
+    const chunks: Buffer[] = []; let size = 0;
+    for await (const chunk of file.file) { size += chunk.length; if (size > 512 * 1024 * 1024) return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id }); chunks.push(chunk); }
+    const bytes = Buffer.concat(chunks);
+    const key = buildObjectKey(u.tenant_id, "partition-snapshots", `${source.id}.tgz`);
+    await uploadObject(key, bytes, "application/gzip");
+    let meta: Record<string, unknown> = {};
+    if (source.metadataEncrypted) try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt index */ }
+    const snapshot = { storage_key: key, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), platform: "desktop", created_at: new Date().toISOString() };
+    await prisma.accountEnv.update({ where: { id: source.id }, data: { metadataEncrypted: encryptJson({ ...meta, partition_snapshot: snapshot }) } });
+    return reply.status(201).send({ ok: true, data: { size_bytes: size, created_at: snapshot.created_at } });
+  });
+
+  app.get("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
+    if (process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "1") return reply.status(404).send({ ok: false, error: "experiment_disabled", reqId: req.id });
+    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
+    if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
+    const u = req.user!; const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+    try {
+      const meta = decryptJson<{ partition_snapshot?: { storage_key?: string; sha256?: string } }>(source.metadataEncrypted);
+      const snapshot = meta.partition_snapshot;
+      if (!snapshot?.storage_key) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+      const stream = await getObjectStream(snapshot.storage_key);
+      return reply.header("content-type", "application/gzip").header("x-hx-snapshot-sha256", snapshot.sha256 || "").send(stream);
+    } catch { return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id }); }
   });
 
   app.post("/session-env/groups", { preHandler: [requireAuth] }, async (req, reply) => {

@@ -220,6 +220,8 @@ export function WhatsAppHost({
   const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
 
   const [showProtocolModal, setShowProtocolModal] = useState(false);
+  const [partitionSnapshotState, setPartitionSnapshotState] = useState<string | null>(null);
+  const [partitionSnapshotError, setPartitionSnapshotError] = useState<string | null>(null);
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
   const [guardDiag, setGuardDiag] = useState<unknown>(null);
   // WebContentsView 是原生层，会盖住 React 弹窗；抽屉/诊断等覆盖层打开时必须隐藏它。
@@ -286,6 +288,8 @@ export function WhatsAppHost({
     : "";
   const protocolKey = protocol?.protocol_code || "";
 
+  useEffect(() => wa?.onPartitionSnapshotStatus?.((value) => { setPartitionSnapshotState(value.state); setPartitionSnapshotError((value as { reason?: string }).reason || null); }), [wa]);
+
   useEffect(() => {
     if (!wa?.syncLoginState || !protocolKey) return;
     const token = apiClient.tokens.getAccess();
@@ -296,6 +300,28 @@ export function WhatsAppHost({
     });
     const initial = window.setTimeout(sync, 8_000);
     const timer = window.setInterval(sync, 60_000);
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
+  }, [wa, user.tenant_id, user.user_id, accountEnvId, protocolKey]);
+
+  const syncPartitionSnapshotNow = useCallback(() => {
+    const token = apiClient.tokens.getAccess();
+    if (!wa?.syncPartitionSnapshot || !protocolKey || !token) { setPartitionSnapshotState("upload_failed"); return; }
+    setPartitionSnapshotState("uploading");
+    void wa.syncPartitionSnapshot({ tenant_id: user.tenant_id, user_id: user.user_id, account_env_id: accountEnvId, access_token: token, api_base_url: archiveApiBaseUrl(), protocol_account_id: protocolKey })
+      .then((result) => { if (!result?.ok) { const error = result?.error || "snapshot_upload_failed"; setPartitionSnapshotState("upload_failed"); setPartitionSnapshotError(error); window.alert(`环境快照上传失败：${error}`); } })
+      .catch(() => { setPartitionSnapshotState("upload_failed"); setPartitionSnapshotError("ipc_exception"); window.alert("环境快照上传失败：IPC 调用异常"); });
+  }, [wa, user.tenant_id, user.user_id, accountEnvId, protocolKey]);
+
+  useEffect(() => {
+    if (!wa?.syncPartitionSnapshot || !protocolKey) return;
+    const token = apiClient.tokens.getAccess(); if (!token) return;
+    const sync = () => {
+      setPartitionSnapshotState("uploading");
+      void wa.syncPartitionSnapshot({ tenant_id: user.tenant_id, user_id: user.user_id, account_env_id: accountEnvId, access_token: token, api_base_url: archiveApiBaseUrl(), protocol_account_id: protocolKey })
+      .then((result) => { if (!result?.ok) { setPartitionSnapshotState("upload_failed"); window.alert(`环境快照上传失败：${result?.error || "unknown_error"}`); } })
+      .catch(() => { setPartitionSnapshotState("upload_failed"); window.alert("环境快照上传失败：IPC 调用异常"); });
+    };
+    const initial = window.setTimeout(sync, 20_000); const timer = window.setInterval(sync, 5 * 60_000);
     return () => { window.clearTimeout(initial); window.clearInterval(timer); };
   }, [wa, user.tenant_id, user.user_id, accountEnvId, protocolKey]);
 
@@ -725,6 +751,9 @@ export function WhatsAppHost({
       <div className="hx-wa__bar">
         <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
         <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
+        {protocolKey ? (
+          <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}><Badge tone={partitionSnapshotState?.includes("failed") ? "danger" : partitionSnapshotState === "synced" || partitionSnapshotState === "restored" ? "success" : "info"}>{{ uploading: "环境快照上传中", synced: "环境快照已同步", upload_failed: "环境快照上传失败", downloading: "环境快照下载中", restoring: "正在恢复环境", restored: "环境已恢复", restore_failed: "环境恢复失败" }[partitionSnapshotState || "pending"] || "环境快照待同步"}</Badge><Button variant="ghost" onClick={syncPartitionSnapshotNow}>立即同步</Button>{partitionSnapshotState?.includes("failed") && partitionSnapshotError ? <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>{partitionSnapshotError}</span> : null}</span>
+        ) : null}
         <span
           role="button"
           tabIndex={0}
