@@ -173,9 +173,8 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { saved: true } });
   });
 
-  // 完整 Chromium partition 快照：仅实验开关启用，二进制存对象存储；数据库只保存加密 metadata 索引。
+  // 完整 Chromium partition 快照：二进制存对象存储；数据库只保存加密 metadata 索引。
   app.post("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    if (process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "1") return reply.status(404).send({ ok: false, error: "experiment_disabled", reqId: req.id });
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     const file = await req.file();
     if (!code.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
@@ -195,7 +194,6 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    if (process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "1") return reply.status(404).send({ ok: false, error: "experiment_disabled", reqId: req.id });
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
     const u = req.user!; const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);

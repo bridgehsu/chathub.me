@@ -1918,15 +1918,9 @@ function partitionStoragePath(partition: string): string | null {
   return name ? path.join(app.getPath("userData"), "Partitions", name) : null;
 }
 
-/** 当前产品默认启用；仅显式设置 0 时关闭，避免不同桌面启动方式漏载 .env。 */
-function partitionMigrationEnabled(): boolean {
-  return process.env.HX_PARTITION_MIGRATION_EXPERIMENT !== "0";
-}
-
 async function uploadPartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
   const report = (state: string, reason?: string) => { if (reason) lastPartitionSnapshotError = reason; win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason }); };
   report("uploading");
-  if (!partitionMigrationEnabled()) { report("upload_failed", "experiment_disabled"); return false; }
   const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
   const storage = partitionStoragePath(partition);
@@ -1972,7 +1966,6 @@ async function uploadPartitionSnapshot(partition: string, raw: Record<string, un
 }
 
 async function restorePartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
-  if (!partitionMigrationEnabled()) return false;
   const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
   const storage = partitionStoragePath(partition);
