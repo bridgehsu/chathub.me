@@ -1596,7 +1596,8 @@ export class WhatsAppArchiveTrace {
           // 媒体队列仅在首次失败 / 最终放弃时回调；记入失败计数与 last_error
           this.markSyncFail(err);
         }
-      }
+      },
+      "wa"
     );
     await archiveMediaUploadQueue.resumePending();
     await this.install();
@@ -1612,7 +1613,7 @@ export class WhatsAppArchiveTrace {
     this.timer = null;
     if (this.uploadTimer) clearInterval(this.uploadTimer);
     this.uploadTimer = null;
-    archiveMediaUploadQueue.clearConfig();
+    archiveMediaUploadQueue.clearConfig("wa");
     this.wc = null;
     this.config = null;
     this.installed = false;
@@ -1635,7 +1636,7 @@ export class WhatsAppArchiveTrace {
     if (!token) return;
     if (this.config) {
       this.config = { ...this.config, accessToken: token };
-      archiveMediaUploadQueue.updateAccessToken(token);
+      archiveMediaUploadQueue.updateAccessToken(token, "wa");
     }
   }
 

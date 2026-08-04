@@ -309,12 +309,25 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         const existingBody = existingBodyRaw?.trim() || "";
         const incoming = (it.body || "").trim();
         const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+        const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
+        const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
+        const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
+        const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
+        const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
         const upgrade =
-          placeholder
-          && (
-            /^https?:\/\//i.test(incoming)
-            || /^data:[\w.+/-]+;base64,/i.test(incoming)
-            || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+          (
+            placeholder
+            && (
+              /^https?:\/\//i.test(incoming)
+              || /^data:[\w.+/-]+;base64,/i.test(incoming)
+              || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+            )
+          )
+          // 已入库纯说明文字（无 URL）时，允许补成「媒体 URL + 说明」
+          || (
+            incomingMediaUrl
+            && !existingMediaUrl
+            && mediaTypes.has(String(it.type || dup.type || ""))
           );
         // 密钥错配时密文仍在但解密为 null：允许用新上报正文/昵称重写（不覆盖已成功解密的正文）
         const healDecrypt =
@@ -382,12 +395,24 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           const existingBody = existingBodyRaw?.trim() || "";
           const incoming = (it.body || "").trim();
           const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+          const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
+          const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
+          const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
+          const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
+          const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
           const upgrade =
-            placeholder
-            && (
-              /^https?:\/\//i.test(incoming)
-              || /^data:[\w.+/-]+;base64,/i.test(incoming)
-              || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+            (
+              placeholder
+              && (
+                /^https?:\/\//i.test(incoming)
+                || /^data:[\w.+/-]+;base64,/i.test(incoming)
+                || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
+              )
+            )
+            || (
+              incomingMediaUrl
+              && !existingMediaUrl
+              && mediaTypes.has(String(it.type || softDup.type || ""))
             );
           const healDecrypt = decryptBroken && Boolean(incoming);
           if (upgrade || healDecrypt) {

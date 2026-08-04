@@ -1,8 +1,10 @@
 /**
  * Telegram Web 归档抓取（Phase 3）：DOM 扫描可见气泡 → POST /archive/messages。
  * 无 WA Store；指纹 tg:{mid}；正文仅入库、不进诊断日志。
+ * 图片/视频/文件/语音/贴纸：DOM 抽字节 → archive-media-queue 上传后再入库。
  */
 import type { WebContents } from "electron";
+import { archiveMediaUploadQueue } from "./archive-media-queue.js";
 import type { ArchiveTraceConfig } from "./wa-archive-trace.js";
 
 export type { ArchiveTraceConfig };
@@ -36,6 +38,9 @@ type RawTgMessage = {
   selfName?: string;
   peerAccount?: string;
   peerName?: string;
+  hasMedia?: boolean;
+  mediaMime?: string;
+  mediaFilename?: string;
 };
 
 type RawTgGroupMember = {
@@ -71,13 +76,13 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  // v5：修复 isGroupChat 误把 .chat class 当成群（单聊进群聊）
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v5") {
+  // v6：媒体（图/视频/文件/语音/贴纸）抽字节上传；修复 isGroupChat 误把 .chat class 当成群
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v6") {
     try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
     return {
       installed: true,
       reused: true,
-      version: "tg-archive-v5",
+      version: "tg-archive-v6",
       queue_size: w.__hxTgArchiveTrace.queue.length,
       last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
       last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
@@ -87,10 +92,12 @@ const TRACE_INJECTION = String.raw`
   }
   try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v5",
+    version: "tg-archive-v6",
     queue: [],
     seen: {},
     groupSnapshots: {},
+    mediaById: {},
+    mediaExtracting: {},
     installed_at: new Date().toISOString(),
     scanner_started: false,
     scanNow: null,
@@ -415,10 +422,193 @@ const TRACE_INJECTION = String.raw`
   };
   const bubbleType = (bubble) => {
     if (bubble.querySelector("audio, .audio, .audio-time, .voice-message, .media-voice-message")) return "voice";
-    if (bubble.querySelector("video, .media-video, .video-message")) return "video";
-    if (bubble.querySelector("img.media-photo, .media-photo, .attachment.photo")) return "image";
-    if (bubble.querySelector(".document-container, .document, a.document-name, .document-message")) return "file";
+    if (
+      bubble.querySelector(
+        "video, .media-video, .video-message, .media-round, .round, .video-round, .attachment.video, .document-message.video"
+      )
+    ) return "video";
+    if (
+      bubble.querySelector(
+        ".media-sticker, .sticker-media, img.sticker, .sticker, .media-container.sticker, .animated-sticker"
+      )
+    ) return "sticker";
+    if (bubble.querySelector("img.media-photo, .media-photo, .attachment.photo, .album-item, .photo")) return "image";
+    if (bubble.querySelector(".document-container, .document, a.document-name, .document-message, .media-document")) return "file";
     return "text";
+  };
+  const bytesToBase64 = (bytes) => {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  };
+  const fetchUrlMedia = async (url) => {
+    if (!url) return null;
+    try {
+      if (String(url).indexOf("data:") === 0) {
+        const m = String(url).match(/^data:([^;]+);base64,(.+)$/i);
+        if (!m || !m[2] || m[2].length < 32) return null;
+        return { base64: m[2], mime: m[1] || "application/octet-stream", bytes: Math.floor(m[2].length * 3 / 4) };
+      }
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 200 || buf.byteLength > 80 * 1024 * 1024) return null;
+      return {
+        base64: bytesToBase64(new Uint8Array(buf)),
+        mime: res.headers.get("content-type") || "",
+        bytes: buf.byteLength
+      };
+    } catch (e) {
+      return null;
+    }
+  };
+  const canvasFromImage = (img) => {
+    try {
+      const w0 = img.naturalWidth || img.width || img.clientWidth || 0;
+      const h0 = img.naturalHeight || img.height || img.clientHeight || 0;
+      if (w0 < 16 || h0 < 16) return null;
+      const c = document.createElement("canvas");
+      c.width = w0;
+      c.height = h0;
+      const ctx = c.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w0, h0);
+      const dataUrl = c.toDataURL("image/jpeg", 0.92);
+      return fetchUrlMedia(dataUrl);
+    } catch (e) {
+      return null;
+    }
+  };
+  const defaultMime = (type) => {
+    if (type === "video") return "video/mp4";
+    if (type === "voice") return "audio/ogg";
+    if (type === "sticker") return "image/webp";
+    if (type === "image") return "image/jpeg";
+    return "application/octet-stream";
+  };
+  const defaultFilename = (type, mime) => {
+    const m = String(mime || "");
+    const ext =
+      m.indexOf("mp4") >= 0 ? ".mp4"
+      : m.indexOf("webm") >= 0 ? ".webm"
+      : m.indexOf("webp") >= 0 ? ".webp"
+      : m.indexOf("png") >= 0 ? ".png"
+      : m.indexOf("jpeg") >= 0 || m.indexOf("jpg") >= 0 ? ".jpg"
+      : m.indexOf("ogg") >= 0 ? ".ogg"
+      : m.indexOf("mpeg") >= 0 || m.indexOf("mp3") >= 0 ? ".mp3"
+      : type === "video" ? ".mp4"
+      : type === "voice" ? ".ogg"
+      : type === "sticker" ? ".webp"
+      : type === "image" ? ".jpg"
+      : ".bin";
+    return "tg-" + type + ext;
+  };
+  const extractMediaFromBubble = async (bubble, type) => {
+    if (type === "voice") {
+      const audio = bubble.querySelector("audio") || bubble.querySelector("audio source");
+      const url = (audio && (audio.currentSrc || audio.src))
+        || bubble.querySelector("source")?.getAttribute("src")
+        || bubble.querySelector("[data-src]")?.getAttribute("data-src")
+        || "";
+      const got = await fetchUrlMedia(url);
+      if (!got) return null;
+      const mime = got.mime || defaultMime(type);
+      return { base64: got.base64, mime, filename: defaultFilename(type, mime) };
+    }
+    if (type === "video") {
+      const video = bubble.querySelector("video");
+      const url =
+        (video && (video.currentSrc || video.src))
+        || bubble.querySelector("source")?.getAttribute("src")
+        || "";
+      let got = await fetchUrlMedia(url);
+      // 未加载到视频源时退回缩略图，至少不丢档
+      if (!got) {
+        const img = bubble.querySelector("img.media-photo, .media-photo img, .media-video img, img.thumbnail, img[src]");
+        if (img) {
+          got = await fetchUrlMedia(img.currentSrc || img.src);
+          if (!got) got = await canvasFromImage(img);
+          if (got) {
+            const mime = got.mime && got.mime.indexOf("image/") === 0 ? got.mime : "image/jpeg";
+            return { base64: got.base64, mime, filename: defaultFilename("image", mime) };
+          }
+        }
+        return null;
+      }
+      const mime = got.mime || defaultMime(type);
+      return { base64: got.base64, mime, filename: defaultFilename(type, mime) };
+    }
+    if (type === "file") {
+      const a = bubble.querySelector("a.document-name, a[download], a[href*='blob:'], .document a[href]");
+      const url = a?.href || a?.getAttribute("href") || "";
+      const got = await fetchUrlMedia(url);
+      if (!got) return null;
+      const name = (a?.getAttribute("download") || a?.textContent || "").trim().slice(0, 120) || defaultFilename(type, got.mime);
+      return { base64: got.base64, mime: got.mime || defaultMime(type), filename: name };
+    }
+    // image / sticker
+    const nodes = Array.from(bubble.querySelectorAll(
+      "img.media-photo, .media-photo img, img.sticker, .sticker img, .media-sticker img, .attachment img, .photo img, img.thumbnail, .media-container img, canvas.media-photo, canvas, img[src]"
+    )).filter((el) => !el.closest(".reactions, .reaction, .avatar, .peer-avatar, .user-avatar, .chatlist, .time"));
+    nodes.sort((a, b) => {
+      const aw = (a.naturalWidth || a.width || a.clientWidth || 0) * (a.naturalHeight || a.height || a.clientHeight || 0);
+      const bw = (b.naturalWidth || b.width || b.clientWidth || 0) * (b.naturalHeight || b.height || b.clientHeight || 0);
+      return bw - aw;
+    });
+    let best = null;
+    for (const el of nodes) {
+      let got = null;
+      if (el.tagName === "CANVAS") {
+        try {
+          const dataUrl = el.toDataURL(type === "sticker" ? "image/png" : "image/jpeg", 0.92);
+          got = await fetchUrlMedia(dataUrl);
+        } catch (e) {}
+      } else {
+        const url = el.currentSrc || el.src || "";
+        got = await fetchUrlMedia(url);
+        if (!got) got = await canvasFromImage(el);
+      }
+      if (got && got.bytes >= 400 && (!best || got.bytes > best.bytes)) best = got;
+    }
+    if (!best) return null;
+    const mimeHint = type === "sticker" ? "image/webp" : "image/jpeg";
+    const mime = best.mime && best.mime.indexOf("image/") === 0 ? best.mime : mimeHint;
+    return { base64: best.base64, mime, filename: defaultFilename(type, mime) };
+  };
+  const enqueueMessage = (message, eventName) => {
+    state.queue.push({
+      kind: "message",
+      event: eventName || "created",
+      message
+    });
+    if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
+  };
+  const scheduleMediaExtract = (bubble, message) => {
+    const mid = String(message.id || "");
+    const type = String(message.type || "");
+    if (!mid || !["image", "video", "file", "voice", "sticker"].includes(type)) return;
+    if (state.mediaById[mid] || state.mediaExtracting[mid]) return;
+    state.mediaExtracting[mid] = 1;
+    void (async () => {
+      let media = null;
+      for (let i = 0; i < 10; i++) {
+        media = await extractMediaFromBubble(bubble, type);
+        if (media && media.base64) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      delete state.mediaExtracting[mid];
+      if (media && media.base64) {
+        state.mediaById[mid] = {
+          base64: media.base64,
+          mime: media.mime || "",
+          filename: media.filename || ""
+        };
+        enqueueMessage({ ...message, hasMedia: true }, "updated");
+      }
+    })();
   };
   const scan = () => {
     let chatId = peerId();
@@ -448,35 +638,40 @@ const TRACE_INJECTION = String.raw`
         mid = softMid(chatId, body || type, bubble);
       }
       const key = chatId + "|" + mid;
-      if (state.seen[key]) return;
-      state.seen[key] = 1;
-      if (!body && type === "text") return;
       const fromMe =
         bubble.classList.contains("is-out")
         || bubble.classList.contains("is-outgoing")
         || bubble.classList.contains("out")
         || !!bubble.closest(".is-out, .bubble.is-out");
       const ts = bubbleTimestamp(bubble);
-      state.queue.push({
-        kind: "message",
-        event: "created",
-        message: {
-          id: mid,
-          chatId,
-          fromMe,
-          body: body || ("[" + type + "]"),
-          type,
-          // 无真实时间戳则不传：避免整批同秒触发后端 soft-dedupe 只留 1 条
-          timestamp: ts || undefined,
-          isGroup: group,
-          groupName: group ? name || undefined : undefined,
-          selfAccount: self,
-          peerAccount: chatId,
-          peerName: name || undefined
+      const wantsMedia = ["image", "video", "file", "voice", "sticker"].includes(type);
+      const message = {
+        id: mid,
+        chatId,
+        fromMe,
+        body: body || ("[" + type + "]"),
+        type,
+        // 无真实时间戳则不传：避免整批同秒触发后端 soft-dedupe 只留 1 条
+        timestamp: ts || undefined,
+        isGroup: group,
+        groupName: group ? name || undefined : undefined,
+        selfAccount: self,
+        peerAccount: chatId,
+        peerName: name || undefined,
+        hasMedia: wantsMedia || undefined
+      };
+      if (state.seen[key]) {
+        // 媒体尚未抽到时允许继续尝试提取（不重复入队正文）
+        if (wantsMedia && !state.mediaById[mid]) {
+          scheduleMediaExtract(bubble, message);
         }
-      });
+        return;
+      }
+      state.seen[key] = 1;
+      if (!body && type === "text") return;
+      enqueueMessage(message, "created");
+      if (wantsMedia) scheduleMediaExtract(bubble, message);
       queued++;
-      if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
     });
     state.last_scan_peer = chatId;
     state.last_scan_bubble_count = bubbles.length;
@@ -502,7 +697,7 @@ const TRACE_INJECTION = String.raw`
   return {
     installed: true,
     reused: false,
-    version: "tg-archive-v5",
+    version: "tg-archive-v6",
     queue_size: state.queue.length,
     last_scan_peer: state.last_scan_peer,
     last_scan_bubble_count: state.last_scan_bubble_count,
@@ -534,12 +729,15 @@ export class TelegramArchiveTrace {
   private wc: WebContentsLike | null = null;
   private config: ArchiveTraceConfig | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private uploadTimer: ReturnType<typeof setInterval> | null = null;
   private syncing = false;
   private installed = false;
   private lastError: string | null = null;
   private pendingEvents: TgTraceEvent[] = [];
   private syncedFingerprints = new Set<string>();
   private syncedGroupRefs = new Map<string, string>();
+  private messageBodiesByFingerprint = new Map<string, string>();
+  private mediaRetryCount = new Map<string, number>();
   private status: ArchiveTraceStatus = {
     enabled: false,
     installed: false,
@@ -574,8 +772,42 @@ export class TelegramArchiveTrace {
       last_scan_queued: 0,
       last_scan_at: null
     };
+    archiveMediaUploadQueue.configure(
+      { baseUrl: this.config.baseUrl, accessToken: this.config.accessToken },
+      {
+        onIngest: async (meta, body) => {
+          await this.ingestArchivedItem({
+            env_id: meta.env_id,
+            platform: meta.platform || "telegram",
+            chat_type: meta.chat_type,
+            conversation_id: meta.conversation_id,
+            group_name: meta.ingest.group_name,
+            direction: meta.ingest.direction,
+            type: meta.ingest.type,
+            self_account: meta.ingest.self_account,
+            self_name: meta.ingest.self_name,
+            peer_account: meta.ingest.peer_account,
+            peer_name: meta.ingest.peer_name,
+            body,
+            fingerprint: meta.fingerprint,
+            sent_at: meta.ingest.sent_at
+          });
+          this.messageBodiesByFingerprint.set(meta.fingerprint, body);
+          this.syncedFingerprints.add(meta.fingerprint);
+          this.status.synced_message_count++;
+          this.lastError = null;
+        },
+        onError: (err) => {
+          this.lastError = err;
+          this.status.failed_sync_count++;
+        }
+      },
+      "tg"
+    );
+    await archiveMediaUploadQueue.resumePending();
     await this.install();
     this.timer = setInterval(() => void this.drain(), 2000);
+    this.uploadTimer = setInterval(() => void archiveMediaUploadQueue.pump(), 8000);
     void this.drain();
     return this.getStatus();
   }
@@ -583,12 +815,17 @@ export class TelegramArchiveTrace {
   stop(): ArchiveTraceStatus {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.uploadTimer) clearInterval(this.uploadTimer);
+    this.uploadTimer = null;
+    archiveMediaUploadQueue.clearConfig("tg");
     this.wc = null;
     this.config = null;
     this.installed = false;
     this.pendingEvents = [];
     this.syncedFingerprints.clear();
     this.syncedGroupRefs.clear();
+    this.messageBodiesByFingerprint.clear();
+    this.mediaRetryCount.clear();
     this.status.enabled = false;
     this.status.installed = false;
     return this.getStatus();
@@ -602,6 +839,7 @@ export class TelegramArchiveTrace {
     const token = accessToken.trim();
     if (!token || !this.config) return;
     this.config = { ...this.config, accessToken: token };
+    archiveMediaUploadQueue.updateAccessToken(token, "tg");
   }
 
   private applyScanDiag(result: Record<string, unknown> | null | undefined): void {
@@ -640,7 +878,7 @@ export class TelegramArchiveTrace {
             `window.__hxTgArchiveTrace?.version || null`,
             true
           )) as string | null;
-          if (ver !== "tg-archive-v5") {
+          if (ver !== "tg-archive-v6") {
             await this.wc.executeJavaScript(
               `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
               true
@@ -649,6 +887,8 @@ export class TelegramArchiveTrace {
             // 重报以纠偏历史误标的 chat_type=group
             this.syncedFingerprints.clear();
             this.syncedGroupRefs.clear();
+            this.messageBodiesByFingerprint.clear();
+            this.mediaRetryCount.clear();
           }
         } catch {
           /* ignore version probe failures */
@@ -702,35 +942,43 @@ export class TelegramArchiveTrace {
     }
   }
 
-  private async syncMessage(message: RawTgMessage): Promise<void> {
+  private async peekPageMedia(messageId: string): Promise<{ base64: string; mime?: string; filename?: string } | null> {
+    if (!this.wc || this.wc.isDestroyed() || !messageId) return null;
+    try {
+      const peeked = await this.wc.executeJavaScript(
+        `(() => {
+          const state = window.__hxTgArchiveTrace;
+          if (!state?.mediaById) return null;
+          const m = state.mediaById[${JSON.stringify(messageId)}];
+          return m && typeof m.base64 === "string" && m.base64 ? m : null;
+        })()`,
+        true
+      ) as { base64?: string; mime?: string; filename?: string } | null;
+      if (!peeked?.base64) return null;
+      return { base64: peeked.base64, mime: peeked.mime, filename: peeked.filename };
+    } catch (error) {
+      this.lastError = `tg_archive_take_media:${String(error)}`;
+      return null;
+    }
+  }
+
+  private async dropPageMedia(messageId: string): Promise<void> {
+    if (!this.wc || this.wc.isDestroyed() || !messageId) return;
+    await this.wc
+      .executeJavaScript(
+        `(() => {
+          const state = window.__hxTgArchiveTrace;
+          if (state?.mediaById) delete state.mediaById[${JSON.stringify(messageId)}];
+          return true;
+        })()`,
+        true
+      )
+      .catch(() => undefined);
+  }
+
+  private async ingestArchivedItem(item: Record<string, unknown>): Promise<void> {
     const config = this.config;
-    if (!config || !message.chatId || !message.id) return;
-    const chatId = message.chatId.startsWith("tg:") ? message.chatId : `tg:${message.chatId}`;
-    const mid = String(message.id).replace(/^tg:/, "");
-    const fp = `tg:${mid}`;
-    if (this.syncedFingerprints.has(fp)) return;
-    this.status.captured_message_count++;
-    const body = (message.body || "").trim() || undefined;
-    const sentAt =
-      typeof message.timestamp === "number" && message.timestamp > 1e9
-        ? new Date(message.timestamp * 1000).toISOString()
-        : undefined;
-    const item = {
-      env_id: config.accountEnvId,
-      platform: "telegram",
-      chat_type: message.isGroup ? ("group" as const) : ("direct" as const),
-      conversation_id: chatId,
-      group_name: message.isGroup ? message.groupName || undefined : undefined,
-      direction: message.fromMe ? ("out" as const) : ("in" as const),
-      type: message.type || "text",
-      self_account: message.selfAccount || undefined,
-      self_name: message.selfName || undefined,
-      peer_account: message.peerAccount || chatId,
-      peer_name: message.peerName || undefined,
-      body,
-      fingerprint: fp,
-      ...(sentAt ? { sent_at: sentAt } : {})
-    };
+    if (!config) throw new Error("tg_archive_not_configured");
     const res = await fetch(`${config.baseUrl}/archive/messages`, {
       method: "POST",
       headers: {
@@ -743,6 +991,134 @@ export class TelegramArchiveTrace {
       this.lastError = `archive_http_${res.status}:${config.baseUrl}`;
       throw new Error(`tg_archive_message_failed:${res.status}`);
     }
+  }
+
+  private isMediaType(type?: string): boolean {
+    return ["image", "video", "file", "voice", "sticker"].includes(String(type || ""));
+  }
+
+  private isMediaPlaceholderBody(body?: string): boolean {
+    return !!body && /^\[(image|video|file|voice|sticker)\]$/i.test(body.trim());
+  }
+
+  private async syncMessage(message: RawTgMessage): Promise<void> {
+    const config = this.config;
+    if (!config || !message.chatId || !message.id) return;
+    const chatId = message.chatId.startsWith("tg:") ? message.chatId : `tg:${message.chatId}`;
+    const mid = String(message.id).replace(/^tg:/, "");
+    const fp = `tg:${mid}`;
+    const type = this.isMediaType(message.type) ? String(message.type) : message.type || "text";
+    const wantsMedia = this.isMediaType(type);
+    const body = (message.body || "").trim();
+    const previousBody = this.messageBodiesByFingerprint.get(fp);
+    const alreadyFinal =
+      previousBody != null
+      && previousBody !== "__pending_upload__"
+      && previousBody !== "__media_pending__"
+      && !this.isMediaPlaceholderBody(previousBody)
+      && /^https?:\/\//i.test(previousBody.split(/\r?\n/)[0] || previousBody);
+    if (alreadyFinal) return;
+    // 纯文本已入库：跳过；媒体类型且尚未有 URL 时继续尝试上传/升级
+    if (this.syncedFingerprints.has(fp) && !wantsMedia) return;
+    if (
+      this.syncedFingerprints.has(fp)
+      && wantsMedia
+      && previousBody
+      && /^https?:\/\//i.test(previousBody.split(/\r?\n/)[0] || "")
+    ) {
+      return;
+    }
+
+    this.status.captured_message_count++;
+    const sentAt =
+      typeof message.timestamp === "number" && message.timestamp > 1e9
+        ? new Date(message.timestamp * 1000).toISOString()
+        : undefined;
+    const baseItem = {
+      env_id: config.accountEnvId,
+      platform: "telegram" as const,
+      chat_type: message.isGroup ? ("group" as const) : ("direct" as const),
+      conversation_id: chatId,
+      group_name: message.isGroup ? message.groupName || undefined : undefined,
+      direction: message.fromMe ? ("out" as const) : ("in" as const),
+      type: type as RawTgMessage["type"],
+      self_account: message.selfAccount || undefined,
+      self_name: message.selfName || undefined,
+      peer_account: message.peerAccount || chatId,
+      peer_name: message.peerName || undefined,
+      fingerprint: fp,
+      ...(sentAt ? { sent_at: sentAt } : {})
+    };
+
+    if (wantsMedia) {
+      let mediaBase64: string | undefined;
+      let mediaMime = message.mediaMime;
+      let mediaFilename = message.mediaFilename;
+      for (let i = 0; i < 6; i++) {
+        const media = await this.peekPageMedia(mid);
+        if (media?.base64) {
+          mediaBase64 = media.base64;
+          mediaMime = media.mime || mediaMime;
+          mediaFilename = media.filename || mediaFilename;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (mediaBase64) {
+        this.messageBodiesByFingerprint.set(fp, "__pending_upload__");
+        this.mediaRetryCount.delete(fp);
+        try {
+          const bytes = Buffer.from(mediaBase64, "base64");
+          await archiveMediaUploadQueue.enqueue({
+            fingerprint: fp,
+            bytes,
+            filename: mediaFilename || `tg-${type}.bin`,
+            mime: mediaMime || "application/octet-stream",
+            chat_type: baseItem.chat_type,
+            conversation_id: chatId,
+            env_id: config.accountEnvId,
+            platform: "telegram",
+            remark: "TG归档附件",
+            ingest: {
+              group_name: baseItem.group_name,
+              direction: baseItem.direction,
+              type: type as "image" | "video" | "file" | "voice" | "sticker",
+              self_account: baseItem.self_account,
+              self_name: baseItem.self_name,
+              peer_account: baseItem.peer_account,
+              peer_name: baseItem.peer_name,
+              caption: body && !this.isMediaPlaceholderBody(body) ? body : undefined,
+              sent_at: sentAt
+            }
+          });
+          await this.dropPageMedia(mid);
+        } catch (error) {
+          this.messageBodiesByFingerprint.delete(fp);
+          throw error;
+        }
+        return;
+      }
+
+      const retries = (this.mediaRetryCount.get(fp) || 0) + 1;
+      this.mediaRetryCount.set(fp, retries);
+      if (retries <= 20) {
+        this.messageBodiesByFingerprint.set(fp, "__media_pending__");
+        const retryMsg = { ...message, hasMedia: true };
+        setTimeout(() => {
+          void this.syncMessage(retryMsg).catch((err) => {
+            this.lastError = String(err);
+            this.status.failed_sync_count++;
+          });
+        }, 1500);
+        return;
+      }
+    }
+
+    const fallbackBody =
+      body
+      || (wantsMedia ? `[${type}]` : undefined);
+    await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
+    this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.syncedFingerprints.add(fp);
     this.status.synced_message_count++;
     this.lastError = null;

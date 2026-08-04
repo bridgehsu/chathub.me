@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v5 injection that does not bail when peerId is empty", () => {
-    expect(src).toContain("tg-archive-v5");
+  it("uses v6 injection that does not bail when peerId is empty", () => {
+    expect(src).toContain("tg-archive-v6");
     expect(src).toContain('chatId = "tg:active"');
     expect(src).toContain("findBubbles");
     expect(src).toContain("appImManager?.chat?.peerId");
@@ -35,8 +35,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v5", () => {
-    expect(src).toContain('ver !== "tg-archive-v5"');
+  it("hot-upgrades older page injections that are not v6", () => {
+    expect(src).toContain('ver !== "tg-archive-v6"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -45,5 +45,15 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("appUsersManager?.getUser");
     expect(src).toContain("appChatsManager?.getChat");
     expect(src).toContain("chat-info-container .peer-title");
+  });
+
+  it("extracts and uploads image/video/file/voice/sticker media via archive queue", () => {
+    expect(src).toContain("extractMediaFromBubble");
+    expect(src).toContain("scheduleMediaExtract");
+    expect(src).toContain("mediaById");
+    expect(src).toContain('archiveMediaUploadQueue.configure');
+    expect(src).toContain('"tg"');
+    expect(src).toContain("platform: \"telegram\"");
+    expect(src).toContain('return "sticker"');
   });
 });

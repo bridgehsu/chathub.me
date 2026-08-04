@@ -62,32 +62,58 @@ export function mediaFingerprint(parts: string[]): string {
   return `wa:media:${createHash("sha256").update(parts.join("|")).digest("hex")}`;
 }
 
+type ArchiveMediaConsumer = {
+  config: ArchiveUploadConfig;
+  onIngest: (meta: ArchiveMediaJobMeta, body: string) => Promise<void>;
+  onError?: (err: string) => void;
+};
+
 export class ArchiveMediaUploadQueue {
   private pumping = false;
-  private config: ArchiveUploadConfig | null = null;
-  private onIngest: ((meta: ArchiveMediaJobMeta, url: string) => Promise<void>) | null = null;
-  private onError: ((err: string) => void) | null = null;
+  /** WA / TG 可同时注册，避免互相 clearConfig 后断上传 */
+  private consumers = new Map<string, ArchiveMediaConsumer>();
 
   configure(
     config: ArchiveUploadConfig,
     hooks: {
       onIngest: (meta: ArchiveMediaJobMeta, url: string) => Promise<void>;
       onError?: (err: string) => void;
-    }
+    },
+    consumerId = "default"
   ): void {
-    this.config = config;
-    this.onIngest = hooks.onIngest;
-    this.onError = hooks.onError ?? null;
+    this.consumers.set(consumerId, {
+      config,
+      onIngest: hooks.onIngest,
+      onError: hooks.onError
+    });
   }
 
-  clearConfig(): void {
-    this.config = null;
+  clearConfig(consumerId = "default"): void {
+    this.consumers.delete(consumerId);
   }
 
-  updateAccessToken(accessToken: string): void {
+  updateAccessToken(accessToken: string, consumerId?: string): void {
     const token = accessToken.trim();
-    if (!token || !this.config) return;
-    this.config = { ...this.config, accessToken: token };
+    if (!token) return;
+    if (consumerId) {
+      const c = this.consumers.get(consumerId);
+      if (!c) return;
+      this.consumers.set(consumerId, { ...c, config: { ...c.config, accessToken: token } });
+      return;
+    }
+    for (const [id, c] of this.consumers) {
+      this.consumers.set(id, { ...c, config: { ...c.config, accessToken: token } });
+    }
+  }
+
+  private pickConsumer(platform?: string): ArchiveMediaConsumer | null {
+    if (platform === "telegram") {
+      return this.consumers.get("tg") || this.consumers.get("default") || [...this.consumers.values()][0] || null;
+    }
+    if (platform === "whatsapp") {
+      return this.consumers.get("wa") || this.consumers.get("default") || [...this.consumers.values()][0] || null;
+    }
+    return this.consumers.get("default") || this.consumers.get("wa") || this.consumers.get("tg") || [...this.consumers.values()][0] || null;
   }
 
   /** 字节落盘并入队，立即返回（不上传）。 */
@@ -147,13 +173,13 @@ export class ArchiveMediaUploadQueue {
 
   async pump(): Promise<void> {
     if (this.pumping) return;
-    if (!this.config || !this.onIngest) return;
+    if (this.consumers.size === 0) return;
     this.pumping = true;
     try {
       await ensureDir(queueRoot());
       const entries = (await readdir(queueRoot()).catch(() => [] as string[])).sort();
       for (const id of entries) {
-        if (!this.config || !this.onIngest) break;
+        if (this.consumers.size === 0) break;
         const dir = jobDir(id);
         const metaPath = path.join(dir, "meta.json");
         const filePath = path.join(dir, "payload.bin");
@@ -163,13 +189,15 @@ export class ArchiveMediaUploadQueue {
         } catch {
           continue;
         }
+        const consumer = this.pickConsumer(meta.platform);
+        if (!consumer) continue;
         try {
           const bytes = await readFile(filePath);
-          const uploaded = await this.uploadFile(meta, bytes);
+          const uploaded = await this.uploadFile(consumer.config, meta, bytes);
           const url = uploaded.url;
           const caption = (meta.ingest.caption || "").trim();
           const body = caption ? `${url}\n${caption}` : url;
-          await this.onIngest(meta, body);
+          await consumer.onIngest(meta, body);
           await this.removeJob(dir);
         } catch (error) {
           meta.attempts += 1;
@@ -177,7 +205,7 @@ export class ArchiveMediaUploadQueue {
           await writeFile(metaPath, JSON.stringify(meta), "utf8").catch(() => undefined);
           // 仅首次失败与最终放弃时回调，避免每 8s 重试把归档「失败」计数刷爆
           if (meta.attempts === 1 || meta.attempts >= 8) {
-            this.onError?.(meta.last_error);
+            consumer.onError?.(meta.last_error);
           }
           // 失败任务稍后重试；本轮跳过，避免堵死后续
           if (meta.attempts >= 8) {
@@ -193,8 +221,7 @@ export class ArchiveMediaUploadQueue {
     }
   }
 
-  private async uploadFile(meta: ArchiveMediaJobMeta, bytes: Buffer): Promise<UploadResult> {
-    const config = this.config;
+  private async uploadFile(config: ArchiveUploadConfig, meta: ArchiveMediaJobMeta, bytes: Buffer): Promise<UploadResult> {
     if (!config) throw new Error("archive_upload_not_configured");
     const form = new FormData();
     form.append("chat_type", meta.chat_type);
