@@ -120,6 +120,12 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("拦截原生");
   });
 
+  it("matches UUID-prefixed archive names to truncated DOM filenames", () => {
+    expect(src).toContain("normalizeArchiveFileName");
+    expect(src).toContain("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-");
+    expect(src).toContain("同会话 30s 内仅一条出站文件则认领");
+  });
+
   it("requeues media when still missing bytes after reactions", () => {
     expect(src).toContain("媒体长时间无字节");
     expect(src).toContain("miss === 3 || miss === 8 || miss === 15");

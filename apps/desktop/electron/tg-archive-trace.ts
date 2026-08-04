@@ -615,19 +615,21 @@ const TRACE_INJECTION = String.raw`
     return "tg-" + type + ext;
   };
   const namesLooselyMatch = (a, b) => {
-    const na = String(a || "").trim().toLowerCase().replace(/\\s+/g, " ");
-    const nb = String(b || "").trim().toLowerCase().replace(/\\s+/g, " ");
+    const strip = (raw) => String(raw || "").trim().toLowerCase().replace(/\\s+/g, " ")
+      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, "");
+    const na = strip(a);
+    const nb = strip(b);
     if (!na || !nb) return false;
     if (na === nb) return true;
     if (na.indexOf(nb) >= 0 || nb.indexOf(na) >= 0) return true;
     for (const sep of ["...", "…"]) {
       if (na.indexOf(sep) >= 0) {
         const parts = na.split(sep);
-        if (parts[0] && parts[1] && nb.indexOf(parts[0]) === 0 && nb.lastIndexOf(parts[1]) === nb.length - parts[1].length) return true;
+        if (parts[0] && parts[1] && nb.indexOf(parts[0]) >= 0 && nb.lastIndexOf(parts[1]) === nb.length - parts[1].length) return true;
       }
       if (nb.indexOf(sep) >= 0) {
         const parts = nb.split(sep);
-        if (parts[0] && parts[1] && na.indexOf(parts[0]) === 0 && na.lastIndexOf(parts[1]) === na.length - parts[1].length) return true;
+        if (parts[0] && parts[1] && na.indexOf(parts[0]) >= 0 && na.lastIndexOf(parts[1]) === na.length - parts[1].length) return true;
       }
     }
     return false;
@@ -1324,22 +1326,39 @@ export class TelegramArchiveTrace {
     return { base64: peeked.base64, mime: peeked.mime, filename: peeked.filename };
   }
 
+  private normalizeArchiveFileName(name: string): string {
+    return String(name || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      // 素材库常见 UUID 前缀：5577c255-...-HX_TRANSLATOR_....pdf
+      .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, "");
+  }
+
   private fileNamesLooselyMatch(a?: string, b?: string): boolean {
-    const na = String(a || "").trim().toLowerCase().replace(/\s+/g, " ");
-    const nb = String(b || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const na = this.normalizeArchiveFileName(a || "");
+    const nb = this.normalizeArchiveFileName(b || "");
     if (!na || !nb) return false;
     if (na === nb) return true;
     if (na.includes(nb) || nb.includes(na)) return true;
-    // 管理端/DOM 截断：HX_TRANSLATO...T_DESIGN.pdf 或 …
+    // DOM 截断：HX_TRANSLATO...T_DESIGN.pdf（可能对上带 UUID 的全名）
     for (const sep of ["...", "…"]) {
       if (na.includes(sep)) {
         const [p, s] = na.split(sep);
-        if (p && s && nb.startsWith(p) && nb.endsWith(s)) return true;
+        if (p && s && nb.includes(p) && nb.endsWith(s)) return true;
       }
       if (nb.includes(sep)) {
         const [p, s] = nb.split(sep);
-        if (p && s && na.startsWith(p) && na.endsWith(s)) return true;
+        if (p && s && na.includes(p) && na.endsWith(s)) return true;
       }
+    }
+    const extA = na.includes(".") ? na.slice(na.lastIndexOf(".")) : "";
+    const extB = nb.includes(".") ? nb.slice(nb.lastIndexOf(".")) : "";
+    if (extA && extA === extB) {
+      const stemA = na.slice(0, -extA.length);
+      const stemB = nb.slice(0, -extB.length);
+      if (stemA.length >= 8 && stemB.includes(stemA)) return true;
+      if (stemB.length >= 8 && stemA.includes(stemB)) return true;
     }
     return false;
   }
@@ -1787,17 +1806,33 @@ export class TelegramArchiveTrace {
     const now = Date.now();
     this.recentSendFiles = this.recentSendFiles.filter((m) => now - m.at < 180000);
     const chat = chatId.startsWith("tg:") ? chatId : `tg:${chatId}`;
-    const hit = this.recentSendFiles.find((m) => {
-      const chatOk =
+    const candidates = this.recentSendFiles.filter((m) => {
+      if (!m.url) return false;
+      return (
         m.chatId === chat
         || m.chatId === chatId
         || m.chatId === "tg:unknown"
-        || !m.chatId;
-      if (!chatOk) return false;
-      if (filename && !this.fileNamesLooselyMatch(m.filename, filename)) return false;
-      return Boolean(m.url);
+        || !m.chatId
+      );
     });
-    return hit ? { url: hit.url, fingerprint: hit.fingerprint, sentAt: hit.sentAt } : null;
+    if (!candidates.length) return null;
+    if (filename) {
+      const byName = candidates.find((m) => this.fileNamesLooselyMatch(m.filename, filename));
+      if (byName) {
+        return { url: byName.url, fingerprint: byName.fingerprint, sentAt: byName.sentAt };
+      }
+    }
+    // 文件名对不上（UUID 前缀 / 截断）时：同会话 30s 内仅一条出站文件则认领，避免再写「正在落盘」
+    const fresh = candidates.filter((m) => now - m.at < 30000).sort((a, b) => b.at - a.at);
+    if (fresh.length === 1) {
+      const hit = fresh[0]!;
+      return { url: hit.url, fingerprint: hit.fingerprint, sentAt: hit.sentAt };
+    }
+    if (!filename && fresh[0]) {
+      const hit = fresh[0];
+      return { url: hit.url, fingerprint: hit.fingerprint, sentAt: hit.sentAt };
+    }
+    return null;
   }
 
   /**
