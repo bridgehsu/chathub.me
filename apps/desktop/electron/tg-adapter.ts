@@ -3,7 +3,7 @@
  * 选择器对齐 tweb：`.bubble[data-mid]`、`.message` / `.text-content`、`.is-out`。
  */
 
-export const TG_ADAPTER_VERSION = "tg-adapter-1.3.4";
+export const TG_ADAPTER_VERSION = "tg-adapter-1.3.6";
 
 /** 会话消息列表根 */
 export const TG_CONV_ROOT_SELS = [
@@ -148,7 +148,7 @@ export function readTgBubbleText(bubble: Element): string {
     const clone = root.cloneNode(true) as HTMLElement;
     clone
       .querySelectorAll(
-        ".time, .time-inner, .message-status, .message-time, .reactions, .i18n, [data-hx-tg-translation], [data-hx-tg-media-result], [data-hx-tg-media-img-btn], [data-hx-tg-media-audio-btn], [data-hx-tg-retranslate-button]"
+        ".time, .time-inner, .message-status, .message-time, .reactions, .i18n, .audio, .audio-time, .voice-message, .media-voice-message, .document-message.audio, audio, [data-hx-tg-translation], [data-hx-tg-media-result], [data-hx-tg-media-img-btn], [data-hx-tg-media-audio-btn], [data-hx-tg-retranslate-button]"
       )
       .forEach((n) => n.remove());
     return (clone.textContent || "").replace(/\u200b/g, "").trim();
@@ -205,7 +205,21 @@ export function isTgFileOrVideoBubble(bubble: Element): boolean {
   return false;
 }
 
-/** 清掉文件/视频上误挂的译文 UI */
+/** 语音气泡：不做文本绿条（识别/译文由媒体结果面板展示） */
+export function isTgVoiceOrAudioBubble(bubble: Element): boolean {
+  return !!bubble.querySelector(
+    "audio, .audio, .audio-time, .voice-message, .media-voice-message, .document-message.audio, .audio-download"
+  );
+}
+
+/** 仅清文本译文条（不影响语音/图片媒体按钮与识别结果面板） */
+export function stripTgTextTranslationUi(bubble: Element): void {
+  bubble
+    .querySelectorAll("[data-hx-tg-translation], [data-hx-tg-retranslate-button]")
+    .forEach((n) => n.remove());
+}
+
+/** 清掉文件/视频上误挂的全部译文 UI（含误挂的媒体按钮） */
 export function stripTgTranslationUi(bubble: Element): void {
   bubble
     .querySelectorAll(

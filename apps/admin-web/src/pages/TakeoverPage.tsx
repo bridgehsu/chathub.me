@@ -48,7 +48,16 @@ function platformBadge(platform: "whatsapp" | "telegram") {
 }
 
 function chatLabel(c: TakeoverWorkspaceChat): string {
-  if (c.peer_name) return c.peer_name;
+  if (c.peer_name && c.peer_name.trim()) return c.peer_name.trim();
+  // TG：无名称时不要把纯 peerId 伪装成「电话」；群用「群 · id」提示
+  const plat = c.platform === "telegram" ? "telegram" : undefined;
+  const raw = (c.peer_account || "").replace(/^(tg:|tg_peer:|tg_name:)/i, "");
+  if (plat === "telegram" || /^(tg:|tg_peer:)/i.test(c.peer_account || "")) {
+    if (c.chat_type === "group" || (raw && raw.startsWith("-"))) {
+      return raw ? `群 · ${maskAccount(raw)}` : "群聊";
+    }
+    if (raw && /^-?\d+$/.test(raw)) return `用户 · ${maskAccount(raw)}`;
+  }
   if (c.peer_account) return maskAccount(c.peer_account);
   return c.conversation_ref.slice(0, 12) + "…";
 }

@@ -93,8 +93,11 @@ import {
   tgApplyMediaResults,
   tgDrainMediaCancels,
   tgResetStuckMedia,
+  tgShowToast,
   tgSendText,
-  tgSendMedia
+  tgSendMedia,
+  tgSendVoiceNote,
+  setTgTtsSendForceVisible
 } from "./telegram-view";
 import { TelegramArchiveTrace } from "./tg-archive-trace.js";
 import { buildTgPresenceSnapshotInjection, type TgPresenceSnapshot } from "./tg-presence-heartbeat.js";
@@ -876,13 +879,28 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       });
       return;
     }
+    const chatsRaw = Array.isArray(raw.chats) ? raw.chats : [];
+    const chats = chatsRaw.map((c) => {
+      const name = typeof c?.peer_name === "string" ? c.peer_name.trim() : "";
+      const bad =
+        !name ||
+        name === "[object Promise]" ||
+        name === "[object Object]" ||
+        name === "[object Undefined]";
+      return {
+        conversation_id: String(c?.conversation_id || ""),
+        chat_type: c?.chat_type === "group" ? ("group" as const) : ("direct" as const),
+        peer_account: typeof c?.peer_account === "string" ? c.peer_account : undefined,
+        peer_name: bad ? undefined : name.slice(0, 120)
+      };
+    }).filter((c) => c.conversation_id);
     const body = {
       fingerprint: deviceFingerprint(),
       tg_accounts: [
         {
           env_id: cfg.accountEnvId,
           self_account: raw.self_account,
-          chats: Array.isArray(raw.chats) ? raw.chats : []
+          chats
         }
       ]
     };
@@ -935,6 +953,11 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
     diagLog("tg_presence_heartbeat_ok", {
       via,
       chat_count: body.tg_accounts[0]?.chats?.length ?? 0,
+      source:
+        typeof (raw as { source?: string }).source === "string"
+          ? (raw as { source?: string }).source!
+          : "unknown",
+      named_count: chats.filter((c) => !!c.peer_name).length,
       self_prefix: String(raw.self_account || "").slice(0, 8),
       no_chat_text_logged: true
     });
@@ -2523,9 +2546,7 @@ function registerIpc(): void {
   ipcMain.on("hx:tg:set-visible", (_e, v: unknown) => {
     setTelegramVisible(v === true);
   });
-  ipcMain.on("hx:tg:reload", () => {
-    reloadTelegram();
-  });
+  ipcMain.handle("hx:tg:reload", async () => reloadTelegram());
   ipcMain.handle("hx:tg:get-status", async () => getTelegramStatus());
   ipcMain.handle("hx:tg:close-environment", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -2558,6 +2579,9 @@ function registerIpc(): void {
       result_count: results.length,
       applied: typeof o.applied === "number" ? o.applied : -1,
       skipped: typeof o.skipped === "number" ? o.skipped : -1,
+      skip_no_pending: typeof o.skip_no_pending === "number" ? o.skip_no_pending : -1,
+      skip_media: typeof o.skip_media === "number" ? o.skip_media : -1,
+      skip_empty: typeof o.skip_empty === "number" ? o.skip_empty : -1,
       error: typeof o.error === "string" ? o.error.slice(0, 120) : "",
       no_chat_text_logged: true
     });
@@ -2731,6 +2755,16 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:tg:translation-media-cancels", async () => tgDrainMediaCancels());
   ipcMain.handle("hx:tg:translation-media-reset-stuck", async () => tgResetStuckMedia());
+  ipcMain.handle("hx:tg:translation-toast", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const message = typeof p.message === "string" ? p.message : "";
+    if (!message.trim()) return { ok: false, error: "missing_message" };
+    return tgShowToast({
+      message,
+      tone: p.tone === "danger" ? "danger" : "info",
+      ms: typeof p.ms === "number" ? p.ms : undefined
+    });
+  });
 
   ipcMain.handle("hx:materials:send-remote-to-tg", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -2815,33 +2849,99 @@ function registerIpc(): void {
       typeof p.account_env_id === "string" ? p.account_env_id : getCurrentTgAccountEnvId() || "unknown";
     if (!audioUrl) return { ok: false, error: "missing_audio_url" };
     if (!getActiveTelegramWebContents()) return { ok: false, error: "tg_disabled", reason: "tg_not_open" };
+
+    setTgTtsSendForceVisible(true);
     try {
       setTelegramVisible(true);
+      emitTtsProgress("downloading", 55);
       const downloadUrl = resolveBackendMediaUrl(audioUrl);
       const res = await fetch(downloadUrl);
       if (!res.ok) return { ok: false, error: "audio_download_failed", status: res.status };
       const buffer = Buffer.from(await res.arrayBuffer());
       const fileName = audioUrl.split("/").pop()?.split("?")[0] || "tts-output.mp3";
-      const result = await tgSendMedia({
-        base64: buffer.toString("base64"),
-        mimeType: "audio/mpeg",
-        fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`,
-        mediaKind: "audio"
+      diagLog("tg_tts_audio_send_requested", {
+        account_env_id: accountEnvId,
+        file_size: buffer.length,
+        no_chat_text_logged: true
       });
+
+      let result: unknown;
+      let sendMode: "voice_note" | "document_fallback" = "voice_note";
+      try {
+        emitTtsProgress("converting", 70);
+        const voiceBuffer = await convertMp3ToWhatsAppVoiceOgg(buffer);
+        emitTtsProgress("sending", 85);
+        result = await tgSendVoiceNote({
+          base64: voiceBuffer.toString("base64"),
+          fileName: "voice.ogg",
+          durationSec: Math.max(1, Math.round(voiceBuffer.length * 8 / 16000))
+        });
+        const voiceFailed = !result || typeof result !== "object"
+          || !(result as Record<string, unknown>).sent
+          || (result as Record<string, unknown>).reason === "managers_unavailable"
+          || (result as Record<string, unknown>).reason === "voice_send_failed"
+          || (result as Record<string, unknown>).reason === "no_open_conversation";
+        if (voiceFailed) {
+          const failReason = result && typeof result === "object"
+            ? String((result as Record<string, unknown>).reason ?? "unknown")
+            : "unknown";
+          diagLog("tg_tts_voice_note_fallback", {
+            account_env_id: accountEnvId,
+            reason: failReason,
+            no_chat_text_logged: true
+          });
+          sendMode = "document_fallback";
+          emitTtsProgress("sending_fallback", 90);
+          setTelegramVisible(true);
+          result = await tgSendMedia({
+            base64: voiceBuffer.toString("base64"),
+            mimeType: "audio/ogg",
+            fileName: "voice.ogg",
+            mediaKind: "audio"
+          });
+        }
+      } catch (convertErr) {
+        diagLog("tg_tts_voice_convert_failed", {
+          account_env_id: accountEnvId,
+          error: convertErr instanceof Error ? convertErr.message : String(convertErr),
+          no_chat_text_logged: true
+        });
+        sendMode = "document_fallback";
+        emitTtsProgress("sending_fallback", 90);
+        setTelegramVisible(true);
+        result = await tgSendMedia({
+          base64: buffer.toString("base64"),
+          mimeType: "audio/mpeg",
+          fileName: fileName.endsWith(".mp3") ? fileName : `${fileName}.mp3`,
+          mediaKind: "audio"
+        });
+      }
+
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      if (sent) emitTtsProgress("done", 100);
       diagLog("tg_tts_audio_send", {
         account_env_id: accountEnvId,
         sent,
+        send_mode: sendMode,
         no_chat_text_logged: true
       });
-      return {
-        ok: true,
-        sent,
-        send_mode: "file_attach",
-        ...(result && typeof result === "object" ? (result as object) : {})
-      };
+      void auditSafetyRawEvent({
+        action_type: sent ? "TTS_AUDIO_SENT" : "TTS_AUDIO_ATTACH",
+        account_env_id: accountEnvId,
+        sent_to_platform: sent,
+        reason_code: sent ? (sendMode === "voice_note" ? "voice_note" : "auto_send") : "attach_only",
+        platform: "telegram",
+        no_chat_text_logged: true
+      }, "tts_send_tg");
+      if (result && typeof result === "object") {
+        return { ok: true, ...(result as Record<string, unknown>), send_mode: sendMode };
+      }
+      return { ok: false, error: "send_failed", result };
     } catch (e) {
-      return { ok: false, error: String(e) };
+      const msg = e instanceof Error ? e.message : String(e);
+      return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
+    } finally {
+      setTgTtsSendForceVisible(false);
     }
   });
 

@@ -634,7 +634,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
 
-  // Telegram 入站自动翻译（Phase 1）
+  // Telegram 入站自动翻译（不依赖右侧翻译抽屉是否打开）
   useEffect(() => {
     if (!waMode || activePlatform !== "telegram" || !defaultTranslationSettings.recvOn) return;
     let cancelled = false;
@@ -743,7 +743,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     if (!waMode) return;
     let cancelled = false;
     const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
+      // TG 视图盖住时 WA toast 看不见；两边都试一次
       void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
+      void window.hx?.tg?.translation?.showToast?.({ message, tone, ms });
     };
     const mediaPlatform = activePlatform === "telegram" ? "telegram" : "whatsapp";
     const mediaErrorMessage = (e: unknown): string => {
@@ -841,13 +843,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           const mediaErrors = drained.errors ?? [];
           if (!mediaReqs.length && !mediaErrors.length) return;
 
-          const settings = readGlobalLanguageSettings();
-          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
-          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
-            source_lang: settings.source_lang,
-            target_lang: settings.target_lang
-          });
-
+          // 提取失败必须先落结果/清 busy，不能等策略接口（否则按钮闪一下又复原且无提示）
           if (mediaErrors.length) {
             const mapped = mediaErrors.map((err) => ({
               message_id: String(err.message_id || ""),
@@ -859,16 +855,27 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                   ? "读取媒体超时，请确保预览已显示后再试"
                   : err.error === "viewer_image_not_ready"
                     ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
+                  : err.error === "message_pending"
+                    ? "消息还在发送中，请等发送成功后再点翻译"
                   : err.error === "media_extract_failed" || err.error === "media_url_missing"
-                    ? "无法读取图片/语音内容，请点开预览加载完成后再试"
+                    ? (err.kind === "audio"
+                      ? "无法读取语音，请先点击播放待波形加载后再点「点击翻译语音」"
+                      : "无法读取图片内容，请点开预览加载完成后再试")
                   : err.error === "bubble_not_found"
                     ? "找不到对应消息气泡，请滚动到该消息后再试"
                     : "媒体翻译请求无效"
             }));
             await bridge.applyMediaResults?.(mapped);
-            // 提取失败时按钮已在页面侧重置；仍 toast 提示
             toast(mapped[0]?.error_safe_message || "媒体翻译失败", "danger", 3200);
           }
+          if (!mediaReqs.length) return;
+
+          const settings = readGlobalLanguageSettings();
+          const loadedPolicy = await loadDesktopTranslationPolicy(apiClient);
+          const policy = resolveDesktopTranslationPolicy(loadedPolicy.policy, {
+            source_lang: settings.source_lang,
+            target_lang: settings.target_lang
+          });
 
           for (const req of mediaReqs) {
             if (cancelled) break;
@@ -1324,15 +1331,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             }
           }
         } catch (e) {
-          try {
-            if (mediaPlatform === "telegram") {
-              await window.hx?.tg?.translation?.resetStuckMedia?.();
-            } else {
-              await window.hx?.wa?.translation?.resetStuckMedia?.();
-            }
-          } catch {
-            /* ignore */
-          }
+          // 勿轻易 resetStuckMedia：会清掉 busy/按钮状态却不挂错误面板，表现为「闪一下又复原」
           toast(mediaErrorMessage(e), "danger", 3200);
         } finally {
           mediaTranslationRunningRef.current = false;
@@ -1449,6 +1448,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
                 proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
                 backendOnline={backendOnline}
+                onOpenTts={ws.openTtsGenerate}
+                onOpenVoiceSample={ws.openTtsVoiceSample}
               />
             ) : (
               <WhatsAppHost

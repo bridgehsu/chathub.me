@@ -297,6 +297,8 @@ export function TranslationPanel({
   }, [accountEnvId, collectVisible, policyState.policy, refreshReliability, resolvedPolicy.provider, sourceLang, targetLang]);
 
   useEffect(() => {
+    // TG 自动翻译由 ClientShell 常驻轮询；抽屉内再轮询会双开竞态丢 pending
+    if (platform === "telegram") return;
     if (!recvOn) {
       return;
     }
@@ -327,7 +329,7 @@ export function TranslationPanel({
       window.clearInterval(interval);
       autoTranslationRunningRef.current = false;
     };
-  }, [accountEnvId, collectVisible, recvOn, retranslateVisible, sourceLang, targetLang]);
+  }, [accountEnvId, collectVisible, platform, recvOn, retranslateVisible, sourceLang, targetLang]);
 
   const clearCurrentConversationCache = async () => {
     setWorking(true);

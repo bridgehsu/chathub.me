@@ -116,6 +116,13 @@ const dec = (v: string | null | undefined) => {
     return null;
   }
 };
+/** 过滤桌面端曾把 Promise 字符串化写入的脏名 */
+const cleanPeerName = (v: string | null | undefined): string | null => {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s || s === "[object Promise]" || s === "[object Object]" || s === "[object Undefined]") return null;
+  return s;
+};
 
 type ChatKey = string;
 function chatKey(waAccountHash: string, conversationRef: string): ChatKey {
@@ -154,7 +161,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       conversation_ref: s.conversationRef,
       conversation_id: dec(s.conversationIdEnc),
       chat_type: s.chatType,
-      peer_name: dec(s.peerNameEnc),
+      peer_name: cleanPeerName(dec(s.peerNameEnc)),
       peer_account: dec(s.peerAccountEnc),
       since: s.startedAt.toISOString()
     });
@@ -212,7 +219,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
       conversation_ref: s.conversationRef,
       conversation_id: dec(s.conversationIdEnc),
       chat_type: s.chatType,
-      peer_name: dec(s.peerNameEnc),
+      peer_name: cleanPeerName(dec(s.peerNameEnc)),
       peer_account: dec(s.peerAccountEnc),
       status: s.status,
       reason_code: s.reasonCode,
@@ -363,7 +370,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           conversationRef,
           conversationIdEnc: enc(chat.conversation_id),
           chatType: chat.chat_type ?? "direct",
-          peerNameEnc: enc(chat.peer_name),
+          peerNameEnc: enc(cleanPeerName(chat.peer_name)),
           peerAccountEnc: enc(chat.peer_account),
           lastSeenAt: now
         });
@@ -400,7 +407,8 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
             waAccountEnc: row.waAccountEnc,
             conversationIdEnc: row.conversationIdEnc,
             chatType: row.chatType,
-            peerNameEnc: row.peerNameEnc,
+            // 心跳偶发拿不到名字时不要把已有 peerName 清成 null（避免后台长期空白 / 脏名残留）
+            ...(row.peerNameEnc != null ? { peerNameEnc: row.peerNameEnc } : {}),
             peerAccountEnc: row.peerAccountEnc,
             lastSeenAt: row.lastSeenAt
           }
@@ -614,7 +622,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           wa_account,
           conversation_ref: r.conversationRef,
           chat_type: r.chatType,
-          peer_name: dec(r.peerNameEnc),
+          peer_name: cleanPeerName(dec(r.peerNameEnc)),
           peer_account,
           env_id: r.envId,
           source: "live",
@@ -646,7 +654,7 @@ export async function takeoverRoutes(app: FastifyInstance): Promise<void> {
           wa_account,
           conversation_ref: m.conversationRef,
           chat_type: m.chatType,
-          peer_name: dec(m.peerNameEnc),
+          peer_name: cleanPeerName(dec(m.peerNameEnc)),
           peer_account,
           env_id: m.envId,
           source: "archive",

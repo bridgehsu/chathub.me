@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { listMaterialImages, resolveMaterialPath } from "../materials-store";
 import { buildSendMaterialImageInjection, buildSendMediaInjection } from "../wa-material-send";
 import { buildSendVoiceNoteInjection } from "../wa-voice-send";
+import { buildTgSendVoiceNoteInjection } from "../tg-voice-send";
 import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "../wa-file-send";
 import { buildSendTextInjection } from "../wa-text-send";
 
@@ -55,6 +56,19 @@ describe("wa-material-send", () => {
     expect(code).toContain("isPtt:true");
     expect(code).toContain("audio/ogg; codecs=opus");
     expect(code).toContain("WAWebSendMsgChatAction");
+    expect(code).toContain("no_chat_text_logged");
+  });
+
+  it("builds TG voice note injection with isVoiceMessage sendFile", () => {
+    const code = buildTgSendVoiceNoteInjection({
+      base64: "aGVsbG8=",
+      fileName: "voice.ogg",
+      durationSec: 3
+    });
+    expect(code).toContain("isVoiceMessage: true");
+    expect(code).toContain("sendFile");
+    expect(code).toContain("aGVsbG8=");
+    expect(code).toContain("voice.ogg");
     expect(code).toContain("no_chat_text_logged");
   });
 
