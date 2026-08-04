@@ -100,6 +100,7 @@ describe("browse-merge", () => {
         title: "恩华",
         peer_name: "恩华",
         peer_account: "111@lid",
+        platform: "whatsapp",
         message_count: 5
       }),
       card({
@@ -108,10 +109,42 @@ describe("browse-merge", () => {
         title: "恩华",
         peer_name: "恩华",
         peer_account: "222@lid",
+        platform: "whatsapp",
         message_count: 3
       })
     ]);
     expect(out).toHaveLength(2);
+  });
+
+  it("merges telegram directs with same display name when peer ids drifted", () => {
+    const out = mergeBrowseConversations([
+      card({
+        conversation_ref: "tg-main",
+        chat_type: "direct",
+        title: "King Lee",
+        peer_name: "King Lee",
+        peer_account: "tg:10001",
+        platform: "telegram",
+        self_account: "tg:9001",
+        message_count: 66,
+        last_at: "2026-08-04T10:10:42.000Z"
+      }),
+      card({
+        conversation_ref: "tg-orphan",
+        chat_type: "direct",
+        title: "King Lee",
+        peer_name: "King Lee",
+        peer_account: "tg:10002",
+        platform: "telegram",
+        self_account: "tg:9001",
+        message_count: 1,
+        last_at: "2026-08-04T09:58:35.000Z"
+      })
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.message_count).toBe(67);
+    expect(out[0]!.conversation_refs.sort()).toEqual(["tg-main", "tg-orphan"]);
+    expect(out[0]!.conversation_ref).toBe("tg-main");
   });
 
   it("marks cards without peer_account as weak", () => {

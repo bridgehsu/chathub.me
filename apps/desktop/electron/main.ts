@@ -2891,8 +2891,11 @@ function registerIpc(): void {
         filename: resolvedName,
         type:
           mediaType === "video" ? "video"
-          : mediaType === "file" ? "file"
+          : mediaType === "file" || mediaType === "document" ? "file"
           : mediaType === "audio" ? "voice"
+          : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
+            || /^application\//i.test(resolvedMime)
+            ? "file"
           : "image"
       });
       const result = await tgSendMedia({
@@ -2901,8 +2904,11 @@ function registerIpc(): void {
         fileName: resolvedName,
         mediaKind:
           mediaType === "video" ? "video"
-          : mediaType === "file" ? "file"
+          : mediaType === "file" || mediaType === "document" ? "file"
           : mediaType === "audio" ? "audio"
+          : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
+            || /^application\//i.test(resolvedMime)
+            ? "file"
           : "image"
       });
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);

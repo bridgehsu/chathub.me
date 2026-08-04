@@ -4,7 +4,7 @@
  */
 import { getPrisma } from "../db.js";
 import { decryptJson } from "../crypto/encryption.js";
-import { mergeBrowseConversations, pickBestPeerName } from "./browse-merge.js";
+import { mergeBrowseConversations, pickBestPeerAccount, pickBestPeerName } from "./browse-merge.js";
 
 const dec = (v: string | null): string | null => {
   if (v == null) return null;
@@ -153,10 +153,12 @@ export async function listBrowseConversations(input: {
       let peerAccount: string | null = null;
       let groupName: string | null = null;
       const peerNameCandidates: Array<string | null> = [];
+      const peerAccountCandidates: Array<string | null> = [];
       for (const row of samples) {
         selfName = selfName ?? dec(row.selfNameEnc);
         selfAccount = selfAccount ?? dec(row.selfAccountEnc);
         const pa = dec(row.peerAccountEnc);
+        peerAccountCandidates.push(pa);
         // 群会话优先记住 @g.us 样本，便于判定「强身份」
         if (!peerAccount) peerAccount = pa;
         else if (input.chatType === "group" && pa?.endsWith("@g.us") && !peerAccount.endsWith("@g.us")) {
@@ -166,6 +168,9 @@ export async function listBrowseConversations(input: {
         }
         groupName = groupName ?? dec(row.groupNameEnc);
         peerNameCandidates.push(dec(row.peerNameEnc));
+      }
+      if (input.chatType === "direct") {
+        peerAccount = pickBestPeerAccount(peerAccountCandidates) || peerAccount;
       }
       const peerName =
         pickBestPeerName(peerNameCandidates, {
