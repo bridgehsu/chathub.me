@@ -33,6 +33,30 @@ type RawTgMessage = {
   peerName?: string;
 };
 
+type RawTgGroupMember = {
+  account?: string;
+  displayName?: string;
+  phone?: string;
+  role?: string;
+  isAdmin?: boolean;
+};
+
+type RawTgGroup = {
+  groupId?: string;
+  title?: string;
+  creator?: string;
+  creatorName?: string;
+  memberCount?: number;
+  members?: RawTgGroupMember[];
+  createdAt?: string;
+  updatedAt?: string;
+  dissolvedAt?: string;
+};
+
+type TgTraceEvent =
+  | { kind: "message"; event: string; message: RawTgMessage }
+  | { kind: "group"; event: "created" | "updated" | "dissolved"; group: RawTgGroup };
+
 type WebContentsLike = Pick<WebContents, "executeJavaScript" | "isDestroyed">;
 
 function normalizeBaseUrl(url: string): string {
@@ -42,13 +66,14 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v1") {
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v2") {
     return { installed: true, reused: true, queue_size: w.__hxTgArchiveTrace.queue.length };
   }
   const state = {
-    version: "tg-archive-v1",
+    version: "tg-archive-v2",
     queue: [],
     seen: {},
+    groupSnapshots: {},
     installed_at: new Date().toISOString(),
     scanner_started: false
   };
@@ -92,6 +117,112 @@ const TRACE_INJECTION = String.raw`
     if (chat.classList.contains("is-group") || chat.classList.contains("chat-type-group")) return true;
     const peer = peerId();
     return peer.startsWith("-") || /chat|channel|megagroup/i.test(chat.className || "");
+  };
+  const normalizePeerNum = (raw) => {
+    const s = String(raw || "").replace(/^tg:/, "").trim();
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : s;
+  };
+  const collectGroupInfo = (chatId) => {
+    const title = peerName();
+    const peerKey = normalizePeerNum(chatId);
+    let memberCount = 0;
+    let creator = "";
+    let creatorName = "";
+    const members = [];
+    try {
+      const chat =
+        (peerKey != null && w.appChatsManager?.getChat?.(peerKey))
+        || (peerKey != null && w.appChatsManager?.chats?.get?.(peerKey))
+        || null;
+      if (chat) {
+        memberCount =
+          Number(chat.participants_count || chat.participantsCount || chat.pFlags?.participants_count || 0) || 0;
+        const ownerId = chat.creator || chat.admin_rights?.creator || chat.pFlags?.creator;
+        if (ownerId) {
+          creator = "tg:" + String(ownerId);
+          try {
+            const u = w.appUsersManager?.getUser?.(ownerId);
+            creatorName = ((u?.first_name || "") + " " + (u?.last_name || "")).trim() || u?.username || "";
+          } catch (e) {}
+        }
+        const parts =
+          chat.participants?.participants
+          || chat.participants
+          || (typeof w.appProfileManager?.getParticipants === "function"
+            ? w.appProfileManager.getParticipants(peerKey)
+            : null);
+        const arr = Array.isArray(parts) ? parts : (parts?.participants || []);
+        if (Array.isArray(arr)) {
+          for (const p of arr.slice(0, 500)) {
+            const uid = p?.user_id || p?.userId || p?.peerId || p?.id;
+            if (uid == null) continue;
+            let displayName = "";
+            let username = "";
+            let phone = "";
+            try {
+              const u = w.appUsersManager?.getUser?.(uid);
+              displayName = ((u?.first_name || "") + " " + (u?.last_name || "")).trim();
+              username = u?.username || "";
+              phone = u?.phone || "";
+            } catch (e) {}
+            const isAdmin = !!(p?.pFlags?.admin || p?.admin_rights || p?.isAdmin || p?.role === "admin");
+            const isOwner = !!(p?.pFlags?.creator || p?.role === "creator" || p?.role === "owner");
+            members.push({
+              account: "tg:" + String(uid),
+              displayName: displayName || username || undefined,
+              phone: phone || undefined,
+              role: isOwner ? "owner" : isAdmin ? "admin" : "member",
+              isAdmin: isAdmin || isOwner
+            });
+          }
+        }
+      }
+    } catch (e) {}
+    if (!memberCount && members.length) memberCount = members.length;
+    // DOM 人数兜底（如「123 members」）
+    if (!memberCount) {
+      try {
+        const sub =
+          document.querySelector(".chat-info .person-subtitle, .sidebar-header .peer-subtitle, .chat .person-status")
+          || document.querySelector(".person-subtitle");
+        const m = (sub?.textContent || "").match(/(\d[\d\s,]{0,12})\s*(members|subscribers|成员|位成员)/i);
+        if (m) memberCount = Number(String(m[1]).replace(/[\s,]/g, "")) || 0;
+      } catch (e) {}
+    }
+    return { title, memberCount, creator, creatorName, members };
+  };
+  const emitActiveGroup = () => {
+    if (!isGroupChat()) return;
+    const chatId = peerId();
+    if (!chatId) return;
+    const groupId = chatId.startsWith("tg:") ? chatId : ("tg:" + chatId);
+    const info = collectGroupInfo(chatId);
+    const memberSig = (info.members || [])
+      .map((m) => String(m.account || ""))
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const key = [info.title || "", info.memberCount || 0, memberSig].join("|");
+    if (state.groupSnapshots[groupId] === key) return;
+    const prev = state.groupSnapshots[groupId];
+    state.groupSnapshots[groupId] = key;
+    state.queue.push({
+      kind: "group",
+      event: prev ? "updated" : "created",
+      group: {
+        groupId,
+        title: info.title || undefined,
+        creator: info.creator || undefined,
+        creatorName: info.creatorName || undefined,
+        memberCount: info.memberCount || undefined,
+        members: info.members,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }
+    });
+    if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
   };
   const bubbleType = (bubble) => {
     if (bubble.querySelector("audio, .audio, .audio-time, .voice-message")) return "voice";
@@ -155,6 +286,7 @@ const TRACE_INJECTION = String.raw`
     if (keys.length > 4000) {
       keys.slice(0, keys.length - 3000).forEach((k) => { delete state.seen[k]; });
     }
+    emitActiveGroup();
   };
 
   if (!state.scanner_started) {
@@ -165,6 +297,7 @@ const TRACE_INJECTION = String.raw`
       mo.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) {}
     scan();
+    emitActiveGroup();
   }
   return { installed: true, reused: false, queue_size: state.queue.length };
 })()
@@ -186,8 +319,9 @@ export class TelegramArchiveTrace {
   private syncing = false;
   private installed = false;
   private lastError: string | null = null;
-  private pendingEvents: Array<{ kind: string; event: string; message: RawTgMessage }> = [];
+  private pendingEvents: TgTraceEvent[] = [];
   private syncedFingerprints = new Set<string>();
+  private syncedGroupRefs = new Map<string, string>();
   private status: ArchiveTraceStatus = {
     enabled: false,
     installed: false,
@@ -228,6 +362,7 @@ export class TelegramArchiveTrace {
     this.installed = false;
     this.pendingEvents = [];
     this.syncedFingerprints.clear();
+    this.syncedGroupRefs.clear();
     this.status.enabled = false;
     this.status.installed = false;
     return this.getStatus();
@@ -271,14 +406,12 @@ export class TelegramArchiveTrace {
         await this.install();
         return;
       }
-      const events = [
-        ...this.pendingEvents,
-        ...(drained as Array<{ kind: string; event: string; message: RawTgMessage }>)
-      ];
+      const events = [...this.pendingEvents, ...(drained as TgTraceEvent[])];
       this.pendingEvents = [];
       for (const event of events) {
         try {
           if (event.kind === "message") await this.syncMessage(event.message);
+          else if (event.kind === "group") await this.syncGroup(event.event, event.group);
         } catch (error) {
           this.lastError = String(error);
           this.status.failed_sync_count++;
@@ -337,5 +470,73 @@ export class TelegramArchiveTrace {
       const arr = [...this.syncedFingerprints];
       this.syncedFingerprints = new Set(arr.slice(arr.length - 3500));
     }
+  }
+
+  private async syncGroup(event: "created" | "updated" | "dissolved", group: RawTgGroup): Promise<void> {
+    const config = this.config;
+    if (!config || !group.groupId) return;
+    const groupId = group.groupId.startsWith("tg:") ? group.groupId : `tg:${group.groupId}`;
+    const members = Array.isArray(group.members) ? group.members : [];
+    const rosterCount = members.filter((m) => m && typeof m.account === "string" && m.account.trim()).length;
+    const declared =
+      typeof group.memberCount === "number" && group.memberCount > 0 ? group.memberCount : 0;
+    const effectiveCount = (rosterCount > 0 ? rosterCount : declared) || undefined;
+    const memberSig = members
+      .map((m) => String((m && m.account) || "").trim())
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const key = `${groupId}:${group.title || ""}:${effectiveCount ?? ""}:${memberSig}:${event}`;
+    if (this.syncedGroupRefs.get(groupId) === key) return;
+    const occurredAt = group.dissolvedAt || group.updatedAt || group.createdAt || new Date().toISOString();
+    const upsertBody = {
+      env_id: config.accountEnvId,
+      platform: "telegram",
+      group_id: groupId,
+      title: group.title || undefined,
+      creator: group.creator || undefined,
+      creator_name: group.creatorName || undefined,
+      member_count: effectiveCount,
+      members: rosterCount
+        ? members
+            .filter((m) => m && typeof m.account === "string" && m.account.trim())
+            .slice(0, 2000)
+            .map((m) => ({
+              account: String(m.account).trim(),
+              display_name: m.displayName || undefined,
+              phone: m.phone || undefined,
+              role: m.role || undefined,
+              is_admin: m.isAdmin === true
+            }))
+        : undefined,
+      event: event === "created" ? "created" : "updated",
+      created_at: group.createdAt || (event === "created" ? occurredAt : undefined),
+      updated_at: group.updatedAt || occurredAt
+    };
+    const post = async (path: string, body: unknown) =>
+      fetch(`${config.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${config.accessToken}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+
+    if (event === "dissolved") {
+      const upsertRes = await post("/archive/groups", upsertBody);
+      if (!upsertRes.ok) throw new Error(`tg_archive_group_upsert_failed:${upsertRes.status}`);
+      const dissolveRes = await post("/archive/groups/dissolve", {
+        group_id: groupId,
+        dissolved_at: group.dissolvedAt || occurredAt
+      });
+      if (!dissolveRes.ok) throw new Error(`tg_archive_group_dissolve_failed:${dissolveRes.status}`);
+    } else {
+      const res = await post("/archive/groups", upsertBody);
+      if (!res.ok) throw new Error(`tg_archive_group_upsert_failed:${res.status}`);
+    }
+    this.syncedGroupRefs.set(groupId, key);
+    this.status.synced_group_count++;
+    this.lastError = null;
   }
 }

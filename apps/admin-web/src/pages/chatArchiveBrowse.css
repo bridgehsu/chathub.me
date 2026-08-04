@@ -41,6 +41,18 @@
   word-break: break-word;
 }
 
+.hx-archive-browse-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.hx-archive-browse-card__head .hx-archive-browse-card__name {
+  margin-bottom: 0;
+}
+
 .hx-archive-browse-card__meta {
   display: flex;
   flex-direction: column;

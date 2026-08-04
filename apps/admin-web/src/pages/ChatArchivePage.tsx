@@ -1,5 +1,6 @@
 /*
- * 聊天归档浏览：客服卡片 → 会话（单聊/群聊标签）→ WhatsApp 式气泡 + 向上滚动加载更早消息。
+ * 聊天归档浏览：客服卡片 → 会话（单聊/群聊标签）→ 气泡 + 向上滚动加载更早消息。
+ * 外联归档按 WhatsApp / Telegram 分栏；IM 归档独立入口。
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { Alert, Badge, Button, Modal, Tabs } from "@hx/ui";
@@ -11,7 +12,8 @@ import {
   listArchiveBrowseOperators,
   listImArchiveBrowseConversations,
   listImArchiveBrowseMessages,
-  listImArchiveBrowseOperators
+  listImArchiveBrowseOperators,
+  type ExternalArchivePlatform
 } from "../api/archiveApi";
 import type {
   ArchiveBrowseConversation,
@@ -30,6 +32,20 @@ import "./chatArchiveBrowse.css";
 export type ChatArchiveMode = "whatsapp" | "im";
 
 const PAGE_LIMIT = 40;
+
+function platformLabel(platform: string | null | undefined): string {
+  if (platform === "telegram") return "Telegram";
+  if (platform === "whatsapp") return "WhatsApp";
+  if (platform === "im") return "IM";
+  return platform?.trim() || "—";
+}
+
+function PlatformBadge({ platform }: { platform: string | null | undefined }) {
+  if (!platform || platform === "im") return null;
+  return (
+    <Badge tone={platform === "telegram" ? "warning" : "success"}>{platformLabel(platform)}</Badge>
+  );
+}
 
 type BodyMedia =
   | { kind: "text"; text: string }
@@ -327,12 +343,14 @@ function BubbleBody({
 
 function ConversationChat({
   mode,
+  platform,
   operator,
   conversation,
   onBack,
   personLabel
 }: {
   mode: ChatArchiveMode;
+  platform: ExternalArchivePlatform;
   operator: ArchiveBrowseOperator;
   conversation: ArchiveBrowseConversation;
   onBack: () => void;
@@ -356,13 +374,14 @@ function ConversationChat({
       const input = {
         operator_user_id: operator.operator_user_id,
         conversation_ref: conversation.conversation_ref,
+        platform,
         limit: PAGE_LIMIT,
         before_sent_at: before?.before_sent_at,
         before_id: before?.before_id
       };
       return isIm ? listImArchiveBrowseMessages(input) : listArchiveBrowseMessages(input);
     },
-    [conversation.conversation_ref, isIm, operator.operator_user_id]
+    [conversation.conversation_ref, isIm, operator.operator_user_id, platform]
   );
 
   useEffect(() => {
@@ -448,7 +467,7 @@ function ConversationChat({
           <div>
             <div className="hx-wa-chat__title">{conversation.title}</div>
             <div className="hx-wa-chat__sub">
-              {personLabel}：{operator.operator_name?.trim() || "—"} ·{" "}
+              {personLabel}：{operator.operator_name?.trim() || "—"} · {platformLabel(platform)} ·{" "}
               {conversation.chat_type === "group" ? "群聊" : "单聊"} · {conversation.message_count} 条
             </div>
           </div>
@@ -545,11 +564,13 @@ function ConversationChat({
 
 function SessionsPanel({
   mode,
+  platform,
   operator,
   personLabel,
   onClose
 }: {
   mode: ChatArchiveMode;
+  platform: ExternalArchivePlatform;
   operator: ArchiveBrowseOperator;
   personLabel: string;
   onClose: () => void;
@@ -562,14 +583,15 @@ function SessionsPanel({
     () =>
       isIm
         ? listImArchiveBrowseConversations(chatType, operator.operator_user_id)
-        : listArchiveBrowseConversations(chatType, operator.operator_user_id),
-    [chatType, isIm, operator.operator_user_id]
+        : listArchiveBrowseConversations(chatType, operator.operator_user_id, platform),
+    [chatType, isIm, operator.operator_user_id, platform]
   );
 
   if (active) {
     return (
       <ConversationChat
         mode={mode}
+        platform={platform}
         operator={operator}
         conversation={active}
         personLabel={personLabel}
@@ -580,9 +602,12 @@ function SessionsPanel({
 
   return (
     <div>
-      <div className="hx-page-sub" style={{ marginBottom: 8 }}>
-        {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count} 个会话 ·{" "}
-        {operator.message_count} 条消息
+      <div className="hx-page-sub" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span>
+          {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count} 个会话 ·{" "}
+          {operator.message_count} 条消息
+        </span>
+        {!isIm ? <PlatformBadge platform={platform} /> : null}
       </div>
       <Tabs
         items={[
@@ -636,12 +661,17 @@ function SessionsPanel({
 export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
   const isIm = mode === "im";
   const personLabel = isIm ? "账号" : "客服";
+  const [platform, setPlatform] = useState<ExternalArchivePlatform>("whatsapp");
   const [selected, setSelected] = useState<ArchiveBrowseOperator | null>(null);
 
   const { data, loading, error, reload } = useAsync(
-    () => (isIm ? listImArchiveBrowseOperators() : listArchiveBrowseOperators()),
-    [isIm]
+    () => (isIm ? listImArchiveBrowseOperators() : listArchiveBrowseOperators(platform)),
+    [isIm, platform]
   );
+
+  useEffect(() => {
+    setSelected(null);
+  }, [platform]);
 
   return (
     <div>
@@ -649,8 +679,21 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
       <Alert tone="info">
         {isIm
           ? "只读 · 按账号浏览内部 IM 归档；点击账号查看会话，再进入聊天记录。"
-          : "只读 · 按客服浏览 WhatsApp 归档；客服消息在右侧，对方消息在左侧；向上滚动加载更早消息。"}
+          : "只读 · 按平台与客服浏览外联归档（WhatsApp / Telegram）；客服消息在右侧，对方消息在左侧；向上滚动加载更早消息。"}
       </Alert>
+
+      {!isIm ? (
+        <div style={{ marginTop: "var(--hx-space-3)" }}>
+          <Tabs
+            items={[
+              { key: "whatsapp", label: "WhatsApp" },
+              { key: "telegram", label: "Telegram" }
+            ]}
+            value={platform}
+            onChange={(key) => setPlatform(key === "telegram" ? "telegram" : "whatsapp")}
+          />
+        </div>
+      ) : null}
 
       <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
         <Button variant="ghost" onClick={reload}>
@@ -664,18 +707,27 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
         data={data}
         onRetry={reload}
         isEmpty={(d) => (d ?? []).length === 0}
-        emptyTitle={isIm ? "暂无 IM 归档账号" : "暂无归档客服"}
+        emptyTitle={
+          isIm
+            ? "暂无 IM 归档账号"
+            : platform === "telegram"
+              ? "暂无 Telegram 归档客服"
+              : "暂无 WhatsApp 归档客服"
+        }
       >
         {(ops) => (
           <div className="hx-archive-browse-grid">
             {(ops ?? []).map((op) => (
               <button
-                key={op.operator_user_id}
+                key={`${platform}:${op.operator_user_id}`}
                 type="button"
                 className="hx-archive-browse-card"
                 onClick={() => setSelected(op)}
               >
-                <div className="hx-archive-browse-card__name">{op.operator_name?.trim() || "未命名"}</div>
+                <div className="hx-archive-browse-card__head">
+                  <div className="hx-archive-browse-card__name">{op.operator_name?.trim() || "未命名"}</div>
+                  {!isIm ? <PlatformBadge platform={op.platform ?? platform} /> : null}
+                </div>
                 <div className="hx-archive-browse-card__meta">
                   <span>{op.conversation_count} 个会话</span>
                   <span>{op.message_count} 条消息</span>
@@ -689,12 +741,17 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
 
       <Modal
         open={!!selected}
-        title={selected ? `${personLabel}会话 · ${selected.operator_name?.trim() || "—"}` : personLabel}
+        title={
+          selected
+            ? `${personLabel}会话 · ${selected.operator_name?.trim() || "—"}${!isIm ? ` · ${platformLabel(platform)}` : ""}`
+            : personLabel
+        }
         onClose={() => setSelected(null)}
       >
         {selected ? (
           <SessionsPanel
             mode={mode}
+            platform={platform}
             operator={selected}
             personLabel={personLabel}
             onClose={() => setSelected(null)}

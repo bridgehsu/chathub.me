@@ -7,14 +7,20 @@ import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.js";
 import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
-import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import {
+  ARCHIVE_PLATFORM_IM,
+  ARCHIVE_PLATFORM_WHATSAPP,
+  externalBrowsePlatformWhere,
+  normalizeArchivePlatform,
+  parseExternalArchivePlatform
+} from "./platform.js";
 import {
   listBrowseConversationMessages,
   listBrowseConversations,
   listBrowseOperators
 } from "./browse.js";
 
-/** WhatsApp 归档：排除 IM（含历史 platform 为空 / whatsapp） */
+/** WhatsApp/Telegram 归档列表导出：排除 IM（含历史混入的 telegram） */
 const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
 /*
@@ -306,20 +312,22 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             || /^data:[\w.+/-]+;base64,/i.test(incoming)
             || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
           );
+        const correctedPlatform = normalizeArchivePlatform(it.fingerprint, it.platform ?? dup.platform);
+        const patch: { bodyEnc?: string | null; type?: string; platform?: string } = {};
         if (upgrade) {
-          await prisma.archivedMessage.update({
-            where: { id: dup.id },
-            data: {
-              bodyEnc: enc(it.body),
-              type: it.type ?? dup.type
-            }
-          });
+          patch.bodyEnc = enc(it.body);
+          patch.type = it.type ?? dup.type;
+        }
+        if (dup.platform !== correctedPlatform) patch.platform = correctedPlatform;
+        if (Object.keys(patch).length) {
+          await prisma.archivedMessage.update({ where: { id: dup.id }, data: patch });
         }
         existed++;
         continue; // 幂等：不覆盖已入库真实正文
       }
       const conversationRef = hashForLookup(it.conversation_id);
-      const platform = it.platform ?? "whatsapp";
+      // 指纹前缀优先（wa:/tg:/im:），避免客户端误标 platform 导致浏览串台
+      const platform = normalizeArchivePlatform(it.fingerprint, it.platform);
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
@@ -944,14 +952,16 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { days } });
   });
 
-  // ── 浏览：有归档数据的客服卡片 ──
-  app.get(
+  // ── 浏览：有归档数据的客服卡片（platform=whatsapp|telegram） ──
+  app.get<{ Querystring: Record<string, string | undefined> }>(
     "/archive/browse/operators",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const data = await listBrowseOperators({
         tenantId: req.user!.tenant_id,
-        platformWhere: WA_PLATFORM_WHERE
+        platformWhere: externalBrowsePlatformWhere(platform),
+        platformLabel: platform
       });
       return reply.send({ ok: true, data });
     }
@@ -965,9 +975,11 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const chatType = req.query.chat_type;
       const operatorUserId = req.query.operator_user_id;
       if ((chatType !== "direct" && chatType !== "group") || !operatorUserId) return bad(reply, req);
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const data = await listBrowseConversations({
         tenantId: req.user!.tenant_id,
-        platformWhere: WA_PLATFORM_WHERE,
+        platformWhere: externalBrowsePlatformWhere(platform),
+        platformLabel: platform,
         operatorUserId,
         chatType,
         personFallback: "客服"
@@ -984,9 +996,10 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const operatorUserId = req.query.operator_user_id;
       const conversationRef = req.query.conversation_ref;
       if (!operatorUserId || !conversationRef) return bad(reply, req);
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const data = await listBrowseConversationMessages({
         tenantId: req.user!.tenant_id,
-        platformWhere: WA_PLATFORM_WHERE,
+        platformWhere: externalBrowsePlatformWhere(platform),
         operatorUserId,
         conversationRef,
         limit: Number(req.query.limit) || 40,

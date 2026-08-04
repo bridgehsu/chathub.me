@@ -14,6 +14,9 @@ import type {
   RevisionRow
 } from "./types.js";
 
+/** 外联归档平台：WhatsApp / Telegram */
+export type ExternalArchivePlatform = "whatsapp" | "telegram";
+
 export interface ArchiveFilters {
   operator_user_id?: string;
   env_id?: string;
@@ -30,6 +33,8 @@ export interface GroupArchiveFilters {
   operator_user_id?: string;
   env_id?: string;
   status?: GroupArchiveStatus;
+  /** 外联群留痕：whatsapp | telegram */
+  platform?: ExternalArchivePlatform;
   page?: number;
   page_size?: number;
 }
@@ -122,28 +127,35 @@ export function listArchivedGroups(
   filters: GroupArchiveFilters = {},
   client: ApiClient = apiClient
 ) {
-  return client.getEnvelope<ArchivedGroupRow[]>("/archive/groups", { query: { ...filters } });
+  return client.getEnvelope<ArchivedGroupRow[]>("/archive/groups", {
+    query: { ...filters, platform: filters.platform ?? "whatsapp" }
+  });
 }
 
 export function getArchivedGroup(
   id: string,
+  platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupRow> {
-  return client.get<ArchivedGroupRow>(`/archive/groups/${id}`);
+  return client.get<ArchivedGroupRow>(`/archive/groups/${id}`, { query: { platform } });
 }
 
 export function getArchivedGroupEvents(
   id: string,
+  platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupEventRow[]> {
-  return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`);
+  return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`, { query: { platform } });
 }
 
 export function getArchivedGroupMembers(
   id: string,
+  platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupMembersPayload> {
-  return client.get<ArchivedGroupMembersPayload>(`/archive/groups/${id}/members`);
+  return client.get<ArchivedGroupMembersPayload>(`/archive/groups/${id}/members`, {
+    query: { platform }
+  });
 }
 
 export function getImArchivedGroupMembers(
@@ -206,18 +218,24 @@ export function exportImArchiveConversation(
   return client.post<ArchiveExportPayload>("/archive/im/export", input);
 }
 
-/** 聊天归档浏览（ARCHIVE_READ，无导出审计） */
-export function listArchiveBrowseOperators(client: ApiClient = apiClient): Promise<ArchiveBrowseOperator[]> {
-  return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators");
+/** 聊天归档浏览（ARCHIVE_READ，无导出审计）；platform 区分 WhatsApp / Telegram */
+export function listArchiveBrowseOperators(
+  platform: ExternalArchivePlatform = "whatsapp",
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseOperator[]> {
+  return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators", {
+    query: { platform }
+  });
 }
 
 export function listArchiveBrowseConversations(
   chatType: "direct" | "group",
   operatorUserId: string,
+  platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchiveBrowseConversation[]> {
   return client.get<ArchiveBrowseConversation[]>("/archive/browse/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId }
+    query: { chat_type: chatType, operator_user_id: operatorUserId, platform }
   });
 }
 
@@ -225,6 +243,7 @@ export function listArchiveBrowseMessages(
   input: {
     operator_user_id: string;
     conversation_ref: string;
+    platform?: ExternalArchivePlatform;
     limit?: number;
     before_sent_at?: string;
     before_id?: string;
@@ -235,6 +254,7 @@ export function listArchiveBrowseMessages(
     query: {
       operator_user_id: input.operator_user_id,
       conversation_ref: input.conversation_ref,
+      platform: input.platform ?? "whatsapp",
       limit: input.limit,
       before_sent_at: input.before_sent_at,
       before_id: input.before_id
