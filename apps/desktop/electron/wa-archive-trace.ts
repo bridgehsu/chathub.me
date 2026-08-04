@@ -1575,11 +1575,23 @@ function isoFromTimestamp(timestamp?: number): string | undefined {
   return typeof timestamp === "number" ? new Date(timestamp * 1000).toISOString() : undefined;
 }
 
-function isMediaPlaceholderBody(body: string): boolean {
-  return /^\[(image|video|file|voice|sticker)\]$/i.test(body.trim());
+const PENDING_DISK = "__pending_disk__";
+const MEDIA_PENDING = "__pending_media__";
+
+function isPendingDiskBody(body?: string): boolean {
+  const t = (body || "").trim();
+  return t === PENDING_DISK || t.startsWith(`${PENDING_DISK}\n`) || t.startsWith(`${PENDING_DISK}:`);
 }
 
-const MEDIA_PENDING = "__pending_media__";
+function buildPendingDiskBody(filename?: string): string {
+  const name = (filename || "").trim().slice(0, 180);
+  return name ? `${PENDING_DISK}\n${name}` : PENDING_DISK;
+}
+
+function isMediaPlaceholderBody(body: string): boolean {
+  const t = body.trim();
+  return /^\[(image|video|file|voice|sticker)\](\n|$)/i.test(t) || isPendingDiskBody(t);
+}
 
 export class WhatsAppArchiveTrace {
   private wc: WebContentsLike | null = null;
@@ -1972,10 +1984,10 @@ export class WhatsAppArchiveTrace {
     }
 
     // 已成功入库的正文：跳过；占位 / 等待媒体时可继续尝试上传
+    if (previousBody === "__pending_upload__") return;
     if (
       previousBody != null
       && previousBody !== MEDIA_PENDING
-      && previousBody !== "__pending_upload__"
       && !isMediaPlaceholderBody(previousBody)
     ) {
       return;
@@ -2031,7 +2043,23 @@ export class WhatsAppArchiveTrace {
         }) ?? undefined
       : undefined;
 
-    // 视频/文件等：落盘排队上传，成功后再入库（不阻塞 drain）
+    const wantsMedia =
+      type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker";
+
+    // 媒体消息：先占位入库（管理端显示「正在落盘」），再排队上传升级
+    if (wantsMedia && !isPendingDiskBody(previousBody) && !isMediaPlaceholderBody(previousBody || "")) {
+      const pendingBody = buildPendingDiskBody(message.mediaFilename);
+      await this.ingestArchivedItem({
+        ...baseItem,
+        body: pendingBody,
+        ...(preSendBody ? { pre_send_body: preSendBody } : {})
+      });
+      this.messageBodiesByFingerprint.set(fp, pendingBody);
+      this.status.synced_message_count++;
+      this.markSyncOk();
+    }
+
+    // 视频/文件等：落盘排队上传，成功后再升级正文（不阻塞 drain）
     if (this.needsMediaUpload(message) && message.mediaBase64) {
       this.messageBodiesByFingerprint.set(fp, "__pending_upload__");
       this.mediaRetryCount.delete(fp);
@@ -2070,13 +2098,11 @@ export class WhatsAppArchiveTrace {
     }
 
     // 媒体类型但尚未抽到文件：先挂起重试，避免永久落成 [image]
-    const wantsMedia =
-      type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker";
     if (wantsMedia && !message.mediaBase64) {
       const retries = (this.mediaRetryCount.get(fp) || 0) + 1;
       this.mediaRetryCount.set(fp, retries);
       if (retries <= 20) {
-        this.messageBodiesByFingerprint.set(fp, MEDIA_PENDING);
+        this.messageBodiesByFingerprint.set(fp, buildPendingDiskBody(message.mediaFilename));
         const retryMsg = { ...message };
         setTimeout(() => {
           void this.syncMessage("created", retryMsg).catch((err) => this.markSyncFail(err));
@@ -2089,8 +2115,9 @@ export class WhatsAppArchiveTrace {
     const fallbackBody =
       body
       || (type === "video" || type === "file" || type === "voice" || type === "image" || type === "sticker"
-        ? `[${type}]`
+        ? (message.mediaFilename ? `[${type}]\n${message.mediaFilename}` : `[${type}]`)
         : undefined);
+    // 已有 pending/占位：升级为失败占位；纯文本走新建
     await this.ingestArchivedItem({ ...baseItem, body: fallbackBody, ...(preSendBody ? { pre_send_body: preSendBody } : {}) });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
     this.mediaRetryCount.delete(fp);

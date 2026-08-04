@@ -123,7 +123,17 @@ type SoftSibling = {
   capturedAt: Date;
 };
 
-/** 软去重键：同一会话、同一秒、同方向、同对端 → 视为同一条消息的裂变副本 */
+/** 媒体占位正文：可被实际上传 URL / base64 升级 */
+function isMediaPlaceholderBody(body: string): boolean {
+  const t = body.trim();
+  if (/^\[(image|video|file|voice|sticker)\](\n|$)/i.test(t)) return true;
+  if (t === "__pending_disk__" || t.startsWith("__pending_disk__\n") || t.startsWith("__pending_disk__:")) {
+    return true;
+  }
+  return false;
+}
+
+/** 软去重键：同一会话、同一秒、同方向、同类型、同对端 → 视为同一条消息的裂变副本（勿把同秒文本与文件并成一条） */
 function softSiblingWhere(args: {
   tenantId: string;
   conversationRef: string;
@@ -131,6 +141,7 @@ function softSiblingWhere(args: {
   envId: string | null;
   platform: string;
   sentAt: Date | null;
+  type?: string | null;
   peerAccountHash?: string | null;
 }) {
   return {
@@ -140,6 +151,7 @@ function softSiblingWhere(args: {
     envId: args.envId,
     platform: args.platform, // 精确匹配平台；已排除用 platform=im 的镜像
     sentAt: args.sentAt,
+    ...(args.type ? { type: args.type } : {}),
     ...(args.peerAccountHash !== undefined ? { peerAccountHash: args.peerAccountHash } : {})
   };
 }
@@ -151,9 +163,10 @@ function softKeyOf(m: {
   envId: string | null;
   platform: string;
   sentAt: Date | null;
+  type?: string | null;
 }): string {
   const sent = m.sentAt ? m.sentAt.toISOString() : "null";
-  return [m.tenantId, m.conversationRef, m.direction, m.envId ?? "", m.platform, sent].join("|");
+  return [m.tenantId, m.conversationRef, m.direction, m.envId ?? "", m.platform, m.type ?? "", sent].join("|");
 }
 
 /** 选主记录：优先有编辑/有正文的，删除占位垫底 */
@@ -308,7 +321,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         const decryptBroken = dup.bodyEnc != null && existingBodyRaw == null;
         const existingBody = existingBodyRaw?.trim() || "";
         const incoming = (it.body || "").trim();
-        const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+        const placeholder = isMediaPlaceholderBody(existingBody);
         const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
         const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
         const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
@@ -386,6 +399,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             envId: it.env_id ?? null,
             platform,
             sentAt,
+            type: it.type,
             peerAccountHash
           })
         });
@@ -394,7 +408,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           const decryptBroken = softDup.bodyEnc != null && existingBodyRaw == null;
           const existingBody = existingBodyRaw?.trim() || "";
           const incoming = (it.body || "").trim();
-          const placeholder = /^\[(image|video|file|voice|sticker)\]$/i.test(existingBody);
+          const placeholder = isMediaPlaceholderBody(existingBody);
           const firstIncoming = incoming.split(/\r?\n/)[0]?.trim() || "";
           const firstExisting = existingBody.split(/\r?\n/)[0]?.trim() || "";
           const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
@@ -494,7 +508,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
               direction: hit.direction,
               envId: hit.envId,
               platform: hit.platform,
-              sentAt: hit.sentAt
+              sentAt: hit.sentAt,
+              type: hit.type
               // 不强制 peer：裂变副本可能一边缺对端字段
             })
           })

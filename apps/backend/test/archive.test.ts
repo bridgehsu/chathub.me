@@ -312,3 +312,100 @@ describe("archive group events: only real changes", () => {
     expect(list.json().data[0].operator_name).toBe("admin");
   });
 });
+
+describe("MVP7 archive media pending + soft-dedupe by type", () => {
+  it("upgrades __pending_disk__ body to media URL on same fingerprint", async () => {
+    const sentAt = "2026-08-04T07:26:00.000Z";
+    const create = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:1001",
+            direction: "out",
+            type: "file",
+            peer_account: "tg:1001",
+            body: "__pending_disk__\nHX_TRANSLATOR.pdf",
+            fingerprint: "tg:pending-file-1",
+            sent_at: sentAt
+          }
+        ]
+      }
+    });
+    expect(create.statusCode).toBe(201);
+
+    const upgrade = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [
+          {
+            env_id: "env-1",
+            platform: "telegram",
+            chat_type: "direct",
+            conversation_id: "tg:1001",
+            direction: "out",
+            type: "file",
+            peer_account: "tg:1001",
+            body: "https://minio.example/hx/HX_TRANSLATOR.pdf",
+            fingerprint: "tg:pending-file-1",
+            sent_at: sentAt
+          }
+        ]
+      }
+    });
+    expect(upgrade.statusCode).toBe(201);
+    expect(upgrade.json().data.existed).toBe(1);
+
+    const rows = await prisma.archivedMessage.findMany({ where: { fingerprint: "tg:pending-file-1" } });
+    expect(rows).toHaveLength(1);
+    const { decryptJson } = await import("../src/crypto/encryption.js");
+    expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/HX_TRANSLATOR.pdf");
+  });
+
+  it("keeps same-second text and file as two rows", async () => {
+    const sentAt = "2026-08-04T07:26:48.000Z";
+    const base = {
+      env_id: "env-1",
+      platform: "telegram",
+      chat_type: "direct",
+      conversation_id: "tg:1002",
+      direction: "out" as const,
+      peer_account: "tg:1002",
+      sent_at: sentAt
+    };
+    const text = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{ ...base, type: "text", body: "看这个", fingerprint: "tg:same-sec-text" }]
+      }
+    });
+    expect(text.statusCode).toBe(201);
+    const file = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{ ...base, type: "file", body: "__pending_disk__\nHX.pdf", fingerprint: "tg:same-sec-file" }]
+      }
+    });
+    expect(file.statusCode).toBe(201);
+    expect(file.json().data.created).toBe(1);
+
+    const { hashForLookup } = await import("../src/crypto/encryption.js");
+    const rows = await prisma.archivedMessage.findMany({
+      where: { conversationRef: hashForLookup("tg:1002") },
+      orderBy: { fingerprint: "asc" }
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.type).sort()).toEqual(["file", "text"]);
+  });
+});

@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v6 injection that does not bail when peerId is empty", () => {
-    expect(src).toContain("tg-archive-v6");
+  it("uses v7 injection that does not bail when peerId is empty", () => {
+    expect(src).toContain("tg-archive-v7");
     expect(src).toContain('chatId = "tg:active"');
     expect(src).toContain("findBubbles");
     expect(src).toContain("appImManager?.chat?.peerId");
@@ -35,8 +35,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v6", () => {
-    expect(src).toContain('ver !== "tg-archive-v6"');
+  it("hot-upgrades older page injections that are not v7", () => {
+    expect(src).toContain('ver !== "tg-archive-v7"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -56,5 +56,11 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('"tg"');
     expect(src).toContain("platform: \"telegram\"");
     expect(src).toContain('return "sticker"');
+  });
+
+  it("ingests pending-disk placeholder before upload completes", () => {
+    expect(src).toContain("__pending_disk__");
+    expect(src).toContain("buildPendingDiskBody");
+    expect(src).toContain("documentFilename");
   });
 });

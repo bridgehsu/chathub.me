@@ -143,6 +143,17 @@ function filenameFromUrl(url: string): string {
   }
 }
 
+function pendingDiskLabel(type?: MsgType, filename?: string): string {
+  const name = (filename || "").trim();
+  const base =
+    type === "image" || type === "sticker" ? "图片正在落盘"
+    : type === "video" ? "视频正在落盘"
+    : type === "voice" ? "语音正在落盘"
+    : type === "file" ? "文件正在落盘"
+    : "附件正在落盘";
+  return name ? `[${base} · ${name}]` : `[${base}]`;
+}
+
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) {
@@ -153,13 +164,28 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
     return { kind: "text", text: "—" };
   }
 
-  if (/^\[(image|video|file|voice|sticker)\]$/i.test(text)) {
-    if (type === "image" || type === "sticker" || /^\[image\]$/i.test(text)) {
-      return { kind: "text", text: "[图片未归档]" };
+  // 桌面端上传排队中：先占位，避免管理端完全看不到该条消息
+  if (/^__pending_disk__(:|\n|$)/i.test(text) || text === "__pending_upload__" || text === "__pending_media__" || text === "__media_pending__") {
+    const name = text.includes("\n")
+      ? text.split(/\r?\n/).slice(1).join(" ").trim()
+      : (text.startsWith("__pending_disk__:") ? text.slice("__pending_disk__:".length).trim() : "");
+    return { kind: "text", text: pendingDiskLabel(type, name) };
+  }
+
+  if (/^\[(image|video|file|voice|sticker)\](\n|$)/i.test(text)) {
+    const name = text.includes("\n") ? text.split(/\r?\n/).slice(1).join(" ").trim() : "";
+    if (type === "image" || type === "sticker" || /^\[image\]/i.test(text)) {
+      return { kind: "text", text: name ? `[图片未归档 · ${name}]` : "[图片未归档]" };
     }
-    if (type === "video" || /^\[video\]$/i.test(text)) return { kind: "text", text: "[视频未归档]" };
-    if (type === "voice" || /^\[voice\]$/i.test(text)) return { kind: "text", text: "[语音未归档]" };
-    if (type === "file" || /^\[file\]$/i.test(text)) return { kind: "text", text: "[文件未归档]" };
+    if (type === "video" || /^\[video\]/i.test(text)) {
+      return { kind: "text", text: name ? `[视频未归档 · ${name}]` : "[视频未归档]" };
+    }
+    if (type === "voice" || /^\[voice\]/i.test(text)) {
+      return { kind: "text", text: name ? `[语音未归档 · ${name}]` : "[语音未归档]" };
+    }
+    if (type === "file" || /^\[file\]/i.test(text)) {
+      return { kind: "text", text: name ? `[文件未归档 · ${name}]` : "[文件未归档]" };
+    }
     return { kind: "text", text };
   }
 
