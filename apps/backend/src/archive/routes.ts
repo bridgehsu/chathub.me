@@ -156,6 +156,84 @@ function softSiblingWhere(args: {
   };
 }
 
+function isTgSoftFingerprint(fp: string): boolean {
+  return /^tg:fp_/i.test(fp);
+}
+
+/** TG：封面 image→video / softMid→真实 mid 裂变时合并到已有行（不动 WA） */
+async function findTelegramMediaSoftSibling(args: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  prisma: any;
+  tenantId: string;
+  conversationRef: string;
+  direction: string;
+  envId: string | null;
+  platform: string;
+  sentAt: Date;
+  type?: string | null;
+  peerAccountHash?: string | null;
+  incomingFingerprint: string;
+}): Promise<{ id: string; fingerprint: string; bodyEnc: string | null; type: string | null } | null> {
+  if (args.platform !== ARCHIVE_PLATFORM_TELEGRAM) return null;
+  const base = {
+    tenantId: args.tenantId,
+    conversationRef: args.conversationRef,
+    direction: args.direction,
+    envId: args.envId,
+    platform: args.platform,
+    ...(args.peerAccountHash !== undefined ? { peerAccountHash: args.peerAccountHash } : {})
+  };
+  const exact = await args.prisma.archivedMessage.findFirst({
+    where: { ...base, sentAt: args.sentAt, ...(args.type ? { type: args.type } : {}) },
+    orderBy: { capturedAt: "asc" }
+  });
+  if (exact) return exact;
+
+  // 同秒 image ↔ video（封面误判裂变）
+  if (args.type === "video" || args.type === "image") {
+    const alt = await args.prisma.archivedMessage.findFirst({
+      where: {
+        ...base,
+        sentAt: args.sentAt,
+        type: args.type === "video" ? "image" : "video"
+      },
+      orderBy: { capturedAt: "asc" }
+    });
+    if (alt) return alt;
+  }
+
+  // 真实 mid 吸收近期 softMid 孤儿（sentAt 空或 ±5s）
+  if (!isTgSoftFingerprint(args.incomingFingerprint)) {
+    const from = new Date(args.sentAt.getTime() - 5000);
+    const to = new Date(args.sentAt.getTime() + 5000);
+    const types =
+      args.type === "video" || args.type === "image"
+        ? ["image", "video"]
+        : args.type
+          ? [args.type]
+          : undefined;
+    const orphans = await args.prisma.archivedMessage.findMany({
+      where: {
+        ...base,
+        fingerprint: { startsWith: "tg:fp_" },
+        capturedAt: { gte: new Date(Date.now() - 10 * 60 * 1000) },
+        OR: [{ sentAt: null }, { sentAt: { gte: from, lte: to } }],
+        ...(types ? { type: { in: types } } : {})
+      },
+      orderBy: { capturedAt: "desc" },
+      take: 8
+    });
+    for (const row of orphans) {
+      const raw = row.bodyEnc != null ? dec(row.bodyEnc) : null;
+      const body = raw?.trim() || "";
+      if (isMediaPlaceholderBody(body) || /^https?:\/\//i.test(body.split(/\r?\n/)[0] || "")) {
+        return row;
+      }
+    }
+  }
+  return null;
+}
+
 function softKeyOf(m: {
   tenantId: string;
   conversationRef: string;
@@ -327,6 +405,11 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
         const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
         const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
+        const tgImageToVideo =
+          normalizeArchivePlatform(it.fingerprint, it.platform ?? dup.platform) === ARCHIVE_PLATFORM_TELEGRAM
+          && String(dup.type || "") === "image"
+          && String(it.type || "") === "video"
+          && incomingMediaUrl;
         const upgrade =
           (
             placeholder
@@ -341,7 +424,9 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             incomingMediaUrl
             && !existingMediaUrl
             && mediaTypes.has(String(it.type || dup.type || ""))
-          );
+          )
+          // TG：封面图 URL → 正片视频 URL
+          || tgImageToVideo;
         // 密钥错配时密文仍在但解密为 null：允许用新上报正文/昵称重写（不覆盖已成功解密的正文）
         const healDecrypt =
           decryptBroken
@@ -391,18 +476,32 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
       // 软去重：同一会话同一秒同方向同对端已有行时，不新建（防止 fingerprint 分裂成两条）
       if (sentAt) {
-        const softDup = await prisma.archivedMessage.findFirst({
-          where: softSiblingWhere({
-            tenantId: u.tenant_id,
-            conversationRef,
-            direction: it.direction,
-            envId: it.env_id ?? null,
-            platform,
-            sentAt,
-            type: it.type,
-            peerAccountHash
-          })
-        });
+        const softDup =
+          platform === ARCHIVE_PLATFORM_TELEGRAM
+            ? await findTelegramMediaSoftSibling({
+                prisma,
+                tenantId: u.tenant_id,
+                conversationRef,
+                direction: it.direction,
+                envId: it.env_id ?? null,
+                platform,
+                sentAt,
+                type: it.type,
+                peerAccountHash,
+                incomingFingerprint: it.fingerprint
+              })
+            : await prisma.archivedMessage.findFirst({
+                where: softSiblingWhere({
+                  tenantId: u.tenant_id,
+                  conversationRef,
+                  direction: it.direction,
+                  envId: it.env_id ?? null,
+                  platform,
+                  sentAt,
+                  type: it.type,
+                  peerAccountHash
+                })
+              });
         if (softDup) {
           const existingBodyRaw = softDup.bodyEnc != null ? dec(softDup.bodyEnc) : null;
           const decryptBroken = softDup.bodyEnc != null && existingBodyRaw == null;
@@ -414,6 +513,11 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           const incomingMediaUrl = /^https?:\/\//i.test(firstIncoming);
           const existingMediaUrl = /^https?:\/\//i.test(firstExisting);
           const mediaTypes = new Set(["image", "video", "file", "voice", "sticker"]);
+          const tgImageToVideo =
+            platform === ARCHIVE_PLATFORM_TELEGRAM
+            && String(softDup.type || "") === "image"
+            && String(it.type || "") === "video"
+            && incomingMediaUrl;
           const upgrade =
             (
               placeholder
@@ -427,14 +531,16 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
               incomingMediaUrl
               && !existingMediaUrl
               && mediaTypes.has(String(it.type || softDup.type || ""))
-            );
+            )
+            || tgImageToVideo;
           const healDecrypt = decryptBroken && Boolean(incoming);
           if (upgrade || healDecrypt) {
+            const nextType = it.type || softDup.type || undefined;
             await prisma.archivedMessage.update({
               where: { id: softDup.id },
               data: {
                 bodyEnc: enc(it.body),
-                type: it.type ?? softDup.type,
+                ...(nextType ? { type: nextType } : {}),
                 ...(healDecrypt && it.peer_name ? { peerNameEnc: enc(it.peer_name) } : {}),
                 ...(healDecrypt && it.self_name ? { selfNameEnc: enc(it.self_name) } : {}),
                 ...(healDecrypt && it.group_name ? { groupNameEnc: enc(it.group_name) } : {})

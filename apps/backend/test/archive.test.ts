@@ -408,4 +408,103 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(rows).toHaveLength(2);
     expect(rows.map((r) => r.type).sort()).toEqual(["file", "text"]);
   });
+
+  it("merges TG same-second image then video into one row", async () => {
+    const sentAt = "2026-08-04T09:14:00.000Z";
+    const base = {
+      env_id: "env-1",
+      platform: "telegram",
+      chat_type: "direct",
+      conversation_id: "tg:1003",
+      direction: "out" as const,
+      peer_account: "tg:1003",
+      sent_at: sentAt
+    };
+    const image = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{ ...base, type: "image", body: "__pending_disk__", fingerprint: "tg:fp_deadbeef" }]
+      }
+    });
+    expect(image.statusCode).toBe(201);
+    expect(image.json().data.created).toBe(1);
+
+    const video = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{
+          ...base,
+          type: "video",
+          body: "https://minio.example/hx/clip.mp4",
+          fingerprint: "tg:real-video-mid"
+        }]
+      }
+    });
+    expect(video.statusCode).toBe(201);
+    expect(video.json().data.existed).toBe(1);
+    expect(video.json().data.created).toBe(0);
+
+    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const rows = await prisma.archivedMessage.findMany({
+      where: { conversationRef: hashForLookup("tg:1003") }
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.type).toBe("video");
+    expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/clip.mp4");
+  });
+
+  it("absorbs TG softMid orphan into real mid fingerprint upgrade", async () => {
+    const sentAt = "2026-08-04T09:30:00.000Z";
+    const base = {
+      env_id: "env-1",
+      platform: "telegram",
+      chat_type: "direct",
+      conversation_id: "tg:1004",
+      direction: "out" as const,
+      peer_account: "tg:1004"
+    };
+    const soft = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{
+          ...base,
+          type: "file",
+          body: "__pending_disk__\nHX.pdf",
+          fingerprint: "tg:fp_pdforphan",
+          sent_at: sentAt
+        }]
+      }
+    });
+    expect(soft.statusCode).toBe(201);
+
+    const real = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{
+          ...base,
+          type: "file",
+          body: "https://minio.example/hx/HX.pdf",
+          fingerprint: "tg:123456789",
+          sent_at: sentAt
+        }]
+      }
+    });
+    expect(real.statusCode).toBe(201);
+    expect(real.json().data.existed).toBe(1);
+
+    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const rows = await prisma.archivedMessage.findMany({
+      where: { conversationRef: hashForLookup("tg:1004") }
+    });
+    expect(rows).toHaveLength(1);
+    expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/HX.pdf");
+  });
 });

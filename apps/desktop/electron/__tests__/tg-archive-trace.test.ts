@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v9 injection that does not invent tg:active chat ids", () => {
-    expect(src).toContain("tg-archive-v9");
+  it("uses v11 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v11");
     expect(src).not.toContain('chatId = "tg:active"');
     expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
@@ -36,8 +36,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v9", () => {
-    expect(src).toContain('ver !== "tg-archive-v9"');
+  it("hot-upgrades older page injections that are not v11", () => {
+    expect(src).toContain('ver !== "tg-archive-v11"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -71,5 +71,26 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("仅有封面缩略图时不要当成品上传");
     expect(src).toContain("canUpgradeMediaType");
     expect(src).toContain('prevType === "image" && type === "video"');
+  });
+
+  it("keeps stable bubble mid and migrates softMid to real mid", () => {
+    expect(src).toContain("resolveBubbleMid");
+    expect(src).toContain("bubbleKeys: new WeakMap()");
+    expect(src).toContain("previousId");
+    expect(src).toContain("migrateFingerprint");
+    expect(src).toContain("勿把 type/body/offsetTop 放进指纹");
+  });
+
+  it("clicks document download and keeps retrying file bytes", () => {
+    expect(src).toContain("触发 TG 文档下载");
+    expect(src).toContain(".document-download");
+    expect(src).toContain("勿用 [file] 覆盖服务端 pending");
+    expect(src).toContain("[0, 150, 300, 500, 800, 1200, 1600, 2200, 3000, 4000]");
+  });
+
+  it("requeues media when still missing bytes after reactions", () => {
+    expect(src).toContain("媒体长时间无字节");
+    expect(src).toContain("miss === 3 || miss === 8 || miss === 15");
+    expect(src).toContain("丢掉封面字节");
   });
 });
