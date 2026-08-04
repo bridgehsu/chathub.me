@@ -561,6 +561,8 @@ export interface ArchivedGroupRow {
   operator_user_id: string | null;
   /** 操作客服用户名（HX username） */
   operator_name?: string | null;
+  /** 外联：whatsapp | telegram */
+  platform?: string | null;
   env_id: string | null;
   title: string | null;
   group_id: string | null;

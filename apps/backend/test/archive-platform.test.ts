@@ -4,7 +4,9 @@ import {
   ARCHIVE_PLATFORM_TELEGRAM,
   ARCHIVE_PLATFORM_WHATSAPP,
   externalBrowsePlatformWhere,
+  externalGroupPlatformWhere,
   normalizeArchivePlatform,
+  normalizeExternalGroupId,
   parseExternalArchivePlatform,
   platformFromFingerprint
 } from "../src/archive/platform.js";
@@ -48,5 +50,16 @@ describe("archive platform helpers", () => {
     expect(parseExternalArchivePlatform("whatsapp")).toBe("whatsapp");
     expect(parseExternalArchivePlatform("im")).toBeNull();
     expect(parseExternalArchivePlatform(undefined)).toBeNull();
+  });
+
+  it("group browse filters by exact platform", () => {
+    expect(externalGroupPlatformWhere("telegram")).toEqual({ platform: ARCHIVE_PLATFORM_TELEGRAM });
+    expect(externalGroupPlatformWhere("whatsapp")).toEqual({ platform: ARCHIVE_PLATFORM_WHATSAPP });
+  });
+
+  it("normalizes telegram group ids with tg: prefix", () => {
+    expect(normalizeExternalGroupId("telegram", "-100123")).toBe("tg:-100123");
+    expect(normalizeExternalGroupId("telegram", "tg:-100123")).toBe("tg:-100123");
+    expect(normalizeExternalGroupId("whatsapp", "120363@g.us")).toBe("120363@g.us");
   });
 });

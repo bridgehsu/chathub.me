@@ -5,7 +5,12 @@ import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js
 import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import {
+  ARCHIVE_PLATFORM_WHATSAPP,
+  externalGroupPlatformWhere,
+  normalizeExternalGroupId,
+  parseExternalArchivePlatform
+} from "./platform.js";
 import { listStoredGroupMembers, replaceArchivedGroupMembers } from "./group-members.js";
 import { resolveIncomingGroupTitle } from "./group-title.js";
 
@@ -15,9 +20,6 @@ import { resolveIncomingGroupTitle } from "./group-title.js";
  * 无变化的重复同步（多客服登录查看）不写流水。
  * 档案上的操作客服仅在「创建」时写入，后续更新不抢写（流水事件仍记实际上报人）。
  */
-
-/** WhatsApp 群归档：排除 IM */
-const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
 
 const memberSchema = z
   .object({
@@ -80,7 +82,14 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
     const d = parsed.data;
-    const groupRef = hashForLookup(d.group_id);
+    const platform =
+      d.platform === "telegram" || d.group_id.startsWith("tg:")
+        ? "telegram"
+        : d.platform === "im"
+          ? "im"
+          : (d.platform ?? ARCHIVE_PLATFORM_WHATSAPP);
+    const externalGroupId = normalizeExternalGroupId(platform, d.group_id);
+    const groupRef = hashForLookup(externalGroupId);
     const existing = await prisma.archivedGroup.findUnique({ where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef } } });
     const now = new Date();
     const when = d.updated_at ? new Date(d.updated_at) : d.created_at ? new Date(d.created_at) : now;
@@ -95,8 +104,8 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       event = "created";
       const g = await prisma.archivedGroup.create({
         data: {
-          tenantId: u.tenant_id, operatorUserId: u.sub, envId: d.env_id ?? null, platform: d.platform ?? "whatsapp",
-          groupRef, groupIdEnc: enc(d.group_id), titleEnc: enc(d.title),
+          tenantId: u.tenant_id, operatorUserId: u.sub, envId: d.env_id ?? null, platform,
+          groupRef, groupIdEnc: enc(externalGroupId), titleEnc: enc(d.title),
           creatorHash: d.creator ? hashForLookup(d.creator) : null, creatorEnc: enc(d.creator), creatorNameEnc: enc(d.creator_name),
           memberCount: incomingCount, status: "active",
           createdAtSrc: d.created_at ? new Date(d.created_at) : now, updatedAtSrc: d.updated_at ? new Date(d.updated_at) : null
@@ -123,6 +132,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const g = await prisma.archivedGroup.update({
         where: { id: existing.id },
         data: {
+          ...(existing.platform !== platform ? { platform } : {}),
           titleEnc: titleRes.accept != null ? enc(titleRes.accept) : existing.titleEnc,
           memberCount: bestIncoming != null ? bestIncoming : existing.memberCount,
           creatorEnc: d.creator != null ? enc(d.creator) : existing.creatorEnc,
@@ -195,7 +205,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       metadata: {
         success: true,
         action: existing ? (event ?? "silent_upsert") : "created",
-        platform: d.platform ?? "whatsapp",
+        platform,
         counts: {
           ...(incomingCount != null ? { members: incomingCount } : {}),
           ...(memberSynced > 0 ? { member_snapshots: memberSynced } : {})
@@ -214,7 +224,9 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     const parsed = dissolveSchema.safeParse(req.body);
     if (!parsed.success) return bad(reply, req);
     const u = req.user!;
-    const groupRef = hashForLookup(parsed.data.group_id);
+    const rawId = parsed.data.group_id;
+    const platformHint = rawId.startsWith("tg:") ? "telegram" : "whatsapp";
+    const groupRef = hashForLookup(normalizeExternalGroupId(platformHint, rawId));
     const g = await prisma.archivedGroup.findUnique({ where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef } } });
     if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
     const when = parsed.data.dissolved_at ? new Date(parsed.data.dissolved_at) : new Date();
@@ -229,7 +241,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { id: g.id, status: "dissolved" } });
   });
 
-  // ── 群档案列表（明文，支持 状态/环境/时间 筛选） ──
+  // ── 群档案列表（明文；platform=whatsapp|telegram） ──
   app.get<{ Querystring: Record<string, string | undefined> }>(
     "/archive/groups",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
@@ -238,7 +250,11 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
       const q = req.query;
       const page = Math.max(Number(q.page) || 1, 1);
       const pageSize = Math.min(Math.max(Number(q.page_size) || 20, 1), 100);
-      const where: Record<string, unknown> = { tenantId: u.tenant_id, ...WA_PLATFORM_WHERE };
+      const platform = parseExternalArchivePlatform(q.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
+      const where: Record<string, unknown> = {
+        tenantId: u.tenant_id,
+        ...externalGroupPlatformWhere(platform)
+      };
       if (q.status) where.status = q.status;
       if (q.env_id) where.envId = q.env_id;
       if (q.operator_user_id) where.operatorUserId = q.operator_user_id;
@@ -255,6 +271,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         id: g.id,
         operator_user_id: g.operatorUserId,
         operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        platform: g.platform,
         env_id: g.envId, title: dec(g.titleEnc),
         group_id: dec(g.groupIdEnc), creator: dec(g.creatorEnc), creator_name: dec(g.creatorNameEnc),
         member_count: g.memberCount, status: g.status,
@@ -267,24 +284,26 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // ── 群详情（明文） ──
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>(
     "/archive/groups/:id",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const g = await prisma.archivedGroup.findFirst({
-        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE }
+        where: { id: req.params.id, tenantId: u.tenant_id, ...externalGroupPlatformWhere(platform) }
       });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
       await writeAudit(prisma, {
         tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_GROUP_VIEWED",
-        resourceType: "archived_group", resourceId: g.id, metadata: { success: true }, ip: req.ip, userAgent: ua(req)
+        resourceType: "archived_group", resourceId: g.id, metadata: { success: true, platform: g.platform }, ip: req.ip, userAgent: ua(req)
       });
       const names = await operatorNameMap(u.tenant_id, [g.operatorUserId]);
       const base = {
         id: g.id,
         operator_user_id: g.operatorUserId,
         operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
+        platform: g.platform,
         env_id: g.envId, title: dec(g.titleEnc),
         member_count: g.memberCount, status: g.status,
         created_at_src: g.createdAtSrc ? g.createdAtSrc.toISOString() : null,
@@ -297,13 +316,14 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // ── 群事件流水（人数/标题趋势、导出用） ──
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>(
     "/archive/groups/:id/events",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const g = await prisma.archivedGroup.findFirst({
-        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        where: { id: req.params.id, tenantId: u.tenant_id, ...externalGroupPlatformWhere(platform) },
         select: { id: true }
       });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
@@ -323,13 +343,14 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // ── 群成员列表（可读字段；不含 hash） ──
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>(
     "/archive/groups/:id/members",
     { preHandler: [requireAuth, requirePermission("ARCHIVE_READ")] },
     async (req, reply) => {
       const u = req.user!;
+      const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const g = await prisma.archivedGroup.findFirst({
-        where: { id: req.params.id, tenantId: u.tenant_id, ...WA_PLATFORM_WHERE },
+        where: { id: req.params.id, tenantId: u.tenant_id, ...externalGroupPlatformWhere(platform) },
         select: { id: true, titleEnc: true, memberCount: true }
       });
       if (!g) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });

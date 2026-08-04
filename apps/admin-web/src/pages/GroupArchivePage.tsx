@@ -1,8 +1,8 @@
 /*
- * #4 群聊创建/解散留痕。接入 GET /archive/groups（及详情/事件流水）。
+ * #4 群聊创建/解散留痕。外联按 WhatsApp / Telegram 分栏；IM 独立入口。
  */
-import { useMemo, useState } from "react";
-import { Table, Select, Badge, Alert, Button, Modal } from "@hx/ui";
+import { useEffect, useMemo, useState } from "react";
+import { Table, Select, Badge, Alert, Button, Modal, Tabs } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
@@ -15,6 +15,7 @@ import {
   getImArchivedGroupEvents,
   listArchivedGroups,
   listImArchivedGroups,
+  type ExternalArchivePlatform,
   type GroupArchiveFilters
 } from "../api/archiveApi";
 import type { ArchivedGroupEventRow, ArchivedGroupRow } from "../api/types";
@@ -48,6 +49,12 @@ function operatorLabel(row: { operator_name?: string | null; operator_user_id?: 
   return row.operator_name?.trim() || "—";
 }
 
+function platformLabel(platform: string | null | undefined): string {
+  if (platform === "telegram") return "Telegram";
+  if (platform === "whatsapp") return "WhatsApp";
+  return platform?.trim() || "—";
+}
+
 export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMode }) {
   const isIm = mode === "im";
   const { user, matrix } = useAuth();
@@ -57,17 +64,30 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
   const envOptions = waFilters.envOptions;
   const accountLabel = isIm ? "账号" : "客服";
+  const [platform, setPlatform] = useState<ExternalArchivePlatform>("whatsapp");
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportGroupId, setExportGroupId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPage(1);
+    setDetailId(null);
+    setFilters({});
+  }, [platform]);
+
   const query = useMemo<GroupArchiveFilters>(() => {
-    const base = { ...filters, page, page_size: PAGE_SIZE };
-    if (isIm) delete base.env_id;
+    const base: GroupArchiveFilters = { ...filters, page, page_size: PAGE_SIZE };
+    if (isIm) {
+      delete base.env_id;
+      delete base.platform;
+    } else {
+      base.platform = platform;
+    }
     return base;
-  }, [filters, page, isIm]);
+  }, [filters, page, isIm, platform]);
+
   const { data, loading, error, reload } = useAsync(
     () => (isIm ? listImArchivedGroups(query) : listArchivedGroups(query)),
     [query, isIm]
@@ -78,10 +98,10 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
     const [group, events] = await Promise.all(
       isIm
         ? [getImArchivedGroup(detailId), getImArchivedGroupEvents(detailId)]
-        : [getArchivedGroup(detailId), getArchivedGroupEvents(detailId)]
+        : [getArchivedGroup(detailId, platform), getArchivedGroupEvents(detailId, platform)]
     );
     return { group, events };
-  }, [detailId, isIm]);
+  }, [detailId, isIm, platform]);
 
   function setFilter(patch: Partial<GroupArchiveFilters>) {
     setPage(1);
@@ -103,7 +123,18 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         { key: "operator_name", header: accountLabel, render: (r) => operatorLabel(r) }
       ];
       if (!isIm) {
-        base.push({ key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" });
+        base.push(
+          {
+            key: "platform",
+            header: "平台",
+            render: (r) => (
+              <Badge tone={(r.platform ?? platform) === "telegram" ? "warning" : "success"}>
+                {platformLabel(r.platform ?? platform)}
+              </Badge>
+            )
+          },
+          { key: "env_id", header: "环境", render: (r) => r.env_id ?? "—" }
+        );
       }
       base.push(
         { key: "created_at_src", header: "创建时间", render: (r) => fmtTime(r.created_at_src) },
@@ -155,7 +186,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       );
       return base;
     },
-    [isIm, accountLabel, canExport]
+    [isIm, accountLabel, canExport, platform]
   );
 
   const eventCols = useMemo<TableColumn<ArchivedGroupEventRow>[]>(
@@ -178,8 +209,21 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       <Alert tone="info">
         {isIm
           ? "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、进群时间等）。"
-          : "只读 · 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、电话、角色等）。"}
+          : "只读 · 按平台浏览外联群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员。"}
       </Alert>
+
+      {!isIm ? (
+        <div style={{ marginTop: "var(--hx-space-3)" }}>
+          <Tabs
+            items={[
+              { key: "whatsapp", label: "WhatsApp" },
+              { key: "telegram", label: "Telegram" }
+            ]}
+            value={platform}
+            onChange={(key) => setPlatform(key === "telegram" ? "telegram" : "whatsapp")}
+          />
+        </div>
+      ) : null}
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)", marginTop: "var(--hx-space-3)" }}>
         <Select
@@ -222,7 +266,13 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           data={data}
           onRetry={reload}
           isEmpty={(d) => (d.data ?? []).length === 0}
-          emptyTitle="暂无群聊留痕"
+          emptyTitle={
+            isIm
+              ? "暂无 IM 群聊留痕"
+              : platform === "telegram"
+                ? "暂无 Telegram 群聊留痕"
+                : "暂无 WhatsApp 群聊留痕"
+          }
         >
           {(d) => (
             <>
@@ -245,7 +295,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
 
       <Modal
         open={!!detailId}
-        title="群聊详情"
+        title={!isIm ? `群聊详情 · ${platformLabel(platform)}` : "群聊详情"}
         onClose={() => setDetailId(null)}
         footer={
           <Button variant="ghost" onClick={() => setDetailId(null)}>
@@ -271,6 +321,12 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                 <span>{d.group.title?.trim() || "—"}</span>
                 <span>状态</span>
                 <span>{d.group.status === "dissolved" ? "已解散" : "活跃"}</span>
+                {!isIm ? (
+                  <>
+                    <span>平台</span>
+                    <span>{platformLabel(d.group.platform ?? platform)}</span>
+                  </>
+                ) : null}
                 <span>人数</span>
                 <span>{d.group.member_count ?? "—"}</span>
                 <span>创建人</span>
@@ -316,6 +372,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       <GroupMemberExportDialog
         open={exportOpen}
         mode={mode}
+        platform={platform}
         initialGroupId={exportGroupId}
         onClose={() => {
           setExportOpen(false);

@@ -46,3 +46,22 @@ export function parseExternalArchivePlatform(raw: string | undefined): ExternalA
   if (raw === ARCHIVE_PLATFORM_WHATSAPP || raw === ARCHIVE_PLATFORM_TELEGRAM) return raw;
   return null;
 }
+
+/**
+ * 群聊留痕浏览：按 platform 列精确区分（群表无 fingerprint）。
+ * TG 入库应使用 tg: 前缀的 group_id，避免与 WA 的 groupRef 碰撞。
+ */
+export function externalGroupPlatformWhere(platform?: string | null): { platform: ExternalArchivePlatform } {
+  if (platform === ARCHIVE_PLATFORM_TELEGRAM) return { platform: ARCHIVE_PLATFORM_TELEGRAM };
+  return { platform: ARCHIVE_PLATFORM_WHATSAPP };
+}
+
+/** 规范化外联群 id：Telegram 统一 tg: 前缀。 */
+export function normalizeExternalGroupId(platform: string, groupId: string): string {
+  const id = String(groupId || "").trim();
+  if (!id) return id;
+  if (platform === ARCHIVE_PLATFORM_TELEGRAM) {
+    return id.startsWith("tg:") ? id : `tg:${id}`;
+  }
+  return id;
+}
