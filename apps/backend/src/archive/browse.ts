@@ -4,6 +4,7 @@
  */
 import { getPrisma } from "../db.js";
 import { decryptJson } from "../crypto/encryption.js";
+import { mergeBrowseConversations, pickBestPeerName } from "./browse-merge.js";
 
 const dec = (v: string | null): string | null => {
   if (v == null) return null;
@@ -17,7 +18,7 @@ const dec = (v: string | null): string | null => {
 function looksLikeWaId(value: string | null | undefined): boolean {
   if (!value) return false;
   const t = value.trim();
-  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t);
+  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t) || /^\+?\d[\d\s()-]{6,}$/.test(t);
 }
 
 function displayPersonLabel(name: string | null | undefined, fallback: string): string {
@@ -86,37 +87,6 @@ export async function listBrowseOperators(input: {
     .sort((a, b) => (b.last_captured_at || "").localeCompare(a.last_captured_at || ""));
 }
 
-function looksLikeStablePeerAccount(value: string | null | undefined): boolean {
-  const t = value?.trim();
-  if (!t) return false;
-  if (t === "tg:active" || t === "tg:0" || t === "0") return false;
-  if (/^tg:-?\d+$/i.test(t)) return true;
-  if (/@(c\.us|g\.us|s\.whatsapp\.net)$/i.test(t)) return true;
-  // @lid 可作为过渡身份，但弱于 @g.us
-  if (/@lid$/i.test(t)) return true;
-  return false;
-}
-
-function conversationMergeKey(input: {
-  chatType: "direct" | "group";
-  title: string;
-  peerAccount: string | null;
-  groupName: string | null;
-  peerName: string | null;
-}): string {
-  if (input.chatType === "group") {
-    const g = (input.groupName || input.title || "").trim().toLowerCase();
-    return `group:${g || "unknown"}`;
-  }
-  // 单聊优先按显示名合并：历史 conversation_id 漂移后 peer_account 常解密失败，但 peer_name 仍在
-  const name = (input.peerName || input.title || "").trim().toLowerCase();
-  if (name && name !== "对方" && name !== "unknown") return `name:${name}`;
-  if (looksLikeStablePeerAccount(input.peerAccount)) {
-    return `peer:${String(input.peerAccount).trim().toLowerCase()}`;
-  }
-  return "name:unknown";
-}
-
 type BrowseConversationCard = {
   conversation_ref: string;
   conversation_refs: string[];
@@ -134,56 +104,6 @@ type BrowseConversationCard = {
   message_count: number;
   last_at: string | null;
 };
-
-function pickPreferredConversation(a: BrowseConversationCard, b: BrowseConversationCard): BrowseConversationCard {
-  const aStable = looksLikeStablePeerAccount(a.peer_account);
-  const bStable = looksLikeStablePeerAccount(b.peer_account);
-  if (aStable !== bStable) return aStable ? a : b;
-  const aGus = (a.peer_account || "").endsWith("@g.us");
-  const bGus = (b.peer_account || "").endsWith("@g.us");
-  if (aGus !== bGus) return aGus ? a : b;
-  if (a.message_count !== b.message_count) return a.message_count >= b.message_count ? a : b;
-  return (a.last_at || "") >= (b.last_at || "") ? a : b;
-}
-
-function mergeBrowseConversations(cards: BrowseConversationCard[]): BrowseConversationCard[] {
-  const byKey = new Map<string, BrowseConversationCard>();
-  for (const card of cards) {
-    const key = conversationMergeKey({
-      chatType: card.chat_type,
-      title: card.title,
-      peerAccount: card.peer_account,
-      groupName: card.group_name,
-      peerName: card.peer_name
-    });
-    // 未知标题不合并，避免把无标题孤儿糊成一团
-    if (key.endsWith(":unknown")) {
-      byKey.set(`ref:${card.conversation_ref}`, card);
-      continue;
-    }
-    const prev = byKey.get(key);
-    if (!prev) {
-      byKey.set(key, { ...card, conversation_refs: [...(card.conversation_refs || [card.conversation_ref])] });
-      continue;
-    }
-    const preferred = pickPreferredConversation(prev, card);
-    const refs = [...new Set([...(prev.conversation_refs || [prev.conversation_ref]), ...(card.conversation_refs || [card.conversation_ref])])];
-    const lastAt = (prev.last_at || "") >= (card.last_at || "") ? prev.last_at : card.last_at;
-    byKey.set(key, {
-      ...preferred,
-      conversation_ref: preferred.conversation_ref,
-      conversation_refs: refs,
-      message_count: prev.message_count + card.message_count,
-      last_at: lastAt,
-      peer_account: preferred.peer_account || (preferred === prev ? card.peer_account : prev.peer_account),
-      peer_name: preferred.peer_name || (preferred === prev ? card.peer_name : prev.peer_name),
-      group_name: preferred.group_name || (preferred === prev ? card.group_name : prev.group_name),
-      self_account: preferred.self_account || (preferred === prev ? card.self_account : prev.self_account),
-      self_name: preferred.self_name || (preferred === prev ? card.self_name : prev.self_name)
-    });
-  }
-  return [...byKey.values()].sort((a, b) => (b.last_at || "").localeCompare(a.last_at || ""));
-}
 
 export async function listBrowseConversations(input: {
   tenantId: string;
@@ -226,30 +146,34 @@ export async function listBrowseConversations(input: {
           ...input.platformWhere
         },
         orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
-        take: 20
+        take: 40
       });
-      const sample = samples[0] ?? null;
-      let peerName: string | null = null;
       let selfName: string | null = null;
       let selfAccount: string | null = null;
       let peerAccount: string | null = null;
       let groupName: string | null = null;
+      const peerNameCandidates: Array<string | null> = [];
       for (const row of samples) {
         selfName = selfName ?? dec(row.selfNameEnc);
         selfAccount = selfAccount ?? dec(row.selfAccountEnc);
-        peerAccount = peerAccount ?? dec(row.peerAccountEnc);
-        groupName = groupName ?? dec(row.groupNameEnc);
-        const pn = dec(row.peerNameEnc);
-        if (
-          !peerName
-          && pn
-          && !looksLikeWaId(pn)
-          && (input.chatType !== "group" || pn !== (groupName || ""))
-        ) {
-          peerName = pn;
+        const pa = dec(row.peerAccountEnc);
+        // 群会话优先记住 @g.us 样本，便于判定「强身份」
+        if (!peerAccount) peerAccount = pa;
+        else if (input.chatType === "group" && pa?.endsWith("@g.us") && !peerAccount.endsWith("@g.us")) {
+          peerAccount = pa;
+        } else if (input.chatType === "direct" && pa && !peerAccount) {
+          peerAccount = pa;
         }
+        groupName = groupName ?? dec(row.groupNameEnc);
+        peerNameCandidates.push(dec(row.peerNameEnc));
       }
-      if (!peerName && sample) peerName = dec(sample.peerNameEnc);
+      const peerName =
+        pickBestPeerName(peerNameCandidates, {
+          exclude: input.chatType === "group" ? groupName : null,
+          looksLikeWaId
+        })
+        || peerNameCandidates.find((n) => n && !looksLikeWaId(n) && n !== (groupName || ""))
+        || null;
       const peerLabel = displayPersonLabel(peerName, "对方");
       const title =
         input.chatType === "group"
@@ -280,7 +204,7 @@ export async function listBrowseConversations(input: {
     })
   );
 
-  // 历史 conversation_id 漂移（tg:active / @lid vs @g.us / 密钥轮换）导致同会话多行：按身份合并
+  // 弱身份孤儿并入同名主会话（不误并两个同名真群）
   return mergeBrowseConversations(cards);
 }
 
