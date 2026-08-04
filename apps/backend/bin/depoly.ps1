@@ -125,6 +125,102 @@ function Copy-ToRemote {
   }
 }
 
+function Get-DotEnvValue([string]$Path, [string]$Key) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith("#")) { continue }
+    $eq = $t.IndexOf("=")
+    if ($eq -lt 1) { continue }
+    if ($t.Substring(0, $eq).Trim() -ne $Key) { continue }
+    $val = $t.Substring($eq + 1).Trim()
+    if (
+      ($val.StartsWith('"') -and $val.EndsWith('"')) -or
+      ($val.StartsWith("'") -and $val.EndsWith("'"))
+    ) {
+      $val = $val.Substring(1, $val.Length - 2)
+    }
+    return $val
+  }
+  return $null
+}
+
+function New-DeployEnvFile {
+  param(
+    [Parameter(Mandatory = $true)][string]$LocalEnvPath,
+    [Parameter(Mandatory = $true)][string]$OutPath,
+    [Parameter(Mandatory = $true)][string[]]$SshBaseArgs,
+    [Parameter(Mandatory = $true)][string]$RemoteEnvPath
+  )
+  Copy-Item -LiteralPath $LocalEnvPath -Destination $OutPath -Force
+
+  $remoteTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-remote-env-" + [guid]::NewGuid().ToString("n"))
+  try {
+    # Only cat when remote env exists (avoid bash errors)
+    $fetchCmd = "if test -f '{0}'; then cat '{0}'; fi" -f $RemoteEnvPath
+    & ssh @SshBaseArgs $fetchCmd | Set-Content -LiteralPath $remoteTmp -Encoding UTF8
+
+    $localDb = Get-DotEnvValue $OutPath "DATABASE_URL"
+    $remoteDb = Get-DotEnvValue $remoteTmp "DATABASE_URL"
+
+    # Local sqlite must never overwrite remote postgres (caused crash loop / fake CORS)
+    if ((-not $localDb) -or ($localDb -like "file:*")) {
+      Write-Host "Local DATABASE_URL is sqlite/dev; preserving remote postgres DATABASE_URL"
+      if (-not $remoteDb -or $remoteDb -like "file:*") {
+        $builtCmd = @'
+U=$(grep -E '^PGSQL_USER=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
+P=$(grep -E '^PGSQL_PASSWORD=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
+D=$(grep -E '^PGSQL_DATABASE=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
+printf 'postgresql://%s:%s@192.168.1.200:5432/%s\n' "$U" "$P" "$D"
+'@
+        $built = & ssh @SshBaseArgs $builtCmd
+        if ($LASTEXITCODE -ne 0 -or -not $built) {
+          throw "Cannot resolve remote postgres DATABASE_URL. Fix remote .env or /opt/pgsql/.env before deploy."
+        }
+        $remoteDb = ([string]$built).Trim()
+      }
+      Set-DotEnvValue $OutPath "DATABASE_URL" $remoteDb
+    }
+
+    # Keys often only present on remote production .env (missing in local sqlite .env)
+    $preserveKeys = @(
+      "MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET",
+      "MINIO_REGION", "MINIO_USE_SSL", "MINIO_PUBLIC_URL",
+      "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"
+    )
+    foreach ($key in $preserveKeys) {
+      $localVal = Get-DotEnvValue $OutPath $key
+      $remoteVal = Get-DotEnvValue $remoteTmp $key
+      if ((-not $localVal) -and $remoteVal) {
+        Write-Host ("Preserving remote {0}" -f $key)
+        Set-DotEnvValue $OutPath $key $remoteVal
+      }
+    }
+  } finally {
+    if (Test-Path -LiteralPath $remoteTmp) { Remove-Item -LiteralPath $remoteTmp -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+function Set-DotEnvValue([string]$Path, [string]$Key, [string]$Value) {
+  $lines = @()
+  if (Test-Path -LiteralPath $Path) {
+    $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
+  }
+  $out = @()
+  $found = $false
+  $escaped = $Value -replace '"', '\"'
+  foreach ($line in $lines) {
+    if ($line -match ("^\s*{0}=" -f [regex]::Escape($Key))) {
+      $out += ('{0}="{1}"' -f $Key, $escaped)
+      $found = $true
+    } else {
+      $out += $line
+    }
+  }
+  if (-not $found) { $out += ('{0}="{1}"' -f $Key, $escaped) }
+  Set-Content -LiteralPath $Path -Value $out -Encoding UTF8
+}
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir "..\..\..")).Path
 $BackendDirLocal = Join-Path $RootDir "apps\backend"
@@ -231,22 +327,32 @@ try {
   Copy-ToRemote -LocalPath $tempTar -RemotePath $RemoteTar -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
   Write-Step "Remote docker load"
-  # Strings below are remote bash; && is for the remote shell, not PowerShell.
-  $loadCmd = 'docker load -i ''' + $RemoteTar + ''' && rm -f ''' + $RemoteTar + ''''
+  $loadCmd = "docker load -i '{0}' && rm -f '{0}'" -f $RemoteTar
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $loadCmd
 
   Write-Step "Upload docker-compose.yml"
   Copy-ToRemote -LocalPath $ComposeLocal -RemotePath $ComposeRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "Upload .env"
-  Copy-ToRemote -LocalPath $EnvLocal -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
+  Write-Step "Upload .env (sqlite DATABASE_URL will not overwrite remote postgres)"
+  $deployEnv = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-backend-env-" + [guid]::NewGuid().ToString("n"))
+  try {
+    New-DeployEnvFile -LocalEnvPath $EnvLocal -OutPath $deployEnv -SshBaseArgs $sshBaseArgs -RemoteEnvPath $EnvRemote
+    $deployDb = Get-DotEnvValue $deployEnv "DATABASE_URL"
+    if (-not $deployDb -or $deployDb -like "file:*") {
+      throw "Refusing to upload .env: DATABASE_URL is still sqlite/empty after merge. Aborting to avoid crash loop."
+    }
+    Write-Host ("Deploy DATABASE_URL starts with: {0}" -f $deployDb.Substring(0, [Math]::Min(24, $deployDb.Length)))
+    Copy-ToRemote -LocalPath $deployEnv -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
+  } finally {
+    if (Test-Path -LiteralPath $deployEnv) { Remove-Item -LiteralPath $deployEnv -Force -ErrorAction SilentlyContinue }
+  }
 
   Write-Step "Remote docker compose up"
-  $composeCmd = 'cd ''' + $BackendDirRemote + ''' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans'
+  $composeCmd = "cd '{0}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans" -f $BackendDirRemote
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $composeCmd
 
   Write-Step "Check status / recent logs"
-  $statusCmd = 'cd ''' + $BackendDirRemote + ''' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40'
+  $statusCmd = "cd '{0}' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40" -f $BackendDirRemote
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $statusCmd
 
   Write-Host ""
