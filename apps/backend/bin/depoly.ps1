@@ -1,13 +1,15 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows backend deploy (same flow as bin/depoly.sh)
+  Windows backend deploy — same flow as bin/depoly.sh
 
 .DESCRIPTION
-  1) docker build image locally
-  2) scp + remote docker load
-  3) upload docker-compose.yml and .env
-  4) remote docker compose up -d --force-recreate
+  1) mkdir remote apps/backend
+  2) docker build image locally
+  3) docker save | ssh docker load
+  4) upload docker-compose.yml and .env (as-is from local)
+  5) remote docker compose up -d --no-build --force-recreate --remove-orphans
+  6) remote ps + logs --tail=40
 
   Requires: Docker Desktop, OpenSSH Client (ssh/scp)
 
@@ -21,8 +23,7 @@ param(
   [string]$RemoteUser = $(if ($env:REMOTE_USER) { $env:REMOTE_USER } else { "root" }),
   [int]$RemotePort = $(if ($env:REMOTE_PORT) { [int]$env:REMOTE_PORT } else { 22 }),
   [string]$RemoteDir = $(if ($env:REMOTE_DIR) { $env:REMOTE_DIR } else { "/opt/hx-translator" }),
-  [string]$ImageName = $(if ($env:IMAGE_NAME) { $env:IMAGE_NAME } else { "hx-backend:latest" }),
-  [switch]$SkipBuild
+  [string]$ImageName = $(if ($env:IMAGE_NAME) { $env:IMAGE_NAME } else { "hx-backend:latest" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -125,148 +126,6 @@ function Copy-ToRemote {
   }
 }
 
-function Get-DotEnvValue([string]$Path, [string]$Key) {
-  if (-not (Test-Path -LiteralPath $Path)) { return $null }
-  foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
-    $t = $line.Trim()
-    if (-not $t -or $t.StartsWith("#")) { continue }
-    $eq = $t.IndexOf("=")
-    if ($eq -lt 1) { continue }
-    if ($t.Substring(0, $eq).Trim() -ne $Key) { continue }
-    $val = $t.Substring($eq + 1).Trim()
-    if (
-      ($val.StartsWith('"') -and $val.EndsWith('"')) -or
-      ($val.StartsWith("'") -and $val.EndsWith("'"))
-    ) {
-      $val = $val.Substring(1, $val.Length - 2)
-    }
-    return $val
-  }
-  return $null
-}
-
-function New-DeployEnvFile {
-  param(
-    [Parameter(Mandatory = $true)][string]$LocalEnvPath,
-    [Parameter(Mandatory = $true)][string]$OutPath,
-    [Parameter(Mandatory = $true)][string[]]$SshBaseArgs,
-    [Parameter(Mandatory = $true)][string]$RemoteEnvPath
-  )
-  Copy-Item -LiteralPath $LocalEnvPath -Destination $OutPath -Force
-
-  $remoteTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-remote-env-" + [guid]::NewGuid().ToString("n"))
-  try {
-    # Only cat when remote env exists (avoid bash errors)
-    $fetchCmd = "if test -f '{0}'; then cat '{0}'; fi" -f $RemoteEnvPath
-    & ssh @SshBaseArgs $fetchCmd | Set-Content -LiteralPath $remoteTmp -Encoding UTF8
-
-    $localDb = Get-DotEnvValue $OutPath "DATABASE_URL"
-    $remoteDb = Get-DotEnvValue $remoteTmp "DATABASE_URL"
-
-    # Local sqlite must never overwrite remote postgres (caused crash loop / fake CORS)
-    if ((-not $localDb) -or ($localDb -like "file:*")) {
-      Write-Host "Local DATABASE_URL is sqlite/dev; preserving remote postgres DATABASE_URL"
-      if (-not $remoteDb -or $remoteDb -like "file:*") {
-        $builtCmd = @'
-U=$(grep -E '^PGSQL_USER=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
-P=$(grep -E '^PGSQL_PASSWORD=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
-D=$(grep -E '^PGSQL_DATABASE=' /opt/pgsql/.env | cut -d= -f2- | tr -d '\r"')
-printf 'postgresql://%s:%s@192.168.1.200:5432/%s\n' "$U" "$P" "$D"
-'@
-        $built = & ssh @SshBaseArgs $builtCmd
-        if ($LASTEXITCODE -ne 0 -or -not $built) {
-          throw "Cannot resolve remote postgres DATABASE_URL. Fix remote .env or /opt/pgsql/.env before deploy."
-        }
-        $remoteDb = ([string]$built).Trim()
-      }
-      Set-DotEnvValue $OutPath "DATABASE_URL" $remoteDb
-    }
-
-    # Crypto secrets: ALWAYS keep remote values when present. Overwriting with local
-    # (sqlite/dev) keys makes existing ciphertext decrypt to null in admin archive UI.
-    $alwaysPreserveKeys = @(
-      "HX_MASTER_KEY", "HX_LOOKUP_KEY", "HX_JWT_SECRET",
-      # Empty local MINIO_ROOT_PASSWORD caused Access Denied on archive upload
-      "MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET",
-      "MINIO_REGION", "MINIO_USE_SSL", "MINIO_PUBLIC_URL"
-    )
-    foreach ($key in $alwaysPreserveKeys) {
-      $remoteVal = Get-DotEnvValue $remoteTmp $key
-      if ($remoteVal) {
-        $localVal = Get-DotEnvValue $OutPath $key
-        if ($localVal -ne $remoteVal) {
-          Write-Host ("Preserving remote {0} (refuse local overwrite)" -f $key)
-        } else {
-          Write-Host ("Keeping remote {0}" -f $key)
-        }
-        Set-DotEnvValue $OutPath $key $remoteVal
-      }
-    }
-
-    # If remote backend .env still missing MinIO password, pull from /opt/minio/.env
-    $backendMinioPass = Get-DotEnvValue $OutPath "MINIO_ROOT_PASSWORD"
-    if (-not $backendMinioPass) {
-      $minioPassCmd = @'
-strip(){ printf '%s' "$1" | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"; }
-U=$(strip "$(grep -E '^MINIO_ROOT_USER=' /opt/minio/.env | head -1 | cut -d= -f2-)")
-P=$(strip "$(grep -E '^MINIO_ROOT_PASSWORD=' /opt/minio/.env | head -1 | cut -d= -f2-)")
-B=$(strip "$(grep -E '^MINIO_BUCKET=' /opt/minio/.env | head -1 | cut -d= -f2-)")
-E=$(strip "$(grep -E '^MINIO_ENDPOINT=' /opt/minio/.env | head -1 | cut -d= -f2-)")
-printf '%s\n%s\n%s\n%s\n' "$U" "$P" "$B" "$E"
-'@
-      $minioLines = & ssh @SshBaseArgs $minioPassCmd
-      if ($LASTEXITCODE -eq 0 -and $minioLines) {
-        $arr = @($minioLines | ForEach-Object { "$_".Trim() })
-        if ($arr.Count -ge 2 -and $arr[1]) {
-          Write-Host "Filling MinIO credentials from /opt/minio/.env"
-          if ($arr[0]) { Set-DotEnvValue $OutPath "MINIO_ROOT_USER" $arr[0] }
-          Set-DotEnvValue $OutPath "MINIO_ROOT_PASSWORD" $arr[1]
-          if ($arr.Count -ge 3 -and $arr[2]) { Set-DotEnvValue $OutPath "MINIO_BUCKET" $arr[2] }
-          if ($arr.Count -ge 4 -and $arr[3]) {
-            Set-DotEnvValue $OutPath "MINIO_ENDPOINT" $arr[3]
-            Set-DotEnvValue $OutPath "MINIO_PUBLIC_URL" $arr[3]
-          }
-        }
-      }
-    }
-
-    # Proxy keys often only present on remote production .env
-    $preserveKeys = @(
-      "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"
-    )
-    foreach ($key in $preserveKeys) {
-      $localVal = Get-DotEnvValue $OutPath $key
-      $remoteVal = Get-DotEnvValue $remoteTmp $key
-      if ((-not $localVal) -and $remoteVal) {
-        Write-Host ("Preserving remote {0}" -f $key)
-        Set-DotEnvValue $OutPath $key $remoteVal
-      }
-    }
-  } finally {
-    if (Test-Path -LiteralPath $remoteTmp) { Remove-Item -LiteralPath $remoteTmp -Force -ErrorAction SilentlyContinue }
-  }
-}
-
-function Set-DotEnvValue([string]$Path, [string]$Key, [string]$Value) {
-  $lines = @()
-  if (Test-Path -LiteralPath $Path) {
-    $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
-  }
-  $out = @()
-  $found = $false
-  $escaped = $Value -replace '"', '\"'
-  foreach ($line in $lines) {
-    if ($line -match ("^\s*{0}=" -f [regex]::Escape($Key))) {
-      $out += ('{0}="{1}"' -f $Key, $escaped)
-      $found = $true
-    } else {
-      $out += $line
-    }
-  }
-  if (-not $found) { $out += ('{0}="{1}"' -f $Key, $escaped) }
-  Set-Content -LiteralPath $Path -Value $out -Encoding UTF8
-}
-
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir "..\..\..")).Path
 $BackendDirLocal = Join-Path $RootDir "apps\backend"
@@ -274,11 +133,16 @@ $ComposeLocal = Join-Path $BackendDirLocal "docker-compose.yml"
 $DockerfileLocal = Join-Path $BackendDirLocal "Dockerfile"
 $EnvLocal = Join-Path $BackendDirLocal ".env"
 
+# Same as depoly.sh: source local .env for SSH_PASSWORD etc.
 Import-DotEnv $EnvLocal
 
 $SshPassword = $env:SSH_PASSWORD
 if (-not $SshPassword) { $SshPassword = $env:PASSWORD }
 if (-not $SshPassword) { $SshPassword = "Go8^eahKf2*mad&1kJi" }
+
+if (-not $SshPassword) {
+  throw "Missing SSH_PASSWORD. Export SSH_PASSWORD before running this script."
+}
 
 $BackendDirRemote = "$RemoteDir/apps/backend"
 $ComposeRemote = "$BackendDirRemote/docker-compose.yml"
@@ -295,7 +159,7 @@ Assert-Command "ssh" "Install Windows OpenSSH Client (Settings -> Apps -> Option
 Assert-Command "scp" "Install Windows OpenSSH Client (Settings -> Apps -> Optional features)."
 
 if (-not (Test-Path -LiteralPath $ComposeLocal)) {
-  throw "docker-compose.yml not found: $ComposeLocal"
+  throw "Cannot find apps/backend/docker-compose.yml from $RootDir"
 }
 if (-not (Test-Path -LiteralPath $DockerfileLocal)) {
   throw "Dockerfile not found: $DockerfileLocal"
@@ -346,58 +210,40 @@ $scpBaseArgs = @(
 $tempTar = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-backend-" + [guid]::NewGuid().ToString("n") + ".tar")
 
 try {
-  Write-Step "Prepare remote dir $BackendDirRemote"
+  Write-Step "Syncing source to ${RemoteUser}@${RemoteHost}:${RemoteDir}"
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command ("mkdir -p '{0}'" -f $BackendDirRemote)
 
-  if (-not $SkipBuild) {
-    Write-Step "Build image $ImageName"
-    Push-Location $RootDir
-    try {
-      & $dockerExe build -t $ImageName -f $DockerfileLocal $RootDir
-      if ($LASTEXITCODE -ne 0) { throw "docker build failed (exit=$LASTEXITCODE)" }
-    } finally {
-      Pop-Location
-    }
-  } else {
-    Write-Step "Skip build (-SkipBuild), use existing image $ImageName"
+  Write-Step "Building local image $ImageName"
+  Push-Location $RootDir
+  try {
+    & $dockerExe build -t $ImageName -f $DockerfileLocal $RootDir
+    if ($LASTEXITCODE -ne 0) { throw "docker build failed (exit=$LASTEXITCODE)" }
+  } finally {
+    Pop-Location
   }
 
-  Write-Step "Export image to temp tar"
+  # Windows OpenSSH 管道传镜像不稳定，等价于 sh 的 docker save | ssh docker load：
+  # 先 save 到临时 tar，scp 上去再 docker load（行为与 sh 一致，只是传输方式适配 Windows）
+  Write-Step "Transferring image to remote"
   if (Test-Path -LiteralPath $tempTar) { Remove-Item -LiteralPath $tempTar -Force }
   & $dockerExe save -o $tempTar $ImageName
   if ($LASTEXITCODE -ne 0) { throw "docker save failed (exit=$LASTEXITCODE)" }
   $tarSizeMb = [math]::Round((Get-Item -LiteralPath $tempTar).Length / 1MB, 1)
   Write-Host ("Image tar size: {0} MB" -f $tarSizeMb)
-
-  Write-Step "Upload image to $RemoteTar"
   Copy-ToRemote -LocalPath $tempTar -RemotePath $RemoteTar -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
+  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command ("docker load -i '{0}' && rm -f '{0}'" -f $RemoteTar)
 
-  Write-Step "Remote docker load"
-  $loadCmd = "docker load -i '{0}' && rm -f '{0}'" -f $RemoteTar
-  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $loadCmd
-
-  Write-Step "Upload docker-compose.yml"
+  Write-Step "Uploading docker-compose.yml"
   Copy-ToRemote -LocalPath $ComposeLocal -RemotePath $ComposeRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "Upload .env (preserve remote postgres URL + crypto keys)"
-  $deployEnv = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-backend-env-" + [guid]::NewGuid().ToString("n"))
-  try {
-    New-DeployEnvFile -LocalEnvPath $EnvLocal -OutPath $deployEnv -SshBaseArgs $sshBaseArgs -RemoteEnvPath $EnvRemote
-    $deployDb = Get-DotEnvValue $deployEnv "DATABASE_URL"
-    if (-not $deployDb -or $deployDb -like "file:*") {
-      throw "Refusing to upload .env: DATABASE_URL is still sqlite/empty after merge. Aborting to avoid crash loop."
-    }
-    Write-Host ("Deploy DATABASE_URL starts with: {0}" -f $deployDb.Substring(0, [Math]::Min(24, $deployDb.Length)))
-    Copy-ToRemote -LocalPath $deployEnv -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
-  } finally {
-    if (Test-Path -LiteralPath $deployEnv) { Remove-Item -LiteralPath $deployEnv -Force -ErrorAction SilentlyContinue }
-  }
+  Write-Step "Uploading .env to remote"
+  Copy-ToRemote -LocalPath $EnvLocal -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "Remote docker compose up"
+  Write-Step "Deploying backend with docker compose"
   $composeCmd = "cd '{0}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans" -f $BackendDirRemote
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $composeCmd
 
-  Write-Step "Check status / recent logs"
+  Write-Step "Checking service status"
   $statusCmd = "cd '{0}' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40" -f $BackendDirRemote
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $statusCmd
 
