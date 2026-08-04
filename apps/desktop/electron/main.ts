@@ -2777,6 +2777,16 @@ function registerIpc(): void {
         resolvedName,
         mimeType || res.headers.get("content-type") || "application/octet-stream"
       );
+      await tgArchiveTrace.seedOutboundMedia({
+        base64: buffer.toString("base64"),
+        mime: resolvedMime,
+        filename: resolvedName,
+        type:
+          mediaType === "video" ? "video"
+          : mediaType === "file" ? "file"
+          : mediaType === "audio" ? "voice"
+          : "image"
+      });
       const result = await tgSendMedia({
         base64: buffer.toString("base64"),
         mimeType: resolvedMime,
@@ -4002,6 +4012,13 @@ function registerIpc(): void {
     try {
       const image = readImagePayload(filePath);
       diagLog("material_send_requested", { material_id: id, account_env_id: accountEnvId, no_chat_text_logged: true });
+      // 必须在 send 之前 seed，否则归档常先落成 [image]
+      await archiveTrace.seedOutboundMedia({
+        base64: image.base64,
+        mime: image.mimeType,
+        filename: image.name,
+        type: "image"
+      });
       const result = await execWA(buildSendMediaInjection({
         base64: image.base64,
         mimeType: image.mimeType,
@@ -4067,6 +4084,7 @@ function registerIpc(): void {
       });
 
       let result: unknown;
+      let seedMedia: { base64: string; mime: string; filename: string; type: "image" | "video" | "document" } | null = null;
       if (mediaType === "text") {
         const text = await res.text();
         result = await execWA(buildSendTextInjection(text));
@@ -4086,6 +4104,13 @@ function registerIpc(): void {
           fileName: resolvedName,
           mediaKind: mediaType === "video" ? "video" as const : mediaType === "file" ? "file" as const : "image" as const
         };
+        seedMedia = {
+          base64: injectionPayload.base64,
+          mime: injectionPayload.mimeType,
+          filename: injectionPayload.fileName,
+          type: mediaType === "video" ? "video" : mediaType === "file" ? "document" : "image"
+        };
+      await archiveTrace.seedOutboundMedia(seedMedia);
         if (mediaType === "file") {
           result = await execWA(buildSendDocumentInjection({
             base64: injectionPayload.base64,

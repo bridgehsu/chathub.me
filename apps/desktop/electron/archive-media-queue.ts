@@ -230,11 +230,9 @@ export class ArchiveMediaUploadQueue {
     form.append("env_id", meta.env_id);
     form.append("remark", meta.remark || "归档附件");
     const fileBytes = new Uint8Array(bytes);
-    const file =
-      typeof File !== "undefined"
-        ? new File([fileBytes], meta.filename, { type: meta.mime || "application/octet-stream" })
-        : new Blob([fileBytes], { type: meta.mime || "application/octet-stream" });
-    form.append("file", file, meta.filename);
+    // Electron/Node 下用 Blob + filename，避免 File 构造导致 multipart 无文件名/类型
+    const blob = new Blob([fileBytes], { type: meta.mime || "application/octet-stream" });
+    form.append("file", blob, meta.filename);
 
     const res = await fetch(`${config.baseUrl}/archive/upload-file`, {
       method: "POST",

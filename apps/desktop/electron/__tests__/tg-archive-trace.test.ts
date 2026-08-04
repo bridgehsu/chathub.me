@@ -51,6 +51,7 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("extractMediaFromBubble");
     expect(src).toContain("scheduleMediaExtract");
     expect(src).toContain("mediaById");
+    expect(src).toContain("outboundMedia");
     expect(src).toContain('archiveMediaUploadQueue.configure');
     expect(src).toContain('"tg"');
     expect(src).toContain("platform: \"telegram\"");

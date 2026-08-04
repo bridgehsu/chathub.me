@@ -98,6 +98,7 @@ const TRACE_INJECTION = String.raw`
     groupSnapshots: {},
     mediaById: {},
     mediaExtracting: {},
+    outboundMedia: [],
     installed_at: new Date().toISOString(),
     scanner_started: false,
     scanNow: null,
@@ -507,6 +508,24 @@ const TRACE_INJECTION = String.raw`
     return "tg-" + type + ext;
   };
   const extractMediaFromBubble = async (bubble, type) => {
+    // 桌面端刚发出的素材优先
+    try {
+      if (Array.isArray(state.outboundMedia) && state.outboundMedia.length) {
+        const now = Date.now();
+        state.outboundMedia = state.outboundMedia.filter((m) => m && now - (m.at || 0) < 180000);
+        const idx = state.outboundMedia.findIndex((m) => String(m.type || "") === type);
+        if (idx >= 0) {
+          const hit = state.outboundMedia.splice(idx, 1)[0];
+          if (hit && hit.base64) {
+            return {
+              base64: hit.base64,
+              mime: hit.mime || defaultMime(type),
+              filename: hit.filename || defaultFilename(type, hit.mime || defaultMime(type))
+            };
+          }
+        }
+      }
+    } catch (e) {}
     if (type === "voice") {
       const audio = bubble.querySelector("audio") || bubble.querySelector("audio source");
       const url = (audio && (audio.currentSrc || audio.src))
@@ -738,6 +757,13 @@ export class TelegramArchiveTrace {
   private syncedGroupRefs = new Map<string, string>();
   private messageBodiesByFingerprint = new Map<string, string>();
   private mediaRetryCount = new Map<string, number>();
+  private pendingOutboundMedia: Array<{
+    base64: string;
+    mime: string;
+    filename: string;
+    type: string;
+    at: number;
+  }> = [];
   private status: ArchiveTraceStatus = {
     enabled: false,
     installed: false,
@@ -826,6 +852,7 @@ export class TelegramArchiveTrace {
     this.syncedGroupRefs.clear();
     this.messageBodiesByFingerprint.clear();
     this.mediaRetryCount.clear();
+    this.pendingOutboundMedia = [];
     this.status.enabled = false;
     this.status.installed = false;
     return this.getStatus();
@@ -840,6 +867,65 @@ export class TelegramArchiveTrace {
     if (!token || !this.config) return;
     this.config = { ...this.config, accessToken: token };
     archiveMediaUploadQueue.updateAccessToken(token, "tg");
+  }
+
+  /** 素材库发出前调用：主进程缓存 + 页面注入，必须在 send 之前。 */
+  async seedOutboundMedia(input: {
+    base64: string;
+    mime?: string;
+    filename?: string;
+    type: "image" | "video" | "file" | "voice" | "sticker";
+  }): Promise<boolean> {
+    const base64 = String(input.base64 || "").trim();
+    if (!base64) return false;
+    const now = Date.now();
+    this.pendingOutboundMedia = this.pendingOutboundMedia.filter((m) => now - m.at < 180000);
+    this.pendingOutboundMedia.push({
+      base64,
+      mime: input.mime || "",
+      filename: input.filename || "",
+      type: input.type,
+      at: now
+    });
+    if (this.pendingOutboundMedia.length > 20) {
+      this.pendingOutboundMedia.splice(0, this.pendingOutboundMedia.length - 20);
+    }
+    if (!this.wc || this.wc.isDestroyed()) return true;
+    try {
+      await this.wc.executeJavaScript(
+        `(() => {
+          const state = window.__hxTgArchiveTrace;
+          if (!state) return false;
+          if (!Array.isArray(state.outboundMedia)) state.outboundMedia = [];
+          const now = Date.now();
+          state.outboundMedia = state.outboundMedia.filter((m) => m && now - (m.at || 0) < 180000);
+          state.outboundMedia.push({
+            base64: ${JSON.stringify(base64)},
+            mime: ${JSON.stringify(input.mime || "")},
+            filename: ${JSON.stringify(input.filename || "")},
+            type: ${JSON.stringify(input.type)},
+            at: now
+          });
+          if (state.outboundMedia.length > 20) state.outboundMedia.splice(0, state.outboundMedia.length - 20);
+          return true;
+        })()`,
+        true
+      );
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  private takePendingOutbound(type: string): { base64: string; mime: string; filename: string } | null {
+    const t = String(type || "");
+    const now = Date.now();
+    this.pendingOutboundMedia = this.pendingOutboundMedia.filter((m) => now - m.at < 180000);
+    const idx = this.pendingOutboundMedia.findIndex((m) => String(m.type || "") === t);
+    if (idx < 0) return null;
+    const hit = this.pendingOutboundMedia.splice(idx, 1)[0];
+    if (!hit?.base64) return null;
+    return { base64: hit.base64, mime: hit.mime, filename: hit.filename };
   }
 
   private applyScanDiag(result: Record<string, unknown> | null | undefined): void {
@@ -889,6 +975,7 @@ export class TelegramArchiveTrace {
             this.syncedGroupRefs.clear();
             this.messageBodiesByFingerprint.clear();
             this.mediaRetryCount.clear();
+            this.pendingOutboundMedia = [];
           }
         } catch {
           /* ignore version probe failures */
@@ -1054,15 +1141,23 @@ export class TelegramArchiveTrace {
       let mediaBase64: string | undefined;
       let mediaMime = message.mediaMime;
       let mediaFilename = message.mediaFilename;
-      for (let i = 0; i < 6; i++) {
-        const media = await this.peekPageMedia(mid);
-        if (media?.base64) {
-          mediaBase64 = media.base64;
-          mediaMime = media.mime || mediaMime;
-          mediaFilename = media.filename || mediaFilename;
-          break;
+      const pending = this.takePendingOutbound(String(type));
+      if (pending) {
+        mediaBase64 = pending.base64;
+        mediaMime = pending.mime || mediaMime;
+        mediaFilename = pending.filename || mediaFilename;
+      }
+      if (!mediaBase64) {
+        for (let i = 0; i < 6; i++) {
+          const media = await this.peekPageMedia(mid);
+          if (media?.base64) {
+            mediaBase64 = media.base64;
+            mediaMime = media.mime || mediaMime;
+            mediaFilename = media.filename || mediaFilename;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 400));
         }
-        await new Promise((r) => setTimeout(r, 400));
       }
       if (mediaBase64) {
         this.messageBodiesByFingerprint.set(fp, "__pending_upload__");

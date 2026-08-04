@@ -184,7 +184,12 @@ printf 'postgresql://%s:%s@192.168.1.200:5432/%s\n' "$U" "$P" "$D"
 
     # Crypto secrets: ALWAYS keep remote values when present. Overwriting with local
     # (sqlite/dev) keys makes existing ciphertext decrypt to null in admin archive UI.
-    $alwaysPreserveKeys = @("HX_MASTER_KEY", "HX_LOOKUP_KEY", "HX_JWT_SECRET")
+    $alwaysPreserveKeys = @(
+      "HX_MASTER_KEY", "HX_LOOKUP_KEY", "HX_JWT_SECRET",
+      # Empty local MINIO_ROOT_PASSWORD caused Access Denied on archive upload
+      "MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET",
+      "MINIO_REGION", "MINIO_USE_SSL", "MINIO_PUBLIC_URL"
+    )
     foreach ($key in $alwaysPreserveKeys) {
       $remoteVal = Get-DotEnvValue $remoteTmp $key
       if ($remoteVal) {
@@ -198,10 +203,35 @@ printf 'postgresql://%s:%s@192.168.1.200:5432/%s\n' "$U" "$P" "$D"
       }
     }
 
-    # Infra keys often only present on remote production .env (missing in local sqlite .env)
+    # If remote backend .env still missing MinIO password, pull from /opt/minio/.env
+    $backendMinioPass = Get-DotEnvValue $OutPath "MINIO_ROOT_PASSWORD"
+    if (-not $backendMinioPass) {
+      $minioPassCmd = @'
+strip(){ printf '%s' "$1" | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"; }
+U=$(strip "$(grep -E '^MINIO_ROOT_USER=' /opt/minio/.env | head -1 | cut -d= -f2-)")
+P=$(strip "$(grep -E '^MINIO_ROOT_PASSWORD=' /opt/minio/.env | head -1 | cut -d= -f2-)")
+B=$(strip "$(grep -E '^MINIO_BUCKET=' /opt/minio/.env | head -1 | cut -d= -f2-)")
+E=$(strip "$(grep -E '^MINIO_ENDPOINT=' /opt/minio/.env | head -1 | cut -d= -f2-)")
+printf '%s\n%s\n%s\n%s\n' "$U" "$P" "$B" "$E"
+'@
+      $minioLines = & ssh @SshBaseArgs $minioPassCmd
+      if ($LASTEXITCODE -eq 0 -and $minioLines) {
+        $arr = @($minioLines | ForEach-Object { "$_".Trim() })
+        if ($arr.Count -ge 2 -and $arr[1]) {
+          Write-Host "Filling MinIO credentials from /opt/minio/.env"
+          if ($arr[0]) { Set-DotEnvValue $OutPath "MINIO_ROOT_USER" $arr[0] }
+          Set-DotEnvValue $OutPath "MINIO_ROOT_PASSWORD" $arr[1]
+          if ($arr.Count -ge 3 -and $arr[2]) { Set-DotEnvValue $OutPath "MINIO_BUCKET" $arr[2] }
+          if ($arr.Count -ge 4 -and $arr[3]) {
+            Set-DotEnvValue $OutPath "MINIO_ENDPOINT" $arr[3]
+            Set-DotEnvValue $OutPath "MINIO_PUBLIC_URL" $arr[3]
+          }
+        }
+      }
+    }
+
+    # Proxy keys often only present on remote production .env
     $preserveKeys = @(
-      "MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET",
-      "MINIO_REGION", "MINIO_USE_SSL", "MINIO_PUBLIC_URL",
       "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"
     )
     foreach ($key in $preserveKeys) {

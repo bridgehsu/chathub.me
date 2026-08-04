@@ -81,11 +81,11 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v33") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v34") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v33", queue: [], mediaById: {}, groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  const state = { version: "mvp7-archive-v34", queue: [], mediaById: {}, outboundMedia: [], groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -757,6 +757,30 @@ const TRACE_INJECTION = String.raw`
     const mime = readString(md.mimetype) || readString(msg.mimetype) || defaultMimeForType(type);
     const filename = readString(msg.filename) || readString(md.filename) || defaultFilenameForType(type, mime);
 
+    // 桌面端刚发出的素材：主进程已注入 outboundMedia，优先用原文件字节（避免 Store 未就绪落成 [image]）
+    try {
+      if (Array.isArray(state.outboundMedia) && state.outboundMedia.length) {
+        const now = Date.now();
+        state.outboundMedia = state.outboundMedia.filter((m) => m && now - (m.at || 0) < 180000);
+        const want =
+          type === "document" ? ["document", "file"]
+          : type === "ptt" || type === "audio" ? ["ptt", "audio", "voice"]
+          : type === "sticker" ? ["sticker", "image"]
+          : [type];
+        const idx = state.outboundMedia.findIndex((m) => want.includes(String(m.type || "").toLowerCase()));
+        if (idx >= 0) {
+          const hit = state.outboundMedia.splice(idx, 1)[0];
+          if (hit && hit.base64) {
+            return {
+              base64: hit.base64,
+              mime: hit.mime || mime,
+              filename: hit.filename || filename
+            };
+          }
+        }
+      }
+    } catch (e) {}
+
     try {
       const url = readString(md.renderableUrl) || readString(msg.renderableUrl);
       if (url) {
@@ -796,6 +820,49 @@ const TRACE_INJECTION = String.raw`
         }
         const fromDec = await tryReadBlobLike(decrypted, mime);
         if (fromDec) return { base64: bytesToBase64(fromDec.bytes), mime: fromDec.mime || mime, filename };
+      }
+    } catch (e) {}
+
+    // DOM 气泡图/视频源兜底（出站缩略图常已渲染）
+    try {
+      const sid = serializedId(msg.id) || "";
+      if (sid) {
+        const safe = String(sid).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        const node =
+          document.querySelector('[data-id="' + safe + '"]')
+          || document.querySelector('[data-id="' + safe.replace(/@/g, "\\\\@") + '"]');
+        if (node) {
+          if (type === "video") {
+            const video = node.querySelector("video");
+            const vurl = video && (video.currentSrc || video.src);
+            if (vurl) {
+              const res = await fetch(vurl);
+              if (res.ok) {
+                const buf = await res.arrayBuffer();
+                if (buf.byteLength > 0 && buf.byteLength <= 80 * 1024 * 1024) {
+                  return { base64: bytesToBase64(new Uint8Array(buf)), mime: res.headers.get("content-type") || mime, filename };
+                }
+              }
+            }
+          }
+          if (type === "image" || type === "sticker" || type === "video") {
+            const img = node.querySelector("img[src]");
+            const iurl = img && (img.currentSrc || img.src);
+            if (iurl) {
+              const res = await fetch(iurl);
+              if (res.ok) {
+                const buf = await res.arrayBuffer();
+                if (buf.byteLength >= 400 && buf.byteLength <= 80 * 1024 * 1024) {
+                  return {
+                    base64: bytesToBase64(new Uint8Array(buf)),
+                    mime: res.headers.get("content-type") || (type === "sticker" ? "image/webp" : "image/jpeg"),
+                    filename
+                  };
+                }
+              }
+            }
+          }
+        }
       }
     } catch (e) {}
 
@@ -1526,6 +1593,14 @@ export class WhatsAppArchiveTrace {
   private messageBodiesByFingerprint = new Map<string, string>();
   private mediaRetryCount = new Map<string, number>();
   private syncedGroupRefs = new Map<string, string>();
+  /** 主进程侧出站媒体缓存（不依赖页面注入时序） */
+  private pendingOutboundMedia: Array<{
+    base64: string;
+    mime: string;
+    filename: string;
+    type: string;
+    at: number;
+  }> = [];
   private resolvePreSendBody?: (input: ResolvePreSendBodyInput) => string | null | undefined;
   private status: ArchiveTraceStatus = {
     enabled: false,
@@ -1621,6 +1696,7 @@ export class WhatsAppArchiveTrace {
     this.messageBodiesByFingerprint.clear();
     this.mediaRetryCount.clear();
     this.syncedGroupRefs.clear();
+    this.pendingOutboundMedia = [];
     this.status.enabled = false;
     this.status.installed = false;
     return this.getStatus();
@@ -1638,6 +1714,76 @@ export class WhatsAppArchiveTrace {
       this.config = { ...this.config, accessToken: token };
       archiveMediaUploadQueue.updateAccessToken(token, "wa");
     }
+  }
+
+  /**
+   * 素材库/译发发出前调用：主进程先缓存原文件，并尽量注入页面 outboundMedia。
+   * 必须在 send 之前调用，否则归档常先落成 [image]。
+   */
+  async seedOutboundMedia(input: {
+    base64: string;
+    mime?: string;
+    filename?: string;
+    type: "image" | "video" | "document" | "file" | "ptt" | "audio" | "sticker";
+  }): Promise<boolean> {
+    const base64 = String(input.base64 || "").trim();
+    if (!base64) return false;
+    const type = input.type === "file" ? "document" : input.type;
+    const now = Date.now();
+    this.pendingOutboundMedia = this.pendingOutboundMedia.filter((m) => now - m.at < 180000);
+    this.pendingOutboundMedia.push({
+      base64,
+      mime: input.mime || "",
+      filename: input.filename || "",
+      type,
+      at: now
+    });
+    if (this.pendingOutboundMedia.length > 20) {
+      this.pendingOutboundMedia.splice(0, this.pendingOutboundMedia.length - 20);
+    }
+
+    if (!this.wc || this.wc.isDestroyed()) return true;
+    try {
+      await this.wc.executeJavaScript(
+        `(() => {
+          const state = window.__hxArchiveTrace;
+          if (!state) return false;
+          if (!Array.isArray(state.outboundMedia)) state.outboundMedia = [];
+          const now = Date.now();
+          state.outboundMedia = state.outboundMedia.filter((m) => m && now - (m.at || 0) < 180000);
+          state.outboundMedia.push({
+            base64: ${JSON.stringify(base64)},
+            mime: ${JSON.stringify(input.mime || "")},
+            filename: ${JSON.stringify(input.filename || "")},
+            type: ${JSON.stringify(type)},
+            at: now
+          });
+          if (state.outboundMedia.length > 20) state.outboundMedia.splice(0, state.outboundMedia.length - 20);
+          return true;
+        })()`,
+        true
+      );
+    } catch {
+      /* 页面未注入时主进程缓存仍可用 */
+    }
+    return true;
+  }
+
+  private takePendingOutbound(type: string): { base64: string; mime: string; filename: string } | null {
+    const t = String(type || "").toLowerCase();
+    const want =
+      t === "document" || t === "file" ? ["document", "file"]
+      : t === "ptt" || t === "audio" || t === "voice" ? ["ptt", "audio", "voice"]
+      : t === "sticker" ? ["sticker", "image"]
+      : t === "image" ? ["image", "sticker"]
+      : [t];
+    const now = Date.now();
+    this.pendingOutboundMedia = this.pendingOutboundMedia.filter((m) => now - m.at < 180000);
+    const idx = this.pendingOutboundMedia.findIndex((m) => want.includes(String(m.type || "").toLowerCase()));
+    if (idx < 0) return null;
+    const hit = this.pendingOutboundMedia.splice(idx, 1)[0];
+    if (!hit?.base64) return null;
+    return { base64: hit.base64, mime: hit.mime, filename: hit.filename };
   }
 
   private async install(): Promise<void> {
@@ -1838,6 +1984,15 @@ export class WhatsAppArchiveTrace {
     // 撤回类消息禁止走创建入库
     if (isRevokedType(message.type)) return;
 
+    // 主进程出站缓存优先（send 前 seed），再尝试页面 mediaById
+    if (!message.mediaBase64) {
+      const pending = this.takePendingOutbound(msgType(message.type));
+      if (pending) {
+        message.mediaBase64 = pending.base64;
+        message.mediaMime = pending.mime || message.mediaMime;
+        message.mediaFilename = pending.filename || message.mediaFilename;
+      }
+    }
     await this.attachPageMediaIfNeeded(message);
 
     const isGroup = message.isGroup === true || message.chatId.endsWith("@g.us");
