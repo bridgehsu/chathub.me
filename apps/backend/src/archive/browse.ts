@@ -36,7 +36,16 @@ async function nameMap(tenantId: string, userIds: string[]): Promise<Map<string,
   return new Map(users.map((u) => [u.id, u.username]));
 }
 
-export type BrowsePlatformWhere = { platform: string } | { platform: { not: string } };
+/** Prisma where 片段（platform 精确匹配，或指纹前缀 AND/NOT 组合） */
+export type BrowsePlatformWhere = Record<string, unknown>;
+
+function resolvePlatformLabel(input: {
+  platformWhere: BrowsePlatformWhere;
+  platformLabel?: string;
+}): string | null {
+  if (input.platformLabel) return input.platformLabel;
+  return typeof input.platformWhere.platform === "string" ? input.platformWhere.platform : null;
+}
 
 export async function listBrowseOperators(input: {
   tenantId: string;
@@ -64,8 +73,7 @@ export async function listBrowseOperators(input: {
     byOp.set(id, cur);
   }
   const names = await nameMap(input.tenantId, [...byOp.keys()]);
-  const platform =
-    typeof input.platformWhere.platform === "string" ? input.platformWhere.platform : input.platformLabel || null;
+  const platform = resolvePlatformLabel(input);
   return [...byOp.entries()]
     .map(([operator_user_id, v]) => ({
       operator_user_id,
@@ -81,6 +89,7 @@ export async function listBrowseOperators(input: {
 export async function listBrowseConversations(input: {
   tenantId: string;
   platformWhere: BrowsePlatformWhere;
+  platformLabel?: string;
   operatorUserId: string;
   chatType: "direct" | "group";
   personFallback: string;
@@ -148,8 +157,7 @@ export async function listBrowseConversations(input: {
           ? displayPersonLabel(groupName, "群聊")
           : peerLabel;
       const lastAt = g._max.sentAt || g._max.capturedAt;
-      const platform =
-        typeof input.platformWhere.platform === "string" ? input.platformWhere.platform : null;
+      const platform = resolvePlatformLabel(input);
       return {
         conversation_ref: g.conversationRef,
         chat_type: input.chatType,

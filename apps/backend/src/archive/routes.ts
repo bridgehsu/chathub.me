@@ -11,6 +11,7 @@ import {
   ARCHIVE_PLATFORM_IM,
   ARCHIVE_PLATFORM_WHATSAPP,
   externalBrowsePlatformWhere,
+  normalizeArchivePlatform,
   parseExternalArchivePlatform
 } from "./platform.js";
 import {
@@ -311,20 +312,22 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             || /^data:[\w.+/-]+;base64,/i.test(incoming)
             || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
           );
+        const correctedPlatform = normalizeArchivePlatform(it.fingerprint, it.platform ?? dup.platform);
+        const patch: { bodyEnc?: string | null; type?: string; platform?: string } = {};
         if (upgrade) {
-          await prisma.archivedMessage.update({
-            where: { id: dup.id },
-            data: {
-              bodyEnc: enc(it.body),
-              type: it.type ?? dup.type
-            }
-          });
+          patch.bodyEnc = enc(it.body);
+          patch.type = it.type ?? dup.type;
+        }
+        if (dup.platform !== correctedPlatform) patch.platform = correctedPlatform;
+        if (Object.keys(patch).length) {
+          await prisma.archivedMessage.update({ where: { id: dup.id }, data: patch });
         }
         existed++;
         continue; // 幂等：不覆盖已入库真实正文
       }
       const conversationRef = hashForLookup(it.conversation_id);
-      const platform = it.platform ?? "whatsapp";
+      // 指纹前缀优先（wa:/tg:/im:），避免客户端误标 platform 导致浏览串台
+      const platform = normalizeArchivePlatform(it.fingerprint, it.platform);
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
@@ -957,7 +960,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const platform = parseExternalArchivePlatform(req.query.platform) ?? ARCHIVE_PLATFORM_WHATSAPP;
       const data = await listBrowseOperators({
         tenantId: req.user!.tenant_id,
-        platformWhere: externalBrowsePlatformWhere(platform)
+        platformWhere: externalBrowsePlatformWhere(platform),
+        platformLabel: platform
       });
       return reply.send({ ok: true, data });
     }
@@ -975,6 +979,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const data = await listBrowseConversations({
         tenantId: req.user!.tenant_id,
         platformWhere: externalBrowsePlatformWhere(platform),
+        platformLabel: platform,
         operatorUserId,
         chatType,
         personFallback: "客服"
