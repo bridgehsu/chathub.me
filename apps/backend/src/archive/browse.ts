@@ -86,6 +86,105 @@ export async function listBrowseOperators(input: {
     .sort((a, b) => (b.last_captured_at || "").localeCompare(a.last_captured_at || ""));
 }
 
+function looksLikeStablePeerAccount(value: string | null | undefined): boolean {
+  const t = value?.trim();
+  if (!t) return false;
+  if (t === "tg:active" || t === "tg:0" || t === "0") return false;
+  if (/^tg:-?\d+$/i.test(t)) return true;
+  if (/@(c\.us|g\.us|s\.whatsapp\.net)$/i.test(t)) return true;
+  // @lid 可作为过渡身份，但弱于 @g.us
+  if (/@lid$/i.test(t)) return true;
+  return false;
+}
+
+function conversationMergeKey(input: {
+  chatType: "direct" | "group";
+  title: string;
+  peerAccount: string | null;
+  groupName: string | null;
+  peerName: string | null;
+}): string {
+  if (input.chatType === "group") {
+    const g = (input.groupName || input.title || "").trim().toLowerCase();
+    return `group:${g || "unknown"}`;
+  }
+  // 单聊优先按显示名合并：历史 conversation_id 漂移后 peer_account 常解密失败，但 peer_name 仍在
+  const name = (input.peerName || input.title || "").trim().toLowerCase();
+  if (name && name !== "对方" && name !== "unknown") return `name:${name}`;
+  if (looksLikeStablePeerAccount(input.peerAccount)) {
+    return `peer:${String(input.peerAccount).trim().toLowerCase()}`;
+  }
+  return "name:unknown";
+}
+
+type BrowseConversationCard = {
+  conversation_ref: string;
+  conversation_refs: string[];
+  chat_type: "direct" | "group";
+  title: string;
+  subtitle: string;
+  operator_user_id: string;
+  operator_name: string | null;
+  platform: string | null;
+  self_name: string | null;
+  peer_name: string | null;
+  self_account: string | null;
+  peer_account: string | null;
+  group_name: string | null;
+  message_count: number;
+  last_at: string | null;
+};
+
+function pickPreferredConversation(a: BrowseConversationCard, b: BrowseConversationCard): BrowseConversationCard {
+  const aStable = looksLikeStablePeerAccount(a.peer_account);
+  const bStable = looksLikeStablePeerAccount(b.peer_account);
+  if (aStable !== bStable) return aStable ? a : b;
+  const aGus = (a.peer_account || "").endsWith("@g.us");
+  const bGus = (b.peer_account || "").endsWith("@g.us");
+  if (aGus !== bGus) return aGus ? a : b;
+  if (a.message_count !== b.message_count) return a.message_count >= b.message_count ? a : b;
+  return (a.last_at || "") >= (b.last_at || "") ? a : b;
+}
+
+function mergeBrowseConversations(cards: BrowseConversationCard[]): BrowseConversationCard[] {
+  const byKey = new Map<string, BrowseConversationCard>();
+  for (const card of cards) {
+    const key = conversationMergeKey({
+      chatType: card.chat_type,
+      title: card.title,
+      peerAccount: card.peer_account,
+      groupName: card.group_name,
+      peerName: card.peer_name
+    });
+    // 未知标题不合并，避免把无标题孤儿糊成一团
+    if (key.endsWith(":unknown")) {
+      byKey.set(`ref:${card.conversation_ref}`, card);
+      continue;
+    }
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...card, conversation_refs: [...(card.conversation_refs || [card.conversation_ref])] });
+      continue;
+    }
+    const preferred = pickPreferredConversation(prev, card);
+    const refs = [...new Set([...(prev.conversation_refs || [prev.conversation_ref]), ...(card.conversation_refs || [card.conversation_ref])])];
+    const lastAt = (prev.last_at || "") >= (card.last_at || "") ? prev.last_at : card.last_at;
+    byKey.set(key, {
+      ...preferred,
+      conversation_ref: preferred.conversation_ref,
+      conversation_refs: refs,
+      message_count: prev.message_count + card.message_count,
+      last_at: lastAt,
+      peer_account: preferred.peer_account || (preferred === prev ? card.peer_account : prev.peer_account),
+      peer_name: preferred.peer_name || (preferred === prev ? card.peer_name : prev.peer_name),
+      group_name: preferred.group_name || (preferred === prev ? card.group_name : prev.group_name),
+      self_account: preferred.self_account || (preferred === prev ? card.self_account : prev.self_account),
+      self_name: preferred.self_name || (preferred === prev ? card.self_name : prev.self_name)
+    });
+  }
+  return [...byKey.values()].sort((a, b) => (b.last_at || "").localeCompare(a.last_at || ""));
+}
+
 export async function listBrowseConversations(input: {
   tenantId: string;
   platformWhere: BrowsePlatformWhere;
@@ -116,7 +215,7 @@ export async function listBrowseConversations(input: {
   const operatorName = names.get(input.operatorUserId) ?? null;
   const csLabel = displayPersonLabel(operatorName, input.personFallback);
 
-  return Promise.all(
+  const cards: BrowseConversationCard[] = await Promise.all(
     capped.map(async (g) => {
       const samples = await prisma.archivedMessage.findMany({
         where: {
@@ -160,6 +259,7 @@ export async function listBrowseConversations(input: {
       const platform = resolvePlatformLabel(input);
       return {
         conversation_ref: g.conversationRef,
+        conversation_refs: [g.conversationRef],
         chat_type: input.chatType,
         title,
         subtitle:
@@ -179,6 +279,9 @@ export async function listBrowseConversations(input: {
       };
     })
   );
+
+  // 历史 conversation_id 漂移（tg:active / @lid vs @g.us / 密钥轮换）导致同会话多行：按身份合并
+  return mergeBrowseConversations(cards);
 }
 
 export async function listBrowseConversationMessages(input: {
@@ -186,16 +289,22 @@ export async function listBrowseConversationMessages(input: {
   platformWhere: BrowsePlatformWhere;
   operatorUserId: string;
   conversationRef: string;
+  /** 合并会话：同一会话的多个 conversation_ref */
+  conversationRefs?: string[];
   limit: number;
   beforeSentAt?: string;
   beforeId?: string;
 }) {
   const prisma = getPrisma();
   const limit = Math.min(Math.max(input.limit || 40, 1), 100);
+  const refs = [...new Set([
+    input.conversationRef,
+    ...(input.conversationRefs || [])
+  ].map((r) => String(r || "").trim()).filter(Boolean))];
   const where: Record<string, unknown> = {
     tenantId: input.tenantId,
     operatorUserId: input.operatorUserId,
-    conversationRef: input.conversationRef,
+    conversationRef: refs.length === 1 ? refs[0] : { in: refs },
     ...input.platformWhere
   };
 

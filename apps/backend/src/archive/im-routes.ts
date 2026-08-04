@@ -655,11 +655,16 @@ export async function archiveImRoutes(app: FastifyInstance): Promise<void> {
       const operatorUserId = req.query.operator_user_id;
       const conversationRef = req.query.conversation_ref;
       if (!operatorUserId || !conversationRef) return bad(reply, req);
+      const mergedRefs = String(req.query.conversation_refs || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const data = await listBrowseConversationMessages({
         tenantId: req.user!.tenant_id,
         platformWhere: imWhere,
         operatorUserId,
         conversationRef,
+        conversationRefs: mergedRefs,
         limit: Number(req.query.limit) || 40,
         beforeSentAt: req.query.before_sent_at,
         beforeId: req.query.before_id

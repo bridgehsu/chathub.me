@@ -243,6 +243,7 @@ export function listArchiveBrowseMessages(
   input: {
     operator_user_id: string;
     conversation_ref: string;
+    conversation_refs?: string[];
     platform?: ExternalArchivePlatform;
     limit?: number;
     before_sent_at?: string;
@@ -254,6 +255,9 @@ export function listArchiveBrowseMessages(
     query: {
       operator_user_id: input.operator_user_id,
       conversation_ref: input.conversation_ref,
+      conversation_refs: input.conversation_refs?.length
+        ? input.conversation_refs.join(",")
+        : undefined,
       platform: input.platform ?? "whatsapp",
       limit: input.limit,
       before_sent_at: input.before_sent_at,
@@ -280,6 +284,7 @@ export function listImArchiveBrowseMessages(
   input: {
     operator_user_id: string;
     conversation_ref: string;
+    conversation_refs?: string[];
     limit?: number;
     before_sent_at?: string;
     before_id?: string;
@@ -290,6 +295,9 @@ export function listImArchiveBrowseMessages(
     query: {
       operator_user_id: input.operator_user_id,
       conversation_ref: input.conversation_ref,
+      conversation_refs: input.conversation_refs?.length
+        ? input.conversation_refs.join(",")
+        : undefined,
       limit: input.limit,
       before_sent_at: input.before_sent_at,
       before_id: input.before_id

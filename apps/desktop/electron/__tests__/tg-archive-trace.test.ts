@@ -5,9 +5,10 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v7 injection that does not bail when peerId is empty", () => {
-    expect(src).toContain("tg-archive-v7");
-    expect(src).toContain('chatId = "tg:active"');
+  it("uses v9 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v9");
+    expect(src).not.toContain('chatId = "tg:active"');
+    expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
     expect(src).toContain("appImManager?.chat?.peerId");
   });
@@ -35,8 +36,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v7", () => {
-    expect(src).toContain('ver !== "tg-archive-v7"');
+  it("hot-upgrades older page injections that are not v9", () => {
+    expect(src).toContain('ver !== "tg-archive-v9"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -62,5 +63,13 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("__pending_disk__");
     expect(src).toContain("buildPendingDiskBody");
     expect(src).toContain("documentFilename");
+  });
+
+  it("does not archive video poster as a separate image", () => {
+    expect(src).toContain("looksLikeVideoBubble");
+    expect(src).toContain("视频封面 img 不得落成 image");
+    expect(src).toContain("仅有封面缩略图时不要当成品上传");
+    expect(src).toContain("canUpgradeMediaType");
+    expect(src).toContain('prevType === "image" && type === "video"');
   });
 });

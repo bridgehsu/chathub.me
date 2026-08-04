@@ -76,13 +76,13 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  // v7：媒体未抽到/上传中先占位入库；文件气泡抓文件名；同秒文本不吞文件
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v7") {
+  // v9：禁止 tg:active 假会话；视频/文件归档修复沿用 v8
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v9") {
     try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
     return {
       installed: true,
       reused: true,
-      version: "tg-archive-v7",
+      version: "tg-archive-v9",
       queue_size: w.__hxTgArchiveTrace.queue.length,
       last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
       last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
@@ -92,7 +92,7 @@ const TRACE_INJECTION = String.raw`
   }
   try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v7",
+    version: "tg-archive-v9",
     queue: [],
     seen: {},
     groupSnapshots: {},
@@ -311,9 +311,16 @@ const TRACE_INJECTION = String.raw`
     ).forEach((n) => n.remove());
     return (clone.textContent || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim().slice(0, 8000);
   };
-  const softMid = (peer, text, bubble) => {
+  const softMid = (peer, bubble, ts) => {
+    // 勿把 type/body 放进指纹：视频封面常先被识别成 image，后改 video，否则会拆成两条
     let h = 5381;
-    const raw = peer + "|" + text.slice(0, 48) + "|" + (bubble.className || "");
+    const fromMe =
+      bubble.classList.contains("is-out")
+      || bubble.classList.contains("is-outgoing")
+      || bubble.classList.contains("out")
+      || !!bubble.closest(".is-out, .bubble.is-out");
+    const top = Math.round(Number(bubble.offsetTop) || 0);
+    const raw = String(peer || "") + "|" + String(ts || 0) + "|" + (fromMe ? "1" : "0") + "|" + top;
     for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
     return "fp_" + ("00000000" + h.toString(16)).slice(-8);
   };
@@ -421,19 +428,36 @@ const TRACE_INJECTION = String.raw`
     });
     if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
   };
-  const bubbleType = (bubble) => {
-    if (bubble.querySelector("audio, .audio, .audio-time, .voice-message, .media-voice-message")) return "voice";
+  const looksLikeVideoBubble = (bubble) => {
     if (
       bubble.querySelector(
         "video, .media-video, .video-message, .media-round, .round, .video-round, .attachment.video, .document-message.video"
       )
-    ) return "video";
+    ) return true;
+    if (
+      bubble.querySelector(
+        ".video-play, .media-video-play, .tgico-play, .play-button, .video-time, .video-duration, .time-video, .media-photo.video"
+      )
+    ) return true;
+    if (bubble.classList.contains("video") || bubble.classList.contains("is-video")) return true;
+    const media = bubble.querySelector(".media-container, .attachment, .media, .bubble-content");
+    if (media && /video/i.test(String(media.className || ""))) return true;
+    return false;
+  };
+  const bubbleType = (bubble) => {
+    if (bubble.querySelector("audio, .audio, .audio-time, .voice-message, .media-voice-message")) return "voice";
+    if (looksLikeVideoBubble(bubble)) return "video";
     if (
       bubble.querySelector(
         ".media-sticker, .sticker-media, img.sticker, .sticker, .media-container.sticker, .animated-sticker"
       )
     ) return "sticker";
-    if (bubble.querySelector("img.media-photo, .media-photo, .attachment.photo, .album-item, .photo")) return "image";
+    // 视频封面 img 不得落成 image
+    const photo = bubble.querySelector("img.media-photo, .media-photo, .attachment.photo, .album-item, .photo");
+    if (
+      photo
+      && !photo.closest(".media-video, .video-message, .media-round, .round, .video-round, .attachment.video")
+    ) return "image";
     if (bubble.querySelector(".document-container, .document, a.document-name, .document-message, .media-document, .document-thumb, .audio-download")) return "file";
     return "text";
   };
@@ -565,21 +589,11 @@ const TRACE_INJECTION = String.raw`
         (video && (video.currentSrc || video.src))
         || bubble.querySelector("source")?.getAttribute("src")
         || "";
-      let got = await fetchUrlMedia(url);
-      // 未加载到视频源时退回缩略图，至少不丢档
-      if (!got) {
-        const img = bubble.querySelector("img.media-photo, .media-photo img, .media-video img, img.thumbnail, img[src]");
-        if (img) {
-          got = await fetchUrlMedia(img.currentSrc || img.src);
-          if (!got) got = await canvasFromImage(img);
-          if (got) {
-            const mime = got.mime && got.mime.indexOf("image/") === 0 ? got.mime : "image/jpeg";
-            return { base64: got.base64, mime, filename: defaultFilename("image", mime) };
-          }
-        }
-        return null;
-      }
+      const got = await fetchUrlMedia(url);
+      // 仅有封面缩略图时不要当成品上传，否则管理端会多出一条「图片」
+      if (!got) return null;
       const mime = got.mime || defaultMime(type);
+      if (String(mime).indexOf("image/") === 0) return null;
       return { base64: got.base64, mime, filename: defaultFilename(type, mime) };
     }
     if (type === "file") {
@@ -677,17 +691,25 @@ const TRACE_INJECTION = String.raw`
         if (chatId) break;
       }
     }
-    if (!chatId) chatId = "tg:active";
+    // 禁止 tg:active：会把不同会话糊进同一假 id，或与真实 peer 拆成多会话
+    if (!chatId || chatId === "tg:active") {
+      state.last_scan_peer = chatId || null;
+      state.last_scan_bubble_count = bubbles.length;
+      state.last_scan_queued = 0;
+      state.last_scan_at = new Date().toISOString();
+      return;
+    }
     const group = isGroupChat(chatId);
     const self = selfAccount();
     const name = peerName();
     bubbles.forEach((bubble) => {
       const body = bubbleText(bubble);
       const type = bubbleType(bubble);
+      const ts = bubbleTimestamp(bubble);
       let mid = bubbleMid(bubble);
       if (!mid) {
         if (!body && type === "text") return;
-        mid = softMid(chatId, body || type, bubble);
+        mid = softMid(chatId, bubble, ts);
       }
       const key = chatId + "|" + mid;
       const fromMe =
@@ -695,7 +717,6 @@ const TRACE_INJECTION = String.raw`
         || bubble.classList.contains("is-outgoing")
         || bubble.classList.contains("out")
         || !!bubble.closest(".is-out, .bubble.is-out");
-      const ts = bubbleTimestamp(bubble);
       const wantsMedia = ["image", "video", "file", "voice", "sticker"].includes(type);
       const fileName = type === "file" ? documentFilename(bubble) : "";
       const message = {
@@ -714,14 +735,23 @@ const TRACE_INJECTION = String.raw`
         hasMedia: wantsMedia || undefined,
         mediaFilename: fileName || undefined
       };
-      if (state.seen[key]) {
-        // 媒体尚未抽到时允许继续尝试提取（不重复入队正文）
+      const seenPrev = state.seen[key];
+      if (seenPrev) {
+        // 同一气泡从封面误判 image → 纠正为 video：再入队一次
+        const prevType = typeof seenPrev === "object" ? seenPrev.type : seenPrev;
+        if (prevType === "image" && type === "video") {
+          state.seen[key] = { type: "video" };
+          enqueueMessage(message, "updated");
+          scheduleMediaExtract(bubble, message);
+          queued++;
+          return;
+        }
         if (wantsMedia && !state.mediaById[mid]) {
           scheduleMediaExtract(bubble, message);
         }
         return;
       }
-      state.seen[key] = 1;
+      state.seen[key] = { type };
       if (!body && type === "text") return;
       enqueueMessage(message, "created");
       if (wantsMedia) scheduleMediaExtract(bubble, message);
@@ -751,7 +781,7 @@ const TRACE_INJECTION = String.raw`
   return {
     installed: true,
     reused: false,
-    version: "tg-archive-v7",
+    version: "tg-archive-v9",
     queue_size: state.queue.length,
     last_scan_peer: state.last_scan_peer,
     last_scan_bubble_count: state.last_scan_bubble_count,
@@ -791,6 +821,7 @@ export class TelegramArchiveTrace {
   private syncedFingerprints = new Set<string>();
   private syncedGroupRefs = new Map<string, string>();
   private messageBodiesByFingerprint = new Map<string, string>();
+  private messageTypesByFingerprint = new Map<string, string>();
   private mediaRetryCount = new Map<string, number>();
   private pendingOutboundMedia: Array<{
     base64: string;
@@ -854,6 +885,7 @@ export class TelegramArchiveTrace {
             sent_at: meta.ingest.sent_at
           });
           this.messageBodiesByFingerprint.set(meta.fingerprint, body);
+          this.messageTypesByFingerprint.set(meta.fingerprint, String(meta.ingest.type || ""));
           this.syncedFingerprints.add(meta.fingerprint);
           this.status.synced_message_count++;
           this.lastError = null;
@@ -886,6 +918,7 @@ export class TelegramArchiveTrace {
     this.syncedFingerprints.clear();
     this.syncedGroupRefs.clear();
     this.messageBodiesByFingerprint.clear();
+    this.messageTypesByFingerprint.clear();
     this.mediaRetryCount.clear();
     this.pendingOutboundMedia = [];
     this.status.enabled = false;
@@ -999,7 +1032,7 @@ export class TelegramArchiveTrace {
             `window.__hxTgArchiveTrace?.version || null`,
             true
           )) as string | null;
-          if (ver !== "tg-archive-v7") {
+          if (ver !== "tg-archive-v9") {
             await this.wc.executeJavaScript(
               `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
               true
@@ -1009,6 +1042,7 @@ export class TelegramArchiveTrace {
             this.syncedFingerprints.clear();
             this.syncedGroupRefs.clear();
             this.messageBodiesByFingerprint.clear();
+            this.messageTypesByFingerprint.clear();
             this.mediaRetryCount.clear();
             this.pendingOutboundMedia = [];
           }
@@ -1119,6 +1153,10 @@ export class TelegramArchiveTrace {
     return ["image", "video", "file", "voice", "sticker"].includes(String(type || ""));
   }
 
+  private canUpgradeMediaType(prev?: string, next?: string): boolean {
+    return prev === "image" && next === "video";
+  }
+
   private isPendingDiskBody(body?: string): boolean {
     const t = (body || "").trim();
     return t === "__pending_disk__" || t.startsWith("__pending_disk__\n") || t.startsWith("__pending_disk__:");
@@ -1145,13 +1183,15 @@ export class TelegramArchiveTrace {
     const wantsMedia = this.isMediaType(type);
     const body = (message.body || "").trim();
     const previousBody = this.messageBodiesByFingerprint.get(fp);
-    if (previousBody === "__pending_upload__") return;
+    const previousType = this.messageTypesByFingerprint.get(fp);
+    if (previousBody === "__pending_upload__" && !this.canUpgradeMediaType(previousType, type)) return;
     const alreadyFinal =
       previousBody != null
       && previousBody !== "__media_pending__"
       && !this.isMediaPlaceholderBody(previousBody)
       && /^https?:\/\//i.test(previousBody.split(/\r?\n/)[0] || previousBody);
-    if (alreadyFinal) return;
+    // 已落成图片 URL 后纠正为视频：允许继续上传覆盖
+    if (alreadyFinal && !this.canUpgradeMediaType(previousType, type)) return;
     // 纯文本已入库：跳过；媒体类型且尚未有 URL 时继续尝试上传/升级
     if (this.syncedFingerprints.has(fp) && !wantsMedia) return;
     if (
@@ -1159,6 +1199,7 @@ export class TelegramArchiveTrace {
       && wantsMedia
       && previousBody
       && /^https?:\/\//i.test(previousBody.split(/\r?\n/)[0] || "")
+      && !this.canUpgradeMediaType(previousType, type)
     ) {
       return;
     }
@@ -1207,18 +1248,33 @@ export class TelegramArchiveTrace {
         }
       }
 
+      // 视频不得用 image/* 字节当成品（封面误抽）
+      if (type === "video" && mediaMime && String(mediaMime).startsWith("image/")) {
+        mediaBase64 = undefined;
+      }
+
       // 先占位入库，管理端立刻显示「文件正在落盘」
       if (!this.isPendingDiskBody(previousBody) && !this.isMediaPlaceholderBody(previousBody)) {
         const pendingBody = this.buildPendingDiskBody(mediaFilename);
         await this.ingestArchivedItem({ ...baseItem, body: pendingBody });
         this.messageBodiesByFingerprint.set(fp, pendingBody);
+        this.messageTypesByFingerprint.set(fp, type);
         this.syncedFingerprints.add(fp);
         this.status.synced_message_count++;
         this.lastError = null;
+      } else if (this.canUpgradeMediaType(previousType, type)) {
+        this.messageTypesByFingerprint.set(fp, type);
+        await this.ingestArchivedItem({
+          ...baseItem,
+          body: this.isPendingDiskBody(previousBody) || this.isMediaPlaceholderBody(previousBody)
+            ? (previousBody || this.buildPendingDiskBody(mediaFilename))
+            : this.buildPendingDiskBody(mediaFilename)
+        });
       }
 
       if (mediaBase64) {
         this.messageBodiesByFingerprint.set(fp, "__pending_upload__");
+        this.messageTypesByFingerprint.set(fp, type);
         this.mediaRetryCount.delete(fp);
         try {
           const bytes = Buffer.from(mediaBase64, "base64");
@@ -1258,6 +1314,7 @@ export class TelegramArchiveTrace {
       this.mediaRetryCount.set(fp, retries);
       if (retries <= 20) {
         this.messageBodiesByFingerprint.set(fp, this.buildPendingDiskBody(mediaFilename));
+        this.messageTypesByFingerprint.set(fp, type);
         const retryMsg = { ...message, hasMedia: true, mediaFilename };
         setTimeout(() => {
           void this.syncMessage(retryMsg).catch((err) => {
@@ -1276,6 +1333,7 @@ export class TelegramArchiveTrace {
         : undefined);
     await this.ingestArchivedItem({ ...baseItem, body: fallbackBody });
     this.messageBodiesByFingerprint.set(fp, fallbackBody || "");
+    this.messageTypesByFingerprint.set(fp, type);
     this.syncedFingerprints.add(fp);
     this.status.synced_message_count++;
     this.lastError = null;

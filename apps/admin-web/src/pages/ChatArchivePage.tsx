@@ -427,9 +427,13 @@ function ConversationChat({
 
   const fetchPage = useCallback(
     async (before?: { before_sent_at: string; before_id: string } | null) => {
+      const refs = conversation.conversation_refs?.length
+        ? conversation.conversation_refs
+        : [conversation.conversation_ref];
       const input = {
         operator_user_id: operator.operator_user_id,
         conversation_ref: conversation.conversation_ref,
+        conversation_refs: refs,
         platform,
         limit: PAGE_LIMIT,
         before_sent_at: before?.before_sent_at,
@@ -437,7 +441,7 @@ function ConversationChat({
       };
       return isIm ? listImArchiveBrowseMessages(input) : listArchiveBrowseMessages(input);
     },
-    [conversation.conversation_ref, isIm, operator.operator_user_id, platform]
+    [conversation.conversation_ref, conversation.conversation_refs, isIm, operator.operator_user_id, platform]
   );
 
   useEffect(() => {
