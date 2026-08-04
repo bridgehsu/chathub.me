@@ -1,6 +1,6 @@
 /**
  * 归档浏览会话合并：conversation_id 漂移会产生多行同名会话。
- * 规则偏保守——仅把「弱身份」孤儿并入同名主会话，避免误并两个同名真群。
+ * 规则偏保守——群不强行按名并；Telegram 单聊允许同客服同显示名合并（重登 peer 偶发漂移）。
  */
 
 export type BrowseMergeCard = {
@@ -13,6 +13,9 @@ export type BrowseMergeCard = {
   group_name: string | null;
   message_count: number;
   last_at: string | null;
+  /** whatsapp | telegram —— TG 单聊按名合并时用 */
+  platform?: string | null;
+  self_account?: string | null;
   // 透传字段由调用方保留
   [key: string]: unknown;
 };
@@ -32,6 +35,11 @@ export function normalizeMergeName(value: string | null | undefined): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+}
+
+export function isTelegramBrowseCard(card: { platform?: string | null }): boolean {
+  const p = String(card.platform || "").trim().toLowerCase();
+  return p === "telegram" || p === "tg";
 }
 
 /** 群会话：无任何可解密对端/群账号样本 → 弱；单聊同理 */
@@ -54,10 +62,19 @@ export function conversationMergeKey(card: {
   peer_account: string | null;
   group_name: string | null;
   peer_name: string | null;
+  platform?: string | null;
+  self_account?: string | null;
 }): string {
   if (card.chat_type === "group") {
     const g = normalizeMergeName(card.group_name || card.title);
     return g ? `group:${g}` : `group:unknown`;
+  }
+  // Telegram 单聊：同客服列表内按显示名合并（operator 已在查询层隔离），消化重登 peer 漂移
+  if (isTelegramBrowseCard(card)) {
+    const name = normalizeMergeName(card.peer_name || card.title);
+    if (name && name !== "对方" && name !== "unknown") {
+      return `tgdirect:${name}`;
+    }
   }
   if (looksLikeStablePeerAccount(card.peer_account)) {
     return `peer:${String(card.peer_account).trim().toLowerCase()}`;
@@ -74,6 +91,10 @@ function pickPreferred(a: BrowseMergeCard, b: BrowseMergeCard): BrowseMergeCard 
   const aGus = (a.peer_account || "").endsWith("@g.us");
   const bGus = (b.peer_account || "").endsWith("@g.us");
   if (aGus !== bGus) return aGus ? a : b;
+  // 优先保留稳定 tg:数字 peer
+  const aStable = looksLikeStablePeerAccount(a.peer_account);
+  const bStable = looksLikeStablePeerAccount(b.peer_account);
+  if (aStable !== bStable) return aStable ? a : b;
   if (a.message_count !== b.message_count) return a.message_count >= b.message_count ? a : b;
   return (a.last_at || "") >= (b.last_at || "") ? a : b;
 }
@@ -85,18 +106,8 @@ function displayNameOf(card: BrowseMergeCard): string {
 
 /**
  * 两阶段合并：
- * 1) 强身份（同 peer / 同群名且都非弱）先按 mergeKey 聚合
+ * 1) 强身份按 mergeKey 聚合（TG 单聊 = 显示名+self；WA 单聊 = peer；群 = 自身 ref）
  * 2) 弱身份孤儿按显示名并入已有同名会话；两个都弱也并
- * 不会把两个都带 @g.us 样本的同名真群并在一起（它们各自 mergeKey 相同但… wait）
- *
- * For groups both strong with same name: conversationMergeKey is group:name for BOTH.
- * That would still merge 导出测试! Need to NOT use group name alone for strong cards.
- *
- * Revised:
- * - Strong group: key = conversation_ref (no merge with other strong)
- * - Weak group: key = group:name, then absorb into strong with same name if exists
- * - Strong direct: key = peer:account
- * - Weak direct: key = name:xxx, absorb into strong with same display name
  */
 export function mergeBrowseConversations<T extends BrowseMergeCard>(cards: T[]): T[] {
   const strongByKey = new Map<string, T>();
@@ -108,7 +119,7 @@ export function mergeBrowseConversations<T extends BrowseMergeCard>(cards: T[]):
       weak.push(base);
       continue;
     }
-    // 强会话：群用自身 ref（不按名并）；单聊用 peer
+    // 强会话：群用自身 ref（不按名并）；单聊见 conversationMergeKey
     const key =
       card.chat_type === "group"
         ? `ref:${card.conversation_ref}`
@@ -168,7 +179,8 @@ function combineCards<T extends BrowseMergeCard>(a: T, b: T): T {
     last_at: lastAt,
     peer_account: preferred.peer_account || other.peer_account,
     peer_name: preferred.peer_name || other.peer_name,
-    group_name: preferred.group_name || other.group_name
+    group_name: preferred.group_name || other.group_name,
+    self_account: preferred.self_account || other.self_account
   };
 }
 
@@ -191,6 +203,25 @@ export function pickBestPeerName(
   for (const [n, c] of counts) {
     if (c > bestN || (c === bestN && best && n.length < best.length)) {
       best = n;
+      bestN = c;
+    }
+  }
+  return best;
+}
+
+/** 单聊多样本里挑最稳 peer_account（出现最多的稳定 id） */
+export function pickBestPeerAccount(accounts: Array<string | null | undefined>): string | null {
+  const counts = new Map<string, number>();
+  for (const raw of accounts) {
+    const a = String(raw || "").trim();
+    if (!looksLikeStablePeerAccount(a)) continue;
+    counts.set(a, (counts.get(a) || 0) + 1);
+  }
+  let best: string | null = null;
+  let bestN = 0;
+  for (const [a, c] of counts) {
+    if (c > bestN) {
+      best = a;
       bestN = c;
     }
   }

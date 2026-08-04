@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v11 injection that does not invent tg:active chat ids", () => {
-    expect(src).toContain("tg-archive-v11");
+  it("uses v13 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v13");
     expect(src).not.toContain('chatId = "tg:active"');
     expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
@@ -36,8 +36,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v11", () => {
-    expect(src).toContain('ver !== "tg-archive-v11"');
+  it("hot-upgrades older page injections that are not v13", () => {
+    expect(src).toContain('ver !== "tg-archive-v13"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -86,6 +86,21 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain(".document-download");
     expect(src).toContain("勿用 [file] 覆盖服务端 pending");
     expect(src).toContain("[0, 150, 300, 500, 800, 1200, 1600, 2200, 3000, 4000]");
+  });
+
+  it("classifies documents before image thumbs and skips large page file seeds", () => {
+    expect(src).toContain("文档必须先于 image");
+    expect(src).toContain("大文件勿注入页面");
+    expect(src).toContain("peekPendingOutbound");
+    expect(src).toContain("解开 __pending_upload__ 死锁");
+  });
+
+  it("pre-uploads TG files from main seed because DOM has no blob", () => {
+    expect(src).toContain("ensureFilePreUpload");
+    expect(src).toContain("attachDownloadCapture");
+    expect(src).toContain("will-download");
+    expect(src).toContain("TG DOM 无 blob");
+    expect(src).toContain("ingestCapturedDownload");
   });
 
   it("requeues media when still missing bytes after reactions", () => {
