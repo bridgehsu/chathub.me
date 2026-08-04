@@ -1,29 +1,19 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows 版后端部署脚本（逻辑对齐 bin/depoly.sh）
+  Windows backend deploy (same flow as bin/depoly.sh)
 
 .DESCRIPTION
-  1) 本机 docker build 镜像
-  2) 经 SSH 传到远端 docker load
-  3) 上传 docker-compose.yml 与 .env
-  4) 远端 docker compose up -d --force-recreate
+  1) docker build image locally
+  2) scp + remote docker load
+  3) upload docker-compose.yml and .env
+  4) remote docker compose up -d --force-recreate
 
-  依赖：
-  - Docker Desktop（或已安装并运行的 Docker Engine）
-  - OpenSSH 客户端（Windows 可选功能里的「OpenSSH 客户端」，提供 ssh/scp）
-
-.PARAMETER RemoteHost
-  远端主机，默认 192.168.1.200
-
-.PARAMETER SkipBuild
-  跳过本机构建，直接传输已有镜像 IMAGE_NAME
+  Requires: Docker Desktop, OpenSSH Client (ssh/scp)
 
 .EXAMPLE
   .\bin\depoly.ps1
-
-.EXAMPLE
-  $env:SSH_PASSWORD = '***'; .\bin\depoly.ps1 -RemoteHost 192.168.1.200
+  pnpm --filter @hx/backend run deploy:win
 #>
 [CmdletBinding()]
 param(
@@ -44,8 +34,37 @@ function Write-Step([string]$Message) {
 
 function Assert-Command([string]$Name, [string]$Hint) {
   if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
-    throw "缺少命令 '$Name'。$Hint"
+    throw "Missing command '$Name'. $Hint"
   }
+}
+
+function Resolve-DockerCli {
+  $cmd = Get-Command docker -ErrorAction SilentlyContinue
+  if ($cmd -and $cmd.Source) { return $cmd.Source }
+
+  # VS Code / pnpm tasks often miss User PATH after Docker Desktop install
+  $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  $merged = @()
+  if ($machinePath) { $merged += ($machinePath -split ';' | Where-Object { $_ }) }
+  if ($userPath) { $merged += ($userPath -split ';' | Where-Object { $_ }) }
+  $merged += @(
+    "$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin",
+    "$env:ProgramFiles\Docker\Docker\resources\bin",
+    "${env:ProgramFiles(x86)}\Docker\Docker\resources\bin"
+  )
+  foreach ($dir in ($merged | Select-Object -Unique)) {
+    if (-not $dir) { continue }
+    if ($env:Path -notlike "*$dir*") {
+      $env:Path = "$dir;$env:Path"
+    }
+    $exe = Join-Path $dir "docker.exe"
+    if (Test-Path -LiteralPath $exe) { return $exe }
+  }
+
+  $cmd = Get-Command docker -ErrorAction SilentlyContinue
+  if ($cmd -and $cmd.Source) { return $cmd.Source }
+  return $null
 }
 
 function Import-DotEnv([string]$Path) {
@@ -63,7 +82,6 @@ function Import-DotEnv([string]$Path) {
     ) {
       $val = $val.Substring(1, $val.Length - 2)
     }
-    # 仅在当前进程尚未设置时注入，避免覆盖显式环境变量
     if (-not (Test-Path "Env:$key")) {
       Set-Item -Path "Env:$key" -Value $val
     }
@@ -74,11 +92,7 @@ function New-SshAskPassScript {
   $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-deploy-" + [guid]::NewGuid().ToString("n"))
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   $cmdPath = Join-Path $dir "askpass.cmd"
-  # 从环境变量读密码，避免把口令写进临时脚本文件
-  $content = @'
-@echo off
-powershell -NoProfile -Command "[Console]::Out.Write($env:HX_DEPLOY_SSH_PASSWORD)"
-'@
+  $content = "@echo off`r`npowershell -NoProfile -Command `"[Console]::Out.Write(`$env:HX_DEPLOY_SSH_PASSWORD)`""
   Set-Content -LiteralPath $cmdPath -Value $content -Encoding ASCII
   return @{ Dir = $dir; Path = $cmdPath }
 }
@@ -90,7 +104,7 @@ function Invoke-Remote {
   )
   & ssh @SshBaseArgs $Command
   if ($LASTEXITCODE -ne 0) {
-    throw "远端 SSH 命令失败 (exit=$LASTEXITCODE): $Command"
+    throw "Remote SSH failed (exit=$LASTEXITCODE): $Command"
   }
 }
 
@@ -98,18 +112,19 @@ function Copy-ToRemote {
   param(
     [Parameter(Mandatory = $true)][string]$LocalPath,
     [Parameter(Mandatory = $true)][string]$RemotePath,
-    [Parameter(Mandatory = $true)][string[]]$ScpBaseArgs
+    [Parameter(Mandatory = $true)][string[]]$ScpBaseArgs,
+    [Parameter(Mandatory = $true)][string]$RemoteUser,
+    [Parameter(Mandatory = $true)][string]$RemoteHost
   )
   if (-not (Test-Path -LiteralPath $LocalPath)) {
-    throw "本地文件不存在: $LocalPath"
+    throw "Local file not found: $LocalPath"
   }
   & scp @ScpBaseArgs $LocalPath "${RemoteUser}@${RemoteHost}:${RemotePath}"
   if ($LASTEXITCODE -ne 0) {
-    throw "scp 上传失败 (exit=$LASTEXITCODE): $LocalPath -> $RemotePath"
+    throw "scp failed (exit=$LASTEXITCODE): $LocalPath -> $RemotePath"
   }
 }
 
-# ── 定位仓库根目录（本脚本在 apps/backend/bin）──
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir "..\..\..")).Path
 $BackendDirLocal = Join-Path $RootDir "apps\backend"
@@ -128,26 +143,28 @@ $ComposeRemote = "$BackendDirRemote/docker-compose.yml"
 $EnvRemote = "$BackendDirRemote/.env"
 $RemoteTar = "/tmp/hx-backend-image.tar"
 
-Write-Step "检查本机依赖"
-Assert-Command "docker" "请安装并启动 Docker Desktop：https://www.docker.com/products/docker-desktop/"
-Assert-Command "ssh" "请安装 Windows「OpenSSH 客户端」（设置 → 应用 → 可选功能）。"
-Assert-Command "scp" "请安装 Windows「OpenSSH 客户端」（设置 → 应用 → 可选功能）。"
+Write-Step "Check local tools"
+$dockerExe = Resolve-DockerCli
+if (-not $dockerExe) {
+  throw "Missing command 'docker'. Docker Desktop is installed but not on PATH for this shell. Restart Cursor after install, or ensure Local\Programs\DockerDesktop\resources\bin is on User PATH."
+}
+Write-Host "DOCKER_CLI   = $dockerExe"
+Assert-Command "ssh" "Install Windows OpenSSH Client (Settings -> Apps -> Optional features)."
+Assert-Command "scp" "Install Windows OpenSSH Client (Settings -> Apps -> Optional features)."
 
 if (-not (Test-Path -LiteralPath $ComposeLocal)) {
-  throw "找不到 docker-compose.yml: $ComposeLocal"
+  throw "docker-compose.yml not found: $ComposeLocal"
 }
 if (-not (Test-Path -LiteralPath $DockerfileLocal)) {
-  throw "找不到 Dockerfile: $DockerfileLocal"
+  throw "Dockerfile not found: $DockerfileLocal"
 }
 if (-not (Test-Path -LiteralPath $EnvLocal)) {
-  throw "找不到本地 .env（部署会上传到远端）: $EnvLocal"
+  throw "Local .env not found (required for remote upload): $EnvLocal"
 }
 
-try {
-  docker info 1>$null 2>$null
-  if ($LASTEXITCODE -ne 0) { throw "docker info failed" }
-} catch {
-  throw "Docker 未运行。请先启动 Docker Desktop，待托盘图标就绪后再执行本脚本。"
+& $dockerExe info 1>$null 2>$null
+if ($LASTEXITCODE -ne 0) {
+  throw "Docker engine is not ready. Open Docker Desktop and wait until status is 'Engine running'."
 }
 
 Write-Host "ROOT_DIR     = $RootDir"
@@ -165,7 +182,6 @@ $env:SSH_ASKPASS_REQUIRE = "force"
 $env:DISPLAY = "1"
 $env:HX_DEPLOY_SSH_PASSWORD = $SshPassword
 
-# 避免本机已有 agent 密钥干扰密码登录（与 bash 脚本 PreferredAuthentications=password 一致）
 $sshCommon = @(
   "-p", "$RemotePort",
   "-o", "PreferredAuthentications=password",
@@ -188,51 +204,53 @@ $scpBaseArgs = @(
 $tempTar = Join-Path ([System.IO.Path]::GetTempPath()) ("hx-backend-" + [guid]::NewGuid().ToString("n") + ".tar")
 
 try {
-  Write-Step "远端准备目录 $BackendDirRemote"
-  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command "mkdir -p '$BackendDirRemote'"
+  Write-Step "Prepare remote dir $BackendDirRemote"
+  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command ("mkdir -p '{0}'" -f $BackendDirRemote)
 
   if (-not $SkipBuild) {
-    Write-Step "本机构建镜像 $ImageName"
+    Write-Step "Build image $ImageName"
     Push-Location $RootDir
     try {
-      docker build -t $ImageName -f $DockerfileLocal $RootDir
-      if ($LASTEXITCODE -ne 0) { throw "docker build 失败 (exit=$LASTEXITCODE)" }
+      & $dockerExe build -t $ImageName -f $DockerfileLocal $RootDir
+      if ($LASTEXITCODE -ne 0) { throw "docker build failed (exit=$LASTEXITCODE)" }
     } finally {
       Pop-Location
     }
   } else {
-    Write-Step "跳过构建（-SkipBuild），使用已有镜像 $ImageName"
+    Write-Step "Skip build (-SkipBuild), use existing image $ImageName"
   }
 
-  Write-Step "导出镜像到临时文件"
+  Write-Step "Export image to temp tar"
   if (Test-Path -LiteralPath $tempTar) { Remove-Item -LiteralPath $tempTar -Force }
-  docker save -o $tempTar $ImageName
-  if ($LASTEXITCODE -ne 0) { throw "docker save 失败 (exit=$LASTEXITCODE)" }
+  & $dockerExe save -o $tempTar $ImageName
+  if ($LASTEXITCODE -ne 0) { throw "docker save failed (exit=$LASTEXITCODE)" }
   $tarSizeMb = [math]::Round((Get-Item -LiteralPath $tempTar).Length / 1MB, 1)
-  Write-Host "镜像包大小: ${tarSizeMb} MB"
+  Write-Host ("Image tar size: {0} MB" -f $tarSizeMb)
 
-  Write-Step "上传镜像到远端 $RemoteTar"
-  Copy-ToRemote -LocalPath $tempTar -RemotePath $RemoteTar -ScpBaseArgs $scpBaseArgs
+  Write-Step "Upload image to $RemoteTar"
+  Copy-ToRemote -LocalPath $tempTar -RemotePath $RemoteTar -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "远端 docker load"
-  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command "docker load -i '$RemoteTar' && rm -f '$RemoteTar'"
+  Write-Step "Remote docker load"
+  # Strings below are remote bash; && is for the remote shell, not PowerShell.
+  $loadCmd = 'docker load -i ''' + $RemoteTar + ''' && rm -f ''' + $RemoteTar + ''''
+  Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $loadCmd
 
-  Write-Step "上传 docker-compose.yml"
-  Copy-ToRemote -LocalPath $ComposeLocal -RemotePath $ComposeRemote -ScpBaseArgs $scpBaseArgs
+  Write-Step "Upload docker-compose.yml"
+  Copy-ToRemote -LocalPath $ComposeLocal -RemotePath $ComposeRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "上传 .env"
-  Copy-ToRemote -LocalPath $EnvLocal -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs
+  Write-Step "Upload .env"
+  Copy-ToRemote -LocalPath $EnvLocal -RemotePath $EnvRemote -ScpBaseArgs $scpBaseArgs -RemoteUser $RemoteUser -RemoteHost $RemoteHost
 
-  Write-Step "远端 docker compose 部署"
-  $composeCmd = "cd '$BackendDirRemote' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans"
+  Write-Step "Remote docker compose up"
+  $composeCmd = 'cd ''' + $BackendDirRemote + ''' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans'
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $composeCmd
 
-  Write-Step "检查服务状态 / 最近日志"
-  $statusCmd = "cd '$BackendDirRemote' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40"
+  Write-Step "Check status / recent logs"
+  $statusCmd = 'cd ''' + $BackendDirRemote + ''' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40'
   Invoke-Remote -SshBaseArgs $sshBaseArgs -Command $statusCmd
 
   Write-Host ""
-  Write-Host "部署完成。" -ForegroundColor Green
+  Write-Host "Deploy finished." -ForegroundColor Green
 } finally {
   if ($prevAskPass) { $env:SSH_ASKPASS = $prevAskPass } else { Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue }
   if ($prevAskReq) { $env:SSH_ASKPASS_REQUIRE = $prevAskReq } else { Remove-Item Env:SSH_ASKPASS_REQUIRE -ErrorAction SilentlyContinue }

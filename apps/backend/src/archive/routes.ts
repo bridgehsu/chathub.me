@@ -9,9 +9,11 @@ import { buildArchiveObjectKey, publicUrl, uploadObject } from "../media/minio.j
 import { decodeTextBytes, TEXT_PLAIN_UTF8 } from "../media/text-utils.js";
 import {
   ARCHIVE_PLATFORM_IM,
+  ARCHIVE_PLATFORM_TELEGRAM,
   ARCHIVE_PLATFORM_WHATSAPP,
   externalBrowsePlatformWhere,
   normalizeArchivePlatform,
+  normalizeTelegramChatType,
   parseExternalArchivePlatform
 } from "./platform.js";
 import {
@@ -313,12 +315,17 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
             || (incoming.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(incoming.replace(/\s/g, "")))
           );
         const correctedPlatform = normalizeArchivePlatform(it.fingerprint, it.platform ?? dup.platform);
-        const patch: { bodyEnc?: string | null; type?: string; platform?: string } = {};
+        const correctedChatType =
+          correctedPlatform === ARCHIVE_PLATFORM_TELEGRAM
+            ? normalizeTelegramChatType(it.conversation_id, it.chat_type)
+            : it.chat_type;
+        const patch: { bodyEnc?: string | null; type?: string; platform?: string; chatType?: string } = {};
         if (upgrade) {
           patch.bodyEnc = enc(it.body);
           patch.type = it.type ?? dup.type;
         }
         if (dup.platform !== correctedPlatform) patch.platform = correctedPlatform;
+        if (dup.chatType !== correctedChatType) patch.chatType = correctedChatType;
         if (Object.keys(patch).length) {
           await prisma.archivedMessage.update({ where: { id: dup.id }, data: patch });
         }
@@ -328,6 +335,10 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const conversationRef = hashForLookup(it.conversation_id);
       // 指纹前缀优先（wa:/tg:/im:），避免客户端误标 platform 导致浏览串台
       const platform = normalizeArchivePlatform(it.fingerprint, it.platform);
+      const chatType =
+        platform === ARCHIVE_PLATFORM_TELEGRAM
+          ? normalizeTelegramChatType(it.conversation_id, it.chat_type)
+          : it.chat_type;
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
@@ -373,8 +384,8 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
         const m = await tx.archivedMessage.create({
           data: {
             tenantId: u.tenant_id, operatorUserId: u.sub, envId: it.env_id ?? null,
-            platform, chatType: it.chat_type,
-            conversationRef, groupNameEnc: enc(it.group_name),
+            platform, chatType,
+            conversationRef, groupNameEnc: enc(chatType === "group" ? it.group_name : undefined),
             direction: it.direction, type: it.type ?? "text",
             selfAccountHash: it.self_account ? hashForLookup(it.self_account) : null, selfAccountEnc: enc(it.self_account), selfNameEnc: enc(it.self_name),
             peerAccountHash: it.peer_account ? hashForLookup(it.peer_account) : null, peerAccountEnc: enc(it.peer_account), peerNameEnc: enc(it.peer_name),

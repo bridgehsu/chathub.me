@@ -30,7 +30,19 @@ export function normalizeArchivePlatform(fingerprint: string, claimed?: string |
  */
 export function externalBrowsePlatformWhere(platform?: string | null): Record<string, unknown> {
   if (platform === ARCHIVE_PLATFORM_TELEGRAM) {
-    return { fingerprint: { startsWith: "tg:" } };
+    // 指纹优先；同时兼容早期仅写 platform=telegram、指纹未带 tg: 的行
+    return {
+      OR: [
+        { fingerprint: { startsWith: "tg:" } },
+        {
+          AND: [
+            { platform: ARCHIVE_PLATFORM_TELEGRAM },
+            { NOT: { fingerprint: { startsWith: "wa:" } } },
+            { NOT: { fingerprint: { startsWith: "im:" } } }
+          ]
+        }
+      ]
+    };
   }
   // WhatsApp：排除 TG/IM 指纹，并排除 platform=im
   return {
@@ -64,4 +76,25 @@ export function normalizeExternalGroupId(platform: string, groupId: string): str
     return id.startsWith("tg:") ? id : `tg:${id}`;
   }
   return id;
+}
+
+/**
+ * Telegram peer：正数 = 用户（单聊）；负数 = 群/超级群/频道。
+ * 无法识别时返回 null。
+ */
+export function isTelegramGroupPeerId(peerOrGroupId: string): boolean | null {
+  const peer = String(peerOrGroupId || "").replace(/^tg:/i, "").trim();
+  if (!/^-?\d+$/.test(peer)) return null;
+  return peer.startsWith("-");
+}
+
+/** 入库纠偏：TG 会话类型以 peerId 符号为准，覆盖客户端误标。 */
+export function normalizeTelegramChatType(
+  conversationId: string,
+  claimed: "direct" | "group"
+): "direct" | "group" {
+  const isGroup = isTelegramGroupPeerId(conversationId);
+  if (isGroup === true) return "group";
+  if (isGroup === false) return "direct";
+  return claimed;
 }

@@ -114,9 +114,20 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         try { stripTgTranslationUi(bubble); stripped++; } catch(e){}
         continue;
       }
-      // 入站/自己发送的语音与静态图片挂按钮
-      var hasImg = !!bubble.querySelector("img.media-photo, .media-photo img, .attachment.photo img, .attachment img, .photo img, img.thumbnail, .media-container img, img[src*='blob:'], img[src*='progressive']");
+      // 仅真实图片气泡挂按钮；反应/头像里的 img 不能当成「点击翻译图片」
+      var mediaRoot = bubble.querySelector(
+        ".media-photo, .attachment.photo, .album-item, .media-container .media-photo, .bubble-content .photo"
+      );
+      var hasImg = false;
+      if (mediaRoot && !mediaRoot.closest(".reactions, .reaction, .avatar, .peer-avatar, .user-avatar, .chatlist")) {
+        hasImg = !!mediaRoot.querySelector("img") || mediaRoot.matches("img") || mediaRoot.classList.contains("media-photo");
+      }
       var hasAudio = !!bubble.querySelector("audio, .audio, .audio-time, .voice-message, audio source, .document-message.audio, .media-voice-message");
+      if (!hasImg) {
+        try {
+          bubble.querySelectorAll("[data-hx-tg-media-img-btn], [data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
+        } catch(e){}
+      }
       if (hasImg) { ensureBtn(bubble, "image"); added++; }
       if (hasAudio) { ensureBtn(bubble, "audio"); added++; }
     }

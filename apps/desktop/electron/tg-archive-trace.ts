@@ -16,6 +16,11 @@ type ArchiveTraceStatus = {
   synced_operation_count: number;
   synced_group_count: number;
   failed_sync_count: number;
+  /** 最近一次 DOM 扫描诊断（不含正文） */
+  last_scan_peer?: string | null;
+  last_scan_bubble_count?: number;
+  last_scan_queued?: number;
+  last_scan_at?: string | null;
 };
 
 type RawTgMessage = {
@@ -66,36 +71,113 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v2") {
-    return { installed: true, reused: true, queue_size: w.__hxTgArchiveTrace.queue.length };
+  // v5：修复 isGroupChat 误把 .chat class 当成群（单聊进群聊）
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v5") {
+    try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
+    return {
+      installed: true,
+      reused: true,
+      version: "tg-archive-v5",
+      queue_size: w.__hxTgArchiveTrace.queue.length,
+      last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
+      last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
+      last_scan_queued: w.__hxTgArchiveTrace.last_scan_queued || 0,
+      last_scan_at: w.__hxTgArchiveTrace.last_scan_at || null
+    };
   }
+  try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v2",
+    version: "tg-archive-v5",
     queue: [],
     seen: {},
     groupSnapshots: {},
     installed_at: new Date().toISOString(),
-    scanner_started: false
+    scanner_started: false,
+    scanNow: null,
+    last_scan_peer: null,
+    last_scan_bubble_count: 0,
+    last_scan_queued: 0,
+    last_scan_at: null
   };
   w.__hxTgArchiveTrace = state;
 
+  const ROOT_SELS = [
+    "#column-center .bubbles .bubbles-inner",
+    "#column-center .bubbles-inner",
+    ".bubbles .bubbles-inner",
+    ".bubbles-inner",
+    "#column-center .bubbles",
+    ".chat.tabs-tab.active .bubbles",
+    ".chat.active .bubbles",
+    ".chat .bubbles",
+    ".bubbles",
+    "#column-center"
+  ];
+  const BUBBLE_SELS = [
+    "#column-center .bubbles-group .bubble[data-mid]",
+    "#column-center .bubble[data-mid]",
+    ".bubbles-group .bubble[data-mid]",
+    ".bubble[data-mid]",
+    ".bubbles .bubble[data-mid]",
+    ".bubble:not(.service-msg):not(.service)",
+    "[data-mid].bubble"
+  ];
+  const TEXT_SELS = [
+    ".bubble-content .message .spoilers-container",
+    ".bubble-content .message .text-content",
+    ".bubble-content .message",
+    ".message .text-content",
+    ".message .spoilers-container",
+    ".text-content",
+    ".translatable-message",
+    ".bubble-content .message .translatable-message"
+  ];
+
+  const firstHit = (root, sels) => {
+    for (const s of sels) {
+      try {
+        const el = root.querySelector(s);
+        if (el) return el;
+      } catch (e) {}
+    }
+    return null;
+  };
+  const normalizePeer = (raw) => {
+    const s = String(raw == null ? "" : raw).trim();
+    if (!s || s === "0") return "";
+    return s.startsWith("tg:") ? s : ("tg:" + s);
+  };
   const peerId = () => {
+    try {
+      const fromMgr =
+        w.appImManager?.chat?.peerId
+        || w.appImManager?.peerId
+        || w.appImManager?.chat?.peer
+        || w.RootScope?.activePeerId
+        || null;
+      const n = normalizePeer(fromMgr);
+      if (n) return n;
+    } catch (e) {}
     const chat =
-      document.querySelector(".chat.active")
+      document.querySelector(".chat.tabs-tab.active")
+      || document.querySelector(".chat.active")
       || document.querySelector("#column-center .chat")
       || document.querySelector(".chat");
-    return (
+    const fromDom =
       chat?.getAttribute("data-peer-id")
       || chat?.getAttribute("data-chat-id")
+      || document.querySelector("#column-center [data-peer-id]")?.getAttribute("data-peer-id")
       || document.querySelector(".sidebar-header")?.getAttribute("data-peer-id")
-      || ""
-    );
+      || document.querySelector(".chatlist-chat.active, .chatlist-chat.is-active")?.getAttribute("data-peer-id")
+      || "";
+    return normalizePeer(fromDom);
   };
   const peerName = () => {
     const el =
       document.querySelector(".sidebar-header .peer-title")
       || document.querySelector(".chat-info .peer-title")
       || document.querySelector(".topbar .peer-title")
+      || document.querySelector("#column-center .person-name")
       || document.querySelector(".chat .person-name");
     return (el?.textContent || "").trim().slice(0, 120);
   };
@@ -111,12 +193,97 @@ const TRACE_INJECTION = String.raw`
     const t = (me?.textContent || "").trim();
     return t ? ("tg_name:" + t.slice(0, 64)) : "tg:self";
   };
-  const isGroupChat = () => {
-    const chat = document.querySelector(".chat.active, .chat");
-    if (!chat) return false;
-    if (chat.classList.contains("is-group") || chat.classList.contains("chat-type-group")) return true;
-    const peer = peerId();
-    return peer.startsWith("-") || /chat|channel|megagroup/i.test(chat.className || "");
+  const isGroupChat = (chatId) => {
+    // Telegram：正数 peer = 用户单聊；负数 = 群/超级群/频道。勿用 /chat/ 匹配 class（.chat 几乎总存在）
+    const peer = String(chatId || "").replace(/^tg:/i, "").trim();
+    if (/^-?\d+$/.test(peer)) return peer.startsWith("-");
+    try {
+      const peerKey = normalizePeerNum(chatId);
+      if (peerKey != null && w.appUsersManager?.getUser?.(peerKey)) return false;
+      if (peerKey != null && w.appChatsManager?.getChat?.(peerKey)) return true;
+    } catch (e) {}
+    const chat =
+      document.querySelector(".chat.tabs-tab.active")
+      || document.querySelector(".chat.active")
+      || document.querySelector("#column-center .chat");
+    if (chat) {
+      if (
+        chat.classList.contains("is-group")
+        || chat.classList.contains("chat-type-group")
+        || chat.classList.contains("is-channel")
+        || chat.classList.contains("chat-type-channel")
+        || chat.classList.contains("is-megagroup")
+      ) return true;
+      if (
+        chat.classList.contains("is-private")
+        || chat.classList.contains("chat-type-private")
+        || chat.classList.contains("is-user")
+        || chat.classList.contains("chat-type-user")
+      ) return false;
+    }
+    return false;
+  };
+  const findBubbles = () => {
+    const set = new Set();
+    // 全页并集：旧逻辑在错误 root 上 break，会得到 0 气泡却显示「已注入」
+    for (const sel of BUBBLE_SELS) {
+      try {
+        document.querySelectorAll(sel).forEach((e) => set.add(e));
+      } catch (e) {}
+    }
+    if (!set.size) {
+      const root = firstHit(document, ROOT_SELS) || document.body;
+      try {
+        (root || document).querySelectorAll("[data-mid], .bubble").forEach((e) => {
+          const b = e.classList.contains("bubble") ? e : e.closest(".bubble");
+          if (b) set.add(b);
+        });
+      } catch (e) {}
+    }
+    return Array.from(set).filter((e) => {
+      if (!e || !(e instanceof Element)) return false;
+      if (e.classList.contains("service") || e.closest(".bubble.service, .service-msg")) return false;
+      if (e.closest(".chatlist, .sidebar-header, .chat-input, #column-left, .folders-tabs")) return false;
+      if (!e.closest("#column-center, .bubbles, .chat") && !e.getAttribute("data-mid")) return false;
+      return true;
+    });
+  };
+  const bubbleTimestamp = (bubble) => {
+    const raws = [
+      bubble.getAttribute("data-timestamp"),
+      bubble.getAttribute("data-time"),
+      bubble.querySelector("[data-timestamp]")?.getAttribute("data-timestamp"),
+      bubble.querySelector(".time")?.getAttribute("data-timestamp"),
+      bubble.querySelector(".time")?.getAttribute("title")
+    ];
+    for (const raw of raws) {
+      if (raw == null || raw === "") continue;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 1e9) return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+      const d = Date.parse(String(raw));
+      if (Number.isFinite(d) && d > 1e11) return Math.floor(d / 1000);
+    }
+    return 0;
+  };
+  const bubbleMid = (bubble) =>
+    bubble.getAttribute("data-mid")
+    || bubble.getAttribute("data-message-id")
+    || bubble.querySelector("[data-mid]")?.getAttribute("data-mid")
+    || "";
+  const bubbleText = (bubble) => {
+    const el = firstHit(bubble, TEXT_SELS);
+    if (!el) return "";
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(
+      ".time, .time-inner, .message-status, .message-time, .reactions, [data-hx-tg-translation], [data-hx-tg-media-result], [data-hx-tg-media-img-btn], [data-hx-tg-media-audio-btn]"
+    ).forEach((n) => n.remove());
+    return (clone.textContent || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim().slice(0, 8000);
+  };
+  const softMid = (peer, text, bubble) => {
+    let h = 5381;
+    const raw = peer + "|" + text.slice(0, 48) + "|" + (bubble.className || "");
+    for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
+    return "fp_" + ("00000000" + h.toString(16)).slice(-8);
   };
   const normalizePeerNum = (raw) => {
     const s = String(raw || "").replace(/^tg:/, "").trim();
@@ -193,12 +360,10 @@ const TRACE_INJECTION = String.raw`
     }
     return { title, memberCount, creator, creatorName, members };
   };
-  const emitActiveGroup = () => {
-    if (!isGroupChat()) return;
-    const chatId = peerId();
-    if (!chatId) return;
-    const groupId = chatId.startsWith("tg:") ? chatId : ("tg:" + chatId);
-    const info = collectGroupInfo(chatId);
+  const emitActiveGroup = (chatId) => {
+    if (!chatId || !isGroupChat(chatId)) return;
+    const groupId = normalizePeer(chatId);
+    const info = collectGroupInfo(groupId);
     const memberSig = (info.members || [])
       .map((m) => String(m.account || ""))
       .filter(Boolean)
@@ -225,44 +390,49 @@ const TRACE_INJECTION = String.raw`
     if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
   };
   const bubbleType = (bubble) => {
-    if (bubble.querySelector("audio, .audio, .audio-time, .voice-message")) return "voice";
+    if (bubble.querySelector("audio, .audio, .audio-time, .voice-message, .media-voice-message")) return "voice";
     if (bubble.querySelector("video, .media-video, .video-message")) return "video";
     if (bubble.querySelector("img.media-photo, .media-photo, .attachment.photo")) return "image";
-    if (bubble.querySelector(".document-container, .document, a.document-name")) return "file";
+    if (bubble.querySelector(".document-container, .document, a.document-name, .document-message")) return "file";
     return "text";
   };
-  const bubbleBody = (bubble) => {
-    const text =
-      bubble.querySelector(".message .text-content")
-      || bubble.querySelector(".text-content")
-      || bubble.querySelector(".message .translatable-message");
-    return (text?.textContent || "").trim().slice(0, 8000);
-  };
   const scan = () => {
-    const chatId = peerId();
-    if (!chatId) return;
-    const root =
-      document.querySelector(".bubbles .bubbles-inner")
-      || document.querySelector(".bubbles-inner")
-      || document.querySelector(".bubbles");
-    if (!root) return;
-    const bubbles = root.querySelectorAll(".bubble[data-mid], .bubble");
-    const group = isGroupChat();
+    let chatId = peerId();
+    const bubbles = findBubbles();
+    let queued = 0;
+    // 气泡上的 data-peer-id 兜底（避免 peerId 空导致整轮不入库）
+    if (!chatId && bubbles.length) {
+      for (const b of bubbles) {
+        const p =
+          b.getAttribute("data-peer-id")
+          || b.closest("[data-peer-id]")?.getAttribute("data-peer-id")
+          || "";
+        chatId = normalizePeer(p);
+        if (chatId) break;
+      }
+    }
+    if (!chatId) chatId = "tg:active";
+    const group = isGroupChat(chatId);
     const self = selfAccount();
     const name = peerName();
     bubbles.forEach((bubble) => {
-      const mid = bubble.getAttribute("data-mid") || bubble.getAttribute("data-message-id") || "";
-      if (!mid) return;
+      const body = bubbleText(bubble);
+      const type = bubbleType(bubble);
+      let mid = bubbleMid(bubble);
+      if (!mid) {
+        if (!body && type === "text") return;
+        mid = softMid(chatId, body || type, bubble);
+      }
       const key = chatId + "|" + mid;
       if (state.seen[key]) return;
       state.seen[key] = 1;
+      if (!body && type === "text") return;
       const fromMe =
         bubble.classList.contains("is-out")
         || bubble.classList.contains("is-outgoing")
-        || !!bubble.closest(".is-out");
-      const type = bubbleType(bubble);
-      const body = bubbleBody(bubble);
-      if (!body && type === "text") return;
+        || bubble.classList.contains("out")
+        || !!bubble.closest(".is-out, .bubble.is-out");
+      const ts = bubbleTimestamp(bubble);
       state.queue.push({
         kind: "message",
         event: "created",
@@ -272,23 +442,30 @@ const TRACE_INJECTION = String.raw`
           fromMe,
           body: body || ("[" + type + "]"),
           type,
-          timestamp: Math.floor(Date.now() / 1000),
+          // 无真实时间戳则不传：避免整批同秒触发后端 soft-dedupe 只留 1 条
+          timestamp: ts || undefined,
           isGroup: group,
           groupName: group ? name || undefined : undefined,
           selfAccount: self,
-          peerAccount: chatId.startsWith("tg:") ? chatId : ("tg_peer:" + chatId),
+          peerAccount: chatId,
           peerName: name || undefined
         }
       });
+      queued++;
       if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
     });
+    state.last_scan_peer = chatId;
+    state.last_scan_bubble_count = bubbles.length;
+    state.last_scan_queued = queued;
+    state.last_scan_at = new Date().toISOString();
     const keys = Object.keys(state.seen);
     if (keys.length > 4000) {
       keys.slice(0, keys.length - 3000).forEach((k) => { delete state.seen[k]; });
     }
-    emitActiveGroup();
+    emitActiveGroup(chatId);
   };
 
+  state.scanNow = scan;
   if (!state.scanner_started) {
     state.scanner_started = true;
     setInterval(scan, 1200);
@@ -297,9 +474,17 @@ const TRACE_INJECTION = String.raw`
       mo.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) {}
     scan();
-    emitActiveGroup();
   }
-  return { installed: true, reused: false, queue_size: state.queue.length };
+  return {
+    installed: true,
+    reused: false,
+    version: "tg-archive-v5",
+    queue_size: state.queue.length,
+    last_scan_peer: state.last_scan_peer,
+    last_scan_bubble_count: state.last_scan_bubble_count,
+    last_scan_queued: state.last_scan_queued,
+    last_scan_at: state.last_scan_at
+  };
 })()
 `;
 
@@ -307,8 +492,17 @@ const DRAIN_INJECTION = String.raw`
 (() => {
   const state = window.__hxTgArchiveTrace;
   if (!state) return { missing: true };
+  try { if (typeof state.scanNow === "function") state.scanNow(); } catch (e) {}
   const batch = state.queue.splice(0, 80);
-  return batch;
+  return {
+    events: batch,
+    version: state.version || null,
+    last_scan_peer: state.last_scan_peer || null,
+    last_scan_bubble_count: state.last_scan_bubble_count || 0,
+    last_scan_queued: state.last_scan_queued || 0,
+    last_scan_at: state.last_scan_at || null,
+    queue_size: state.queue.length
+  };
 })()
 `;
 
@@ -330,7 +524,11 @@ export class TelegramArchiveTrace {
     synced_message_count: 0,
     synced_operation_count: 0,
     synced_group_count: 0,
-    failed_sync_count: 0
+    failed_sync_count: 0,
+    last_scan_peer: null,
+    last_scan_bubble_count: 0,
+    last_scan_queued: 0,
+    last_scan_at: null
   };
 
   async start(wc: WebContentsLike, config: ArchiveTraceConfig): Promise<ArchiveTraceStatus> {
@@ -346,7 +544,11 @@ export class TelegramArchiveTrace {
       synced_message_count: 0,
       synced_operation_count: 0,
       synced_group_count: 0,
-      failed_sync_count: 0
+      failed_sync_count: 0,
+      last_scan_peer: null,
+      last_scan_bubble_count: 0,
+      last_scan_queued: 0,
+      last_scan_at: null
     };
     await this.install();
     this.timer = setInterval(() => void this.drain(), 2000);
@@ -378,13 +580,28 @@ export class TelegramArchiveTrace {
     this.config = { ...this.config, accessToken: token };
   }
 
+  private applyScanDiag(result: Record<string, unknown> | null | undefined): void {
+    if (!result || typeof result !== "object") return;
+    if (typeof result.last_scan_peer === "string" || result.last_scan_peer === null) {
+      this.status.last_scan_peer = (result.last_scan_peer as string | null) ?? null;
+    }
+    if (typeof result.last_scan_bubble_count === "number") {
+      this.status.last_scan_bubble_count = result.last_scan_bubble_count;
+    }
+    if (typeof result.last_scan_queued === "number") {
+      this.status.last_scan_queued = result.last_scan_queued;
+    }
+    if (typeof result.last_scan_at === "string" || result.last_scan_at === null) {
+      this.status.last_scan_at = (result.last_scan_at as string | null) ?? null;
+    }
+  }
+
   private async install(): Promise<void> {
     if (!this.wc || this.wc.isDestroyed()) throw new Error("tg_view_not_ready");
-    const result = (await this.wc.executeJavaScript(TRACE_INJECTION, true)) as {
-      installed?: boolean;
-    };
+    const result = (await this.wc.executeJavaScript(TRACE_INJECTION, true)) as Record<string, unknown>;
     this.installed = result?.installed === true;
     this.status.installed = this.installed;
+    this.applyScanDiag(result);
   }
 
   private async drain(): Promise<void> {
@@ -392,21 +609,56 @@ export class TelegramArchiveTrace {
     this.syncing = true;
     try {
       if (!this.installed) await this.install();
+      else {
+        // 热升级：旧版注入 peerId 为空会整轮跳过，强制换到 v3
+        try {
+          const ver = (await this.wc.executeJavaScript(
+            `window.__hxTgArchiveTrace?.version || null`,
+            true
+          )) as string | null;
+          if (ver !== "tg-archive-v5") {
+            await this.wc.executeJavaScript(
+              `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
+              true
+            );
+            await this.install();
+            // 重报以纠偏历史误标的 chat_type=group
+            this.syncedFingerprints.clear();
+            this.syncedGroupRefs.clear();
+          }
+        } catch {
+          /* ignore version probe failures */
+        }
+      }
       let drained: unknown;
       try {
         drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true);
       } catch (error) {
         this.lastError = `tg_archive_drain:${String(error)}`;
         this.status.failed_sync_count++;
-        drained = [];
+        drained = { missing: true, events: [] };
       }
-      if (!Array.isArray(drained)) {
+      // 兼容旧注入：直接返回数组
+      let eventsBatch: TgTraceEvent[] = [];
+      if (Array.isArray(drained)) {
+        eventsBatch = drained as TgTraceEvent[];
+      } else if (drained && typeof drained === "object") {
+        const obj = drained as Record<string, unknown>;
+        if (obj.missing === true) {
+          this.installed = false;
+          this.status.installed = false;
+          await this.install();
+          return;
+        }
+        this.applyScanDiag(obj);
+        if (Array.isArray(obj.events)) eventsBatch = obj.events as TgTraceEvent[];
+      } else {
         this.installed = false;
         this.status.installed = false;
         await this.install();
         return;
       }
-      const events = [...this.pendingEvents, ...(drained as TgTraceEvent[])];
+      const events = [...this.pendingEvents, ...eventsBatch];
       this.pendingEvents = [];
       for (const event of events) {
         try {
@@ -429,27 +681,31 @@ export class TelegramArchiveTrace {
   private async syncMessage(message: RawTgMessage): Promise<void> {
     const config = this.config;
     if (!config || !message.chatId || !message.id) return;
-    const fp = `tg:${message.id}`;
+    const chatId = message.chatId.startsWith("tg:") ? message.chatId : `tg:${message.chatId}`;
+    const mid = String(message.id).replace(/^tg:/, "");
+    const fp = `tg:${mid}`;
     if (this.syncedFingerprints.has(fp)) return;
     this.status.captured_message_count++;
     const body = (message.body || "").trim() || undefined;
+    const sentAt =
+      typeof message.timestamp === "number" && message.timestamp > 1e9
+        ? new Date(message.timestamp * 1000).toISOString()
+        : undefined;
     const item = {
       env_id: config.accountEnvId,
       platform: "telegram",
       chat_type: message.isGroup ? ("group" as const) : ("direct" as const),
-      conversation_id: message.chatId,
+      conversation_id: chatId,
       group_name: message.isGroup ? message.groupName || undefined : undefined,
       direction: message.fromMe ? ("out" as const) : ("in" as const),
       type: message.type || "text",
       self_account: message.selfAccount || undefined,
       self_name: message.selfName || undefined,
-      peer_account: message.peerAccount || undefined,
+      peer_account: message.peerAccount || chatId,
       peer_name: message.peerName || undefined,
       body,
       fingerprint: fp,
-      sent_at: message.timestamp
-        ? new Date(message.timestamp * 1000).toISOString()
-        : new Date().toISOString()
+      ...(sentAt ? { sent_at: sentAt } : {})
     };
     const res = await fetch(`${config.baseUrl}/archive/messages`, {
       method: "POST",
@@ -460,7 +716,7 @@ export class TelegramArchiveTrace {
       body: JSON.stringify({ items: [item] })
     });
     if (!res.ok) {
-      this.lastError = `archive_http_${res.status}`;
+      this.lastError = `archive_http_${res.status}:${config.baseUrl}`;
       throw new Error(`tg_archive_message_failed:${res.status}`);
     }
     this.syncedFingerprints.add(fp);

@@ -6,8 +6,10 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import {
+  ARCHIVE_PLATFORM_TELEGRAM,
   ARCHIVE_PLATFORM_WHATSAPP,
   externalGroupPlatformWhere,
+  isTelegramGroupPeerId,
   normalizeExternalGroupId,
   parseExternalArchivePlatform
 } from "./platform.js";
@@ -89,6 +91,29 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
           ? "im"
           : (d.platform ?? ARCHIVE_PLATFORM_WHATSAPP);
     const externalGroupId = normalizeExternalGroupId(platform, d.group_id);
+    // TG 正数 peer 是用户单聊，不能进群档案；顺带纠偏误标的消息 chat_type
+    if (platform === ARCHIVE_PLATFORM_TELEGRAM && isTelegramGroupPeerId(externalGroupId) === false) {
+      const groupRefDrop = hashForLookup(externalGroupId);
+      const conversationRef = groupRefDrop; // 与消息 conversation_id=tg:{userId} 同源哈希
+      const bogus = await prisma.archivedGroup.findUnique({
+        where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef: groupRefDrop } }
+      });
+      if (bogus) {
+        await prisma.archivedGroup.delete({ where: { id: bogus.id } }).catch(() => undefined);
+      }
+      await prisma.archivedMessage
+        .updateMany({
+          where: {
+            tenantId: u.tenant_id,
+            platform: ARCHIVE_PLATFORM_TELEGRAM,
+            conversationRef,
+            chatType: "group"
+          },
+          data: { chatType: "direct", groupNameEnc: null }
+        })
+        .catch(() => undefined);
+      return reply.send({ ok: true, data: { skipped: true, reason: "telegram_direct_peer_not_group" } });
+    }
     const groupRef = hashForLookup(externalGroupId);
     const existing = await prisma.archivedGroup.findUnique({ where: { tenantId_groupRef: { tenantId: u.tenant_id, groupRef } } });
     const now = new Date();
@@ -267,7 +292,7 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         take: pageSize
       });
       const names = await operatorNameMap(u.tenant_id, rows.map((g) => g.operatorUserId));
-      const data = rows.map((g) => ({
+      const mapped = rows.map((g) => ({
         id: g.id,
         operator_user_id: g.operatorUserId,
         operator_name: g.operatorUserId ? names.get(g.operatorUserId) ?? null : null,
@@ -279,6 +304,33 @@ export async function archiveGroupRoutes(app: FastifyInstance): Promise<void> {
         updated_at_src: g.updatedAtSrc ? g.updatedAtSrc.toISOString() : null,
         dissolved_at: g.dissolvedAt ? g.dissolvedAt.toISOString() : null, captured_at: g.capturedAt.toISOString()
       }));
+      // 历史误把 TG 单聊写成群：列表隐藏，并异步清掉脏数据 / 纠偏消息类型
+      if (platform === ARCHIVE_PLATFORM_TELEGRAM) {
+        const bogus = mapped.filter((g) => isTelegramGroupPeerId(g.group_id || "") === false);
+        if (bogus.length) {
+          void Promise.all(
+            bogus.map(async (g) => {
+              const peer = normalizeExternalGroupId(ARCHIVE_PLATFORM_TELEGRAM, String(g.group_id || ""));
+              const conversationRef = hashForLookup(peer);
+              await prisma.archivedGroup.delete({ where: { id: g.id } }).catch(() => undefined);
+              await prisma.archivedMessage
+                .updateMany({
+                  where: {
+                    tenantId: u.tenant_id,
+                    platform: ARCHIVE_PLATFORM_TELEGRAM,
+                    conversationRef,
+                    chatType: "group"
+                  },
+                  data: { chatType: "direct", groupNameEnc: null }
+                })
+                .catch(() => undefined);
+            })
+          );
+        }
+      }
+      const data = mapped.filter(
+        (g) => !(platform === ARCHIVE_PLATFORM_TELEGRAM && isTelegramGroupPeerId(g.group_id || "") === false)
+      );
       return reply.send({ ok: true, data, pagination: { page, page_size: pageSize, returned: data.length, filtered_total: total } });
     }
   );
