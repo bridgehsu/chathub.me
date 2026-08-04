@@ -465,6 +465,8 @@ export interface ArchiveExportConversation {
 
 export interface ArchiveBrowseConversation extends ArchiveExportConversation {
   subtitle?: string | null;
+  /** 合并后的全部 conversation_ref（历史 id 漂移时用于一次拉齐消息） */
+  conversation_refs?: string[];
 }
 
 export interface ArchiveBrowseMessage {

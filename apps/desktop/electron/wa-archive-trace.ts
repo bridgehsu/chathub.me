@@ -81,11 +81,13 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v34") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v35") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
-  const state = { version: "mvp7-archive-v34", queue: [], mediaById: {}, outboundMedia: [], groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  // 热升级：丢掉旧版注入
+  try { if (w.__hxArchiveTrace && w.__hxArchiveTrace.version !== "mvp7-archive-v35") w.__hxArchiveTrace = null; } catch (e) {}
+  const state = { version: "mvp7-archive-v35", queue: [], mediaById: {}, outboundMedia: [], groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -161,13 +163,30 @@ const TRACE_INJECTION = String.raw`
     const idSerialized = serializedId(msg.id);
     const idGroup = groupIdFromMessageId(idSerialized);
     if (idGroup) return idGroup;
-    const directChatId =
+    let directChatId =
       serializedId(msg.chatId)
       || serializedId(msg.chat?.id)
       || serializedId(msg.chat)
       || serializedId(msg.peerJid)
       || serializedId(msg.remote)
       || serializedId(msg.id?.remote);
+    // LID 群会话：尽量解析回 @g.us，避免同一群拆成 lid / g.us 两个会话
+    if (directChatId && directChatId.indexOf("@lid") >= 0) {
+      try {
+        const chat = readChat(directChatId);
+        const meta = resolveGroupMetadata(directChatId, chat);
+        const candidates = [
+          serializedId(meta.id),
+          serializedId(meta.groupId),
+          serializedId(chat?.id),
+          serializedId(chat?.groupMetadata?.id)
+        ];
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[i];
+          if (c && c.endsWith("@g.us")) return c;
+        }
+      } catch (e) {}
+    }
     if (directChatId) return directChatId;
     const from = serializedId(msg.from) || readString(msg.from);
     const to = serializedId(msg.to) || readString(msg.to);
@@ -893,8 +912,12 @@ const TRACE_INJECTION = String.raw`
     const to = serializedId(msg.to) || readString(msg.to);
     const author = serializedId(msg.author) || readString(msg.author);
     const self = getSelf();
-    const isGroup = chatId.endsWith("@g.us");
     const chat = chatId ? readChat(chatId) : { title: "", memberCount: undefined, creator: "", creatorName: "" };
+    const meta = chatId ? resolveGroupMetadata(chatId, chat) : {};
+    const isGroup =
+      chatId.endsWith("@g.us")
+      || !!(meta && (meta.participants || meta.groupId || meta.__x_participants || meta.subject || meta.descId))
+      || !!(chat && (chat.isGroup === true || chat.__x_isGroup === true || chat.groupMetadata));
     const caption = readString(msg.caption) || "";
     const rawBody = readString(msg.body) || readString(msg.__x_body) || readString(msg.conversation) || readString(msg.text);
     const type = readString(msg.type) || readString(msg.__x_type) || "chat";

@@ -4,6 +4,7 @@
  */
 import { getPrisma } from "../db.js";
 import { decryptJson } from "../crypto/encryption.js";
+import { mergeBrowseConversations, pickBestPeerName } from "./browse-merge.js";
 
 const dec = (v: string | null): string | null => {
   if (v == null) return null;
@@ -17,7 +18,7 @@ const dec = (v: string | null): string | null => {
 function looksLikeWaId(value: string | null | undefined): boolean {
   if (!value) return false;
   const t = value.trim();
-  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t);
+  return /@(c\.us|g\.us|lid|s\.whatsapp\.net)$/i.test(t) || /^\d{6,}$/.test(t) || /^\+?\d[\d\s()-]{6,}$/.test(t);
 }
 
 function displayPersonLabel(name: string | null | undefined, fallback: string): string {
@@ -86,6 +87,24 @@ export async function listBrowseOperators(input: {
     .sort((a, b) => (b.last_captured_at || "").localeCompare(a.last_captured_at || ""));
 }
 
+type BrowseConversationCard = {
+  conversation_ref: string;
+  conversation_refs: string[];
+  chat_type: "direct" | "group";
+  title: string;
+  subtitle: string;
+  operator_user_id: string;
+  operator_name: string | null;
+  platform: string | null;
+  self_name: string | null;
+  peer_name: string | null;
+  self_account: string | null;
+  peer_account: string | null;
+  group_name: string | null;
+  message_count: number;
+  last_at: string | null;
+};
+
 export async function listBrowseConversations(input: {
   tenantId: string;
   platformWhere: BrowsePlatformWhere;
@@ -116,7 +135,7 @@ export async function listBrowseConversations(input: {
   const operatorName = names.get(input.operatorUserId) ?? null;
   const csLabel = displayPersonLabel(operatorName, input.personFallback);
 
-  return Promise.all(
+  const cards: BrowseConversationCard[] = await Promise.all(
     capped.map(async (g) => {
       const samples = await prisma.archivedMessage.findMany({
         where: {
@@ -127,30 +146,34 @@ export async function listBrowseConversations(input: {
           ...input.platformWhere
         },
         orderBy: [{ sentAt: "desc" }, { capturedAt: "desc" }],
-        take: 20
+        take: 40
       });
-      const sample = samples[0] ?? null;
-      let peerName: string | null = null;
       let selfName: string | null = null;
       let selfAccount: string | null = null;
       let peerAccount: string | null = null;
       let groupName: string | null = null;
+      const peerNameCandidates: Array<string | null> = [];
       for (const row of samples) {
         selfName = selfName ?? dec(row.selfNameEnc);
         selfAccount = selfAccount ?? dec(row.selfAccountEnc);
-        peerAccount = peerAccount ?? dec(row.peerAccountEnc);
-        groupName = groupName ?? dec(row.groupNameEnc);
-        const pn = dec(row.peerNameEnc);
-        if (
-          !peerName
-          && pn
-          && !looksLikeWaId(pn)
-          && (input.chatType !== "group" || pn !== (groupName || ""))
-        ) {
-          peerName = pn;
+        const pa = dec(row.peerAccountEnc);
+        // 群会话优先记住 @g.us 样本，便于判定「强身份」
+        if (!peerAccount) peerAccount = pa;
+        else if (input.chatType === "group" && pa?.endsWith("@g.us") && !peerAccount.endsWith("@g.us")) {
+          peerAccount = pa;
+        } else if (input.chatType === "direct" && pa && !peerAccount) {
+          peerAccount = pa;
         }
+        groupName = groupName ?? dec(row.groupNameEnc);
+        peerNameCandidates.push(dec(row.peerNameEnc));
       }
-      if (!peerName && sample) peerName = dec(sample.peerNameEnc);
+      const peerName =
+        pickBestPeerName(peerNameCandidates, {
+          exclude: input.chatType === "group" ? groupName : null,
+          looksLikeWaId
+        })
+        || peerNameCandidates.find((n) => n && !looksLikeWaId(n) && n !== (groupName || ""))
+        || null;
       const peerLabel = displayPersonLabel(peerName, "对方");
       const title =
         input.chatType === "group"
@@ -160,6 +183,7 @@ export async function listBrowseConversations(input: {
       const platform = resolvePlatformLabel(input);
       return {
         conversation_ref: g.conversationRef,
+        conversation_refs: [g.conversationRef],
         chat_type: input.chatType,
         title,
         subtitle:
@@ -179,6 +203,9 @@ export async function listBrowseConversations(input: {
       };
     })
   );
+
+  // 弱身份孤儿并入同名主会话（不误并两个同名真群）
+  return mergeBrowseConversations(cards);
 }
 
 export async function listBrowseConversationMessages(input: {
@@ -186,16 +213,22 @@ export async function listBrowseConversationMessages(input: {
   platformWhere: BrowsePlatformWhere;
   operatorUserId: string;
   conversationRef: string;
+  /** 合并会话：同一会话的多个 conversation_ref */
+  conversationRefs?: string[];
   limit: number;
   beforeSentAt?: string;
   beforeId?: string;
 }) {
   const prisma = getPrisma();
   const limit = Math.min(Math.max(input.limit || 40, 1), 100);
+  const refs = [...new Set([
+    input.conversationRef,
+    ...(input.conversationRefs || [])
+  ].map((r) => String(r || "").trim()).filter(Boolean))];
   const where: Record<string, unknown> = {
     tenantId: input.tenantId,
     operatorUserId: input.operatorUserId,
-    conversationRef: input.conversationRef,
+    conversationRef: refs.length === 1 ? refs[0] : { in: refs },
     ...input.platformWhere
   };
 
