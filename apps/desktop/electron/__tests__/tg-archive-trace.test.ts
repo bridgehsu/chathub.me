@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v13 injection that does not invent tg:active chat ids", () => {
-    expect(src).toContain("tg-archive-v13");
+  it("uses v14 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v14");
     expect(src).not.toContain('chatId = "tg:active"');
     expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
@@ -36,8 +36,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v13", () => {
-    expect(src).toContain('ver !== "tg-archive-v13"');
+  it("hot-upgrades older page injections that are not v14", () => {
+    expect(src).toContain('ver !== "tg-archive-v14"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -95,12 +95,29 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("解开 __pending_upload__ 死锁");
   });
 
-  it("pre-uploads TG files from main seed because DOM has no blob", () => {
+  it("archives outbound files at send time via MinIO, not DOM bytes", () => {
+    expect(src).toContain("archiveOutboundFileAtSendTime");
+    expect(src).toContain("recentSendFiles");
+    expect(src).toContain("claimRecentSendFile");
+    expect(src).toContain("attachUrlToPendingOutboundFiles");
+    expect(src).toContain("readActiveChatContext");
+    expect(src).toContain("tg:sendfile:");
     expect(src).toContain("ensureFilePreUpload");
     expect(src).toContain("attachDownloadCapture");
     expect(src).toContain("will-download");
-    expect(src).toContain("TG DOM 无 blob");
+    expect(src).toContain("无 blob");
     expect(src).toContain("ingestCapturedDownload");
+    expect(src).toContain("finishOutboundFileArchive");
+    expect(src).toContain("主进程字节直传 MinIO");
+  });
+
+  it("captures native Document file picker and uploads picked PDF at send time", () => {
+    expect(src).toContain("pickedFiles");
+    expect(src).toContain("ingestPickedFile");
+    expect(src).toContain("forceNextAttachType");
+    expect(src).toContain("consumePickedOutboundFiles");
+    expect(src).toContain("showOpenFilePicker");
+    expect(src).toContain("拦截原生");
   });
 
   it("requeues media when still missing bytes after reactions", () => {

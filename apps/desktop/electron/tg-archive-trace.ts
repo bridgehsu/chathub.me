@@ -2,8 +2,9 @@
  * Telegram Web 归档抓取（Phase 3）：DOM 扫描可见气泡 → POST /archive/messages。
  * 无 WA Store；指纹 tg:{mid}；正文仅入库、不进诊断日志。
  * 图片/视频/语音/贴纸：DOM 抽字节 → archive-media-queue。
- * 文件（PDF/txt 等）：TG 点击只能本地下载、无 blob —— 素材 seed 预上传 + will-download 捕获。
+ * 文件（PDF/txt 等）：发送时主进程持有字节 → 直传 MinIO 入库；DOM 只用于会话 id，读不到文件内容。
  */
+import { createHash } from "node:crypto";
 import { app, type Session, type WebContents } from "electron";
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -83,13 +84,13 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  // v13：peer 规范化（减轻重登双会话）；文件归档沿用 v12
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v13") {
+  // v14：拦截原生 Document/附件选文件，发送时捕获字节（DOM 读不到 PDF）
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v14") {
     try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
     return {
       installed: true,
       reused: true,
-      version: "tg-archive-v13",
+      version: "tg-archive-v14",
       queue_size: w.__hxTgArchiveTrace.queue.length,
       last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
       last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
@@ -99,7 +100,7 @@ const TRACE_INJECTION = String.raw`
   }
   try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v13",
+    version: "tg-archive-v14",
     queue: [],
     seen: {},
     groupSnapshots: {},
@@ -108,6 +109,9 @@ const TRACE_INJECTION = String.raw`
     softMidSeq: {},
     bubbleKeys: new WeakMap(),
     outboundMedia: [],
+    /** 原生附件选中的文件：主进程 drain 时取走上传 MinIO */
+    pickedFiles: [],
+    forceNextAttachType: null,
     installed_at: new Date().toISOString(),
     scanner_started: false,
     scanNow: null,
@@ -610,13 +614,38 @@ const TRACE_INJECTION = String.raw`
       : ".bin";
     return "tg-" + type + ext;
   };
+  const namesLooselyMatch = (a, b) => {
+    const na = String(a || "").trim().toLowerCase().replace(/\\s+/g, " ");
+    const nb = String(b || "").trim().toLowerCase().replace(/\\s+/g, " ");
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (na.indexOf(nb) >= 0 || nb.indexOf(na) >= 0) return true;
+    for (const sep of ["...", "…"]) {
+      if (na.indexOf(sep) >= 0) {
+        const parts = na.split(sep);
+        if (parts[0] && parts[1] && nb.indexOf(parts[0]) === 0 && nb.lastIndexOf(parts[1]) === nb.length - parts[1].length) return true;
+      }
+      if (nb.indexOf(sep) >= 0) {
+        const parts = nb.split(sep);
+        if (parts[0] && parts[1] && na.indexOf(parts[0]) === 0 && na.lastIndexOf(parts[1]) === na.length - parts[1].length) return true;
+      }
+    }
+    return false;
+  };
   const extractMediaFromBubble = async (bubble, type) => {
-    // 桌面端刚发出的素材优先
+    // 桌面端刚发出的素材 / 原生附件选文件优先
     try {
       if (Array.isArray(state.outboundMedia) && state.outboundMedia.length) {
         const now = Date.now();
         state.outboundMedia = state.outboundMedia.filter((m) => m && now - (m.at || 0) < 180000);
-        const idx = state.outboundMedia.findIndex((m) => String(m.type || "") === type);
+        const nameHint = type === "file" ? documentFilename(bubble) : "";
+        let idx = -1;
+        if (nameHint) {
+          idx = state.outboundMedia.findIndex((m) =>
+            String(m.type || "") === type && namesLooselyMatch(m.filename, nameHint) && m.base64
+          );
+        }
+        if (idx < 0) idx = state.outboundMedia.findIndex((m) => String(m.type || "") === type && m.base64);
         if (idx >= 0) {
           const hit = state.outboundMedia.splice(idx, 1)[0];
           if (hit && hit.base64) {
@@ -881,6 +910,104 @@ const TRACE_INJECTION = String.raw`
   };
 
   state.scanNow = scan;
+
+  // 拦截原生「Document / Photo or Video」选文件：此时页面有 File 对象，气泡 DOM 日后读不到 PDF 字节
+  const MAX_PICK_BYTES = 40 * 1024 * 1024;
+  const guessAttachType = (file, forced) => {
+    if (forced === "file" || forced === "image" || forced === "video" || forced === "voice") return forced;
+    const mime = String(file && file.type || "").toLowerCase();
+    const name = String(file && file.name || "").toLowerCase();
+    if (/\\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv|json)$/i.test(name)) return "file";
+    if (mime.indexOf("image/") === 0) return "image";
+    if (mime.indexOf("video/") === 0) return "video";
+    if (mime.indexOf("audio/") === 0) return "voice";
+    if (/^application\\//i.test(mime) || mime === "text/plain") return "file";
+    return "file";
+  };
+  const ingestPickedFile = (file, forcedType) => {
+    if (!file || typeof file.size !== "number") return;
+    if (file.size <= 0 || file.size > MAX_PICK_BYTES) return;
+    const type = guessAttachType(file, forcedType);
+    const filename = String(file.name || ("tg-" + type + ".bin")).slice(0, 180);
+    const mime = String(file.type || "application/octet-stream");
+    void (async () => {
+      try {
+        const buf = await file.arrayBuffer();
+        const base64 = bytesToBase64(new Uint8Array(buf));
+        if (!base64) return;
+        const entry = { base64, mime, filename, type, at: Date.now() };
+        if (!Array.isArray(state.outboundMedia)) state.outboundMedia = [];
+        state.outboundMedia.push(entry);
+        if (state.outboundMedia.length > 20) state.outboundMedia.splice(0, state.outboundMedia.length - 20);
+        if (!Array.isArray(state.pickedFiles)) state.pickedFiles = [];
+        // 文件：交给主进程发送时直传 MinIO；图/视频仍走 DOM 抽字节 + outboundMedia
+        if (type === "file") {
+          state.pickedFiles.push({ base64, mime, filename, type, at: Date.now() });
+          if (state.pickedFiles.length > 12) state.pickedFiles.splice(0, state.pickedFiles.length - 12);
+        }
+      } catch (e) {}
+    })();
+  };
+  const ingestFileList = (list, forcedType) => {
+    try {
+      Array.from(list || []).forEach((f) => ingestPickedFile(f, forcedType));
+    } catch (e) {}
+  };
+  try {
+    document.addEventListener("click", (ev) => {
+      try {
+        const t = ev.target;
+        const item = t && t.closest
+          ? t.closest(".btn-menu-item, [role='menuitem'], .menu-horizontal-div-item, .btn-menu .btn-menu-item")
+          : null;
+        const text = String((item && (item.textContent || item.getAttribute("aria-label"))) || "").toLowerCase();
+        if (!text) return;
+        if (text.indexOf("document") >= 0 || text.indexOf("文件") >= 0 || text.indexOf("файл") >= 0) {
+          state.forceNextAttachType = "file";
+        } else if (
+          text.indexOf("photo") >= 0 || text.indexOf("video") >= 0
+          || text.indexOf("图片") >= 0 || text.indexOf("视频") >= 0
+          || text.indexOf("фото") >= 0 || text.indexOf("видео") >= 0
+        ) {
+          state.forceNextAttachType = null;
+        }
+      } catch (e) {}
+    }, true);
+    document.addEventListener("change", (ev) => {
+      try {
+        const el = ev.target;
+        if (!el || el.tagName !== "INPUT" || String(el.type || "").toLowerCase() !== "file") return;
+        const forced = state.forceNextAttachType;
+        state.forceNextAttachType = null;
+        ingestFileList(el.files, forced);
+      } catch (e) {}
+    }, true);
+    document.addEventListener("drop", (ev) => {
+      try {
+        const dt = ev.dataTransfer;
+        if (!dt || !dt.files || !dt.files.length) return;
+        ingestFileList(dt.files, null);
+      } catch (e) {}
+    }, true);
+    if (typeof w.showOpenFilePicker === "function") {
+      const origPicker = w.showOpenFilePicker.bind(w);
+      w.showOpenFilePicker = async function (...args) {
+        const handles = await origPicker(...args);
+        const forced = state.forceNextAttachType;
+        state.forceNextAttachType = null;
+        try {
+          for (const h of handles || []) {
+            if (h && typeof h.getFile === "function") {
+              const file = await h.getFile();
+              ingestPickedFile(file, forced);
+            }
+          }
+        } catch (e) {}
+        return handles;
+      };
+    }
+  } catch (e) {}
+
   if (!state.scanner_started) {
     state.scanner_started = true;
     setInterval(scan, 1200);
@@ -893,7 +1020,7 @@ const TRACE_INJECTION = String.raw`
   return {
     installed: true,
     reused: false,
-    version: "tg-archive-v13",
+    version: "tg-archive-v14",
     queue_size: state.queue.length,
     last_scan_peer: state.last_scan_peer,
     last_scan_bubble_count: state.last_scan_bubble_count,
@@ -967,6 +1094,15 @@ export class TelegramArchiveTrace {
     filename?: string;
   }>();
   private downloadHookAttached = false;
+  /** 发送时已上传的文件：DOM 扫描到同名出站文件时直接用 URL，勿再等 blob */
+  private recentSendFiles: Array<{
+    filename: string;
+    url: string;
+    chatId: string;
+    fingerprint: string;
+    sentAt: string;
+    at: number;
+  }> = [];
   private status: ArchiveTraceStatus = {
     enabled: false,
     installed: false,
@@ -1070,6 +1206,7 @@ export class TelegramArchiveTrace {
     this.pendingOutboundMedia = [];
     this.preUploadedFiles = [];
     this.fileIngestByFingerprint.clear();
+    this.recentSendFiles = [];
     this.status.enabled = false;
     this.status.installed = false;
     return this.getStatus();
@@ -1121,9 +1258,9 @@ export class TelegramArchiveTrace {
     if (this.pendingOutboundMedia.length > 20) {
       this.pendingOutboundMedia.splice(0, this.pendingOutboundMedia.length - 20);
     }
-    // 文件：主进程预上传 MinIO（TG 点下载不会产生可 fetch 的 blob）
+    // 文件：主进程同步预上传（勿 fire-and-forget，否则消息同步时 URL 常还没好）
     if (type === "file") {
-      void this.ensureFilePreUpload({ base64, mime, filename });
+      await this.ensureFilePreUpload({ base64, mime, filename });
     }
     if (!this.wc || this.wc.isDestroyed()) return true;
     // 大文件勿注入页面：2MB+ base64 的 executeJavaScript 易卡住，且热升级窗口会丢 seed
@@ -1221,6 +1358,7 @@ export class TelegramArchiveTrace {
   private async uploadBytesToArchive(bytes: Buffer, filename: string, mime: string): Promise<string> {
     const config = this.config;
     if (!config) throw new Error("tg_archive_not_configured");
+    if (!config.accessToken) throw new Error("tg_archive_no_token");
     const form = new FormData();
     form.append("chat_type", "direct");
     form.append("conversation_id", "tg:preupload");
@@ -1228,13 +1366,24 @@ export class TelegramArchiveTrace {
     form.append("env_id", config.accountEnvId || "unknown");
     form.append("remark", "TG文件预上传");
     const fileBytes = new Uint8Array(bytes);
-    form.append("file", new Blob([fileBytes], { type: mime || "application/octet-stream" }), filename || "tg-file.bin");
+    const safeName = (filename || "tg-file.bin").replace(/[^\w.\-()+@\u4e00-\u9fff]/g, "_").slice(0, 180) || "tg-file.bin";
+    // Electron/Node：Blob + filename；部分环境 File 更稳
+    try {
+      const file = new File([fileBytes], safeName, { type: mime || "application/octet-stream" });
+      form.append("file", file, safeName);
+    } catch {
+      const blob = new Blob([fileBytes], { type: mime || "application/octet-stream" });
+      form.append("file", blob, safeName);
+    }
     const res = await fetch(`${config.baseUrl}/archive/upload-file`, {
       method: "POST",
       headers: { authorization: `Bearer ${config.accessToken}` },
       body: form
     });
-    if (!res.ok) throw new Error(`tg_file_preupload_failed:${res.status}`);
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`tg_file_preupload_failed:${res.status}:${text.slice(0, 160)}`);
+    }
     const json = (await res.json()) as { ok?: boolean; data?: { url?: string } };
     const url = json?.data?.url;
     if (!json?.ok || !url) throw new Error("tg_file_preupload_invalid_response");
@@ -1390,6 +1539,383 @@ export class TelegramArchiveTrace {
     }
   }
 
+  /**
+   * 素材发送时调用（不依赖 DOM 文件内容）：
+   * 1) 主进程字节 → MinIO
+   * 2) 只从页面读当前会话 peer（不是文件）
+   * 3) 优先绑到已扫描的 pending 气泡；否则直接以最终 URL 入库
+   */
+  async archiveOutboundFileAtSendTime(input: {
+    base64: string;
+    mime?: string;
+    filename: string;
+  }): Promise<{ ok: boolean; url?: string; fingerprint?: string; error?: string }> {
+    const config = this.config;
+    if (!config) return { ok: false, error: "tg_archive_not_configured" };
+    const filename = String(input.filename || "").trim() || "tg-file.bin";
+    const mime = input.mime || "application/octet-stream";
+    const base64 = String(input.base64 || "").trim();
+    if (!base64) return { ok: false, error: "tg_file_empty" };
+
+    let url: string;
+    try {
+      url = await this.uploadBytesToArchive(Buffer.from(base64, "base64"), filename, mime);
+    } catch (error) {
+      const msg = String(error);
+      this.lastError = msg;
+      this.status.failed_sync_count++;
+      return { ok: false, error: msg };
+    }
+
+    this.preUploadedFiles = this.preUploadedFiles.filter((m) => Date.now() - m.at < 180000);
+    this.preUploadedFiles.push({
+      filename,
+      mime,
+      base64,
+      url,
+      uploading: false,
+      at: Date.now()
+    });
+    if (this.preUploadedFiles.length > 20) {
+      this.preUploadedFiles.splice(0, this.preUploadedFiles.length - 20);
+    }
+
+    // 尝试把 URL 绑到 DOM 已扫到的 pending 文件气泡（避免双行）
+    try {
+      await this.drain();
+    } catch {
+      /* ignore */
+    }
+    const attached = await this.attachUrlToPendingOutboundFiles(filename, url);
+    if (attached.count > 0) {
+      this.rememberRecentSendFile({
+        filename,
+        url,
+        chatId: attached.chatId || "tg:unknown",
+        fingerprint: attached.fingerprint || `tg:sendfile:attached:${Date.now().toString(36)}`,
+        sentAt: new Date().toISOString()
+      });
+      this.takePendingOutbound("file");
+      this.lastError = null;
+      return { ok: true, url, fingerprint: attached.fingerprint };
+    }
+
+    const chat = await this.readActiveChatContext();
+    if (!chat?.chatId || chat.chatId === "tg:active") {
+      this.pendingOutboundMedia.push({ base64, mime, filename, type: "file", at: Date.now() });
+      this.rememberRecentSendFile({
+        filename,
+        url,
+        chatId: "tg:unknown",
+        fingerprint: `tg:sendfile:pending:${Date.now().toString(36)}`,
+        sentAt: new Date().toISOString()
+      });
+      return { ok: false, url, error: "tg_no_active_chat" };
+    }
+
+    const sentAt = new Date().toISOString();
+    const fp = `tg:sendfile:${createHash("sha256")
+      .update([chat.chatId, filename, url, String(Math.floor(Date.now() / 1000))].join("|"))
+      .digest("hex")
+      .slice(0, 24)}`;
+
+    try {
+      await this.ingestArchivedItem({
+        env_id: config.accountEnvId,
+        platform: "telegram",
+        chat_type: chat.isGroup ? "group" : "direct",
+        conversation_id: chat.chatId,
+        group_name: chat.isGroup ? chat.peerName || undefined : undefined,
+        direction: "out",
+        type: "file",
+        self_account: chat.selfAccount || undefined,
+        peer_account: chat.chatId,
+        peer_name: chat.peerName || undefined,
+        body: url,
+        fingerprint: fp,
+        sent_at: sentAt
+      });
+    } catch (error) {
+      const msg = String(error);
+      this.lastError = msg;
+      this.status.failed_sync_count++;
+      this.rememberRecentSendFile({ filename, url, chatId: chat.chatId, fingerprint: fp, sentAt });
+      return { ok: false, url, error: msg };
+    }
+
+    this.messageBodiesByFingerprint.set(fp, url);
+    this.messageTypesByFingerprint.set(fp, "file");
+    this.syncedFingerprints.add(fp);
+    this.status.synced_message_count++;
+    this.lastError = null;
+    this.takePendingOutbound("file");
+    this.rememberRecentSendFile({ filename, url, chatId: chat.chatId, fingerprint: fp, sentAt });
+    return { ok: true, url, fingerprint: fp };
+  }
+
+  private rememberRecentSendFile(entry: {
+    filename: string;
+    url: string;
+    chatId: string;
+    fingerprint: string;
+    sentAt: string;
+  }): void {
+    this.recentSendFiles = this.recentSendFiles.filter((m) => Date.now() - m.at < 180000);
+    this.recentSendFiles.push({ ...entry, at: Date.now() });
+    if (this.recentSendFiles.length > 30) {
+      this.recentSendFiles.splice(0, this.recentSendFiles.length - 30);
+    }
+  }
+
+  /** 把 MinIO URL 写回已入库的 pending 出站文件行 */
+  private async attachUrlToPendingOutboundFiles(
+    filename: string,
+    url: string
+  ): Promise<{ count: number; chatId?: string; fingerprint?: string }> {
+    if (!this.config || !url) return { count: 0 };
+    let attached = 0;
+    let chatId: string | undefined;
+    let fingerprint: string | undefined;
+    for (const [fp, body] of [...this.messageBodiesByFingerprint.entries()]) {
+      const typ = this.messageTypesByFingerprint.get(fp) || "";
+      if (typ && typ !== "file") continue;
+      const ctx = this.fileIngestByFingerprint.get(fp);
+      const pendingName =
+        ctx?.filename
+        || (typeof body === "string" && body.includes("\n")
+          ? body.split(/\r?\n/).slice(1).join(" ").trim()
+          : "");
+      if (pendingName) {
+        if (!this.fileNamesLooselyMatch(pendingName, filename)) continue;
+      } else if (!ctx || ctx.direction !== "out") {
+        continue;
+      }
+      const bodyStr = String(body || "");
+      if (/^https?:\/\//i.test(bodyStr.split(/\r?\n/)[0] || "")) continue;
+      if (!this.isPendingDiskBody(bodyStr) && bodyStr !== "__pending_upload__") continue;
+      if (!ctx) continue;
+      try {
+        await this.ingestArchivedItem({
+          env_id: this.config.accountEnvId,
+          platform: "telegram",
+          chat_type: ctx.chat_type,
+          conversation_id: ctx.conversation_id,
+          group_name: ctx.group_name,
+          direction: ctx.direction,
+          type: "file",
+          self_account: ctx.self_account,
+          self_name: ctx.self_name,
+          peer_account: ctx.peer_account,
+          peer_name: ctx.peer_name,
+          body: url,
+          fingerprint: fp,
+          ...(ctx.sent_at ? { sent_at: ctx.sent_at } : {})
+        });
+        this.messageBodiesByFingerprint.set(fp, url);
+        this.messageTypesByFingerprint.set(fp, "file");
+        this.syncedFingerprints.add(fp);
+        this.fileIngestByFingerprint.delete(fp);
+        this.mediaRetryCount.delete(fp);
+        this.status.synced_message_count++;
+        attached++;
+        chatId = ctx.conversation_id;
+        fingerprint = fp;
+      } catch (error) {
+        this.lastError = String(error);
+      }
+    }
+    return { count: attached, chatId, fingerprint };
+  }
+
+  private async readActiveChatContext(): Promise<{
+    chatId: string;
+    peerName: string;
+    selfAccount: string;
+    isGroup: boolean;
+  } | null> {
+    if (!this.wc || this.wc.isDestroyed()) return null;
+    try {
+      const got = (await this.wc.executeJavaScript(
+        `(() => {
+          const w = window;
+          const norm = (raw) => {
+            const s = String(raw == null ? "" : raw).trim();
+            if (!s || s === "0" || s === "active" || s === "tg:active" || s === "tg:0") return "";
+            const bare = s.replace(/^tg:/i, "").replace(/^peer[_-]?/i, "").replace(/^u[_-]?/i, "").trim();
+            if (/^-?\\d+$/.test(bare)) return "tg:" + bare;
+            return s.startsWith("tg:") ? s : ("tg:" + s);
+          };
+          let chatId = "";
+          try {
+            chatId = norm(w.appImManager?.chat?.peerId || w.appImManager?.peerId || w.RootScope?.activePeerId || "");
+          } catch (e) {}
+          if (!chatId) {
+            const chat = document.querySelector(".chat.tabs-tab.active, .chat.active, #column-center .chat");
+            chatId = norm(chat?.getAttribute("data-peer-id") || chat?.getAttribute("data-chat-id") || "");
+          }
+          if (!chatId) return null;
+          const peer = String(chatId).replace(/^tg:/i, "");
+          const isGroup = /^-\\d+$/.test(peer);
+          let peerName = "";
+          try {
+            const el = document.querySelector("#column-center .sidebar-header .peer-title, .chat-info .peer-title, .peer-title");
+            peerName = (el?.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 120);
+          } catch (e) {}
+          let selfAccount = "tg:self";
+          try {
+            const auth = w.appImManager?.apiManager?.userAuth || w.appUsersManager?.getSelf?.() || null;
+            const id = auth?.id || auth?.userId || auth?.user_id;
+            if (id != null) selfAccount = "tg:" + String(id);
+          } catch (e) {}
+          return { chatId, peerName, selfAccount, isGroup };
+        })()`,
+        true
+      )) as { chatId?: string; peerName?: string; selfAccount?: string; isGroup?: boolean } | null;
+      if (!got?.chatId) return null;
+      return {
+        chatId: String(got.chatId),
+        peerName: String(got.peerName || ""),
+        selfAccount: String(got.selfAccount || "tg:self"),
+        isGroup: got.isGroup === true
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private claimRecentSendFile(chatId: string, filename?: string): { url: string; fingerprint: string; sentAt: string } | null {
+    const now = Date.now();
+    this.recentSendFiles = this.recentSendFiles.filter((m) => now - m.at < 180000);
+    const chat = chatId.startsWith("tg:") ? chatId : `tg:${chatId}`;
+    const hit = this.recentSendFiles.find((m) => {
+      const chatOk =
+        m.chatId === chat
+        || m.chatId === chatId
+        || m.chatId === "tg:unknown"
+        || !m.chatId;
+      if (!chatOk) return false;
+      if (filename && !this.fileNamesLooselyMatch(m.filename, filename)) return false;
+      return Boolean(m.url);
+    });
+    return hit ? { url: hit.url, fingerprint: hit.fingerprint, sentAt: hit.sentAt } : null;
+  }
+
+  /**
+   * 素材发送后调用：确保文件已有 MinIO URL，并强制绑到最近一条 pending 文件消息。
+   * TG DOM 无法读文件字节，必须走这条主进程路径。
+   */
+  async finishOutboundFileArchive(input: {
+    filename: string;
+    mime?: string;
+    base64?: string;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; url?: string; error?: string }> {
+    const filename = String(input.filename || "").trim() || "tg-file.bin";
+    const mime = input.mime || "application/octet-stream";
+    const timeoutMs = Math.max(3000, input.timeoutMs || 25000);
+    const deadline = Date.now() + timeoutMs;
+
+    let pre = this.findPreUploaded(filename);
+    if ((!pre || !pre.url) && input.base64) {
+      await this.ensureFilePreUpload({ base64: input.base64, mime, filename });
+      pre = this.findPreUploaded(filename);
+    }
+    if (!pre?.url) {
+      const seed = this.peekPendingOutbound("file");
+      const b64 = seed?.base64 || pre?.base64 || input.base64;
+      if (b64) {
+        try {
+          const url = await this.uploadBytesToArchive(Buffer.from(b64, "base64"), filename, mime);
+          const entry = this.findPreUploaded(filename);
+          if (entry) {
+            entry.url = url;
+            entry.uploading = false;
+          } else {
+            this.preUploadedFiles.push({
+              filename,
+              mime,
+              base64: b64,
+              url,
+              uploading: false,
+              at: Date.now()
+            });
+          }
+          pre = this.findPreUploaded(filename);
+        } catch (error) {
+          const msg = String(error);
+          this.lastError = msg;
+          return { ok: false, error: msg };
+        }
+      }
+    }
+
+    if (!pre?.url) {
+      return { ok: false, error: this.lastError || "tg_file_url_missing" };
+    }
+    const url = pre.url;
+
+    while (Date.now() < deadline) {
+      try {
+        await this.drain();
+      } catch {
+        /* ignore */
+      }
+      const attached = await this.attachUrlToPendingOutboundFiles(filename, url);
+      let alreadyDone = 0;
+      for (const body of this.messageBodiesByFingerprint.values()) {
+        if (String(body || "").split(/\r?\n/)[0] === url) alreadyDone++;
+      }
+      if (attached.count > 0 || alreadyDone > 0) {
+        this.takePendingOutbound("file");
+        this.preUploadedFiles = this.preUploadedFiles.filter(
+          (m) => !this.fileNamesLooselyMatch(m.filename, filename)
+        );
+        this.lastError = null;
+        return { ok: true, url };
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    // 超时未见到气泡：仍以发送时字节入库，避免永久「正在落盘」
+    if (this.config) {
+      const chat = await this.readActiveChatContext();
+      if (chat?.chatId && chat.chatId !== "tg:active") {
+        const sentAt = new Date().toISOString();
+        const fp = `tg:sendfile:${createHash("sha256")
+          .update([chat.chatId, filename, url, String(Math.floor(Date.now() / 1000))].join("|"))
+          .digest("hex")
+          .slice(0, 24)}`;
+        try {
+          await this.ingestArchivedItem({
+            env_id: this.config.accountEnvId,
+            platform: "telegram",
+            chat_type: chat.isGroup ? "group" : "direct",
+            conversation_id: chat.chatId,
+            group_name: chat.isGroup ? chat.peerName || undefined : undefined,
+            direction: "out",
+            type: "file",
+            self_account: chat.selfAccount || undefined,
+            peer_account: chat.chatId,
+            peer_name: chat.peerName || undefined,
+            body: url,
+            fingerprint: fp,
+            sent_at: sentAt
+          });
+          this.messageBodiesByFingerprint.set(fp, url);
+          this.messageTypesByFingerprint.set(fp, "file");
+          this.syncedFingerprints.add(fp);
+          this.rememberRecentSendFile({ filename, url, chatId: chat.chatId, fingerprint: fp, sentAt });
+          this.takePendingOutbound("file");
+          this.status.synced_message_count++;
+          this.lastError = null;
+          return { ok: true, url };
+        } catch (error) {
+          this.lastError = String(error);
+        }
+      }
+    }
+    return { ok: false, url, error: this.lastError || "tg_file_message_not_seen" };
+  }
+
   private applyScanDiag(result: Record<string, unknown> | null | undefined): void {
     if (!result || typeof result !== "object") return;
     if (typeof result.last_scan_peer === "string" || result.last_scan_peer === null) {
@@ -1426,7 +1952,7 @@ export class TelegramArchiveTrace {
             `window.__hxTgArchiveTrace?.version || null`,
             true
           )) as string | null;
-          if (ver !== "tg-archive-v13") {
+          if (ver !== "tg-archive-v14") {
             await this.wc.executeJavaScript(
               `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
               true
@@ -1474,6 +2000,12 @@ export class TelegramArchiveTrace {
       }
       const events = [...this.pendingEvents, ...eventsBatch];
       this.pendingEvents = [];
+      // 原生 Document 选文件：优先发送时上传，再 sync 气泡（避免 PDF 永久「正在落盘」）
+      try {
+        await this.consumePickedOutboundFiles();
+      } catch (error) {
+        this.lastError = `tg_picked_files:${String(error)}`;
+      }
       for (const event of events) {
         try {
           if (event.kind === "message") await this.syncMessage(event.message);
@@ -1489,6 +2021,67 @@ export class TelegramArchiveTrace {
       }
     } finally {
       this.syncing = false;
+    }
+  }
+
+  /**
+   * 取走页面拦截到的原生附件选文件，文件类立即上传 MinIO 入库。
+   * TG 点 Document 时页面有 File；之后气泡 DOM 通常只有缩略图，读不到 PDF。
+   */
+  private async consumePickedOutboundFiles(): Promise<void> {
+    if (!this.wc || this.wc.isDestroyed() || !this.config) return;
+    let list: Array<{ filename?: string; mime?: string; base64?: string; type?: string }> = [];
+    try {
+      list = (await this.wc.executeJavaScript(
+        `(() => {
+          const state = window.__hxTgArchiveTrace;
+          if (!state || !Array.isArray(state.pickedFiles) || !state.pickedFiles.length) return [];
+          const out = state.pickedFiles.splice(0, state.pickedFiles.length);
+          return out.map((m) => ({
+            filename: String(m && m.filename || ""),
+            mime: String(m && m.mime || ""),
+            base64: String(m && m.base64 || ""),
+            type: String(m && m.type || "file")
+          })).filter((m) => m.base64 && m.filename);
+        })()`,
+        true
+      )) as Array<{ filename?: string; mime?: string; base64?: string; type?: string }>;
+    } catch {
+      return;
+    }
+    if (!Array.isArray(list) || !list.length) return;
+    for (const item of list) {
+      const filename = String(item.filename || "").trim();
+      const base64 = String(item.base64 || "");
+      if (!filename || !base64) continue;
+      const type = String(item.type || "file");
+      if (type !== "file" && type !== "document") {
+        this.pendingOutboundMedia.push({
+          base64,
+          mime: item.mime || "application/octet-stream",
+          filename,
+          type: type === "voice" ? "voice" : type === "video" ? "video" : "image",
+          at: Date.now()
+        });
+        continue;
+      }
+      try {
+        await this.archiveOutboundFileAtSendTime({
+          base64,
+          mime: item.mime || "application/octet-stream",
+          filename
+        });
+      } catch (error) {
+        this.lastError = `tg_picked_upload:${String(error)}`;
+        this.status.failed_sync_count++;
+        this.pendingOutboundMedia.push({
+          base64,
+          mime: item.mime || "application/octet-stream",
+          filename,
+          type: "file",
+          at: Date.now()
+        });
+      }
     }
   }
 
@@ -1687,28 +2280,34 @@ export class TelegramArchiveTrace {
         }
       }
 
-      // 文件：认领素材预上传 URL（TG DOM 无 blob，只能靠主进程字节）
-      if (type === "file") {
-        let pre = this.findPreUploaded(mediaFilename || pendingSeed?.filename);
-        if (!pre && pendingSeed?.filename) pre = this.findPreUploaded(pendingSeed.filename);
-        if (!pre) pre = this.findPreUploaded(undefined);
-        if (pre && !pre.url && (pre.uploading || pre.base64)) {
-          if (!pre.uploading && pre.base64) {
-            void this.ensureFilePreUpload({
-              base64: pre.base64,
-              mime: pre.mime,
-              filename: pre.filename
-            });
+      // 发送时已上传 MinIO：出站文件直接用 URL，勿再进「正在落盘」
+      if (type === "file" && message.fromMe) {
+        const claimed = this.claimRecentSendFile(chatId, mediaFilename || pendingSeed?.filename);
+        if (claimed?.url) {
+          const sendfileDone =
+            claimed.fingerprint.startsWith("tg:sendfile:")
+            && this.syncedFingerprints.has(claimed.fingerprint)
+            && this.messageBodiesByFingerprint.get(claimed.fingerprint) === claimed.url;
+          if (sendfileDone) {
+            // 发送时已入库最终 URL：只标记本气泡，避免双行
+            this.messageBodiesByFingerprint.set(fp, claimed.url);
+            this.messageTypesByFingerprint.set(fp, "file");
+            this.syncedFingerprints.add(fp);
+            this.mediaRetryCount.delete(fp);
+            this.fileIngestByFingerprint.delete(fp);
+            if (pendingSeed) this.takePendingOutbound("file");
+            this.recentSendFiles = this.recentSendFiles.filter(
+              (m) => m.fingerprint !== claimed.fingerprint && m.url !== claimed.url
+            );
+            return;
           }
-          for (let i = 0; i < 40 && pre && !pre.url; i++) {
-            await new Promise((r) => setTimeout(r, 250));
-            pre = this.findPreUploaded(mediaFilename || pendingSeed?.filename || pre.filename);
-          }
-        }
-        if (pre?.url) {
-          const finalBody = pre.url;
-          await this.ingestArchivedItem({ ...baseItem, body: finalBody, type: "file" });
-          this.messageBodiesByFingerprint.set(fp, finalBody);
+          await this.ingestArchivedItem({
+            ...baseItem,
+            body: claimed.url,
+            type: "file",
+            ...(claimed.sentAt ? { sent_at: claimed.sentAt } : {})
+          });
+          this.messageBodiesByFingerprint.set(fp, claimed.url);
           this.messageTypesByFingerprint.set(fp, "file");
           this.syncedFingerprints.add(fp);
           this.mediaRetryCount.delete(fp);
@@ -1716,14 +2315,70 @@ export class TelegramArchiveTrace {
           this.status.synced_message_count++;
           this.lastError = null;
           if (pendingSeed) this.takePendingOutbound("file");
-          // 消费已用预上传
-          this.preUploadedFiles = this.preUploadedFiles.filter((m) => m !== pre);
+          this.recentSendFiles = this.recentSendFiles.filter(
+            (m) => m.fingerprint !== claimed.fingerprint && m.url !== claimed.url
+          );
+          this.preUploadedFiles = this.preUploadedFiles.filter(
+            (m) => !this.fileNamesLooselyMatch(m.filename, mediaFilename || pendingSeed?.filename || "")
+          );
           return;
         }
-        if (pre?.base64 && !mediaBase64) {
-          mediaBase64 = pre.base64;
-          mediaMime = pre.mime || mediaMime;
-          mediaFilename = pre.filename || mediaFilename;
+      }
+
+      if (type === "file") {
+        this.fileIngestByFingerprint.set(fp, {
+          chat_type: baseItem.chat_type,
+          conversation_id: chatId,
+          group_name: baseItem.group_name,
+          direction: baseItem.direction,
+          self_account: baseItem.self_account,
+          self_name: baseItem.self_name,
+          peer_account: baseItem.peer_account,
+          peer_name: baseItem.peer_name,
+          sent_at: sentAt,
+          filename: mediaFilename || pendingSeed?.filename
+        });
+      }
+
+      // 文件：主进程字节直传 MinIO（不走 DOM / 不依赖异步队列时序）
+      if (type === "file") {
+        let pre = this.findPreUploaded(mediaFilename || pendingSeed?.filename);
+        if (!pre && pendingSeed?.filename) pre = this.findPreUploaded(pendingSeed.filename);
+        if (!pre) pre = this.findPreUploaded(undefined);
+        const rawB64 = mediaBase64 || pre?.base64 || pendingSeed?.base64;
+        let fileUrl = pre?.url;
+        if (!fileUrl && rawB64) {
+          try {
+            fileUrl = await this.uploadBytesToArchive(
+              Buffer.from(rawB64, "base64"),
+              mediaFilename || pendingSeed?.filename || pre?.filename || "tg-file.bin",
+              mediaMime || pendingSeed?.mime || pre?.mime || "application/octet-stream"
+            );
+          } catch (error) {
+            this.lastError = String(error);
+            fileUrl = undefined;
+          }
+        }
+        if (fileUrl) {
+          if (!this.isPendingDiskBody(previousBody) && !this.isMediaPlaceholderBody(previousBody) && !alreadyFinal) {
+            await this.ingestArchivedItem({
+              ...baseItem,
+              body: this.buildPendingDiskBody(mediaFilename || pendingSeed?.filename)
+            });
+          }
+          await this.ingestArchivedItem({ ...baseItem, body: fileUrl, type: "file" });
+          this.messageBodiesByFingerprint.set(fp, fileUrl);
+          this.messageTypesByFingerprint.set(fp, "file");
+          this.syncedFingerprints.add(fp);
+          this.mediaRetryCount.delete(fp);
+          this.fileIngestByFingerprint.delete(fp);
+          this.status.synced_message_count++;
+          this.lastError = null;
+          if (pendingSeed) this.takePendingOutbound("file");
+          this.preUploadedFiles = this.preUploadedFiles.filter(
+            (m) => !this.fileNamesLooselyMatch(m.filename, mediaFilename || pendingSeed?.filename || "")
+          );
+          return;
         }
       }
 

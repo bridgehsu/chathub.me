@@ -2997,6 +2997,40 @@ function registerIpc(): void {
           : "image"
       });
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
+      const isFile =
+        mediaType === "file"
+        || mediaType === "document"
+        || /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv)$/i.test(resolvedName)
+        || /^application\//i.test(resolvedMime)
+        || resolvedMime === "text/plain";
+      let fileArchive: { ok?: boolean; url?: string; error?: string } | null = null;
+      if (sent && isFile) {
+        // TG DOM 拿不到文件字节：发送时主进程直接上传 MinIO 并入库
+        if (tgArchiveDesired && !tgArchiveTrace.getStatus().enabled) {
+          const twc = getActiveTelegramWebContents();
+          if (twc && !twc.isDestroyed()) {
+            try {
+              await tgArchiveTrace.start(twc, tgArchiveDesired);
+            } catch {
+              /* ignore — archiveOutbound 会报未配置 */
+            }
+          }
+        }
+        fileArchive = await tgArchiveTrace.archiveOutboundFileAtSendTime({
+          filename: resolvedName,
+          mime: resolvedMime,
+          base64: buffer.toString("base64")
+        });
+        if (!fileArchive.ok) {
+          // 兜底：再等 DOM 气泡绑定一次
+          fileArchive = await tgArchiveTrace.finishOutboundFileArchive({
+            filename: resolvedName,
+            mime: resolvedMime,
+            base64: buffer.toString("base64"),
+            timeoutMs: 12000
+          });
+        }
+      }
       const reason =
         result && typeof result === "object" && typeof (result as Record<string, unknown>).reason === "string"
           ? String((result as Record<string, unknown>).reason).slice(0, 80)
@@ -3007,13 +3041,20 @@ function registerIpc(): void {
         account_env_id: accountEnvId,
         sent,
         reason,
+        file_archive_ok: fileArchive ? fileArchive.ok === true : false,
+        file_archive_error: fileArchive?.error ? String(fileArchive.error).slice(0, 120) : "",
         popup_seen:
           result && typeof result === "object"
             ? Boolean((result as Record<string, unknown>).popup_seen)
             : false,
         no_chat_text_logged: true
       });
-      return { ok: true, sent, ...(result && typeof result === "object" ? (result as object) : {}) };
+      return {
+        ok: true,
+        sent,
+        ...(result && typeof result === "object" ? (result as object) : {}),
+        ...(fileArchive && !fileArchive.ok ? { file_archive_error: fileArchive.error } : {})
+      };
     } catch (e) {
       return { ok: false, error: String(e) };
     }
