@@ -122,8 +122,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
-  /** 桌面窗口全屏：保留顶栏与侧栏，仅放大工作区 */
-  const [windowFullscreen, setWindowFullscreen] = useState(false);
+  const [waExpanded, setWaExpanded] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
@@ -1485,9 +1484,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, ws.selectedEnvId, backendOnline, activePlatform]);
 
-  const exitWindowFullscreen = () => setWindowFullscreen(false);
-  const toggleWindowFullscreen = () => {
-    setWindowFullscreen((v) => {
+  const exitWaExpand = () => setWaExpanded(false);
+  const toggleWaExpand = () => {
+    setWaExpanded((v) => {
       const next = !v;
       if (next) ws.closePanel();
       return next;
@@ -1495,34 +1494,30 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   useEffect(() => {
-    if (!windowFullscreen) return;
+    if (!waMode || !waExpanded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        exitWindowFullscreen();
+        exitWaExpand();
       }
     };
     window.addEventListener("keydown", onKey);
-    const offMain = window.hx?.wa?.onExitExpand?.(() => exitWindowFullscreen());
+    const offMain = window.hx?.wa?.onExitExpand?.(() => exitWaExpand());
     window.hx?.wa?.setChromeExpanded?.(true);
     return () => {
       window.removeEventListener("keydown", onKey);
       offMain?.();
       window.hx?.wa?.setChromeExpanded?.(false);
     };
-  }, [windowFullscreen]);
+  }, [waMode, waExpanded]);
+
+  useEffect(() => {
+    if (!waMode) setWaExpanded(false);
+  }, [waMode]);
 
   return (
-    <div
-      className={[
-        "hx-root",
-        "hx-starfield",
-        "hx-shell-wrap",
-        windowFullscreen ? "hx-shell-wrap--window-fullscreen" : ""
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
+    <div className={["hx-root", "hx-starfield", "hx-shell-wrap", waExpanded ? "hx-shell-wrap--wa-expanded" : ""].filter(Boolean).join(" ")}>
+      {!waExpanded ? (
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
         <span>当前版本 <b>{currentVersion}</b></span>
@@ -1537,18 +1532,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         <QaCrashTestPanel />
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
+      ) : null}
       <div
         className={[
           "hx-shell",
           waMode ? "hx-shell--wa" : "",
-          envSidebarCollapsed ? "hx-shell--env-collapsed" : ""
+          envSidebarCollapsed ? "hx-shell--env-collapsed" : "",
+          waExpanded ? "hx-shell--wa-expanded" : ""
         ]
           .filter(Boolean)
           .join(" ")}
       >
+        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="平台栏">
           <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
         </div>
+        ) : null}
+        {!waExpanded ? (
         <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={platformEnvs}
@@ -1575,6 +1575,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             onCollapsedChange={setEnvSidebarCollapsed}
           />
         </div>
+        ) : null}
         {waMode ? (
           <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
             {activePlatform === "telegram" ? (
@@ -1589,11 +1590,14 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             ) : (
               <WhatsAppHost
                 active={!overlayOpen}
+                expanded={waExpanded}
+                onExitExpand={exitWaExpand}
                 role={user.role}
                 user={user}
                 accountEnvId={env?.id || ws.selectedEnvId}
                 fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
                 proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                protocol={protocolConfigs[env?.id || ws.selectedEnvId]}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
@@ -1630,17 +1634,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             </div>
           </>
         )}
+        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="工具栏">
           <Toolbar
             activePanel={ws.activePanel}
             role={user.role}
-            windowFullscreen={windowFullscreen}
-            onToggleFullscreen={toggleWindowFullscreen}
+            waExpanded={waExpanded}
+            onToggleExpand={waMode ? toggleWaExpand : undefined}
             onOpen={ws.togglePanel}
             onPermissionDenied={onPermissionDenied}
             onOpenInternalChat={() => setImOpen(true)}
           />
         </div>
+        ) : null}
       </div>
 
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}

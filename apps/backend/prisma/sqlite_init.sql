@@ -68,6 +68,7 @@ CREATE TABLE "account_envs" (
     "owner_user_id" TEXT,
     "assigned_user_id" TEXT,
     "status" TEXT NOT NULL DEFAULT 'active',
+    "protocol_code_hash" TEXT,
     "metadata_encrypted" TEXT,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
@@ -75,6 +76,23 @@ CREATE TABLE "account_envs" (
     CONSTRAINT "account_envs_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "session_env_groups" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "account_envs_owner_user_id_fkey" FOREIGN KEY ("owner_user_id") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "account_envs_assigned_user_id_fkey" FOREIGN KEY ("assigned_user_id") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "protocol_accounts" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "phone_hash" TEXT NOT NULL,
+    "phone_encrypted" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'pending_authorization',
+    "auth_encrypted" TEXT,
+    "last_error_code" TEXT,
+    "last_connected_at" DATETIME,
+    "created_by_user_id" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "protocol_accounts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -883,6 +901,9 @@ CREATE UNIQUE INDEX "uq_permission_role_capability" ON "permissions"("role", "ca
 CREATE INDEX "ix_session_env_group_user" ON "session_env_groups"("tenant_id", "user_id");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "account_envs_protocol_code_hash_key" ON "account_envs"("protocol_code_hash");
+
+-- CreateIndex
 CREATE INDEX "ix_env_tenant" ON "account_envs"("tenant_id");
 
 -- CreateIndex
@@ -893,6 +914,12 @@ CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
 
 -- CreateIndex
 CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_protocol_account_tenant_status" ON "protocol_accounts"("tenant_id", "status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_protocol_account_phone" ON "protocol_accounts"("tenant_id", "phone_hash");
 
 -- CreateIndex
 CREATE INDEX "ix_audit_tenant_created" ON "audit_logs"("tenant_id", "created_at");

@@ -3,7 +3,7 @@ import { Button, Badge, Alert, Modal } from "@hx/ui";
 import type { AuthUser, Role } from "../api/types";
 import { desktopCapabilities } from "../auth/rbac";
 import { apiClient } from "../api/apiClient";
-import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig } from "../api/sessionEnvApi";
+import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig, ProtocolConfig } from "../api/sessionEnvApi";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
 
 type FingerprintProbe = {
@@ -26,6 +26,15 @@ type FingerprintProbe = {
   hx_webrtc_marker?: string | null;
   hx_privacy_marker?: string | null;
   client_rect_sample?: { width: number; height: number } | null;
+  network?: {
+    ip?: string | null;
+    country?: string | null;
+    region?: string | null;
+    city?: string | null;
+    org?: string | null;
+    timezone?: string | null;
+    fetch_error?: string;
+  } | null;
   error?: string;
 };
 type WaStatus = {
@@ -155,11 +164,16 @@ function archiveApiBaseUrl(): string {
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
   active: boolean;
+  /** 聊天区全屏：隐藏壳层工具条，仅保留 WA 区域 + 顶部退出热区 */
+  expanded?: boolean;
+  onExitExpand?: () => void;
   role: Role;
   user: AuthUser;
   accountEnvId: string;
   fingerprint?: FingerprintConfig;
   proxy?: ProxyConfig;
+  /** 会话环境复制码：主进程据此选择稳定的本机登录分区。 */
+  protocol?: ProtocolConfig;
   backendOnline: boolean;
   onOpenTts: () => void;
   onOpenVoiceSample?: () => void;
@@ -169,7 +183,22 @@ export interface WhatsAppHostProps {
 
 /** WhatsApp WebContentsView 宿主（M2.1/M2.3/M2.4）：控制条 + 预留区域 + bounds/visible 同步 + 状态 + 只读诊断。
  * 红线：不改 DOM、不翻译、不脱敏、无发送；诊断为只读计数。 */
-export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, proxy, backendOnline, onOpenTts, onOpenVoiceSample, onPermissionDenied, onFingerprintSnapshot }: WhatsAppHostProps) {
+export function WhatsAppHost({
+  active,
+  expanded = false,
+  onExitExpand,
+  role,
+  user,
+  accountEnvId,
+  fingerprint,
+  proxy,
+  protocol,
+  backendOnline,
+  onOpenTts,
+  onOpenVoiceSample,
+  onPermissionDenied,
+  onFingerprintSnapshot
+}: WhatsAppHostProps) {
   const caps = desktopCapabilities(role);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
@@ -182,17 +211,20 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   );
   /** 工具条手风琴：默认收起，给 WhatsApp 更大可视区域 */
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [expandEdgeHot, setExpandEdgeHot] = useState(false);
+  const [showExpandTip, setShowExpandTip] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probe, setProbe] = useState<FingerprintProbe | null>(null);
   const snapshotCaptureRef = useRef<string | null>(null);
   const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
 
+  const [showProtocolModal, setShowProtocolModal] = useState(false);
   const [guard, setGuard] = useState<SendGuardStatus | null>(null);
   const [guardDiag, setGuardDiag] = useState<unknown>(null);
   // WebContentsView 是原生层，会盖住 React 弹窗；抽屉/诊断等覆盖层打开时必须隐藏它。
   // 工具手风琴只压缩 region 高度，保持 WA 可见，靠 bounds 同步避免白块。
-  const nativeViewVisible = active && !showDiag && !probeOpen;
+  const nativeViewVisible = active && !showDiag && !probeOpen && !showProtocolModal;
   const visibleRef = useRef(nativeViewVisible);
   visibleRef.current = nativeViewVisible;
   const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
@@ -252,6 +284,20 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   const proxyKey = proxy
     ? [proxy.enabled ? "1" : "0", proxy.type || "", proxy.host || "", proxy.port || "", proxy.username || ""].join("|")
     : "";
+  const protocolKey = protocol?.protocol_code || "";
+
+  useEffect(() => {
+    if (!wa?.syncLoginState || !protocolKey) return;
+    const token = apiClient.tokens.getAccess();
+    if (!token) return;
+    const sync = () => void wa.syncLoginState({
+      tenant_id: user.tenant_id, user_id: user.user_id, account_env_id: accountEnvId,
+      access_token: token, api_base_url: archiveApiBaseUrl(), protocol_account_id: protocolKey
+    });
+    const initial = window.setTimeout(sync, 8_000);
+    const timer = window.setInterval(sync, 60_000);
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
+  }, [wa, user.tenant_id, user.user_id, accountEnvId, protocolKey]);
 
   useEffect(() => {
     if (!wa) return;
@@ -285,6 +331,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "open_environment");
     }
 
+    const protocolCode = protocol?.protocol_code || "";
     void wa.openEnvironment({
       tenant_id: user.tenant_id,
       user_id: user.user_id,
@@ -292,6 +339,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       account_env_id: envIdForOpen,
       access_token: accessTokenForOpen || undefined,
       api_base_url: archiveApiBaseUrl(),
+      protocol_account_id: protocolCode || undefined,
       fingerprint,
       proxy
     }).then(async (res) => {
@@ -357,8 +405,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       window.clearInterval(tokenPoll);
       offStale?.();
     };
-    // fingerprint 仅通过 fingerprintKey 触发；同内容不同引用不重复 openEnvironment
-  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprintKey, proxyKey, syncNativeBounds]);
+    // fingerprint/protocol 仅通过 fingerprintKey/protocolKey 触发；同内容不同引用不重复 openEnvironment
+  }, [wa, user.tenant_id, user.user_id, user.role, accountEnvId, fingerprintKey, proxyKey, protocolKey, syncNativeBounds]);
 
   const refreshGuard = async () => {
     if (!wa) return;
@@ -488,7 +536,18 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
       cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [toolsOpen, wa, nativeViewVisible, syncNativeBounds]);
+  }, [toolsOpen, expanded, expandEdgeHot, showExpandTip, wa, nativeViewVisible, syncNativeBounds]);
+
+  useEffect(() => {
+    if (!expanded) {
+      setShowExpandTip(false);
+      setExpandEdgeHot(false);
+      return;
+    }
+    setShowExpandTip(true);
+    const t = window.setTimeout(() => setShowExpandTip(false), 3600);
+    return () => window.clearTimeout(t);
+  }, [expanded]);
 
   useEffect(() => {
     if (!wa) return;
@@ -612,6 +671,7 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
         user_id: user.user_id,
         role: user.role,
         account_env_id: accountEnvId,
+        protocol_account_id: protocol?.protocol_code || undefined,
         fingerprint,
         proxy
       });
@@ -629,10 +689,54 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
   };
 
   return (
-    <div className="hx-wa">
+    <div className={["hx-wa", expanded ? "hx-wa--expanded" : ""].filter(Boolean).join(" ")}>
+      {expanded ? (
+        <div
+          className={[
+            "hx-wa__expand-edge",
+            expandEdgeHot ? "hx-wa__expand-edge--open" : "",
+            showExpandTip ? "hx-wa__expand-edge--tip" : ""
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          onMouseEnter={() => setExpandEdgeHot(true)}
+          onMouseLeave={() => setExpandEdgeHot(false)}
+        >
+          {showExpandTip ? (
+            <div className="hx-wa__expand-tip" role="status">
+              若要退出全屏模式，请按 <span className="hx-wa__expand-tip__key">Esc</span>
+            </div>
+          ) : null}
+          {expandEdgeHot && !showExpandTip ? (
+            <button
+              type="button"
+              className="hx-wa__expand-close"
+              title="退出全屏（Esc）"
+              aria-label="退出全屏"
+              onClick={() => onExitExpand?.()}
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {!expanded ? (
+      <>
       <div className="hx-wa__bar">
         <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
         <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
+        <span
+          role="button"
+          tabIndex={0}
+          title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
+          style={{ cursor: "pointer" }}
+          onClick={() => setShowProtocolModal(true)}
+          onKeyDown={(e) => e.key === "Enter" && setShowProtocolModal(true)}
+        >
+          <Badge tone={protocol?.enabled ? "success" : "info"}>
+            {protocol?.enabled ? "协议号 复用" : "协议号"}
+          </Badge>
+        </span>
         {status.fingerprint_runtime ? (
           <>
             <Badge tone={status.fingerprint_runtime.enabled ? "success" : "neutral"}>
@@ -865,6 +969,8 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
             : "；代理功能开发中，侧栏固定显示「代理 off」。请在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 socks5://127.0.0.1:7890）后重启桌面端。"}
         </Alert>
       )}
+      </>
+      ) : null}
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (
           <div className="hx-wa__diag">
@@ -943,7 +1049,22 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                       probe.client_rect_sample
                         ? `${probe.client_rect_sample.width}x${probe.client_rect_sample.height}`
                         : "—"
-                    ]
+                    ],
+                    [
+                      "出口 IP",
+                      probe.network?.fetch_error
+                        ? `获取失败: ${probe.network.fetch_error}`
+                        : (probe.network?.ip ?? "—")
+                    ],
+                    [
+                      "IP 归属",
+                      probe.network && !probe.network.fetch_error
+                        ? [probe.network.city, probe.network.region, probe.network.country]
+                            .filter(Boolean)
+                            .join(", ") || "—"
+                        : "—"
+                    ],
+                    ["IP 运营商", probe.network?.org ?? "—"]
                   ] as Array<[string, unknown]>
                 ).map(([label, value]) => (
                   <tr key={label}>
@@ -951,10 +1072,61 @@ export function WhatsAppHost({ active, role, user, accountEnvId, fingerprint, pr
                     <td>{value == null || value === "" ? "—" : String(value)}</td>
                   </tr>
                 ))}
+                {(() => {
+                  const ipTz = probe.network?.timezone ?? null;
+                  const browserTz = probe.timezone ?? null;
+                  const match = ipTz && browserTz && ipTz === browserTz;
+                  const mismatch = ipTz && browserTz && ipTz !== browserTz;
+                  return (
+                    <>
+                      <tr>
+                        <th>IP 时区</th>
+                        <td>{ipTz ?? "—"}</td>
+                      </tr>
+                      <tr>
+                        <th>时区一致性</th>
+                        <td style={{ color: match ? "var(--hx-color-success, #16a34a)" : mismatch ? "var(--hx-color-danger, #dc2626)" : undefined }}>
+                          {match
+                            ? `一致 (${browserTz})`
+                            : mismatch
+                            ? `不一致：浏览器 ${browserTz}，IP ${ipTz}`
+                            : "—"}
+                        </td>
+                      </tr>
+                    </>
+                  );
+                })()}
               </tbody>
             </table>
           </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        open={showProtocolModal}
+        title="协议号"
+        onClose={() => setShowProtocolModal(false)}
+        footer={
+          <Button variant="primary" onClick={() => setShowProtocolModal(false)}>
+            关闭
+          </Button>
+        }
+      >
+        <Alert tone="info">
+          将下方 32 位协议号复制到新建会话的「协议号登录」Tab。新会话会复制本环境的指纹、代理，并在本机复用相同登录分区。
+        </Alert>
+        <div style={{ marginTop: "var(--hx-space-3)", display: "flex", flexDirection: "column", gap: "var(--hx-space-2)" }}>
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>本会话协议号</span>
+          <div style={{ display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
+            <code style={{ flex: 1, padding: "var(--hx-space-2)", background: "rgba(255,255,255,0.08)", borderRadius: 4, fontSize: "var(--hx-fs-12)", wordBreak: "break-all", color: "inherit" }}>
+              {protocol?.protocol_code || "暂不可用：请重新创建该环境"}
+            </code>
+            <Button variant="secondary" disabled={!protocol?.protocol_code} onClick={() => {
+              if (!protocol?.protocol_code) return;
+              void navigator.clipboard.writeText(protocol.protocol_code).then(() => window.alert("协议号已复制到剪贴板"));
+            }}>复制</Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

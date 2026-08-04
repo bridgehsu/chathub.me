@@ -30,8 +30,8 @@ const TOOLS: Tool[] = [
 export interface ToolbarProps {
   activePanel: ToolPanel | null;
   role: Role;
-  windowFullscreen?: boolean;
-  onToggleFullscreen?: () => void;
+  waExpanded?: boolean;
+  onToggleExpand?: () => void;
   onOpen: (p: ToolPanel) => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
   onOpenInternalChat: () => void;
@@ -40,8 +40,8 @@ export interface ToolbarProps {
 export function Toolbar({
   activePanel,
   role,
-  windowFullscreen = false,
-  onToggleFullscreen,
+  waExpanded = false,
+  onToggleExpand,
   onOpen,
   onPermissionDenied,
   onOpenInternalChat
@@ -63,13 +63,12 @@ export function Toolbar({
             <button
               key={t.key}
               type="button"
-              className={["hx-tool", windowFullscreen ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
-              onClick={() => onToggleFullscreen?.()}
-              disabled={!onToggleFullscreen}
-              title={windowFullscreen ? "退出全屏（Esc）" : "桌面全屏（保留侧栏与顶栏）"}
+              className={["hx-tool", waExpanded ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
+              onClick={() => onToggleExpand?.()}
+              title={waExpanded ? "退出全屏（Esc）" : "聊天界面全屏"}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
-              {windowFullscreen ? "收起" : t.label}
+              {waExpanded ? "收起" : t.label}
             </button>
           );
         }

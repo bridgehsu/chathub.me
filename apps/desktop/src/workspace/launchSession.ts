@@ -123,7 +123,7 @@ export const createEnv = async (
   proxy: ProxyConfig,
   protocol: ProtocolConfig,
   platform: "whatsapp" | "telegram" = "whatsapp"
-): Promise<SessionEnv> => {
+): Promise<{ env: SessionEnv; fingerprint: FingerprintConfig; proxy: ProxyConfig; protocol: ProtocolConfig }> => {
   const draft = createLocalEnv(user, sessionEnvs, defaultGroupId, platform);
   try {
     const dto = await createSessionEnvironment({
@@ -135,9 +135,14 @@ export const createEnv = async (
       proxy,
       protocol
     });
-    return fromDto(dto, user, draft, proxy);
+    return {
+      env: fromDto(dto, user, draft, dto.proxy ?? proxy),
+      fingerprint: dto.fingerprint ?? fingerprint,
+      proxy: dto.proxy ?? proxy,
+      protocol: dto.protocol ?? protocol
+    };
   } catch {
-    return { ...draft, proxyOn: proxy.enabled === true };
+    return { env: { ...draft, proxyOn: proxy.enabled === true }, fingerprint, proxy, protocol };
   }
 };
 
@@ -227,11 +232,11 @@ export const launchSession = async ({
     protocol,
     platform
   );
-  const nextEnv = withFp(created, fingerprint, proxy);
+  const nextEnv = withFp(created.env, created.fingerprint, created.proxy);
   const nextEnvs = appendEnv(sessionEnvs, nextEnv);
   return {
     nextEnv,
     nextEnvs,
-    ...persist(user, nextEnvs, nextEnv.id, fingerprint, proxy, protocol)
+    ...persist(user, nextEnvs, nextEnv.id, created.fingerprint, created.proxy, created.protocol)
   };
 };

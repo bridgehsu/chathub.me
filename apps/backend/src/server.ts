@@ -33,6 +33,7 @@ import { mediaRoutes } from "./media/routes.js";
 import { monitorRoutes } from "./monitor/routes.js";
 import { sessionEnvRoutes } from "./session-env/routes.js";
 import { clientCrashReportRoutes } from "./client-crash-reports/routes.js";
+import { protocolAccountRoutes } from "./protocol-accounts/routes.js";
 import fastifyStatic from "@fastify/static";
 import fastifyMultipart from "@fastify/multipart";
 import * as path from "node:path";
@@ -137,6 +138,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(monitorRoutes);
   void app.register(sessionEnvRoutes);
   void app.register(clientCrashReportRoutes);
+  void app.register(protocolAccountRoutes);
 
   // 长语音分段识别 + SSE（复用根 multipart；上传大小由 speech handler 校验）
   const { speechRoutes } = await import("./speech/index.js");
@@ -166,5 +168,5 @@ async function start(): Promise<void> {
 }
 
 // 仅在直接运行时启动（测试时只 import buildServer）
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+const isMain = process.env.HX_DISABLE_AUTO_START !== "true" && process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isMain) void start();

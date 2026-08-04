@@ -9,6 +9,7 @@ import { writeAudit } from "../audit/write.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
+import { listAndSyncImGroupMembers, listStoredGroupMembers } from "./group-members.js";
 import {
   listBrowseConversationMessages,
   listBrowseConversations,
@@ -16,7 +17,6 @@ import {
 } from "./browse.js";
 
 const imWhere = { platform: ARCHIVE_PLATFORM_IM };
-import { listAndSyncImGroupMembers, listStoredGroupMembers } from "./group-members.js";
 
 const ua = (req: FastifyRequest) => (req.headers["user-agent"] as string | undefined) ?? "";
 const bad = (reply: FastifyReply, req: FastifyRequest) =>

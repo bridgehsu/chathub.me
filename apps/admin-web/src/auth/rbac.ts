@@ -76,6 +76,7 @@ export interface NavCaps {
   mediaFiles: boolean;
   terminalMonitor: boolean;
   crashReports: boolean;
+  protocolAccounts: boolean;
 }
 export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): NavCaps {
   return {
@@ -105,6 +106,7 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     terminalMonitor: can(matrix, role, "MONITOR_READ") || role === "Admin" || role === "Manager",
     // 崩溃日志与设备管理一样，在旧后端未返回完整权限矩阵、或矩阵加载失败时，
     // Admin/Manager 仍保留入口；服务端查询接口继续强制 AUDIT_READ。
-    crashReports: can(matrix, role, "AUDIT_READ") || role === "Admin" || role === "Manager"
+    crashReports: can(matrix, role, "AUDIT_READ") || role === "Admin" || role === "Manager",
+    protocolAccounts: role === "Admin" || role === "Manager"
   };
 }

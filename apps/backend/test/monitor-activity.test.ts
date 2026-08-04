@@ -533,6 +533,25 @@ describe("GET /monitor/activity/app-usage", () => {
     expect(r.statusCode).toBe(404);
   });
 
+  it("应用排行由后端分页，并返回聚合后的总条数和总时长", async () => {
+    const base = T0 + 100_000;
+    await postActivity(deviceToken, {
+      device_id: deviceId,
+      events: [
+        { event_type: "app_focus", timestamp: base, detail: { previous_app: "Usage-A", previous_duration_secs: 10 } },
+        { event_type: "app_focus", timestamp: base + 1000, detail: { previous_app: "Usage-B", previous_duration_secs: 20 } },
+        { event_type: "app_focus", timestamp: base + 2000, detail: { previous_app: "Usage-C", previous_duration_secs: 30 } }
+      ]
+    });
+    const from = encodeURIComponent(new Date(base - 1).toISOString());
+    const to = encodeURIComponent(new Date(base + 3000).toISOString());
+    const r = await app.inject({ method: "GET", url: `/monitor/activity/app-usage?date_from=${from}&date_to=${to}&page=2&page_size=2`, headers: auth(tok.admin) });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().pagination).toMatchObject({ page: 2, page_size: 2, returned: 1, filtered_total: 3 });
+    expect(r.json().data).toEqual([{ app_name: "Usage-A", total_seconds: 10, focus_count: 1 }]);
+    expect(r.json().meta.total_seconds).toBe(60);
+  });
+
   it("租户隔离：他租户的事件不计入聚合", async () => {
     await prisma.deviceActivityEvent.create({
       data: {

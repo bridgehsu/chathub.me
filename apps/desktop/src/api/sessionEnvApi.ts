@@ -78,9 +78,17 @@ export interface ProxyConfig {
 
 export interface ProtocolConfig {
   enabled: boolean;
-  account_label: string;
-  phone_e164: string;
-  note: string;
+  /** 32 位会话环境复制码，不是协议账号凭据。 */
+  protocol_code?: string;
+  source_env_id?: string;
+}
+
+export interface ProtocolAccountOption { id: string; name: string; phone_masked: string; status: string; }
+export function fetchProtocolAccountOptions(client: ApiClient = apiClient): Promise<ProtocolAccountOption[]> {
+  return client.get<ProtocolAccountOption[]>("/protocol-accounts");
+}
+export function connectProtocolAccount(id: string, client: ApiClient = apiClient): Promise<{ connecting: boolean }> {
+  return client.post(`/protocol-accounts/${encodeURIComponent(id)}/connect`);
 }
 
 export interface SessionEnvBootstrap {

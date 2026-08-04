@@ -39,7 +39,9 @@ const activityQuerySchema = z.object({
 const appUsageQuerySchema = z.object({
   device_id: z.string().min(1).max(64).optional(),
   date_from: z.string().optional(),
-  date_to: z.string().optional()
+  date_to: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(PAGE_SIZE_MAX).default(20)
 });
 const RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /**
@@ -202,9 +204,11 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
       tenantId,
       deviceId: q.device_id,
       dateFrom: safeDate(q.date_from),
-      dateTo: safeDate(q.date_to)
+      dateTo: safeDate(q.date_to),
+      page: q.page,
+      pageSize: q.page_size
     });
-    return reply.send({ ok: true, data: usage.data, meta: { scanned: usage.scanned, truncated: usage.truncated } });
+    return reply.send({ ok: true, data: usage.data, pagination: { page: q.page, page_size: q.page_size, returned: usage.data.length, filtered_total: usage.total }, meta: { scanned: usage.scanned, truncated: usage.truncated, total_seconds: usage.totalSeconds } });
   });
 
   app.post("/monitor/agent/software-inventory", async (req, reply) => {

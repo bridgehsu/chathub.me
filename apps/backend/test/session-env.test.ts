@@ -249,4 +249,37 @@ describe("session-env groups & environments", () => {
     expect(del2.statusCode).toBe(200);
     expect(del2.json().data.deleted).toBe(true);
   });
+
+  it("clones a source environment by its 32-character protocol code", async () => {
+    const code = "0123456789abcdef0123456789abcdef";
+    const fingerprint = {
+      enabled: true, browser: "Chrome Smart Match", os: "Windows", user_agent: "source-ua",
+      cpu_cores: 4, memory: 8, webgl_metadata: "system_default", webgl_vendor: "source-vendor", webgl_renderer: "source-renderer",
+      webgpu: "system_default", webgl_image: "system_default", speech_voices: "system_default", bluetooth: "system_default",
+      battery: "system_default", do_not_track: "enabled", client_rects: "system_default", webrtc: "system_default",
+      port_scan_protection: "system_default", allowed_port_range: "blocked_all",
+      snapshot: { instance_id: "fp-protocol-source-001", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
+    };
+    const source = await app.inject({
+      method: "POST", url: "/session-env/environments", headers: auth(),
+      payload: {
+        id: "env-protocol-source-001", name: "协议源环境", fingerprint,
+        proxy: { enabled: true, type: "https", host: "proxy.example", port: "443", username: "u", password: "p" },
+        protocol: { enabled: false, protocol_code: code }
+      }
+    });
+    expect(source.statusCode).toBe(201);
+    expect(source.json().data.protocol.protocol_code).toBe(code);
+
+    const clone = await app.inject({
+      method: "POST", url: "/session-env/environments", headers: auth(),
+      payload: { id: "env-protocol-clone-001", name: "协议复制环境", protocol: { enabled: true, protocol_code: code } }
+    });
+    expect(clone.statusCode).toBe(201);
+    expect(clone.json().data.protocol.source_env_id).toBe("env-protocol-source-001");
+    expect(clone.json().data.fingerprint.user_agent).toBe("source-ua");
+    expect(clone.json().data.proxy.host).toBe("proxy.example");
+    const row = await prisma.accountEnv.findUnique({ where: { id: "env-protocol-clone-001" } });
+    expect(row?.protocolCodeHash).toBeNull();
+  });
 });

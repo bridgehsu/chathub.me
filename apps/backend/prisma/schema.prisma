@@ -26,6 +26,7 @@ model Tenant {
   translationSettings TranslationSetting[]
   translationUsage    TranslationUsage[]
   translationQuotaAlerts TranslationQuotaAlert[]
+  protocolAccounts ProtocolAccount[]
 
   @@map("tenants")
 }
@@ -112,6 +113,7 @@ model AccountEnv {
   ownerUserId       String?  @map("owner_user_id")
   assignedUserId    String?  @map("assigned_user_id")
   status            String   @default("active")
+  protocolCodeHash  String?  @unique @map("protocol_code_hash")
   metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
@@ -126,6 +128,29 @@ model AccountEnv {
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
   @@map("account_envs")
+}
+
+// 企业自有 WhatsApp 号码完成首次授权后生成的协议会话档案。
+// authEncrypted 只允许后端的 Baileys 会话服务读取，绝不下发给管理端或桌面端。
+model ProtocolAccount {
+  id                String   @id @default(cuid())
+  tenantId          String   @map("tenant_id")
+  name              String
+  phoneHash         String   @map("phone_hash")
+  phoneEncrypted    String   @map("phone_encrypted")
+  status            String   @default("pending_authorization") // pending_authorization|pairing|online|offline|revoked|failed
+  authEncrypted     String?  @map("auth_encrypted")
+  lastErrorCode     String?  @map("last_error_code")
+  lastConnectedAt   DateTime? @map("last_connected_at")
+  createdByUserId   String   @map("created_by_user_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, phoneHash], map: "uq_protocol_account_phone")
+  @@index([tenantId, status], map: "ix_protocol_account_tenant_status")
+  @@map("protocol_accounts")
 }
 
 model AuditLog {

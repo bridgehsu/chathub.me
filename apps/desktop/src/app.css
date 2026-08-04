@@ -164,12 +164,6 @@ html, body, #root { height: 100%; margin: 0; }
 
 /* ───────── 四栏主外壳 ───────── */
 .hx-shell-wrap { height: 100vh; overflow: auto; }
-/* 窗口全屏：仍保留顶栏/侧栏/工具栏，仅取消最小尺寸约束并铺满视口 */
-.hx-shell-wrap--window-fullscreen { overflow: hidden; }
-.hx-shell-wrap--window-fullscreen .hx-shell {
-  min-width: 0;
-  min-height: 0;
-}
 .hx-shell-wrap--wa-expanded { overflow: hidden; background: #000; }
 .hx-shell-wrap--wa-expanded.hx-starfield::before,
 .hx-shell-wrap--wa-expanded.hx-starfield::after { display: none; }

@@ -14,6 +14,8 @@ allowBuilds:
   electron-winstaller: true
   ffmpeg-static: true
   msgpackr-extract: true
+  '@whiskeysockets/baileys': true
+  protobufjs: true
 
 onlyBuiltDependencies:
   - esbuild

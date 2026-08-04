@@ -54,9 +54,10 @@ export type ProxyConfig = {
 
 export type ProtocolConfig = {
   enabled: boolean;
-  account_label: string;
-  phone_e164: string;
-  note: string;
+  /** 32 位会话环境复制码；不是协议账号或认证凭据。 */
+  protocol_code?: string;
+  /** 被复制的源环境；源环境为空时表示本环境是登录态源。 */
+  source_env_id?: string;
 };
 
 function groupDto(g: SessionEnvGroup): GroupDto {
@@ -98,6 +99,41 @@ function envDto(e: AccountEnv): EnvironmentDto {
     ...(fingerprint ? { fingerprint } : {}),
     ...(proxy ? { proxy } : {}),
     ...(protocol ? { protocol } : {})
+  };
+}
+
+function protocolCodeHash(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+async function resolveProtocolClone(
+  prisma: PrismaClient,
+  tenantId: string,
+  userId: string,
+  protocol: ProtocolConfig | undefined
+): Promise<
+  | { ok: true; protocol: ProtocolConfig | undefined; fingerprint?: FingerprintConfig; proxy?: ProxyConfig; codeHash?: string }
+  | { ok: false; error: "protocol_code_not_found" | "protocol_source_forbidden" }
+> {
+  if (!protocol) return { ok: true, protocol };
+  const code = String(protocol.protocol_code || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(code)) return { ok: false, error: "protocol_code_not_found" };
+  // 源环境创建时只登记随机复制码；复制目标才查询源环境并继承其配置。
+  if (!protocol.enabled) {
+    return { ok: true, protocol: { enabled: false, protocol_code: code }, codeHash: protocolCodeHash(code) };
+  }
+  const source = await prisma.accountEnv.findFirst({ where: { tenantId, protocolCodeHash: protocolCodeHash(code) } });
+  if (!source) return { ok: false, error: "protocol_code_not_found" };
+  if (source.ownerUserId !== userId && source.assignedUserId !== userId) return { ok: false, error: "protocol_source_forbidden" };
+  let metadata: { fingerprint?: FingerprintConfig; proxy?: ProxyConfig } = {};
+  if (source.metadataEncrypted) {
+    try { metadata = decryptJson<typeof metadata>(source.metadataEncrypted); } catch { /* source remains cloneable without optional config */ }
+  }
+  return {
+    ok: true,
+    protocol: { enabled: true, protocol_code: code, source_env_id: source.id },
+    fingerprint: metadata.fingerprint,
+    proxy: metadata.proxy
   };
 }
 
@@ -354,7 +390,7 @@ export async function createEnvironment(
     proxy?: ProxyConfig;
     protocol?: ProtocolConfig;
   }
-): Promise<{ ok: true; env: EnvironmentDto } | { ok: false; error: "group_not_found" | "id_conflict" }> {
+): Promise<{ ok: true; env: EnvironmentDto } | { ok: false; error: "group_not_found" | "id_conflict" | "protocol_code_not_found" | "protocol_source_forbidden" }> {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
   let groupId = input.group_id ?? defaultGroup.id;
   const group = await assertOwnedGroup(prisma, tenantId, userId, groupId);
@@ -368,7 +404,13 @@ export async function createEnvironment(
     if (clash) return { ok: false, error: "id_conflict" };
   }
 
-  const hasMeta = input.fingerprint || input.proxy || input.protocol;
+  const clone = await resolveProtocolClone(prisma, tenantId, userId, input.protocol);
+  if (!clone.ok) return clone;
+  const fingerprint = clone.fingerprint ?? input.fingerprint;
+  const proxy = clone.proxy ?? input.proxy;
+  const protocol = clone.protocol ?? input.protocol;
+
+  const hasMeta = fingerprint || proxy || protocol;
   const row = await prisma.accountEnv.create({
     data: {
       ...(input.id ? { id: input.id } : {}),
@@ -379,12 +421,13 @@ export async function createEnvironment(
       ownerUserId: userId,
       assignedUserId: userId,
       status: "active",
+      ...(clone.codeHash ? { protocolCodeHash: clone.codeHash } : {}),
       ...(hasMeta
         ? {
             metadataEncrypted: metadataMerge(null, {
-              fingerprint: input.fingerprint,
-              proxy: input.proxy,
-              protocol: input.protocol
+              fingerprint,
+              proxy,
+              protocol
             })
           }
         : {})

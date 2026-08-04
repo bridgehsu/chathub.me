@@ -3,6 +3,8 @@ import { z } from "zod";
 import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
+import { createHash } from "node:crypto";
+import { decryptJson, encryptJson } from "../crypto/encryption.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -68,9 +70,8 @@ const proxySchema = z
 const protocolSchema = z
   .object({
     enabled: z.boolean(),
-    account_label: z.string().max(64),
-    phone_e164: z.string().max(20),
-    note: z.string().max(200)
+    protocol_code: z.string().regex(/^[a-fA-F0-9]{32}$/).optional(),
+    source_env_id: z.string().max(128).optional()
   })
   .strict();
 
@@ -106,6 +107,25 @@ const patchEnvBody = z
     { message: "name_or_group_id_required" }
   );
 
+const loginStateBody = z.object({
+  cookies: z.array(z.record(z.unknown())).max(256)
+}).strict();
+const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
+
+function codeHash(code: string): string {
+  return createHash("sha256").update(code.toLowerCase()).digest("hex");
+}
+
+async function protocolSourceForUser(prisma: ReturnType<typeof getPrisma>, tenantId: string, userId: string, code: string) {
+  return prisma.accountEnv.findFirst({
+    where: {
+      tenantId,
+      protocolCodeHash: codeHash(code),
+      OR: [{ ownerUserId: userId }, { assignedUserId: userId }]
+    }
+  });
+}
+
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
 export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
@@ -114,6 +134,42 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const data = await bootstrapSessionEnv(prisma, u.tenant_id, u.sub);
     return reply.send({ ok: true, data });
+  });
+
+  // WhatsApp Web 登录态快照仅经此接口读写；存入 account_env metadata 的 AES-GCM 密文，
+  // 不会出现在 bootstrap DTO 或日志中。
+  app.get("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
+    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
+    if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
+    const u = req.user!;
+    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    try {
+      const meta = decryptJson<{ wa_login_state?: { cookies?: unknown[] } }>(source.metadataEncrypted);
+      const cookies = meta.wa_login_state?.cookies;
+      if (!Array.isArray(cookies) || cookies.length === 0) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+      return reply.send({ ok: true, data: { cookies } });
+    } catch {
+      return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    }
+  });
+
+  app.put("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
+    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
+    const body = loginStateBody.safeParse(req.body);
+    if (!code.success || !body.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
+    let meta: Record<string, unknown> = {};
+    if (source.metadataEncrypted) {
+      try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt snapshot safely */ }
+    }
+    await prisma.accountEnv.update({
+      where: { id: source.id },
+      data: { metadataEncrypted: encryptJson({ ...meta, wa_login_state: { cookies: body.data.cookies, updated_at: new Date().toISOString() } }) }
+    });
+    return reply.send({ ok: true, data: { saved: true } });
   });
 
   app.post("/session-env/groups", { preHandler: [requireAuth] }, async (req, reply) => {
@@ -160,7 +216,7 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await createEnvironment(prisma, u.tenant_id, u.sub, parsed.data);
     if (!result.ok) {
-      const status = result.error === "id_conflict" ? 409 : 404;
+      const status = result.error === "id_conflict" ? 409 : result.error === "protocol_source_forbidden" ? 403 : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {
