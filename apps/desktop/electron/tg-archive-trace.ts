@@ -1457,7 +1457,7 @@ export class TelegramArchiveTrace {
     if (extA && extB && extA !== extB) return false;
     if (na === nb) return true;
     // DOM 截断：HX_TRANSLATO...T_DESIGN.pdf（可能对上带 UUID 的全名）
-    for (const sep of ["...", "…"]) {
+    for (const sep of ["...", "…", "⋯", "‥"]) {
       if (na.includes(sep)) {
         const [p, s] = na.split(sep);
         if (p && s && nb.includes(p) && nb.endsWith(s)) return true;
@@ -1470,6 +1470,9 @@ export class TelegramArchiveTrace {
     if (extA && extA === extB) {
       const stemA = na.slice(0, -extA.length);
       const stemB = nb.slice(0, -extB.length);
+      // 素材 UUID 剥掉后可能只剩短名（如 123.txt）
+      if (stemA.length >= 3 && stemB.endsWith(stemA)) return true;
+      if (stemB.length >= 3 && stemA.endsWith(stemB)) return true;
       if (stemA.length >= 12 && stemB.includes(stemA)) return true;
       if (stemB.length >= 12 && stemA.includes(stemB)) return true;
     }
@@ -1958,13 +1961,14 @@ export class TelegramArchiveTrace {
     this.recentSendFiles = this.recentSendFiles.filter((m) => now - m.at < 180000);
     if (!filename) return null;
     const chat = chatId.startsWith("tg:") ? chatId : `tg:${chatId}`;
-    const hit = this.recentSendFiles
-      .filter((m) =>
-        Boolean(m.url)
-        && (m.chatId === chat || m.chatId === chatId || m.chatId === "tg:unknown")
-        && this.fileNamesLooselyMatch(m.filename, filename)
-      )
-      .sort((a, b) => a.at - b.at)[0];
+    const byName = this.recentSendFiles
+      .filter((m) => Boolean(m.url) && this.fileNamesLooselyMatch(m.filename, filename))
+      .sort((a, b) => a.at - b.at);
+    if (!byName.length) return null;
+    const hit =
+      byName.find((m) => m.chatId === chat || m.chatId === chatId || m.chatId === "tg:unknown")
+      // 会话 id 偶发不一致时：同名唯一候选仍可认领（扩展名已约束，不会跨 PDF/TXT）
+      || (byName.length === 1 ? byName[0] : null);
     return hit
       ? {
           captureId: hit.captureId,
@@ -1973,6 +1977,49 @@ export class TelegramArchiveTrace {
           sentAt: hit.sentAt
         }
       : null;
+  }
+
+  /** 出站文件已有最终 URL 时绑定气泡，绝不落「正在落盘」第二条 */
+  private async bindOutboundFileUrlToBubble(args: {
+    baseItem: Record<string, unknown>;
+    fp: string;
+    claimed: { url: string; fingerprint: string; sentAt: string };
+    pendingSeed: { filename: string } | null;
+    mediaFilename?: string;
+  }): Promise<void> {
+    const { baseItem, fp, claimed, pendingSeed, mediaFilename } = args;
+    const sendfileDone =
+      this.syncedFingerprints.has(claimed.fingerprint)
+      && /^https?:\/\//i.test(
+        String(this.messageBodiesByFingerprint.get(claimed.fingerprint) || "").split(/\r?\n/)[0] || ""
+      );
+    this.fileArchiveFingerprintByMessage.set(fp, claimed.fingerprint);
+    if (!sendfileDone) {
+      await this.ingestArchivedItem({
+        ...baseItem,
+        body: claimed.url,
+        type: "file",
+        fingerprint: claimed.fingerprint,
+        ...(claimed.sentAt ? { sent_at: claimed.sentAt } : {})
+      });
+      this.status.synced_message_count++;
+    }
+    this.messageBodiesByFingerprint.set(claimed.fingerprint, claimed.url);
+    this.messageTypesByFingerprint.set(claimed.fingerprint, "file");
+    this.syncedFingerprints.add(claimed.fingerprint);
+    this.messageBodiesByFingerprint.set(fp, claimed.url);
+    this.messageTypesByFingerprint.set(fp, "file");
+    this.syncedFingerprints.add(fp);
+    this.mediaRetryCount.delete(fp);
+    this.fileIngestByFingerprint.delete(fp);
+    this.lastError = null;
+    if (pendingSeed) this.takePendingOutbound("file", pendingSeed.filename);
+    this.recentSendFiles = this.recentSendFiles.filter(
+      (m) => m.fingerprint !== claimed.fingerprint && m.url !== claimed.url
+    );
+    this.preUploadedFiles = this.preUploadedFiles.filter(
+      (m) => !this.fileNamesLooselyMatch(m.filename, mediaFilename || pendingSeed?.filename || "")
+    );
   }
 
   /**
@@ -2522,47 +2569,13 @@ export class TelegramArchiveTrace {
         }
         const claimed = this.claimRecentSendFile(chatId, mediaFilename || pendingSeed?.filename);
         if (claimed?.url) {
-          const sendfileDone =
-            this.syncedFingerprints.has(claimed.fingerprint)
-            && this.messageBodiesByFingerprint.get(claimed.fingerprint) === claimed.url;
-          this.fileArchiveFingerprintByMessage.set(fp, claimed.fingerprint);
-          if (sendfileDone) {
-            // 发送时已入库最终 URL：只标记本气泡，避免双行
-            this.messageBodiesByFingerprint.set(fp, claimed.url);
-            this.messageTypesByFingerprint.set(fp, "file");
-            this.syncedFingerprints.add(fp);
-            this.mediaRetryCount.delete(fp);
-            this.fileIngestByFingerprint.delete(fp);
-            if (pendingSeed) this.takePendingOutbound("file", pendingSeed.filename);
-            this.recentSendFiles = this.recentSendFiles.filter(
-              (m) => m.fingerprint !== claimed.fingerprint && m.url !== claimed.url
-            );
-            return;
-          }
-          await this.ingestArchivedItem({
-            ...baseItem,
-            body: claimed.url,
-            type: "file",
-            fingerprint: claimed.fingerprint,
-            ...(claimed.sentAt ? { sent_at: claimed.sentAt } : {})
+          await this.bindOutboundFileUrlToBubble({
+            baseItem,
+            fp,
+            claimed,
+            pendingSeed,
+            mediaFilename
           });
-          this.messageBodiesByFingerprint.set(claimed.fingerprint, claimed.url);
-          this.messageTypesByFingerprint.set(claimed.fingerprint, "file");
-          this.syncedFingerprints.add(claimed.fingerprint);
-          this.messageBodiesByFingerprint.set(fp, claimed.url);
-          this.messageTypesByFingerprint.set(fp, "file");
-          this.syncedFingerprints.add(fp);
-          this.mediaRetryCount.delete(fp);
-          this.fileIngestByFingerprint.delete(fp);
-          this.status.synced_message_count++;
-          this.lastError = null;
-          if (pendingSeed) this.takePendingOutbound("file", pendingSeed.filename);
-          this.recentSendFiles = this.recentSendFiles.filter(
-            (m) => m.fingerprint !== claimed.fingerprint && m.url !== claimed.url
-          );
-          this.preUploadedFiles = this.preUploadedFiles.filter(
-            (m) => !this.fileNamesLooselyMatch(m.filename, mediaFilename || pendingSeed?.filename || "")
-          );
           return;
         }
       }
@@ -2609,19 +2622,20 @@ export class TelegramArchiveTrace {
           }
         }
         if (fileUrl) {
-          if (!this.isPendingDiskBody(previousBody) && !this.isMediaPlaceholderBody(previousBody) && !alreadyFinal) {
+          // 已有最终 URL：直接入库/升级，绝不先写「正在落盘」占位行
+          const existingArchiveBody = this.messageBodiesByFingerprint.get(archiveFp);
+          const archiveAlreadyFinal =
+            existingArchiveBody != null
+            && /^https?:\/\//i.test(String(existingArchiveBody).split(/\r?\n/)[0] || "");
+          if (!archiveAlreadyFinal) {
             await this.ingestArchivedItem({
               ...baseItem,
-              body: this.buildPendingDiskBody(mediaFilename || pendingSeed?.filename),
+              body: fileUrl,
+              type: "file",
               fingerprint: archiveFp
             });
+            this.status.synced_message_count++;
           }
-          await this.ingestArchivedItem({
-            ...baseItem,
-            body: fileUrl,
-            type: "file",
-            fingerprint: archiveFp
-          });
           this.messageBodiesByFingerprint.set(archiveFp, fileUrl);
           this.messageTypesByFingerprint.set(archiveFp, "file");
           this.syncedFingerprints.add(archiveFp);
@@ -2630,7 +2644,6 @@ export class TelegramArchiveTrace {
           this.syncedFingerprints.add(fp);
           this.mediaRetryCount.delete(fp);
           this.fileIngestByFingerprint.delete(fp);
-          this.status.synced_message_count++;
           this.lastError = null;
           if (pendingSeed) this.takePendingOutbound("file", pendingSeed.filename);
           this.preUploadedFiles = this.preUploadedFiles.filter(
@@ -2641,9 +2654,26 @@ export class TelegramArchiveTrace {
       }
 
       // 先占位入库，管理端立刻可见「正在落盘」（勿等 peek 循环）
+      // 出站文件若已有发送时 URL，上面已 return；此处仅尚未成功落盘时占位。
       if (!this.isPendingDiskBody(previousBody) && !this.isMediaPlaceholderBody(previousBody) && !alreadyFinal) {
         const pendingBody = this.buildPendingDiskBody(mediaFilename);
         const archiveFp = captureArchiveFp || fp;
+        // 同 capture 已有最终 URL 时禁止再写 pending（防 mid 指纹双行）
+        const existingArchiveBody = this.messageBodiesByFingerprint.get(archiveFp);
+        if (
+          type === "file"
+          && message.fromMe
+          && existingArchiveBody
+          && /^https?:\/\//i.test(String(existingArchiveBody).split(/\r?\n/)[0] || "")
+        ) {
+          this.messageBodiesByFingerprint.set(fp, existingArchiveBody);
+          this.messageTypesByFingerprint.set(fp, "file");
+          this.syncedFingerprints.add(fp);
+          this.fileArchiveFingerprintByMessage.set(fp, archiveFp);
+          this.mediaRetryCount.delete(fp);
+          this.fileIngestByFingerprint.delete(fp);
+          return;
+        }
         await this.ingestArchivedItem({ ...baseItem, body: pendingBody, fingerprint: archiveFp });
         if (archiveFp !== fp) {
           this.messageBodiesByFingerprint.set(archiveFp, pendingBody);

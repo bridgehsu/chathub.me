@@ -138,7 +138,8 @@ describe("tg-archive-trace injection", () => {
   it("keeps one backend fingerprint across send-time, softMid and real mid", () => {
     expect(src).toContain("fileArchiveFingerprintByMessage");
     expect(src).toContain("不得再以 tg:{mid} POST 第二条");
-    expect(src).toContain("fingerprint: claimed.fingerprint");
+    expect(src).toContain("bindOutboundFileUrlToBubble");
+    expect(src).toContain("绝不先写「正在落盘」占位行");
   });
 
   it("requeues media when still missing bytes after reactions", () => {

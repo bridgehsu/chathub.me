@@ -154,6 +154,83 @@ function pendingDiskLabel(type?: MsgType, filename?: string): string {
   return name ? `[${base} · ${name}]` : `[${base}]`;
 }
 
+function isPendingDiskBodyText(text: string): boolean {
+  const t = text.trim();
+  return (
+    /^__pending_disk__(:|\n|$)/i.test(t)
+    || t === "__pending_upload__"
+    || t === "__pending_media__"
+    || t === "__media_pending__"
+  );
+}
+
+function normalizeBrowseFileName(name: string): string {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, "");
+}
+
+function browseFileNamesMatch(a?: string, b?: string): boolean {
+  const na = normalizeBrowseFileName(a || "");
+  const nb = normalizeBrowseFileName(b || "");
+  if (!na || !nb) return false;
+  const extA = na.includes(".") ? na.slice(na.lastIndexOf(".")) : "";
+  const extB = nb.includes(".") ? nb.slice(nb.lastIndexOf(".")) : "";
+  if (extA && extB && extA !== extB) return false;
+  if (na === nb) return true;
+  for (const sep of ["...", "…", "⋯", "‥"]) {
+    if (na.includes(sep)) {
+      const [p, s] = na.split(sep);
+      if (p && s && nb.includes(p) && nb.endsWith(s)) return true;
+    }
+    if (nb.includes(sep)) {
+      const [p, s] = nb.split(sep);
+      if (p && s && na.includes(p) && na.endsWith(s)) return true;
+    }
+  }
+  if (extA && extA === extB) {
+    const stemA = na.slice(0, -extA.length);
+    const stemB = nb.slice(0, -extB.length);
+    if (stemA.length >= 3 && stemB.endsWith(stemA)) return true;
+    if (stemB.length >= 3 && stemA.endsWith(stemB)) return true;
+  }
+  return false;
+}
+
+function pendingNameFromBody(body: string): string {
+  const text = body.trim();
+  if (text.includes("\n")) return text.split(/\r?\n/).slice(1).join(" ").trim();
+  if (text.startsWith("__pending_disk__:")) return text.slice("__pending_disk__:".length).trim();
+  return "";
+}
+
+/** 落盘成功后隐藏已被最终 URL 行替代的「正在落盘」占位（同会话邻近、同名文件） */
+function hideSupersededPendingMessages(messages: ArchiveBrowseMessage[]): ArchiveBrowseMessage[] {
+  const finalFiles = messages.filter((m) => {
+    if (m.type !== "file" || m.direction !== "out") return false;
+    const body = (m.body || "").trim();
+    return /^https?:\/\//i.test(body.split(/\r?\n/)[0] || "");
+  });
+  if (!finalFiles.length) return messages;
+  return messages.filter((m) => {
+    if (m.type !== "file" || m.direction !== "out") return true;
+    const body = (m.body || "").trim();
+    if (!isPendingDiskBodyText(body)) return true;
+    const pendingName = pendingNameFromBody(body);
+    const pendingTs = m.sent_at ? Date.parse(m.sent_at) : NaN;
+    return !finalFiles.some((f) => {
+      const urlName = filenameFromUrl((f.body || "").trim().split(/\r?\n/)[0] || "");
+      if (!browseFileNamesMatch(pendingName, urlName)) return false;
+      if (!Number.isFinite(pendingTs) || !f.sent_at) return true;
+      const finalTs = Date.parse(f.sent_at);
+      if (!Number.isFinite(finalTs)) return true;
+      return Math.abs(finalTs - pendingTs) <= 120_000;
+    });
+  });
+}
+
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) {
@@ -545,7 +622,7 @@ function ConversationChat({
             <div className="hx-wa-chat__hint">已到最早消息</div>
           ) : null}
           {!loading && !error && messages.length === 0 ? <div className="hx-wa-chat__hint">暂无消息</div> : null}
-          {messages.map((msg) => (
+          {hideSupersededPendingMessages(messages).map((msg) => (
             <div key={msg.id} className={`hx-wa-row ${msg.direction === "out" ? "is-out" : "is-in"}`}>
               <div className="hx-wa-bubble">
                 {msg.chat_type === "group" || msg.direction === "in" ? (

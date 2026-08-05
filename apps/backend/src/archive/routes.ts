@@ -160,6 +160,128 @@ function isTgSoftFingerprint(fp: string): boolean {
   return /^tg:fp_/i.test(fp);
 }
 
+function normalizeArchiveFileName(name: string): string {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, "");
+}
+
+function archiveFileNamesLooselyMatch(a?: string, b?: string): boolean {
+  const na = normalizeArchiveFileName(a || "");
+  const nb = normalizeArchiveFileName(b || "");
+  if (!na || !nb) return false;
+  const extA = na.includes(".") ? na.slice(na.lastIndexOf(".")) : "";
+  const extB = nb.includes(".") ? nb.slice(nb.lastIndexOf(".")) : "";
+  if (extA && extB && extA !== extB) return false;
+  if (na === nb) return true;
+  for (const sep of ["...", "…", "⋯", "‥"]) {
+    if (na.includes(sep)) {
+      const [p, s] = na.split(sep);
+      if (p && s && nb.includes(p) && nb.endsWith(s)) return true;
+    }
+    if (nb.includes(sep)) {
+      const [p, s] = nb.split(sep);
+      if (p && s && na.includes(p) && na.endsWith(s)) return true;
+    }
+  }
+  if (extA && extA === extB) {
+    const stemA = na.slice(0, -extA.length);
+    const stemB = nb.slice(0, -extB.length);
+    if (stemA.length >= 3 && stemB.endsWith(stemA)) return true;
+    if (stemB.length >= 3 && stemA.endsWith(stemB)) return true;
+    if (stemA.length >= 12 && stemB.includes(stemA)) return true;
+    if (stemB.length >= 12 && stemA.includes(stemB)) return true;
+  }
+  return false;
+}
+
+function filenameFromArchiveBody(body: string): string {
+  const t = String(body || "").trim();
+  if (!t) return "";
+  if (/^__pending_disk__/i.test(t)) {
+    if (t.includes("\n")) return t.split(/\r?\n/).slice(1).join(" ").trim();
+    if (t.startsWith("__pending_disk__:")) return t.slice("__pending_disk__:".length).trim();
+    return "";
+  }
+  const first = t.split(/\r?\n/)[0]?.trim() || "";
+  if (/^https?:\/\//i.test(first)) {
+    try {
+      const path = new URL(first).pathname;
+      return decodeURIComponent(path.split("/").pop() || "");
+    } catch {
+      return decodeURIComponent(first.split("?")[0]?.split("/").pop() || "");
+    }
+  }
+  return "";
+}
+
+/**
+ * TG 文件：仅按「文件名身份」合并 pending↔URL（或同 URL），避免同秒误绑不同文件。
+ * 例如发送时已写入最终 URL 后，气泡再上报 __pending_disk__ 应被吸收，不落第二条。
+ */
+async function findTelegramFileIdentitySibling(args: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  prisma: any;
+  tenantId: string;
+  conversationRef: string;
+  direction: string;
+  envId: string | null;
+  platform: string;
+  incomingBody: string;
+  peerAccountHash?: string | null;
+  windowMs?: number;
+}): Promise<{ id: string; fingerprint: string; bodyEnc: string | null; type: string | null } | null> {
+  if (args.platform !== ARCHIVE_PLATFORM_TELEGRAM) return null;
+  const incoming = String(args.incomingBody || "").trim();
+  if (!incoming) return null;
+  const incomingName = filenameFromArchiveBody(incoming);
+  if (!incomingName) return null;
+  const incomingPending = isMediaPlaceholderBody(incoming);
+  const incomingUrl = /^https?:\/\//i.test(incoming.split(/\r?\n/)[0] || "");
+  if (!incomingPending && !incomingUrl) return null;
+
+  const since = new Date(Date.now() - Math.max(5_000, args.windowMs ?? 120_000));
+  const candidates = await args.prisma.archivedMessage.findMany({
+    where: {
+      tenantId: args.tenantId,
+      conversationRef: args.conversationRef,
+      direction: args.direction,
+      envId: args.envId,
+      platform: args.platform,
+      type: "file",
+      capturedAt: { gte: since },
+      ...(args.peerAccountHash !== undefined ? { peerAccountHash: args.peerAccountHash } : {})
+    },
+    orderBy: { capturedAt: "desc" },
+    take: 40
+  });
+
+  for (const row of candidates as Array<{
+    id: string;
+    fingerprint: string;
+    bodyEnc: string | null;
+    type: string | null;
+  }>) {
+    const bodyRaw = row.bodyEnc != null ? dec(row.bodyEnc) : null;
+    if (!bodyRaw) continue;
+    const body = String(bodyRaw).trim();
+    const name = filenameFromArchiveBody(body);
+    if (!name || !archiveFileNamesLooselyMatch(name, incomingName)) continue;
+    const rowPending = isMediaPlaceholderBody(body);
+    const rowUrl = /^https?:\/\//i.test(body.split(/\r?\n/)[0] || "");
+    if (incomingPending && rowUrl) return row;
+    if (incomingUrl && rowPending) return row;
+    if (incomingUrl && rowUrl) {
+      const inUrl = incoming.split(/\r?\n/)[0]?.trim() || "";
+      const existingUrl = body.split(/\r?\n/)[0]?.trim() || "";
+      if (inUrl && existingUrl && inUrl === existingUrl) return row;
+    }
+  }
+  return null;
+}
+
 /** TG：封面 image→video / softMid→真实 mid 裂变时合并到已有行（不动 WA） */
 async function findTelegramMediaSoftSibling(args: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -175,8 +297,7 @@ async function findTelegramMediaSoftSibling(args: {
   incomingFingerprint: string;
 }): Promise<{ id: string; fingerprint: string; bodyEnc: string | null; type: string | null } | null> {
   if (args.platform !== ARCHIVE_PLATFORM_TELEGRAM) return null;
-  // 文件必须依赖客户端稳定 fingerprint 幂等。
-  // 同秒/同类型不足以证明是同一文件，会把后发 TXT 覆盖到旧 PDF pending。
+  // 文件不做「同秒同类型」软合并（会把 TXT 盖到 PDF）；文件走 findTelegramFileIdentitySibling。
   if (args.type === "file") return null;
   const base = {
     tenantId: args.tenantId,
@@ -477,24 +598,13 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
-      // 软去重：TG 文件禁用跨 fingerprint 合并；文件由 captureId 指纹保证幂等。
-      if (sentAt) {
-        const softDup =
-          platform === ARCHIVE_PLATFORM_TELEGRAM
-            ? await findTelegramMediaSoftSibling({
-                prisma,
-                tenantId: u.tenant_id,
-                conversationRef,
-                direction: it.direction,
-                envId: it.env_id ?? null,
-                platform,
-                sentAt,
-                type: it.type,
-                peerAccountHash,
-                incomingFingerprint: it.fingerprint
-              })
-            : await prisma.archivedMessage.findFirst({
-                where: softSiblingWhere({
+      // 软去重：TG 图/视频同秒合并；TG 文件仅按文件名身份合并 pending↔URL（防错绑）。
+      let softDup =
+        sentAt
+          ? (
+            platform === ARCHIVE_PLATFORM_TELEGRAM
+              ? await findTelegramMediaSoftSibling({
+                  prisma,
                   tenantId: u.tenant_id,
                   conversationRef,
                   direction: it.direction,
@@ -502,10 +612,41 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
                   platform,
                   sentAt,
                   type: it.type,
-                  peerAccountHash
+                  peerAccountHash,
+                  incomingFingerprint: it.fingerprint
                 })
-              });
-        if (softDup) {
+              : await prisma.archivedMessage.findFirst({
+                  where: softSiblingWhere({
+                    tenantId: u.tenant_id,
+                    conversationRef,
+                    direction: it.direction,
+                    envId: it.env_id ?? null,
+                    platform,
+                    sentAt,
+                    type: it.type,
+                    peerAccountHash
+                  })
+                })
+          )
+          : null;
+      if (
+        !softDup
+        && platform === ARCHIVE_PLATFORM_TELEGRAM
+        && String(it.type || "") === "file"
+        && it.body
+      ) {
+        softDup = await findTelegramFileIdentitySibling({
+          prisma,
+          tenantId: u.tenant_id,
+          conversationRef,
+          direction: it.direction,
+          envId: it.env_id ?? null,
+          platform,
+          incomingBody: it.body,
+          peerAccountHash
+        });
+      }
+      if (softDup) {
           const existingBodyRaw = softDup.bodyEnc != null ? dec(softDup.bodyEnc) : null;
           const decryptBroken = softDup.bodyEnc != null && existingBodyRaw == null;
           const existingBody = existingBodyRaw?.trim() || "";
@@ -552,7 +693,6 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
           }
           existed++;
           continue;
-        }
       }
       const isEdited = it.edited_body != null;
       const created_ = await prisma.$transaction(async (tx) => {

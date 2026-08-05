@@ -509,4 +509,58 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(bodies).toContain("__pending_disk__\nHX_PROJECT.pdf");
     expect(bodies).toContain("https://minio.example/hx/123.txt");
   });
+
+  it("absorbs later pending disk into same-file URL row instead of a second bubble", async () => {
+    const sentAt = "2026-08-04T09:40:00.000Z";
+    const base = {
+      env_id: "env-1",
+      platform: "telegram",
+      chat_type: "direct",
+      conversation_id: "tg:1005",
+      direction: "out" as const,
+      peer_account: "tg:1005",
+      type: "file"
+    };
+    const urlRes = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{
+          ...base,
+          body: "https://minio.example/hx/2674ff73-539d-4b60-91b4-3ebd30d37937-123.txt",
+          fingerprint: "tg:file:txt-capture-ok",
+          sent_at: sentAt
+        }]
+      }
+    });
+    expect(urlRes.statusCode).toBe(201);
+    expect(urlRes.json().data.created).toBe(1);
+
+    const pendingRes = await app.inject({
+      method: "POST",
+      url: "/archive/messages",
+      headers: adminAuth(),
+      payload: {
+        items: [{
+          ...base,
+          body: "__pending_disk__\n123.txt",
+          fingerprint: "tg:bubble-mid-999",
+          sent_at: "2026-08-04T09:40:01.000Z"
+        }]
+      }
+    });
+    expect(pendingRes.statusCode).toBe(201);
+    expect(pendingRes.json().data.created).toBe(0);
+    expect(pendingRes.json().data.existed).toBe(1);
+
+    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const rows = await prisma.archivedMessage.findMany({
+      where: { conversationRef: hashForLookup("tg:1005") }
+    });
+    expect(rows).toHaveLength(1);
+    expect(decryptJson(rows[0]!.bodyEnc!)).toBe(
+      "https://minio.example/hx/2674ff73-539d-4b60-91b4-3ebd30d37937-123.txt"
+    );
+  });
 });
