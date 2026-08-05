@@ -10,7 +10,7 @@ import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPol
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.2";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.3";
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -458,6 +458,35 @@ function scheduleTgSafeSend(store: TgSendGuardStore, safeText: string): void {
   }
 }
 
+function recordTgLevel3Alert(
+  store: TgSendGuardStore,
+  policy: ReturnType<typeof evaluateTgOutgoingPolicies>,
+  text: string,
+  opts?: { reason_code?: string; message_hash?: string; dedup?: boolean }
+): boolean {
+  if (!policy.matched || policy.action !== "alert_only") return false;
+  if (!(policy.matched_policy_ids || []).length) return false;
+  const recorded = recordTgSendGuardEvent(
+    store,
+    buildTgSendGuardEvent(store, {
+      action_type: "DLP_LEVEL_3_ALERT_ONLY",
+      reason_code: opts?.reason_code || policy.reason_code || "policy_alert_only",
+      severity: "medium",
+      policy_rule_ids: policy.matched_policy_ids,
+      policy_levels: policy.levels.length ? policy.levels : ["LEVEL_3_ALERT_ONLY"],
+      policy_action: "alert_only",
+      policy_counts: policy.counts,
+      sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : ["KEYWORD"],
+      risk_hash: policy.risk_hash,
+      attempted_message_hash: opts?.message_hash || hashStr("tg-msg|" + text)
+    }),
+    opts?.dedup === true
+  );
+  // 无论是否因 dedup 跳过写入，都通知主进程冲刷（可能有未上报缓冲）
+  notifyTgSendGuardEventsPending();
+  return recorded;
+}
+
 function handleTgComposeInputAlert(): void {
   const store = ensureTgSendGuardStore();
   if (!store.enabled) return;
@@ -465,30 +494,17 @@ function handleTgComposeInputAlert(): void {
   const text = readTgComposeText();
   if (!text || text === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return;
   const policy = evaluateTgOutgoingPolicies(text, store);
-  if (!policy.matched || policy.action !== "alert_only") return;
-  const recorded = recordTgSendGuardEvent(
-    store,
-    buildTgSendGuardEvent(store, {
-      action_type: "DLP_LEVEL_3_ALERT_ONLY",
-      reason_code: policy.reason_code || "policy_alert_only_input",
-      severity: "medium",
-      policy_rule_ids: policy.matched_policy_ids,
-      policy_levels: policy.levels,
-      policy_action: policy.action,
-      policy_counts: policy.counts,
-      sensitive_types: policy.sensitive_types,
-      risk_hash: policy.risk_hash,
-      attempted_message_hash: hashStr("tg-msg|" + text)
-    }),
-    true
-  );
-  if (recorded) notifyTgSendGuardEventsPending();
+  // 输入阶段仅去重记录，真正发送时会再强制记一条（避免上报失败后永久吞掉）
+  recordTgLevel3Alert(store, policy, text, {
+    reason_code: policy.reason_code || "policy_alert_only_input",
+    dedup: true
+  });
 }
 
 function handleTgSendAttempt(e: Event): void {
   const store = ensureTgSendGuardStore();
   if (!store.enabled) return;
-  if (e.type === "input") {
+  if (e.type === "input" || e.type === "compositionend") {
     handleTgComposeInputAlert();
     return;
   }
@@ -521,29 +537,16 @@ function handleTgSendAttempt(e: Event): void {
     /* */
   }
 
-  // L3 仅报警：放行发送，但记事件并立刻通知主进程 drain → /dlp/alerts
-  if (policy.matched && policy.action === "alert_only" && !builtinHit) {
-    const recorded = recordTgSendGuardEvent(
-      store,
-      buildTgSendGuardEvent(store, {
-        action_type: "DLP_LEVEL_3_ALERT_ONLY",
-        reason_code: policy.reason_code || "policy_alert_only",
-        severity: "medium",
-        policy_rule_ids: policy.matched_policy_ids,
-        policy_levels: policy.levels,
-        policy_action: policy.action,
-        policy_counts: policy.counts,
-        sensitive_types: policy.sensitive_types,
-        risk_hash: policy.risk_hash,
-        attempted_message_hash: messageHash
-      }),
-      true
-    );
-    if (recorded) {
-      notifyTgSendGuardEventsPending();
-      showTgGuardToast("三级规则已报警（原文已放行）");
-    }
-    return;
+  // L3 仅报警：发送手势强制记事件（dedup=false），立刻 drain → /dlp/alerts；无内置敏感则放行
+  if (policy.matched && policy.action === "alert_only") {
+    const recorded = recordTgLevel3Alert(store, policy, text, {
+      reason_code: policy.reason_code || "policy_alert_only",
+      message_hash: messageHash,
+      dedup: false
+    });
+    if (recorded) showTgGuardToast("三级规则已报警（原文已放行）");
+    if (!builtinHit) return;
+    // 同时命中内置敏感类型时继续走替换拦截
   }
 
   const shouldBlock =
@@ -811,6 +814,19 @@ export function installTgSendGuard(opts?: {
   policyRules?: SendGuardPolicyRule[];
 }): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
+  const versionChanged = store.version !== TG_SEND_GUARD_VERSION;
+  // 版本升级时强制换绑 handler，避免页面长期挂着旧 L3 逻辑
+  if (versionChanged && store.handler) {
+    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
+      try {
+        window.removeEventListener(ev, store.handler, true);
+      } catch {
+        /* */
+      }
+    }
+    store.handler = null;
+  }
+  store.version = TG_SEND_GUARD_VERSION;
   store.enabled = true;
   store.placeholder = opts?.placeholder || SEND_GUARD_PLACEHOLDER;
   if (opts?.target_lang) store.targetLang = opts.target_lang;
@@ -821,7 +837,7 @@ export function installTgSendGuard(opts?: {
   }
   if (!store.handler) {
     store.handler = (e) => handleTgSendAttempt(e);
-    for (const ev of ["input", "keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
       window.addEventListener(ev, store.handler, true);
     }
   }
@@ -843,14 +859,14 @@ export function installTgSendGuard(opts?: {
 export function installTgSendGuardPolicyRules(rules: SendGuardPolicyRule[]): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   store.policyRules = Array.isArray(rules) ? rules.map(sendGuardPolicyToDlp).slice(0, 200) : [];
-  return { ok: true, policy_rule_count: store.policyRules.length, platform: "telegram" };
+  return { ok: true, policy_rule_count: store.policyRules.length, platform: "telegram", version: store.version };
 }
 
 export function uninstallTgSendGuard(): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   store.enabled = false;
   if (store.handler) {
-    for (const ev of ["input", "keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
       window.removeEventListener(ev, store.handler, true);
     }
     store.handler = null;
@@ -912,23 +928,10 @@ export function sendTgTranslatedText(translatedText: string): Record<string, unk
     );
     notifyTgSendGuardEventsPending();
   } else if (policy.matched && policy.action === "alert_only") {
-    recordTgSendGuardEvent(
-      store,
-      buildTgSendGuardEvent(store, {
-        action_type: "DLP_LEVEL_3_ALERT_ONLY",
-        reason_code: "translated_text_policy_alert",
-        severity: "medium",
-        policy_rule_ids: policy.matched_policy_ids,
-        policy_levels: policy.levels,
-        policy_action: policy.action,
-        policy_counts: policy.counts,
-        sensitive_types: policy.sensitive_types,
-        risk_hash: policy.risk_hash,
-        attempted_message_hash: hashStr("tg-msg|" + trimmed)
-      }),
-      true
-    );
-    notifyTgSendGuardEventsPending();
+    recordTgLevel3Alert(store, policy, trimmed, {
+      reason_code: "translated_text_policy_alert",
+      dedup: false
+    });
   }
 
   let det: { anyHit: boolean };
@@ -1001,6 +1004,7 @@ function buildTgSendGuardDefs(): string {
     "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
     "var scheduleTgSafeSend=" + scheduleTgSafeSend.toString() + ";",
     "var showTgGuardToast=" + showTgGuardToast.toString() + ";",
+    "var recordTgLevel3Alert=" + recordTgLevel3Alert.toString() + ";",
     "var handleTgComposeInputAlert=" + handleTgComposeInputAlert.toString() + ";",
     "var handleTgSendAttempt=" + handleTgSendAttempt.toString() + ";",
     "var removeTgOutboundButton=" + removeTgOutboundButton.toString() + ";",
@@ -1054,7 +1058,12 @@ export function buildTgSendGuardStatusInjection(): string {
 }
 
 export function buildTgSendGuardDrainInjection(): string {
-  return "(function(){" + buildTgSendGuardDefs() + "\nreturn drainTgSendGuardEvents();})()";
+  // 直接读页面 store，避免每次 drain 重注入整份 Send Guard（体积大、易失败、也易与旧 handler 搅在一起）
+  return (
+    "(function(){try{var s=window.__hxTgSendGuard;if(!s||!Array.isArray(s.events))return[];" +
+    "var out=s.events.slice();s.events=[];s.pendingAlertCount=0;return out;}" +
+    "catch(e){return{error:String(e)};}})()"
+  );
 }
 
 export function buildTgSendGuardPolicyInstallInjection(rules: SendGuardPolicyRule[]): string {

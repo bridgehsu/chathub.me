@@ -220,23 +220,51 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
     const a = parsed.data;
-    // dedup：同 tenant + dedup_key + open 且 60s 内 → 复用
+    // dedup：同 tenant + dedup_key + open 且 60s 内 → 复用 alert；但仍补写缺失的 DlpPolicyHit（统计靠 hit）
+    const resolveHitLevel = (a: z.infer<typeof alertSchema>): string => {
+      if (a.level && ["LEVEL_1_LOCK_CHAT", "LEVEL_2_REPLACE_AND_ALERT", "LEVEL_3_ALERT_ONLY"].includes(a.level)) {
+        return a.level;
+      }
+      if (a.action_taken === "alert_only" || a.action_taken === "DLP_LEVEL_3_ALERT_ONLY" || a.action_taken === "DLP_POLICY_LEVEL3_ALERT_ONLY") {
+        return "LEVEL_3_ALERT_ONLY";
+      }
+      if (a.action_taken === "replace_with_placeholder" || (a.action_taken || "").includes("LEVEL_2")) {
+        return "LEVEL_2_REPLACE_AND_ALERT";
+      }
+      if (a.action_taken === "lock_chat" || (a.action_taken || "").includes("LEVEL_1")) {
+        return "LEVEL_1_LOCK_CHAT";
+      }
+      // 绝不能把 severity（medium/high）当成 level，否则今日三级统计永远为 0
+      if (a.severity === "critical") return "LEVEL_1_LOCK_CHAT";
+      if (a.severity === "high") return "LEVEL_2_REPLACE_AND_ALERT";
+      return "LEVEL_3_ALERT_ONLY";
+    };
     if (a.dedup_key) {
       const since = new Date(Date.now() - 60_000);
       const existing = await prisma.dlpAlert.findFirst({ where: { tenantId: u.tenant_id, dedupKey: a.dedup_key, status: "open", createdAt: { gte: since } }, orderBy: { createdAt: "desc" } });
-      if (existing) return reply.status(200).send({ ok: true, data: { id: existing.id, deduped: true } });
+      if (existing) {
+        const resolvedLevel = resolveHitLevel(a);
+        const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: resolvedLevel, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
+        for (const pid of a.rule_ids) {
+          const hitExists = await prisma.dlpPolicyHit.findFirst({
+            where: { tenantId: u.tenant_id, policyId: pid, dedupKey: a.dedup_key, createdAt: { gte: since } }
+          });
+          if (hitExists) continue;
+          await prisma.dlpPolicyHit.create({
+            data: {
+              tenantId: u.tenant_id, policyId: pid, userId: u.sub, role: u.role, platform: a.platform,
+              conversationHash: a.conversation_fingerprint_hash ? hashForLookup(a.conversation_fingerprint_hash) : null,
+              riskHash: a.risk_hash ?? null, level: resolvedLevel, actionTaken: a.action_taken ?? "alert_only",
+              sensitiveTypes: JSON.stringify(a.sensitive_types), hitCounts: JSON.stringify(a.counts),
+              metadataEncrypted: encryptJson(metadata), dedupKey: a.dedup_key ?? null
+            }
+          });
+        }
+        return reply.status(200).send({ ok: true, data: { id: existing.id, deduped: true } });
+      }
     }
-    const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: a.level ?? null, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
-    const resolvedLevel =
-      a.level && ["LEVEL_1_LOCK_CHAT", "LEVEL_2_REPLACE_AND_ALERT", "LEVEL_3_ALERT_ONLY"].includes(a.level)
-        ? a.level
-        : a.action_taken === "alert_only" || a.action_taken === "DLP_LEVEL_3_ALERT_ONLY" || a.action_taken === "DLP_POLICY_LEVEL3_ALERT_ONLY"
-          ? "LEVEL_3_ALERT_ONLY"
-          : a.action_taken === "replace_with_placeholder" || (a.action_taken || "").includes("LEVEL_2")
-            ? "LEVEL_2_REPLACE_AND_ALERT"
-            : a.action_taken === "lock_chat" || (a.action_taken || "").includes("LEVEL_1")
-              ? "LEVEL_1_LOCK_CHAT"
-              : a.level || a.severity;
+    const resolvedLevel = resolveHitLevel(a);
+    const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: resolvedLevel, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
     const created = await prisma.dlpAlert.create({
       data: {
         tenantId: u.tenant_id, severity: a.severity, status: "open", source: a.source,

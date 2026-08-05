@@ -223,6 +223,8 @@ let recentDlpDesired = false;
 /** TG 发送保护 / 最近消息 DLP 期望态（与 WA desired 同模式，便于 reload 后重注入 + 周期 drain） */
 let tgSendGuardDesired = false;
 let tgRecentDlpDesired = false;
+/** TG DLP 报警上报失败后的内存重试队列（metadata-only） */
+const tgDlpAlertRetryQueue: Record<string, unknown>[] = [];
 /** 渲染层「聊天区全屏」：WA 焦点下 Esc 通知退出 */
 let waChromeExpanded = false;
 /**
@@ -2594,13 +2596,32 @@ function registerIpc(): void {
 
   const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await tgDrainSendGuardEvents();
+    if (res && typeof res === "object" && !Array.isArray(res) && typeof (res as { error?: unknown }).error === "string") {
+      diagLog("tg_sendguard_drain_error", {
+        error: String((res as { error: string }).error).slice(0, 160),
+        no_chat_text_logged: true
+      });
+    }
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
-          const backendSynced = await postBackendDlpAlert(ev);
+          let backendSynced = await postBackendDlpAlert(ev);
+          if (!backendSynced) {
+            // 立刻重试一次（token 刚刷新 / 瞬时网络）
+            backendSynced = await postBackendDlpAlert(ev);
+          }
+          if (!backendSynced) {
+            tgDlpAlertRetryQueue.push(ev);
+            if (tgDlpAlertRetryQueue.length > 200) tgDlpAlertRetryQueue.shift();
+            diagLog("tg_sendguard_backend_alert_queued_retry", {
+              action_type: String(ev.action_type ?? "unknown"),
+              retry_queue: tgDlpAlertRetryQueue.length,
+              no_chat_text_logged: true
+            });
+          }
           const auditStatus = await auditSafetyRawEvent(ev, "send_guard");
           queued.push({ ...ev, backend_synced: backendSynced, audit_sync_status: auditStatus });
         }
@@ -2617,6 +2638,23 @@ function registerIpc(): void {
           platform: "telegram",
           no_chat_text_logged: true
         });
+      }
+    }
+    // 冲刷此前上报失败的 L3/L2 事件
+    if (tgDlpAlertRetryQueue.length) {
+      const pending = tgDlpAlertRetryQueue.splice(0, tgDlpAlertRetryQueue.length);
+      for (const ev of pending) {
+        const ok = await postBackendDlpAlert(ev);
+        if (!ok) tgDlpAlertRetryQueue.push(ev);
+        else {
+          diagLog("tg_sendguard_backend_alert_retry_ok", {
+            action_type: String(ev.action_type ?? "unknown"),
+            no_chat_text_logged: true
+          });
+        }
+      }
+      if (tgDlpAlertRetryQueue.length > 200) {
+        tgDlpAlertRetryQueue.splice(0, tgDlpAlertRetryQueue.length - 200);
       }
     }
     try {

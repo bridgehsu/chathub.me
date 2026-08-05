@@ -131,6 +131,47 @@ describe("M3.11 DLP alerts + stats (metadata-only)", () => {
     });
     expect(hit?.level).toBe("LEVEL_3_ALERT_ONLY");
   });
+  it("dedup 复用 alert 时仍补写缺失的 DlpPolicyHit", async () => {
+    const payload = {
+      severity: "medium",
+      level: "LEVEL_3_ALERT_ONLY",
+      action_taken: "alert_only",
+      rule_ids: ["seed_l3_dedup_hit"],
+      sensitive_types: ["KEYWORD"],
+      counts: { KEYWORD: 1 },
+      risk_hash: "rh_l3_dedup_hit",
+      dedup_key: "dk_l3_dedup_hit_only",
+      platform: "telegram"
+    };
+    const r1 = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
+    expect(r1.statusCode).toBe(201);
+    await prisma.dlpPolicyHit.deleteMany({ where: { dedupKey: "dk_l3_dedup_hit_only" } });
+    const before = await prisma.dlpPolicyHit.count({ where: { dedupKey: "dk_l3_dedup_hit_only" } });
+    expect(before).toBe(0);
+    const r2 = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
+    expect(r2.statusCode).toBe(200);
+    expect(r2.json().data.deduped).toBe(true);
+    const hit = await prisma.dlpPolicyHit.findFirst({ where: { dedupKey: "dk_l3_dedup_hit_only" } });
+    expect(hit?.level).toBe("LEVEL_3_ALERT_ONLY");
+    expect(hit?.policyId).toBe("seed_l3_dedup_hit");
+  });
+  it("severity=medium 不会被当成 hit.level", async () => {
+    const payload = {
+      severity: "medium",
+      action_taken: "something_unknown",
+      rule_ids: ["seed_l3_sev"],
+      sensitive_types: ["KEYWORD"],
+      counts: { KEYWORD: 1 },
+      risk_hash: "rh_l3_sev",
+      dedup_key: "dk_l3_sev",
+      platform: "telegram"
+    };
+    const r = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
+    expect(r.statusCode).toBe(201);
+    const hit = await prisma.dlpPolicyHit.findFirst({ where: { riskHash: "rh_l3_sev" } });
+    expect(hit?.level).toBe("LEVEL_3_ALERT_ONLY");
+    expect(hit?.level).not.toBe("medium");
+  });
   it("alert response/storage carries no plaintext", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/alerts", headers: auth(tok.manager) });
     expect(r.statusCode).toBe(200);

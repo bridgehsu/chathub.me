@@ -40,6 +40,7 @@ type GuardStatus = {
   placeholder?: string;
   backend_policy_count?: number;
   backend_policy_configured?: boolean;
+  policy_rule_count?: number;
   policy_keyword_rule_count?: number;
   local_queue_total?: number;
   pending_alert_count?: number;
@@ -517,7 +518,12 @@ export function TelegramHost({
                     译发按钮 {guard.button_mounted ? "已挂" : "未挂"}
                   </Badge>
                   <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
-                    规则 {guard.backend_policy_count ?? 0}
+                    规则 {guard.policy_rule_count ?? guard.backend_policy_count ?? 0}
+                    {typeof guard.policy_rule_count === "number" &&
+                    typeof guard.backend_policy_count === "number" &&
+                    guard.policy_rule_count !== guard.backend_policy_count
+                      ? `/${guard.backend_policy_count}`
+                      : ""}
                     {guard.backend_policy_configured === false ? "（未登录/无 token）" : ""}
                   </Badge>
                   <span>拦截 {guard.blocked_count ?? 0}</span>
