@@ -49,7 +49,10 @@ function PlatformBadge({ platform }: { platform: string | null | undefined }) {
 
 type BodyMedia =
   | { kind: "text"; text: string }
-  | { kind: "image" | "audio" | "video" | "file"; src: string; mime: string; label: string; caption?: string };
+  | { kind: "image"; src: string; mime: string; label: string; caption?: string }
+  | { kind: "audio"; src: string; mime: string; label: string; caption?: string }
+  | { kind: "video"; src: string; mime: string; label: string; caption?: string }
+  | { kind: "file"; src: string; mime: string; label: string; caption?: string };
 
 type MediaKind = Exclude<BodyMedia["kind"], "text">;
 

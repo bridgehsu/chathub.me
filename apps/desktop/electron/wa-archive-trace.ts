@@ -1314,12 +1314,25 @@ const TRACE_INJECTION = String.raw`
       if (wasSeen("message:update_type:" + message.id + ":" + message.type)) return;
       enqueue({ kind: "message", event: "updated", message });
     });
-    // 部分环境撤回走 remove；仍按原 id 记删除，不新建行
+    // 部分环境撤回走 remove；仍按原 id 记删除，不新建行。
+    // 出站媒体上传过程中 WA 也会 remove 临时模型，绝不能当成用户撤回。
     if (typeof storeMsg.on === "function") {
       try {
         storeMsg.on("remove", (msg) => {
           const message = normalizeMessage(msg);
           if (!message.id) return;
+          const t = String(message.type || "").toLowerCase();
+          const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
+          const looksMedia =
+            mediaTypes.includes(t)
+            || msg?.isMedia === true
+            || msg?.isVideo === true
+            || msg?.isImage === true
+            || !!msg?.mimetype
+            || !!msg?.__x_mimetype;
+          if (message.fromMe === true && looksMedia && !isRevokedMessage(msg, message)) {
+            return;
+          }
           enqueueDeletedMessage(msg);
         });
       } catch (e) { /* ignore */ }
@@ -1614,6 +1627,21 @@ function buildPendingDiskBody(filename?: string): string {
 function isMediaPlaceholderBody(body: string): boolean {
   const t = body.trim();
   return /^\[(image|video|file|voice|sticker)\](\n|$)/i.test(t) || isPendingDiskBody(t);
+}
+
+/** 出站媒体上传占位期间，WA Store 常误报 remove；此类 delete 应忽略。 */
+export function shouldIgnoreArchiveDeleteWhileMediaPending(opts: {
+  event: "created" | "updated" | "deleted";
+  previousBody?: string | null;
+}): boolean {
+  if (opts.event !== "deleted") return false;
+  const prev = (opts.previousBody || "").trim();
+  if (!prev) return false;
+  return (
+    prev === "__pending_upload__"
+    || prev === MEDIA_PENDING
+    || isPendingDiskBody(prev)
+  );
 }
 
 export class WhatsAppArchiveTrace {
@@ -1983,6 +2011,10 @@ export class WhatsAppArchiveTrace {
 
     // 删除/撤回：同一 fingerprint 增量更新，绝不新建行
     if (looksDeleted) {
+      // 视频/文件发送后几秒内 Store 常 remove 临时模型，会误记「已删除」；占位上传完成前忽略
+      if (shouldIgnoreArchiveDeleteWhileMediaPending({ event, previousBody })) {
+        return;
+      }
       const res = await this.post("/archive/operations", {
         fingerprint: fp,
         op: "delete",

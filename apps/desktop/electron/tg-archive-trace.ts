@@ -199,13 +199,13 @@ const TRACE_INJECTION = String.raw`
   };
   const peerName = () => {
     const fromDom = () => {
-      const el =
+    const el =
         document.querySelector("#column-center .sidebar-header .peer-title")
         || document.querySelector("#column-center .chat-info .peer-title")
         || document.querySelector(".chat-info-container .peer-title")
         || document.querySelector(".sidebar-header .peer-title")
-        || document.querySelector(".chat-info .peer-title")
-        || document.querySelector(".topbar .peer-title")
+      || document.querySelector(".chat-info .peer-title")
+      || document.querySelector(".topbar .peer-title")
         || document.querySelector("#column-center .person-name")
         || document.querySelector(".chat .person-name")
         || document.querySelector(".top .peer-title, .top .person-name");
@@ -846,17 +846,17 @@ const TRACE_INJECTION = String.raw`
       const wantsMedia = ["image", "video", "file", "voice", "sticker"].includes(type);
       const fileName = type === "file" ? documentFilename(bubble) : "";
       const message = {
-        id: mid,
+          id: mid,
         previousId,
-        chatId,
-        fromMe,
-        body: body || ("[" + type + "]"),
-        type,
+          chatId,
+          fromMe,
+          body: body || ("[" + type + "]"),
+          type,
         // 无真实时间戳则不传：避免整批同秒触发后端 soft-dedupe 只留 1 条
         timestamp: ts || undefined,
-        isGroup: group,
-        groupName: group ? name || undefined : undefined,
-        selfAccount: self,
+          isGroup: group,
+          groupName: group ? name || undefined : undefined,
+          selfAccount: self,
         peerAccount: chatId,
         peerName: name || undefined,
         hasMedia: wantsMedia || undefined,
@@ -2206,11 +2206,11 @@ export class TelegramArchiveTrace {
       } else if (drained && typeof drained === "object") {
         const obj = drained as Record<string, unknown>;
         if (obj.missing === true) {
-          this.installed = false;
-          this.status.installed = false;
-          await this.install();
-          return;
-        }
+        this.installed = false;
+        this.status.installed = false;
+        await this.install();
+        return;
+      }
         this.applyScanDiag(obj);
         if (Array.isArray(obj.events)) eventsBatch = obj.events as TgTraceEvent[];
       } else {
