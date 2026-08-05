@@ -152,21 +152,20 @@ function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv 
   };
 }
 
+/** 仅默认分组；勿再塞本地假 id（如 g-vip），否则同步时会按名反复在后端新建「VIP 客户」。 */
+function defaultLocalGroups(): Group[] {
+  return [{ id: "g-default", name: "默认分组", isDefault: true }];
+}
+
 export function loadCachedGroups(user: AuthUser): Group[] {
   if (typeof localStorage === "undefined") {
-    return [
-      { id: "g-default", name: "默认分组", isDefault: true },
-      { id: "g-vip", name: "VIP 客户" }
-    ];
+    return defaultLocalGroups();
   }
   try {
     const raw = localStorage.getItem(groupsStorageKey(user));
     const parsed = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return [
-        { id: "g-default", name: "默认分组", isDefault: true },
-        { id: "g-vip", name: "VIP 客户" }
-      ];
+      return defaultLocalGroups();
     }
     return (parsed as unknown[])
       .map((g: unknown): Group | null => {
@@ -179,7 +178,7 @@ export function loadCachedGroups(user: AuthUser): Group[] {
       })
       .filter((g): g is Group => g !== null);
   } catch {
-    return [{ id: "g-default", name: "默认分组", isDefault: true }];
+    return defaultLocalGroups();
   }
 }
 
@@ -317,7 +316,12 @@ export async function syncSessionEnvironmentsFromServer(
     const serverGroupIds = new Set(data.groups.map((g) => g.id));
     const groupIdRemap = new Map<string, string>();
 
-    // 本地离线新建的分组：按名称补传到后端，并记录 id 映射
+    // 本地离线新建的分组：优先按 id / 同名复用后端分组，避免「VIP 客户」一类假本地 id 被反复创建
+    const serverByName = new Map<string, string>();
+    for (const g of data.groups) {
+      const key = g.name.trim().toLowerCase();
+      if (key && !serverByName.has(key)) serverByName.set(key, g.id);
+    }
     for (const lg of localGroups) {
       if (serverGroupIds.has(lg.id)) {
         groupIdRemap.set(lg.id, lg.id);
@@ -328,10 +332,17 @@ export async function syncSessionEnvironmentsFromServer(
         if (def) groupIdRemap.set(lg.id, def.id);
         continue;
       }
+      const nameKey = lg.name.trim().toLowerCase();
+      const existingId = nameKey ? serverByName.get(nameKey) : undefined;
+      if (existingId) {
+        groupIdRemap.set(lg.id, existingId);
+        continue;
+      }
       try {
         const created = await createSessionEnvGroup(lg.name);
         groupIdRemap.set(lg.id, created.id);
         serverGroupIds.add(created.id);
+        if (nameKey) serverByName.set(nameKey, created.id);
         data.groups.push(created);
       } catch {
         /* skip */

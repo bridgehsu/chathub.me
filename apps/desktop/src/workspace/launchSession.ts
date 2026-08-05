@@ -15,10 +15,7 @@ const PROXY_KEY = "hx_desktop_proxies";
 const PROTOCOL_KEY = "hx_desktop_protocols";
 const NICK_MAX = 8;
 
-const FALLBACK_GROUPS: Group[] = [
-  { id: "g-default", name: "默认分组", isDefault: true },
-  { id: "g-vip", name: "VIP 客户" }
-];
+const FALLBACK_GROUPS: Group[] = [{ id: "g-default", name: "默认分组", isDefault: true }];
 
 export type LaunchInput = {
   user: AuthUser;

@@ -73,6 +73,15 @@ describe("session-env groups & environments", () => {
     expect(cg.statusCode).toBe(201);
     const vipId = cg.json().data.id as string;
 
+    const cgAgain = await app.inject({
+      method: "POST",
+      url: "/session-env/groups",
+      headers: auth(),
+      payload: { name: "VIP 客户" }
+    });
+    expect(cgAgain.statusCode).toBe(201);
+    expect(cgAgain.json().data.id).toBe(vipId);
+
     const rg = await app.inject({
       method: "PATCH",
       url: `/session-env/groups/${vipId}`,

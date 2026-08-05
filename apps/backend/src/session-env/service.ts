@@ -279,6 +279,13 @@ export async function createGroup(
   name: string
 ): Promise<GroupDto> {
   await ensureDefaultGroup(prisma, tenantId, userId);
+  const trimmed = name.trim();
+  // 同用户同名分组幂等：桌面端曾用本地假 id「g-vip」反复补传「VIP 客户」，避免继续堆重复
+  const existing = await prisma.sessionEnvGroup.findFirst({
+    where: { tenantId, userId, name: trimmed },
+    orderBy: { createdAt: "asc" }
+  });
+  if (existing) return groupDto(existing);
   const max = await prisma.sessionEnvGroup.aggregate({
     where: { tenantId, userId },
     _max: { sortOrder: true }
@@ -287,7 +294,7 @@ export async function createGroup(
     data: {
       tenantId,
       userId,
-      name,
+      name: trimmed,
       isDefault: false,
       sortOrder: (max._max.sortOrder ?? 0) + 1
     }
