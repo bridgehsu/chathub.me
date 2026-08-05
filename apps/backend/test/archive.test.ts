@@ -457,7 +457,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/clip.mp4");
   });
 
-  it("absorbs TG softMid orphan into real mid fingerprint upgrade", async () => {
+  it("never replaces an older PDF pending row with a same-second TXT URL", async () => {
     const sentAt = "2026-08-04T09:30:00.000Z";
     const base = {
       env_id: "env-1",
@@ -475,15 +475,15 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
         items: [{
           ...base,
           type: "file",
-          body: "__pending_disk__\nHX.pdf",
-          fingerprint: "tg:fp_pdforphan",
+          body: "__pending_disk__\nHX_PROJECT.pdf",
+          fingerprint: "tg:file:pdf-capture",
           sent_at: sentAt
         }]
       }
     });
     expect(soft.statusCode).toBe(201);
 
-    const real = await app.inject({
+    const txt = await app.inject({
       method: "POST",
       url: "/archive/messages",
       headers: adminAuth(),
@@ -491,20 +491,22 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
         items: [{
           ...base,
           type: "file",
-          body: "https://minio.example/hx/HX.pdf",
-          fingerprint: "tg:123456789",
+          body: "https://minio.example/hx/123.txt",
+          fingerprint: "tg:file:txt-capture",
           sent_at: sentAt
         }]
       }
     });
-    expect(real.statusCode).toBe(201);
-    expect(real.json().data.existed).toBe(1);
+    expect(txt.statusCode).toBe(201);
+    expect(txt.json().data.created).toBe(1);
 
     const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
     const rows = await prisma.archivedMessage.findMany({
       where: { conversationRef: hashForLookup("tg:1004") }
     });
-    expect(rows).toHaveLength(1);
-    expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/HX.pdf");
+    expect(rows).toHaveLength(2);
+    const bodies = rows.map((row) => decryptJson(row.bodyEnc!));
+    expect(bodies).toContain("__pending_disk__\nHX_PROJECT.pdf");
+    expect(bodies).toContain("https://minio.example/hx/123.txt");
   });
 });

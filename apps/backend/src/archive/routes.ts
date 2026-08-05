@@ -175,6 +175,9 @@ async function findTelegramMediaSoftSibling(args: {
   incomingFingerprint: string;
 }): Promise<{ id: string; fingerprint: string; bodyEnc: string | null; type: string | null } | null> {
   if (args.platform !== ARCHIVE_PLATFORM_TELEGRAM) return null;
+  // 文件必须依赖客户端稳定 fingerprint 幂等。
+  // 同秒/同类型不足以证明是同一文件，会把后发 TXT 覆盖到旧 PDF pending。
+  if (args.type === "file") return null;
   const base = {
     tenantId: args.tenantId,
     conversationRef: args.conversationRef,
@@ -474,7 +477,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
       const sentAt = it.sent_at ? new Date(it.sent_at) : null;
       const peerAccountHash = it.peer_account ? hashForLookup(it.peer_account) : null;
       const preSendBody = it.direction === "out" ? (it.pre_send_body ?? it.body) : undefined;
-      // 软去重：同一会话同一秒同方向同对端已有行时，不新建（防止 fingerprint 分裂成两条）
+      // 软去重：TG 文件禁用跨 fingerprint 合并；文件由 captureId 指纹保证幂等。
       if (sentAt) {
         const softDup =
           platform === ARCHIVE_PLATFORM_TELEGRAM

@@ -3,7 +3,7 @@ import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, n
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as tar from "tar";
 import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
 import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
@@ -2963,10 +2963,18 @@ function registerIpc(): void {
         resolvedName,
         mimeType || res.headers.get("content-type") || "application/octet-stream"
       );
+      const isFile =
+        mediaType === "file"
+        || mediaType === "document"
+        || /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv)$/i.test(resolvedName)
+        || /^application\//i.test(resolvedMime)
+        || resolvedMime === "text/plain";
+      const fileCaptureId = isFile ? randomUUID() : undefined;
       await tgArchiveTrace.seedOutboundMedia({
         base64: buffer.toString("base64"),
         mime: resolvedMime,
         filename: resolvedName,
+        captureId: fileCaptureId,
         type:
           mediaType === "video" ? "video"
           : mediaType === "file" || mediaType === "document" ? "file"
@@ -2990,12 +2998,6 @@ function registerIpc(): void {
           : "image"
       });
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
-      const isFile =
-        mediaType === "file"
-        || mediaType === "document"
-        || /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv)$/i.test(resolvedName)
-        || /^application\//i.test(resolvedMime)
-        || resolvedMime === "text/plain";
       let fileArchive: { ok?: boolean; url?: string; error?: string } | null = null;
       if (sent && isFile) {
         // TG DOM 拿不到文件字节：发送时主进程直接上传 MinIO 并入库
@@ -3012,7 +3014,8 @@ function registerIpc(): void {
         fileArchive = await tgArchiveTrace.archiveOutboundFileAtSendTime({
           filename: resolvedName,
           mime: resolvedMime,
-          base64: buffer.toString("base64")
+          base64: buffer.toString("base64"),
+          captureId: fileCaptureId
         });
         if (!fileArchive.ok) {
           // 兜底：再等 DOM 气泡绑定一次

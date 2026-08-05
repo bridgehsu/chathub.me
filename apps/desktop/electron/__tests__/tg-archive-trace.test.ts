@@ -5,8 +5,8 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v14 injection that does not invent tg:active chat ids", () => {
-    expect(src).toContain("tg-archive-v14");
+  it("uses v16 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v16");
     expect(src).not.toContain('chatId = "tg:active"');
     expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
@@ -36,8 +36,8 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v14", () => {
-    expect(src).toContain('ver !== "tg-archive-v14"');
+  it("hot-upgrades older page injections that are not v16", () => {
+    expect(src).toContain('ver !== "tg-archive-v16"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
   });
 
@@ -101,7 +101,7 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("claimRecentSendFile");
     expect(src).toContain("attachUrlToPendingOutboundFiles");
     expect(src).toContain("readActiveChatContext");
-    expect(src).toContain("tg:sendfile:");
+    expect(src).toContain("tg:file:");
     expect(src).toContain("ensureFilePreUpload");
     expect(src).toContain("attachDownloadCapture");
     expect(src).toContain("will-download");
@@ -118,12 +118,27 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain("consumePickedOutboundFiles");
     expect(src).toContain("showOpenFilePicker");
     expect(src).toContain("拦截原生");
+    expect(src).toContain("__hxTgPickHook");
+    expect(src).toContain("FileReader");
+    expect(src).toContain("Blob.prototype");
+    expect(src).toContain("captureByPickKey");
+    expect(src).toContain("2 秒内视为同一捕获");
+    expect(src).toContain("tg:file:${captureId}");
   });
 
-  it("matches UUID-prefixed archive names to truncated DOM filenames", () => {
+  it("matches UUID-prefixed names but rejects cross-file fallback binding", () => {
     expect(src).toContain("normalizeArchiveFileName");
     expect(src).toContain("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-");
-    expect(src).toContain("同会话 30s 内仅一条出站文件则认领");
+    expect(src).toContain("旧 PDF 会吃到后续 TXT");
+    expect(src).toContain("if (t === \"file\" && !filename) return null");
+    expect(src).not.toContain("findPreUploaded(undefined)");
+    expect(src).not.toContain("同会话 30s 内仅一条出站文件则认领");
+  });
+
+  it("keeps one backend fingerprint across send-time, softMid and real mid", () => {
+    expect(src).toContain("fileArchiveFingerprintByMessage");
+    expect(src).toContain("不得再以 tg:{mid} POST 第二条");
+    expect(src).toContain("fingerprint: claimed.fingerprint");
   });
 
   it("requeues media when still missing bytes after reactions", () => {
