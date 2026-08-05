@@ -12,7 +12,7 @@ import {
   renameSessionEnvGroup
 } from "../api/sessionEnvApi";
 import { ApiError } from "../api/errors";
-import { saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 
 const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
@@ -441,10 +441,20 @@ export async function deleteEnvironmentRemote(
   user: AuthUser,
   envId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const protocol = loadProtocolConfigs(user)[envId];
+  const partitionResult = await window.hx?.wa?.deletePartitionStorage({
+    tenant_id: user.tenant_id,
+    user_id: user.user_id,
+    account_env_id: envId,
+    protocol_account_id: protocol?.protocol_code
+  });
+  if (!partitionResult?.deleted) {
+    return { ok: false, error: `本机登录数据清理失败：${partitionResult?.error || "desktop_bridge_unavailable"}` };
+  }
   try {
     await deleteSessionEnvironment(envId);
   } catch {
-    // 旧后端无路由 / 仅本地会话 / 网络异常：仍清本地，不阻断删除
+    return { ok: false, error: "后端会话删除失败；本机 partition 已清理" };
   }
   const remaining = loadSessionEnvironments(user).filter((e) => e.id !== envId);
   saveLocalSessionEnvironments(user, remaining);

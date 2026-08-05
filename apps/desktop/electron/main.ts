@@ -203,6 +203,8 @@ let waViewDesiredVisible = false;
 let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
 let lastPartitionSnapshotError: string | undefined;
+/** 当前正在进行的 partition 快照上传 Promise；重启前用于等待其完成。 */
+let inflightPartitionUpload: Promise<boolean> | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
 interface CachedWaView {
@@ -1989,13 +1991,9 @@ async function uploadWhatsAppLoginState(partition: string, raw: Record<string, u
 }
 
 function partitionStoragePath(partition: string): string | null {
-  const ses = session.fromPartition(partition) as Session & { getStoragePath?: () => string };
-  try {
-    const fromSession = ses.getStoragePath?.();
-    if (fromSession) return fromSession;
-  } catch { /* Electron versions may not expose getStoragePath */ }
-  // persist:<name> 的磁盘目录由 Electron 固定放在 userData/Partitions/<name>。
-  // 该回退让开发版与不暴露 getStoragePath 的 Electron 版本也能定位环境目录。
+  // 不要在恢复前调用 session.fromPartition：Electron 会缓存 persist: Session，
+  // 若先创建 Session 再解压，已清空的内存 Cookie store 不会重新读取磁盘快照。
+  // persist:<name> 的磁盘目录固定在 userData/Partitions/<name>。
   const name = partition.startsWith("persist:") ? partition.slice("persist:".length) : "";
   return name ? path.join(app.getPath("userData"), "Partitions", name) : null;
 }
@@ -2023,8 +2021,16 @@ async function uploadPartitionSnapshot(partition: string, raw: Record<string, un
       portable: true,
       filter: (entryPath) => {
         const normalized = entryPath.replace(/^\.\//, "");
-        return !/^(Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|GrShaderCache|GraphiteDawnCache)(\/|$)/.test(normalized)
-          && !/(^|\/)(LOCK|SingletonCookie|SingletonLock|SingletonSocket)$/.test(normalized);
+        // 排除缓存目录
+        if (/^(Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|GrShaderCache|GraphiteDawnCache)(\/|$)/.test(normalized)) return false;
+        // 排除进程锁文件
+        if (/(^|\/)(LOCK|SingletonCookie|SingletonLock|SingletonSocket)$/.test(normalized)) return false;
+        // 排除 LevelDB / IndexedDB 在 flushStorageData 后仍可能被后台线程写入的辅助文件：
+        // .log（WAL 预写日志）、MANIFEST（版本元数据）、*.tmp（临时写入文件）
+        // 这些文件不包含登录态，排除后不影响恢复，但可避免 tar EOF 错误。
+        if (/(^|\/)(MANIFEST(-\d+)?|CURRENT|LOG|LOG\.old)(\/|$)/.test(normalized)) return false;
+        if (/\.(log|tmp)$/.test(normalized)) return false;
+        return true;
       }
     }, ["."]);
     const bytes = fs.readFileSync(file);
@@ -2051,16 +2057,29 @@ async function restorePartitionSnapshot(partition: string, raw: Record<string, u
   const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
   const storage = partitionStoragePath(partition);
-  if (!storage || !/^[a-fA-F0-9]{32}$/.test(code) || !token) return false;
+  if (!storage || !/^[a-fA-F0-9]{32}$/.test(code) || !token) {
+    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: "invalid_restore_request" });
+    return false;
+  }
   try {
     win?.webContents.send("hx:wa:partition-snapshot-status", { state: "downloading" });
     const res = await fetch(`${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`, { headers: { authorization: `Bearer ${token}` } });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: `download_http_${res.status}` });
+      return false;
+    }
     const bytes = Buffer.from(await res.arrayBuffer());
-    const hash = res.headers.get("x-hx-snapshot-sha256"); if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) return false;
+    const hash = res.headers.get("x-hx-snapshot-sha256");
+    if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) {
+      win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: "snapshot_hash_mismatch" });
+      return false;
+    }
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-")), "snapshot.tgz");
     win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restoring" }); fs.writeFileSync(file, bytes); fs.rmSync(storage, { recursive: true, force: true }); fs.mkdirSync(storage, { recursive: true }); await tar.x({ file, cwd: storage, strict: true }); fs.rmSync(path.dirname(file), { recursive: true, force: true }); win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restored" }); return true;
-  } catch { win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed" }); return false; }
+  } catch (error) {
+    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: `restore_exception_${error instanceof Error ? error.name : "unknown"}` });
+    return false;
+  }
 }
 
 function waAuditContext(): { account_env_id: string } {
@@ -3546,8 +3565,12 @@ function registerIpc(): void {
     // 新设备第一次打开复制环境时，先恢复服务端的加密 Cookie 快照，再创建 WebContentsView。
     // 失败不阻断启动，WhatsApp 会正常显示扫码页供用户重新授权。
     if (!cached) {
-      await restorePartitionSnapshot(env.partition, rawPayload);
-      await restoreWhatsAppLoginState(env.partition, rawPayload);
+      const snapshotRestored = await restorePartitionSnapshot(env.partition, rawPayload);
+      // 快照中已包含完整 Cookie；仅在快照恢复失败时才降级到 Cookie 单独接口，
+      // 避免用较旧的 login-state 数据覆盖快照中更新的 Cookie。
+      if (!snapshotRestored) {
+        await restoreWhatsAppLoginState(env.partition, rawPayload);
+      }
     }
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
     const seedArchiveFromOpen = (): void => {
@@ -3755,7 +3778,18 @@ function registerIpc(): void {
     const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const env = normalizeEnvironmentPayload(raw);
     if (!env) return { ok: false, error: "invalid_environment" };
-    const ok = await uploadPartitionSnapshot(env.partition, raw);
+    // 优先用当前 WebView 实际运行的 partition，而不是用 protocol_account_id 重新计算。
+    // 场景：普通创建会话扫码登录后再配置协议号时，WebView 的 partition 基于 account_env_id，
+    // 而 protocol_account_id 会计算出不同的 partition（目录为空），上传会得到空快照。
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId
+      ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
+      : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    const uploadPromise = uploadPartitionSnapshot(actualPartition, raw);
+    inflightPartitionUpload = uploadPromise;
+    void uploadPromise.finally(() => { if (inflightPartitionUpload === uploadPromise) inflightPartitionUpload = null; });
+    const ok = await uploadPromise;
     return { ok, error: ok ? undefined : lastPartitionSnapshotError || "snapshot_upload_failed" };
   });
 
@@ -3875,6 +3909,60 @@ function registerIpc(): void {
     }
     reloadWhatsAppView();
     return { cleared: true };
+  });
+
+  /** 删除会话时同时清空并移除对应的持久化 Chromium partition。 */
+  ipcMain.handle("hx:wa:delete-partition-storage", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const env = normalizeEnvironmentPayload(raw);
+    if (!env) return { deleted: false, error: "invalid_environment" };
+    // 若有快照上传正在进行，先等待其完成（最多 10 秒），再清空 Session 数据和磁盘目录，
+    // 避免 clearStorageData / fs.rmSync 与 tar.c 并发读写同一文件导致数据损坏。
+    if (inflightPartitionUpload) {
+      await Promise.race([
+        inflightPartitionUpload,
+        new Promise<void>((resolve) => setTimeout(resolve, 10_000))
+      ]);
+    }
+    // 优先按 account_env_id 找到 WebView 实际运行的 partition。
+    // 首次创建会话无协议号时 partition 基于 account_env_id，不能用 protocol_account_id 重算。
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId
+      ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
+      : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    const actualHash = runningEntry?.environmentHash ?? env.environmentHash;
+
+    const entry = runningEntry ?? cachedWaViews.get(actualHash);
+    if (entry) {
+      destroyCachedWaView(entry);
+      if (currentWaEnvironmentHash === actualHash) {
+        setCurrentWaView(null);
+        sendStatus("disabled");
+      }
+    }
+    try {
+      const ses = session.fromPartition(actualPartition);
+      await ses.clearStorageData();
+      await ses.clearCache();
+      const storage = partitionStoragePath(actualPartition);
+      if (storage && fs.existsSync(storage)) fs.rmSync(storage, { recursive: true, force: true });
+      return { deleted: true };
+    } catch (error) {
+      return { deleted: false, error: error instanceof Error ? error.name : "partition_cleanup_failed" };
+    }
+  });
+
+  ipcMain.handle("hx:wa:restart-after-partition-cleanup", async () => {
+    if (inflightPartitionUpload) {
+      await Promise.race([
+        inflightPartitionUpload,
+        new Promise<void>((resolve) => setTimeout(resolve, 10_000))
+      ]);
+    }
+    app.relaunch();
+    setTimeout(() => app.exit(0), 250);
+    return { restarting: true };
   });
 
   // 只读诊断采样：main 端注入版本化只读脚本，仅计数，不取正文、不改 DOM。
@@ -5094,7 +5182,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 1440,
     minHeight: 900,
-    show: !VERIFY || VERIFY_TARGET === "wa",
+    show: false,
     backgroundColor: "#0a0e1a",
     title: "HX Translator",
     autoHideMenuBar: true,
@@ -5106,6 +5194,12 @@ function createWindow(): void {
       webviewTag: false
     }
   });
+
+  // 等渲染层首帧就绪后再显示窗口，避免重启后出现黑屏闪烁。
+  // VERIFY 模式下跳过，保持原有截图时序。
+  if (!VERIFY || VERIFY_TARGET === "wa") {
+    win.once("ready-to-show", () => win?.show());
+  }
 
   // macOS 关窗未必 quit；关主窗口时也立刻上报离线
   win.on("close", () => {

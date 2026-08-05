@@ -471,12 +471,23 @@ export async function patchEnvironment(
         })
       : undefined;
 
+  // 若 patch 携带了新的协议号（enabled:false 作为源环境），同步更新 protocolCodeHash 索引字段，
+  // 否则后续按协议号上传/下载快照时会因 hash 不匹配而 404。
+  let newProtocolCodeHash: string | undefined;
+  if (input.protocol !== undefined) {
+    const code = String(input.protocol.protocol_code || "").trim().toLowerCase();
+    if (/^[a-f0-9]{32}$/.test(code)) {
+      newProtocolCodeHash = protocolCodeHash(code);
+    }
+  }
+
   const updated = await prisma.accountEnv.update({
     where: { id: existing.id },
     data: {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.group_id !== undefined ? { groupId } : {}),
-      ...(metaPatch !== undefined ? { metadataEncrypted: metaPatch } : {})
+      ...(metaPatch !== undefined ? { metadataEncrypted: metaPatch } : {}),
+      ...(newProtocolCodeHash !== undefined ? { protocolCodeHash: newProtocolCodeHash } : {})
     }
   });
   return { ok: true, env: envDto(updated) };

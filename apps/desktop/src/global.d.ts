@@ -97,6 +97,13 @@ interface HxWaBridge {
   reload(): void;
   openDevTools(): void;
   clearSession(): Promise<{ cleared: boolean; need_reopen?: boolean; error?: string }>;
+  deletePartitionStorage(env: {
+    tenant_id: string;
+    user_id: string;
+    account_env_id?: string;
+    protocol_account_id?: string;
+  }): Promise<{ deleted: boolean; error?: string }>;
+  restartAfterPartitionCleanup(): Promise<{ restarting: boolean }>;
   getStatus(): Promise<{
     state: string;
     urlHost: string;
