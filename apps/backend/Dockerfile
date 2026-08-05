@@ -1,5 +1,7 @@
-# syntax=docker/dockerfile:1
-FROM node:22-bullseye-slim AS base
+# 国内默认走 DaoCloud 代理；海外可用：
+#   docker build --build-arg NODE_IMAGE=node:22-bullseye-slim ...
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bullseye-slim
+FROM ${NODE_IMAGE} AS base
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -25,7 +27,8 @@ FROM deps AS build
 RUN pnpm --filter @hx/backend prisma:generate
 RUN pnpm --filter @hx/backend build
 
-FROM node:22-bullseye-slim AS runner
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bullseye-slim
+FROM ${NODE_IMAGE} AS runner
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"

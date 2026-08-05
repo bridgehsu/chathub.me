@@ -23,7 +23,9 @@ param(
   [string]$RemoteUser = $(if ($env:REMOTE_USER) { $env:REMOTE_USER } else { "root" }),
   [int]$RemotePort = $(if ($env:REMOTE_PORT) { [int]$env:REMOTE_PORT } else { 22 }),
   [string]$RemoteDir = $(if ($env:REMOTE_DIR) { $env:REMOTE_DIR } else { "/opt/hx-translator" }),
-  [string]$ImageName = $(if ($env:IMAGE_NAME) { $env:IMAGE_NAME } else { "hx-backend:latest" })
+  [string]$ImageName = $(if ($env:IMAGE_NAME) { $env:IMAGE_NAME } else { "hx-backend:latest" }),
+  # Docker Hub 不可达时默认走 DaoCloud；可覆盖：-NodeImage node:22-bullseye-slim
+  [string]$NodeImage = $(if ($env:NODE_IMAGE) { $env:NODE_IMAGE } else { "docker.m.daocloud.io/library/node:22-bullseye-slim" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -216,7 +218,8 @@ try {
   Write-Step "Building local image $ImageName"
   Push-Location $RootDir
   try {
-    & $dockerExe build -t $ImageName -f $DockerfileLocal $RootDir
+    Write-Host "Base image: $NodeImage"
+    & $dockerExe build -t $ImageName --build-arg ("NODE_IMAGE={0}" -f $NodeImage) -f $DockerfileLocal $RootDir
     if ($LASTEXITCODE -ne 0) { throw "docker build failed (exit=$LASTEXITCODE)" }
   } finally {
     Pop-Location
