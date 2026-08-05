@@ -26,6 +26,23 @@ export function normalizeArchivePlatform(fingerprint: string, claimed?: string |
 }
 
 /**
+ * 多客服同群：WA message id 全局相同。裸 `wa:{id}` 会在租户唯一约束下被先入库客服独占，
+ * 其它客服会话永远看不见。有 env_id 时统一规范为 `wa:{envId}:{id}`。
+ * 已带本 env 前缀、或已是其它 env 作用域 / soft 指纹时保持原样。
+ */
+export function scopeWhatsAppFingerprint(fingerprint: string, envId?: string | null): string {
+  const fp = String(fingerprint || "").trim();
+  const env = String(envId || "").trim();
+  if (!fp.startsWith("wa:") || !env) return fp;
+  const body = fp.slice(3);
+  if (!body || body.startsWith("soft:")) return fp;
+  if (body.startsWith(`${env}:`)) return fp;
+  // 已是其它环境作用域（env-…:msgid）
+  if (/^env-[^:]+:.+/.test(body)) return fp;
+  return `wa:${env}:${body}`;
+}
+
+/**
  * 桌面外联归档浏览：按指纹前缀精确区分 WA/TG（避免 platform 列误标导致串台）。
  */
 export function externalBrowsePlatformWhere(platform?: string | null): Record<string, unknown> {

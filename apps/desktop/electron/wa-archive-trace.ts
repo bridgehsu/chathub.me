@@ -1636,17 +1636,29 @@ function isRevokedType(type?: string): boolean {
   return t === "revoked" || t === "protocol";
 }
 
-function fingerprint(message: RawTraceMessage): string {
+/**
+ * 归档指纹：正式 WA id 优先；必须带 envId。
+ * 多客服同群时 WA message id 全局相同；若指纹仅 wa:id，租户唯一约束会导致先入库的客服独占，
+ * 其它客服（含真实发送方）会话永远查无此条。
+ */
+export function buildWaArchiveFingerprint(message: RawTraceMessage, envId?: string): string {
   const id = String(message.id || "");
-  // 只用正式 WA id；tmp/空 id 不入库（由页面侧拦住）
-  if (id && !id.startsWith("tmp:")) return `wa:${id}`;
-  return `wa:soft:${sha256([
-    message.chatId || "",
-    message.from || "",
-    message.to || "",
-    String(message.timestamp || 0),
-    message.fromMe ? "1" : "0"
-  ].join("|"))}`;
+  const env = String(envId || "").trim();
+  const soft = () =>
+    `wa:soft:${sha256([
+      env,
+      message.chatId || "",
+      message.from || "",
+      message.to || "",
+      String(message.timestamp || 0),
+      message.fromMe ? "1" : "0"
+    ].join("|"))}`;
+  if (!id || id.startsWith("tmp:")) return soft();
+  return env ? `wa:${env}:${id}` : `wa:${id}`;
+}
+
+function fingerprint(message: RawTraceMessage, envId?: string): string {
+  return buildWaArchiveFingerprint(message, envId);
 }
 
 function isoFromTimestamp(timestamp?: number): string | undefined {
@@ -2042,7 +2054,7 @@ export class WhatsAppArchiveTrace {
     const id = String(message.id || "");
     // 无正式 id 不入库，避免编辑/删除时指纹分裂成两条
     if (!id || id.startsWith("tmp:")) return;
-    const fp = fingerprint(message);
+    const fp = fingerprint(message, config.accountEnvId);
     const body = (message.body || "").trim();
     const previousBody = this.messageBodiesByFingerprint.get(fp);
     this.status.captured_message_count++;
@@ -2067,6 +2079,7 @@ export class WhatsAppArchiveTrace {
       }
       const res = await this.post("/archive/operations", {
         fingerprint: fp,
+        env_id: config.accountEnvId,
         op: "delete",
         at: new Date().toISOString()
       });
@@ -2089,7 +2102,13 @@ export class WhatsAppArchiveTrace {
       && body
       && body !== previousBody
     ) {
-      const res = await this.post("/archive/operations", { fingerprint: fp, op: "edit", edited_body: body, at: new Date().toISOString() });
+      const res = await this.post("/archive/operations", {
+        fingerprint: fp,
+        env_id: config.accountEnvId,
+        op: "edit",
+        edited_body: body,
+        at: new Date().toISOString()
+      });
       if (!res.ok && res.status !== 404) throw new Error(`archive_operation_failed:${res.status}`);
       if (res.ok) {
         this.messageBodiesByFingerprint.set(fp, body);

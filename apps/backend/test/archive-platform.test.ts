@@ -10,7 +10,8 @@ import {
   normalizeExternalGroupId,
   normalizeTelegramChatType,
   parseExternalArchivePlatform,
-  platformFromFingerprint
+  platformFromFingerprint,
+  scopeWhatsAppFingerprint
 } from "../src/archive/platform.js";
 
 describe("archive platform helpers", () => {
@@ -26,6 +27,15 @@ describe("archive platform helpers", () => {
     expect(normalizeArchivePlatform("tg:1", "whatsapp")).toBe(ARCHIVE_PLATFORM_TELEGRAM);
     expect(normalizeArchivePlatform("legacy", "telegram")).toBe(ARCHIVE_PLATFORM_TELEGRAM);
     expect(normalizeArchivePlatform("legacy")).toBe(ARCHIVE_PLATFORM_WHATSAPP);
+  });
+
+  it("scopes bare wa fingerprints by env_id for multi-agent groups", () => {
+    expect(scopeWhatsAppFingerprint("wa:3EB0ABC", "env-local-1")).toBe("wa:env-local-1:3EB0ABC");
+    expect(scopeWhatsAppFingerprint("wa:env-local-1:3EB0ABC", "env-local-1")).toBe("wa:env-local-1:3EB0ABC");
+    expect(scopeWhatsAppFingerprint("wa:env-other:3EB0ABC", "env-local-1")).toBe("wa:env-other:3EB0ABC");
+    expect(scopeWhatsAppFingerprint("wa:soft:deadbeef", "env-local-1")).toBe("wa:soft:deadbeef");
+    expect(scopeWhatsAppFingerprint("tg:1", "env-local-1")).toBe("tg:1");
+    expect(scopeWhatsAppFingerprint("wa:3EB0ABC", "")).toBe("wa:3EB0ABC");
   });
 
   it("browse telegram matches tg: fingerprints or platform=telegram rows", () => {

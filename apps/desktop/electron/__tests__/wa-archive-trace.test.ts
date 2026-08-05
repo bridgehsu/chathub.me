@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildWaArchiveTraceCommitInjection } from "../wa-archive-trace";
+import { buildWaArchiveFingerprint, buildWaArchiveTraceCommitInjection } from "../wa-archive-trace";
 
 describe("wa-archive-trace injection (v37)", () => {
   const src = readFileSync(join(__dirname, "../wa-archive-trace.ts"), "utf8");
@@ -17,7 +17,6 @@ describe("wa-archive-trace injection (v37)", () => {
     expect(src).toContain("fromMeById: {}");
     expect(src).toContain("state.kindById[message.id] = String(message.type || \"\")");
     expect(src).toContain("if (message.fromMe === true) state.fromMeById[message.id] = true");
-    // 留档表需有容量上限，避免长开内存膨胀
     expect(src).toContain("kindKeys.length > 5000");
   });
 
@@ -41,8 +40,28 @@ describe("wa-archive-trace injection (v37)", () => {
 
   it("main drain commits the peeked prefix after processing", () => {
     expect(src).toContain("buildWaArchiveTraceCommitInjection(drained.length, peeked.head_key || \"\")");
-    // pendingEvents 在主进程兜底：失败的单条不阻塞 commit
     expect(src).toContain("const events = [...this.pendingEvents, ...drained]");
+  });
+
+  it("scopes archive fingerprint by account env so multi-agent groups do not collide", () => {
+    expect(src).toContain("buildWaArchiveFingerprint");
+    expect(src).toContain("fingerprint(message, config.accountEnvId)");
+    expect(src).toContain("`wa:${env}:${id}`");
+  });
+});
+
+describe("buildWaArchiveFingerprint", () => {
+  it("includes envId so two agents archiving the same WA id get distinct rows", () => {
+    const msg = { id: "3EB0D09C1B6BAEE91BD524", chatId: "120363@g.us", fromMe: true };
+    const a = buildWaArchiveFingerprint(msg, "env-sender");
+    const b = buildWaArchiveFingerprint(msg, "env-receiver");
+    expect(a).toBe("wa:env-sender:3EB0D09C1B6BAEE91BD524");
+    expect(b).toBe("wa:env-receiver:3EB0D09C1B6BAEE91BD524");
+    expect(a).not.toBe(b);
+  });
+
+  it("falls back to bare wa:id when env is missing", () => {
+    expect(buildWaArchiveFingerprint({ id: "ABC" }, "")).toBe("wa:ABC");
   });
 });
 

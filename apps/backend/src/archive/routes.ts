@@ -14,7 +14,8 @@ import {
   externalBrowsePlatformWhere,
   normalizeArchivePlatform,
   normalizeTelegramChatType,
-  parseExternalArchivePlatform
+  parseExternalArchivePlatform,
+  scopeWhatsAppFingerprint
 } from "./platform.js";
 import {
   listBrowseConversationMessages,
@@ -29,6 +30,7 @@ const WA_PLATFORM_WHERE = { platform: { not: ARCHIVE_PLATFORM_IM } };
  * MVP7 客户留痕 · 聊天记录归档。
  * - 正文/编辑内容/账户原文 一律 AES 加密；账户/会话另存 HMAC；operator 从 token 写（防伪造）。
  * - 上行按 fingerprint 幂等：已存在则跳过、不覆盖真实正文（架构 §9）；编辑/删除走 /archive/operations 增量更新 + 追加修订。
+ * - WA 指纹须含 env（wa:{envId}:{msgId}）：同群多客服看到同一 WA id，裸 wa:id 会导致先入库客服独占。
  * - 管理后台按明文字段返回（无脱敏）；附件、导出本轮不做（契约预留）。
  */
 
@@ -64,6 +66,7 @@ const ingestSchema = z.object({ items: z.array(messageInSchema).min(1).max(200) 
 const operationSchema = z
   .object({
     fingerprint: z.string().min(1).max(256),
+    env_id: z.string().max(64).optional(),
     op: z.enum(["edit", "delete"]),
     edited_body: z.string().max(32_768).optional(),
     at: z.string().datetime().optional()
@@ -513,7 +516,11 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     let created = 0;
     let existed = 0;
     const platforms = new Set<string>();
-    for (const it of parsed.data.items) {
+    for (const raw of parsed.data.items) {
+      const it = {
+        ...raw,
+        fingerprint: scopeWhatsAppFingerprint(raw.fingerprint, raw.env_id)
+      };
       const dup = await prisma.archivedMessage.findUnique({
         where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: it.fingerprint } }
       });
@@ -741,10 +748,15 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const d = parsed.data;
     if (d.op === "edit" && d.edited_body == null) return bad(reply, req);
+    const scopedFp = scopeWhatsAppFingerprint(d.fingerprint, d.env_id);
     const hit = await prisma.archivedMessage.findUnique({
-      where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: d.fingerprint } }
+      where: { tenantId_fingerprint: { tenantId: u.tenant_id, fingerprint: scopedFp } }
     });
     if (!hit) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    // 禁止跨客服误改：裸 wa:id 时代同群消息指纹碰撞，发送方误删会打到接收方已入库行
+    if (hit.operatorUserId && hit.operatorUserId !== u.sub) {
+      return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    }
     const when = d.at ? new Date(d.at) : new Date();
 
     const targetId = await prisma.$transaction(async (tx) => {
@@ -812,7 +824,7 @@ export async function archiveRoutes(app: FastifyInstance): Promise<void> {
     await writeAudit(prisma, {
       tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "ARCHIVE_MESSAGE_OPERATION",
       resourceType: "archived_message", resourceId: targetId,
-      metadata: { success: true, action: d.op, message_fingerprint_hash: hashForLookup(d.fingerprint), no_chat_text_logged: true },
+      metadata: { success: true, action: d.op, message_fingerprint_hash: hashForLookup(scopedFp), no_chat_text_logged: true },
       ip: req.ip, userAgent: ua(req)
     });
     return reply.send({ ok: true, data: { id: targetId, op: d.op } });
