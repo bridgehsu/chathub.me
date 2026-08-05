@@ -336,7 +336,7 @@ declare global {
     closeEnvironment(input?: { account_env_id?: string }): Promise<{ ok?: boolean }>;
     setBounds(r: { x: number; y: number; width: number; height: number }): void;
     setVisible(v: boolean): void;
-    reload(): void;
+    reload(): Promise<{ ok: boolean } | void> | void;
     getStatus(): Promise<{
       state: string;
       urlHost: string;
@@ -389,6 +389,7 @@ declare global {
       applyMediaResults?(results: unknown[]): Promise<Record<string, unknown> | { error: string }>;
       resetStuckMedia?(): Promise<Record<string, unknown> | { error: string }>;
       ensureMediaButtons?(): Promise<Record<string, unknown> | { error: string }>;
+      showToast?(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
     };
     sendGuard?: {
       enable(input?: { target_lang?: string; source_lang?: string }): Promise<Record<string, unknown>>;

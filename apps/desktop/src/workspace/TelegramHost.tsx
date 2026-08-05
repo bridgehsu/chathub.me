@@ -88,6 +88,8 @@ export interface TelegramHostProps {
   fingerprint?: FingerprintConfig;
   proxy?: ProxyConfig;
   backendOnline: boolean;
+  onOpenTts: () => void;
+  onOpenVoiceSample?: () => void;
 }
 
 export function TelegramHost({
@@ -98,7 +100,9 @@ export function TelegramHost({
   accountEnvId,
   fingerprint,
   proxy,
-  backendOnline
+  backendOnline,
+  onOpenTts,
+  onOpenVoiceSample
 }: TelegramHostProps) {
   const regionRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(active);
@@ -239,6 +243,10 @@ export function TelegramHost({
         tg.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       } else {
         syncNativeBounds(true);
+        // 打开/硬刷后连续校正 bounds，避免原生层停在错误坐标（叠到平台栏）
+        window.requestAnimationFrame(() => syncNativeBounds(true));
+        window.setTimeout(() => syncNativeBounds(true), 200);
+        window.setTimeout(() => syncNativeBounds(true), 800);
       }
       await startArchive("tg_archive_trace_start");
       void refreshSafety();
@@ -336,9 +344,24 @@ export function TelegramHost({
         <Button
           variant="secondary"
           onClick={() => {
-            tg.reload();
-            void tg.getStatus().then(setStatus);
-            window.setTimeout(() => syncNativeBounds(true), 200);
+            void (async () => {
+              // 先确保原生层可见并贴回区域，再硬刷新（软 reload 对黑屏常无效）
+              setToolsOpen(false);
+              tg.setVisible(true);
+              lastBoundsRef.current = null;
+              syncNativeBounds(true);
+              const out = await tg.reload();
+              void tg.getStatus().then(setStatus);
+              window.setTimeout(() => {
+                tg.setVisible(true);
+                lastBoundsRef.current = null;
+                syncNativeBounds(true);
+                void tg.getStatus().then(setStatus);
+              }, 400);
+              if (out && typeof out === "object" && (out as { ok?: boolean }).ok === false) {
+                setArchiveHint("重新加载失败：Telegram 视图未就绪，请切换环境后重试");
+              }
+            })();
           }}
         >
           重新加载
@@ -360,6 +383,11 @@ export function TelegramHost({
             setToolsOpen((v) => !v);
             void refreshSafety();
             void refreshArchiveTrace();
+            // 展开/收起后区域高度变化，强制重贴原生 bounds
+            window.requestAnimationFrame(() => {
+              lastBoundsRef.current = null;
+              syncNativeBounds(true);
+            });
           }}
         >
           <span className="hx-wa__accordion-title">
@@ -577,10 +605,34 @@ export function TelegramHost({
               </Alert>
             ) : null}
 
+            <div className="hx-wa__tts-bar">
+              <Button variant="primary" disabled={!backendOnline} onClick={onOpenTts}>
+                文字转语音
+              </Button>
+              {onOpenVoiceSample ? (
+                <Button variant="secondary" disabled={!backendOnline} onClick={onOpenVoiceSample}>
+                  录制我的声音
+                </Button>
+              ) : null}
+              <span className="hx-page-sub">
+                {backendOnline
+                  ? "合成后以音频附件发到当前 Telegram 会话"
+                  : "后端离线，暂不可用"}
+              </span>
+              <div className="hx-wa__spacer" />
+              {guard?.enabled ? (
+                <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+                  🛡 发送保护 开 · 拦截{guard.blocked_count ?? 0}
+                </span>
+              ) : (
+                <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
+              )}
+            </div>
+
             <div style={{ padding: "8px 12px 12px" }}>
               <Alert tone="info">
                 TG 已对齐 WhatsApp：后台 DLP 规则热刷新、发送保护报警（/dlp/alerts）、最近消息锁定审计、Admin
-                解锁确认。登录后自动注入发送保护 / 脱敏 / 数字 DLP。
+                解锁确认；另含文字转语音与宽屏布局。登录后自动注入发送保护 / 脱敏 / 数字 DLP。文件/视频消息不提供点译与译文条。
               </Alert>
             </div>
           </div>

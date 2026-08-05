@@ -1,7 +1,7 @@
-/**
+﻿/**
  * Telegram 入站译文 DOM。
- * 不用 WA 式「挂气泡属性」：tweb 会频繁重绘清掉 data-* / 子节点。
- * 方案：window 缓存 mid→译文 + body 层 overlay 按气泡矩形贴条，定时重定位。
+ * tweb 会重绘清掉气泡内节点，故：window 缓存 mid→译文 + 气泡内挂条 + 定时重绘恢复。
+ * 不用 fixed overlay（宽屏/滚动时易漂到视口底部，看起来像「没贴在消息上」）。
  */
 
 import {
@@ -13,9 +13,11 @@ import {
   getTgBubbleTextContainer,
   isTgFileOrVideoBubble,
   isTgOutgoingBubble,
+  isTgVoiceOrAudioBubble,
   readTgBubbleText,
   resolveTgMessageId,
   sanitizeTgMessagePlainText,
+  stripTgTextTranslationUi,
   stripTgTranslationUi
 } from "./tg-adapter";
 
@@ -93,14 +95,8 @@ function extractMid(messageId: string, bubble?: Element | null): string {
       "";
     if (m) return m;
   }
-  const s = String(messageId || "");
-  // tg_12345 → 12345；tg_fp_deadbeef → fp_deadbeef（无 data-mid 时仍可回贴译文）
-  const numeric = s.match(/^tg_(\d+)$/);
-  if (numeric) return numeric[1];
-  const soft = s.match(/^tg_(fp_[a-f0-9]+)$/i);
-  if (soft) return soft[1];
-  if (s.startsWith("tg_")) return s.slice(3);
-  return "";
+  const m = String(messageId || "").match(/^tg_(\d+)/);
+  return m ? m[1] : "";
 }
 
 function cacheKey(peer: string, mid: string): string {
@@ -129,10 +125,23 @@ function scrubTgTimeUndefined(): void {
 
 function findBubbleByMid(mid: string): HTMLElement | null {
   if (!mid) return null;
+  const raw = String(mid).replace(/^tg_/, "");
+  const full = raw.indexOf("tg_") === 0 ? raw : "tg_" + raw;
+  // 优先我们打的稳定标记（虚拟列表重绘后仍可能保留在节点上）
+  try {
+    const tagged =
+      document.querySelector('[data-hx-tg-msg-id="' + full.replace(/"/g, "") + '"]') ||
+      document.querySelector('[data-hx-tg-msg-id="' + raw.replace(/"/g, "") + '"]');
+    if (tagged) {
+      return (tagged.classList.contains("bubble") ? tagged : tagged.closest(".bubble") || tagged) as HTMLElement;
+    }
+  } catch {
+    /* */
+  }
   const sels = [
-    `.bubble[data-mid="${mid}"]`,
-    `[data-mid="${mid}"].bubble`,
-    `.bubbles [data-mid="${mid}"]`
+    `.bubble[data-mid="${raw}"]`,
+    `[data-mid="${raw}"].bubble`,
+    `.bubbles [data-mid="${raw}"]`
   ];
   for (const s of sels) {
     try {
@@ -142,36 +151,7 @@ function findBubbleByMid(mid: string): HTMLElement | null {
       /* */
     }
   }
-  // 无 data-mid 的 soft id：用 resolveTgMessageId 反查
-  const want = String(mid).startsWith("tg_") ? String(mid) : `tg_${mid}`;
-  try {
-    const nodes = document.querySelectorAll(
-      "#column-center .bubble, .bubbles .bubble, .bubble[data-mid], .bubble"
-    );
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      if (!(el instanceof HTMLElement)) continue;
-      if (el.classList.contains("service") || el.closest(".chatlist, #column-left")) continue;
-      const id = resolveTgMessageId(el);
-      if (id === want || id === `tg_${mid}` || extractMid(id, el) === mid) return el;
-    }
-  } catch {
-    /* */
-  }
   return null;
-}
-
-function ensureOverlayRoot(): HTMLElement {
-  let root = document.getElementById("hx-tg-translation-layer") as HTMLElement | null;
-  if (!root) {
-    root = document.createElement("div");
-    root.id = "hx-tg-translation-layer";
-    root.setAttribute("data-hx-ui", "1");
-    root.style.cssText =
-      "position:fixed;inset:0;pointer-events:none;z-index:2147483000;overflow:hidden;";
-    document.body.appendChild(root);
-  }
-  return root;
 }
 
 const TG_RETRANSLATE_ICON_SVG =
@@ -190,17 +170,23 @@ function panelStyleForTone(tone: TgPaintTone): string {
   return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
 }
 
-function overlayStyleForTone(tone: TgPaintTone): string {
-  if (tone === "blocked") {
-    return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(60,10,14,0.94);border:1px solid rgba(255,84,112,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#ffd7d7;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
-  }
-  if (tone === "failed") {
-    return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(60,36,8,0.94);border:1px solid rgba(245,158,11,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#fde68a;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
-  }
-  return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(8,28,22,0.92);border:1px solid rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#1fd18e;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
-}
-
 function paintInBubblePanel(bubble: Element, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
+  if (isTgVoiceOrAudioBubble(bubble)) {
+    try {
+      stripTgTextTranslationUi(bubble);
+    } catch {
+      /* */
+    }
+    return;
+  }
+  if (isTgFileOrVideoBubble(bubble)) {
+    try {
+      stripTgTranslationUi(bubble);
+    } catch {
+      /* */
+    }
+    return;
+  }
   const mount =
     getTgBubbleTextContainer(bubble)?.parentElement ||
     bubble.querySelector(".bubble-content .message, .bubble-content, .message") ||
@@ -267,65 +253,48 @@ function paintInBubblePanel(bubble: Element, text: string, sameLang = false, ton
   }
 }
 
-function paintOverlayPanel(key: string, mid: string, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
+function paintCachedTranslation(key: string, mid: string, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
   const bubble = findBubbleByMid(mid);
-  const resolved: TgPaintTone = sameLang ? "same_lang" : tone;
-  if (bubble) {
-    try {
-      paintInBubblePanel(bubble, text, sameLang, resolved);
-    } catch {
-      /* */
-    }
+  if (!bubble) return;
+  if (isTgVoiceOrAudioBubble(bubble) || isTgFileOrVideoBubble(bubble)) return;
+  paintInBubblePanel(bubble, text, sameLang, tone);
+  // 清掉历史 fixed overlay（旧版残留会漂在视口底部）
+  try {
+    const root = document.getElementById("hx-tg-translation-layer");
+    root?.querySelectorAll('[data-hx-tg-key="' + key.replace(/"/g, "") + '"]').forEach((n) => n.remove());
+    if (root && !root.childElementCount) root.remove();
+  } catch {
+    /* */
   }
-  const root = ensureOverlayRoot();
-  let panel = Array.from(root.querySelectorAll("[data-hx-tg-key]")).find(
-    (n) => n.getAttribute("data-hx-tg-key") === key
-  ) as HTMLElement | null;
-  if (!panel) {
-    panel = document.createElement("div");
-    panel.setAttribute("data-hx-tg-key", key);
-    panel.setAttribute("data-hx-tg-mid", mid);
-    panel.setAttribute("data-hx-tg-translation", "overlay");
-    panel.setAttribute("data-hx-ui", "1");
-    root.appendChild(panel);
-  }
-  panel.setAttribute("data-hx-tg-translation-state", resolved);
-  panel.style.cssText = overlayStyleForTone(resolved);
-  panel.textContent = text;
-  if (!bubble) {
-    panel.style.visibility = "hidden";
-    return;
-  }
-  // 气泡内已有译文条时隐藏 overlay，避免双份
-  if (bubble.querySelector("[data-hx-tg-translation='1']")) {
-    panel.style.visibility = "hidden";
-    return;
-  }
-  const r = bubble.getBoundingClientRect();
-  if (r.width < 8 || r.height < 8 || r.bottom < 0 || r.top > (window.innerHeight || 800)) {
-    panel.style.visibility = "hidden";
-    return;
-  }
-  const left = Math.max(8, Math.min(r.left, (window.innerWidth || 800) - 200));
-  const top = Math.min(r.bottom + 4, (window.innerHeight || 800) - 40);
-  panel.style.visibility = "visible";
-  panel.style.left = Math.round(left) + "px";
-  panel.style.top = Math.round(top) + "px";
-  panel.style.width = Math.round(Math.min(r.width, 420)) + "px";
 }
 
-function refreshAllOverlayPanels(): void {
+function refreshAllTranslationPanels(): void {
   try {
     scrubTgTimeUndefined();
   } catch {
     /* */
   }
   const store = ensureTgTransStore();
+  // 卸掉所有旧 fixed overlay
+  try {
+    document.getElementById("hx-tg-translation-layer")?.remove();
+  } catch {
+    /* */
+  }
   const keys = Object.keys(store.byKey);
   for (const key of keys) {
     const entry = store.byKey[key];
     if (!entry) continue;
     const bubble = findBubbleByMid(entry.mid);
+    if (bubble && isTgVoiceOrAudioBubble(bubble)) {
+      try {
+        stripTgTextTranslationUi(bubble);
+      } catch {
+        /* */
+      }
+      delete store.byKey[key];
+      continue;
+    }
     if (bubble && isTgFileOrVideoBubble(bubble)) {
       try {
         stripTgTranslationUi(bubble);
@@ -335,28 +304,39 @@ function refreshAllOverlayPanels(): void {
       delete store.byKey[key];
       continue;
     }
-    if (entry.text) paintOverlayPanel(key, entry.mid, entry.text, !!entry.sameLang, entry.tone || "ok");
+    if (entry.text) paintCachedTranslation(key, entry.mid, entry.text, !!entry.sameLang, entry.tone || "ok");
   }
-  const root = document.getElementById("hx-tg-translation-layer");
-  if (!root) return;
-  root.querySelectorAll("[data-hx-tg-key]").forEach((n) => {
-    const key = n.getAttribute("data-hx-tg-key") || "";
-    if (!store.byKey[key]) n.remove();
-  });
 }
 
-function startOverlayKeeper(): void {
+function startTranslationKeeper(): void {
   const store = ensureTgTransStore();
   if (store.timer) return;
   store.timer = setInterval(() => {
     try {
-      refreshAllOverlayPanels();
+      refreshAllTranslationPanels();
     } catch {
       /* */
     }
-  }, 700);
-  window.addEventListener("scroll", refreshAllOverlayPanels, true);
-  window.addEventListener("resize", refreshAllOverlayPanels, true);
+  }, 600);
+  window.addEventListener("scroll", refreshAllTranslationPanels, true);
+  window.addEventListener("resize", refreshAllTranslationPanels, true);
+  // 新气泡进 DOM（含虚拟列表滚回）时立刻重贴译文
+  try {
+    const w = window as unknown as { __hxTgTransMo?: MutationObserver };
+    if (!w.__hxTgTransMo) {
+      w.__hxTgTransMo = new MutationObserver(() => {
+        try {
+          refreshAllTranslationPanels();
+        } catch {
+          /* */
+        }
+      });
+      const root = document.querySelector("#column-center .bubbles, #column-center, .bubbles") || document.body;
+      w.__hxTgTransMo.observe(root, { childList: true, subtree: true });
+    }
+  } catch {
+    /* */
+  }
 }
 
 function collectDriver(limit: number): {
@@ -406,6 +386,15 @@ function collectDriver(limit: number): {
       return false;
     return true;
   });
+  // 新消息优先：按 mid 数值从大到小（临时负 mid 放最后）
+  bubbles.sort((a, b) => {
+    const ma = Number(extractMid("", a) || 0);
+    const mb = Number(extractMid("", b) || 0);
+    const aNeg = Number.isFinite(ma) && ma < 0;
+    const bNeg = Number.isFinite(mb) && mb < 0;
+    if (aNeg !== bNeg) return aNeg ? 1 : -1;
+    return (mb || 0) - (ma || 0);
+  });
 
   const peer = currentPeerId();
   const convHash = "tg_conv_" + djb2(peer);
@@ -421,6 +410,21 @@ function collectDriver(limit: number): {
 
   for (const bubble of bubbles) {
     if (out.length >= limit) break;
+    if (isTgVoiceOrAudioBubble(bubble)) {
+      // 语音：只清文本绿条，绝不能动媒体按钮/识别结果（否则按钮闪烁、译文消失）
+      try {
+        stripTgTextTranslationUi(bubble);
+      } catch {
+        /* */
+      }
+      const midDrop = extractMid("", bubble);
+      if (midDrop) {
+        const dropKey = cacheKey(peer, midDrop);
+        delete store.byKey[dropKey];
+      }
+      skipped += 1;
+      continue;
+    }
     if (isTgFileOrVideoBubble(bubble)) {
       try {
         stripTgTranslationUi(bubble);
@@ -437,7 +441,12 @@ function collectDriver(limit: number): {
     }
     const outgoing = isTgOutgoingBubble(bubble);
     const mid = extractMid("", bubble);
-    const key = mid ? cacheKey(peer, mid) : "";
+    // 无 data-mid 无法可靠贴回，跳过避免空转 apply
+    if (!mid) {
+      skipped += 1;
+      continue;
+    }
+    const key = cacheKey(peer, mid);
     const retry = (bubble as HTMLElement).getAttribute("data-hx-tg-retranslate-requested") === "1";
     if (retry) {
       if (key) {
@@ -449,8 +458,20 @@ function collectDriver(limit: number): {
       bubble.querySelector("[data-hx-tg-translation='1']")?.remove();
       (bubble as HTMLElement).removeAttribute("data-hx-tg-retranslate-requested");
     } else if (key && store.byKey[key]) {
-      skipped += 1;
-      continue;
+      // 缓存有译文且气泡内已挂条 → 跳过；被 tweb 清掉则放行重收/重绘
+      const hasInBubble = !!bubble.querySelector("[data-hx-tg-translation='1']");
+      if (hasInBubble) {
+        skipped += 1;
+        continue;
+      }
+      // 缓存仍在：直接重绘，不重复打翻译 API
+      const cached = store.byKey[key];
+      if (cached?.text) {
+        paintCachedTranslation(key, cached.mid, cached.text, !!cached.sameLang, cached.tone || "ok");
+        skipped += 1;
+        continue;
+      }
+      delete store.byKey[key];
     }
     const raw = readTgBubbleText(bubble);
     if (!raw || raw.length < 1) {
@@ -458,12 +479,16 @@ function collectDriver(limit: number): {
       continue;
     }
     const messageId = resolveTgMessageId(bubble);
+    try {
+      (bubble as HTMLElement).setAttribute("data-hx-tg-msg-id", messageId);
+    } catch {
+      /* */
+    }
     const redacted = lightRedact(raw);
     const msgHash = "tg_msg_" + djb2(messageId + "|" + djb2(redacted) + (retry ? "|retry" : ""));
-    const resolvedMid = mid || extractMid(messageId);
     store.byTrace[msgHash] = {
-      key: cacheKey(peer, resolvedMid),
-      mid: resolvedMid,
+      key,
+      mid,
       message_id: messageId,
       text: ""
     };
@@ -480,6 +505,7 @@ function collectDriver(limit: number): {
       locked: false
     });
   }
+  startTranslationKeeper();
   return {
     targets: out,
     requested: out.length,
@@ -490,7 +516,7 @@ function collectDriver(limit: number): {
     debug_raw: debugRaw,
     debug_mid: debugMid,
     debug_href: href,
-    mode: "overlay_mid_cache"
+    mode: "in_bubble_mid_cache"
   };
 }
 
@@ -499,17 +525,47 @@ function applyDriver(results: TgTranslationApplyResult[]): {
   skipped: number;
   failed: number;
   mode: string;
+  skip_no_pending?: number;
+  skip_media?: number;
+  skip_empty?: number;
 } {
   const store = ensureTgTransStore();
   let applied = 0;
   let skipped = 0;
   let failed = 0;
+  let skipNoPending = 0;
+  let skipMedia = 0;
+  let skipEmpty = 0;
   for (const r of results) {
     const pending = store.byTrace[r.trace_id];
-    const mid = pending?.mid || "";
+    const mid = pending?.mid || extractMid(String(r.trace_id || ""), null) || "";
     const key = pending?.key || (mid ? cacheKey(currentPeerId(), mid) : "");
     if (!mid || !key) {
       skipped += 1;
+      skipNoPending += 1;
+      continue;
+    }
+    const bubble = findBubbleByMid(mid);
+    if (bubble && isTgVoiceOrAudioBubble(bubble)) {
+      try {
+        stripTgTextTranslationUi(bubble);
+      } catch {
+        /* */
+      }
+      delete store.byKey[key];
+      skipped += 1;
+      skipMedia += 1;
+      continue;
+    }
+    if (bubble && isTgFileOrVideoBubble(bubble)) {
+      try {
+        stripTgTranslationUi(bubble);
+      } catch {
+        /* */
+      }
+      delete store.byKey[key];
+      skipped += 1;
+      skipMedia += 1;
       continue;
     }
 
@@ -520,11 +576,19 @@ function applyDriver(results: TgTranslationApplyResult[]): {
         : sanitizeTgMessagePlainText(String(r.translated_text || ""));
       if (!text) {
         skipped += 1;
+        skipEmpty += 1;
         continue;
       }
       store.byKey[key] = { trace_id: r.trace_id, mid, text, sameLang, tone: sameLang ? "same_lang" : "ok" };
       if (pending) pending.text = text;
-      paintOverlayPanel(key, mid, text, sameLang, sameLang ? "same_lang" : "ok");
+      if (bubble) {
+        try {
+          bubble.setAttribute("data-hx-tg-msg-id", pending?.message_id || "tg_" + mid);
+        } catch {
+          /* */
+        }
+      }
+      paintCachedTranslation(key, mid, text, sameLang, sameLang ? "same_lang" : "ok");
       applied += 1;
       continue;
     }
@@ -535,24 +599,39 @@ function applyDriver(results: TgTranslationApplyResult[]): {
     const tone: TgPaintTone = isBlocked ? "blocked" : "failed";
     store.byKey[key] = { trace_id: r.trace_id, mid, text: failText, sameLang: false, tone };
     if (pending) pending.text = failText;
-    paintOverlayPanel(key, mid, failText, false, tone);
+    if (bubble) {
+      try {
+        bubble.setAttribute("data-hx-tg-msg-id", pending?.message_id || "tg_" + mid);
+      } catch {
+        /* */
+      }
+    }
+    paintCachedTranslation(key, mid, failText, false, tone);
     failed += 1;
   }
-  startOverlayKeeper();
-  refreshAllOverlayPanels();
-  return { applied, skipped, failed, mode: "overlay_mid_cache" };
+  startTranslationKeeper();
+  refreshAllTranslationPanels();
+  return {
+    applied,
+    skipped,
+    failed,
+    mode: "in_bubble_mid_cache",
+    skip_no_pending: skipNoPending,
+    skip_media: skipMedia,
+    skip_empty: skipEmpty
+  };
 }
 
 function configureBlockedTermsDriver(input: { terms?: BlockedTermPatternInject[] }): Record<string, unknown> {
   const terms = Array.isArray(input?.terms) ? input.terms : [];
   const cleaned: BlockedTermPatternInject[] = [];
-  for (const t of terms) {
-    const term = typeof t?.term === "string" ? t.term.trim() : "";
+  for (const row of terms) {
+    const term = typeof row?.term === "string" ? row.term.trim() : "";
     if (!term || term.length > 500) continue;
     cleaned.push({
       term,
-      match_type: typeof t.match_type === "string" ? t.match_type : "contains",
-      term_hash: typeof t.term_hash === "string" ? t.term_hash : undefined
+      match_type: typeof row.match_type === "string" ? row.match_type : "contains",
+      term_hash: typeof row.term_hash === "string" ? row.term_hash : undefined
     });
     if (cleaned.length >= 1000) break;
   }
@@ -574,16 +653,17 @@ function restoreDriver(): { restored: number } {
     store.timer = null;
   }
   document.getElementById("hx-tg-translation-layer")?.remove();
+  document.querySelectorAll("[data-hx-tg-translation='1']").forEach((n) => n.remove());
   return { restored: n };
 }
 
 function statusDriver(): { panels: number; cached: number; adapter_version: string; mode: string } {
   const store = ensureTgTransStore();
   return {
-    panels: document.querySelectorAll("#hx-tg-translation-layer [data-hx-tg-translation]").length,
+    panels: document.querySelectorAll("[data-hx-tg-translation='1']").length,
     cached: Object.keys(store.byKey).length,
     adapter_version: TG_ADAPTER_VERSION,
-    mode: "overlay_mid_cache"
+    mode: "in_bubble_mid_cache"
   };
 }
 
@@ -596,6 +676,8 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     var firstHit=${firstHit.toString()};
     var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
     var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
+    var isTgVoiceOrAudioBubble=${isTgVoiceOrAudioBubble.toString()};
+    var stripTgTextTranslationUi=${stripTgTextTranslationUi.toString()};
     var stripTgTranslationUi=${stripTgTranslationUi.toString()};
     var resolveTgMessageId=${resolveTgMessageId.toString()};
     var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
@@ -609,16 +691,13 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     var cacheKey=${cacheKey.toString()};
     var scrubTgTimeUndefined=${scrubTgTimeUndefined.toString()};
     var findBubbleByMid=${findBubbleByMid.toString()};
-    var ensureOverlayRoot=${ensureOverlayRoot.toString()};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
     var panelStyleForTone=${panelStyleForTone.toString()};
-    var overlayStyleForTone=${overlayStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};
-    var paintOverlayPanel=${paintOverlayPanel.toString()};
-    var refreshAllOverlayPanels=${refreshAllOverlayPanels.toString()};
-    var startOverlayKeeper=${startOverlayKeeper.toString()};
+    var paintCachedTranslation=${paintCachedTranslation.toString()};
+    var refreshAllTranslationPanels=${refreshAllTranslationPanels.toString()};
+    var startTranslationKeeper=${startTranslationKeeper.toString()};
     var collectDriver=${collectDriver.toString()};
-    // CommonJS 编译会把 import/export 写成 tg_adapter_1.X / exports.X
     var tg_adapter_1={
       TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,
       TG_MSG_SELS:TG_MSG_SELS,
@@ -627,6 +706,8 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
       firstHit:firstHit,
       isTgOutgoingBubble:isTgOutgoingBubble,
       isTgFileOrVideoBubble:isTgFileOrVideoBubble,
+      isTgVoiceOrAudioBubble:isTgVoiceOrAudioBubble,
+      stripTgTextTranslationUi:stripTgTextTranslationUi,
       stripTgTranslationUi:stripTgTranslationUi,
       resolveTgMessageId:resolveTgMessageId,
       getTgBubbleTextContainer:getTgBubbleTextContainer,
@@ -640,10 +721,12 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
       TG_ADAPTER_VERSION:TG_ADAPTER_VERSION,
       sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
       isTgFileOrVideoBubble:isTgFileOrVideoBubble,
+      isTgVoiceOrAudioBubble:isTgVoiceOrAudioBubble,
+      stripTgTextTranslationUi:stripTgTextTranslationUi,
       stripTgTranslationUi:stripTgTranslationUi
     };
     try { return collectDriver(${JSON.stringify(limit)}); }
-    catch (e) { return { targets: [], requested: 0, skipped: 0, adapter_version: TG_ADAPTER_VERSION, error: String(e).slice(0, 160), mode: "overlay_mid_cache" }; }
+    catch (e) { return { targets: [], requested: 0, skipped: 0, adapter_version: TG_ADAPTER_VERSION, error: String(e).slice(0, 160), mode: "in_bubble_mid_cache" }; }
   })()`;
 
 export const buildTgApplyTranslationResultsInjection = (results: TgTranslationApplyResult[]): string =>
@@ -652,6 +735,10 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     var firstHit=${firstHit.toString()};
     var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
     var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
+    var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
+    var isTgVoiceOrAudioBubble=${isTgVoiceOrAudioBubble.toString()};
+    var stripTgTextTranslationUi=${stripTgTextTranslationUi.toString()};
+    var stripTgTranslationUi=${stripTgTranslationUi.toString()};
     var djb2=${djb2.toString()};
     var ensureTgTransStore=${ensureTgTransStore.toString()};
     var currentPeerId=${currentPeerId.toString()};
@@ -659,24 +746,33 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     var cacheKey=${cacheKey.toString()};
     var scrubTgTimeUndefined=${scrubTgTimeUndefined.toString()};
     var findBubbleByMid=${findBubbleByMid.toString()};
-    var ensureOverlayRoot=${ensureOverlayRoot.toString()};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
     var panelStyleForTone=${panelStyleForTone.toString()};
-    var overlayStyleForTone=${overlayStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};
-    var paintOverlayPanel=${paintOverlayPanel.toString()};
-    var refreshAllOverlayPanels=${refreshAllOverlayPanels.toString()};
-    var startOverlayKeeper=${startOverlayKeeper.toString()};
+    var paintCachedTranslation=${paintCachedTranslation.toString()};
+    var refreshAllTranslationPanels=${refreshAllTranslationPanels.toString()};
+    var startTranslationKeeper=${startTranslationKeeper.toString()};
     var applyDriver=${applyDriver.toString()};
     var tg_adapter_1={
       TG_TEXT_SELS:TG_TEXT_SELS,
       firstHit:firstHit,
       getTgBubbleTextContainer:getTgBubbleTextContainer,
-      sanitizeTgMessagePlainText:sanitizeTgMessagePlainText
+      sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
+      isTgFileOrVideoBubble:isTgFileOrVideoBubble,
+      isTgVoiceOrAudioBubble:isTgVoiceOrAudioBubble,
+      stripTgTextTranslationUi:stripTgTextTranslationUi,
+      stripTgTranslationUi:stripTgTranslationUi
     };
-    var exports={TG_TEXT_SELS:TG_TEXT_SELS,sanitizeTgMessagePlainText:sanitizeTgMessagePlainText};
+    var exports={
+      TG_TEXT_SELS:TG_TEXT_SELS,
+      sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
+      isTgFileOrVideoBubble:isTgFileOrVideoBubble,
+      isTgVoiceOrAudioBubble:isTgVoiceOrAudioBubble,
+      stripTgTextTranslationUi:stripTgTextTranslationUi,
+      stripTgTranslationUi:stripTgTranslationUi
+    };
     try { return applyDriver(${JSON.stringify(results)}); }
-    catch (e) { return { applied: 0, skipped: 0, failed: 0, error: String(e).slice(0, 160), mode: "overlay_mid_cache" }; }
+    catch (e) { return { applied: 0, skipped: 0, failed: 0, error: String(e).slice(0, 160), mode: "in_bubble_mid_cache" }; }
   })()`;
 
 export const buildTgConfigureBlockedTermsInjection = (terms: BlockedTermPatternInject[]): string =>

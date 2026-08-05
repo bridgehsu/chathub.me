@@ -597,18 +597,24 @@ function removeTgOutboundButton(): void {
 }
 
 function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
-  btn.style.position = "fixed";
-  btn.style.zIndex = "2147483646";
+  // 嵌在输入行内（相对定位），贴近桌面端工具栏样式
+  btn.style.position = "relative";
+  btn.style.left = "auto";
+  btn.style.right = "auto";
+  btn.style.top = "auto";
+  btn.style.bottom = "auto";
+  btn.style.transform = "none";
+  btn.style.zIndex = "5";
   btn.style.boxSizing = "border-box";
-  btn.style.height = "34px";
-  btn.style.minHeight = "34px";
-  btn.style.maxHeight = "34px";
+  btn.style.height = "36px";
+  btn.style.minHeight = "36px";
+  btn.style.maxHeight = "36px";
   btn.style.width = "auto";
-  btn.style.minWidth = "64px";
-  btn.style.maxWidth = "110px";
+  btn.style.minWidth = "56px";
+  btn.style.maxWidth = "96px";
   btn.style.padding = "0 10px";
-  btn.style.margin = "0";
-  btn.style.borderRadius = "17px";
+  btn.style.margin = "0 6px 0 0";
+  btn.style.borderRadius = "18px";
   btn.style.border = "1px solid #2f8fd6";
   btn.style.background = "#0a3a5c";
   btn.style.color = "#d7efff";
@@ -621,58 +627,73 @@ function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
   btn.style.display = "inline-flex";
   btn.style.alignItems = "center";
   btn.style.justifyContent = "center";
-  btn.style.boxShadow = "0 4px 12px rgba(0,0,0,.35)";
+  btn.style.alignSelf = "center";
+  btn.style.boxShadow = "none";
   btn.style.pointerEvents = "auto";
   btn.style.flex = "0 0 auto";
 }
 
-function positionTgOutboundButton(btn: HTMLElement): void {
-  // 每次定位前清掉互斥属性，避免 left+right 把按钮拉长
-  btn.style.left = "";
-  btn.style.right = "";
-  btn.style.top = "";
-  btn.style.bottom = "";
-  btn.style.transform = "none";
+function findTgOutboundButtonHost(): HTMLElement | null {
+  const sendWrap =
+    (document.querySelector("#column-center .chat-input .btn-send-container, .chat-input .btn-send-container") as HTMLElement | null) ||
+    getTgSendButton() ||
+    (document.querySelector("#column-center .chat-input .btn-send, .chat-input .btn-send") as HTMLElement | null);
+  if (sendWrap?.parentElement) return sendWrap.parentElement;
 
-  const hide = () => {
+  const row =
+    (document.querySelector("#column-center .chat-input .rows-wrapper, .chat-input .rows-wrapper") as HTMLElement | null) ||
+    (document.querySelector("#column-center .new-message-wrapper, .new-message-wrapper") as HTMLElement | null) ||
+    (document.querySelector("#column-center .chat-input, .chat-input") as HTMLElement | null);
+  return row;
+}
+
+function positionTgOutboundButton(btn: HTMLElement): void {
+  applyTgOutboundButtonBaseStyle(btn);
+
+  const hide = (): void => {
     btn.style.visibility = "hidden";
     btn.style.opacity = "0";
     btn.style.pointerEvents = "none";
-    btn.style.left = "0";
-    btn.style.top = "0";
   };
 
-  // 建群/加人页：ButtonCorner 与「译发」同位，盖住会导致 mousedown/click 目标不一致，Telegram 直接吞掉建群点击
+  // 建群/加人页：勿盖住 ButtonCorner（mousedown/click 目标不一致会导致建群失败）
   if (isTgGroupCreationUiOpen()) {
     hide();
     return;
   }
 
+  const host = findTgOutboundButtonHost();
   const sendWrap =
-    (document.querySelector(
-      "#column-center .chat-input .btn-send-container, #column-center .chat-input button.btn-send, .chat-input .btn-send-container"
-    ) as HTMLElement | null) ||
-    getTgSendButton();
-  if (sendWrap && typeof sendWrap.getBoundingClientRect === "function") {
-    const r = sendWrap.getBoundingClientRect();
-    if (r.width >= 12 && r.height >= 12 && r.bottom > 0 && r.top < (window.innerHeight || 800)) {
-      const gap = 8;
-      let left = Math.round(r.right + gap);
-      const maxLeft = (window.innerWidth || 800) - 72;
-      if (left > maxLeft) {
-        left = Math.round(Math.max(8, r.left - gap - 72));
+    (document.querySelector("#column-center .chat-input .btn-send-container, .chat-input .btn-send-container") as HTMLElement | null) ||
+    getTgSendButton() ||
+    (document.querySelector("#column-center .chat-input .btn-send, .chat-input .btn-send") as HTMLElement | null);
+
+  if (host && isInTgChatSendArea(host)) {
+    try {
+      const cs = window.getComputedStyle(host);
+      if (cs.display === "block" || cs.display === "inline") {
+        host.style.display = "flex";
+        host.style.alignItems = "center";
       }
-      btn.style.visibility = "visible";
-      btn.style.opacity = "1";
-      btn.style.pointerEvents = "auto";
-      btn.style.left = left + "px";
-      btn.style.top = Math.round(r.top + r.height / 2) + "px";
-      btn.style.transform = "translateY(-50%)";
-      return;
+    } catch {
+      /* */
     }
+    if (btn.parentElement !== host) {
+      if (sendWrap && sendWrap.parentElement === host) {
+        host.insertBefore(btn, sendWrap);
+      } else {
+        host.appendChild(btn);
+      }
+    } else if (sendWrap && sendWrap.parentElement === host && btn.nextSibling !== sendWrap) {
+      host.insertBefore(btn, sendWrap);
+    }
+    btn.style.visibility = "visible";
+    btn.style.opacity = "1";
+    btn.style.pointerEvents = "auto";
+    return;
   }
 
-  // 发送钮未就绪：必须隐藏。禁止右下角兜底（会盖住建群箭头 ButtonCorner）
+  // 输入区未就绪：必须隐藏。禁止右下角兜底（会盖住建群箭头 ButtonCorner）
   hide();
 }
 
@@ -703,10 +724,8 @@ function ensureTgOutboundButton(store: TgSendGuardStore): void {
       },
       true
     );
-    document.body.appendChild(btn);
   }
   btn.textContent = "译发·" + String(store.targetLang || "en").toUpperCase();
-  applyTgOutboundButtonBaseStyle(btn);
   positionTgOutboundButton(btn);
   if (!store.btnTimer) {
     store.btnTimer = setInterval(() => {
@@ -914,6 +933,7 @@ function buildTgSendGuardDefs(): string {
     "var handleTgSendAttempt=" + handleTgSendAttempt.toString() + ";",
     "var removeTgOutboundButton=" + removeTgOutboundButton.toString() + ";",
     "var applyTgOutboundButtonBaseStyle=" + applyTgOutboundButtonBaseStyle.toString() + ";",
+    "var findTgOutboundButtonHost=" + findTgOutboundButtonHost.toString() + ";",
     "var positionTgOutboundButton=" + positionTgOutboundButton.toString() + ";",
     "var ensureTgOutboundButton=" + ensureTgOutboundButton.toString() + ";",
     "var installTgSendGuard=" + installTgSendGuard.toString() + ";",

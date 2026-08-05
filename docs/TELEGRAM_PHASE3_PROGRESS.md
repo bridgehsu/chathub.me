@@ -15,7 +15,7 @@
 | 接管遮罩 | `tg-takeover-mask.ts` | 按 `data-peer-id` 匹配；main 对 TG WebContents 同步注入 |
 | 图片/语音点译 | `tg-media-translation.ts` + ClientShell | 气泡按钮 → 抽 base64 → 现有 `/translation/media/recognize`（`platform=telegram`） |
 | 素材发 TG | `tg-text-send` / `tg-material-send` + MaterialPanel | 文本 compose 发送；文件走 file input 附件 |
-| TTS 发 TG | `hx:tts:send-audio-url-tg` | 以音频附件方式注入（非 WA PTT）；可能需手动点发送 |
+| TTS 发 TG | `hx:tts:send-audio-url-tg` + `tg-voice-send.ts` | MP3→OGG Opus → `sendFile(isVoiceMessage)` 语音气泡；失败回退附件自动发 |
 
 ---
 
@@ -36,7 +36,7 @@
 
 1. 归档为 **可见 DOM 扫描**，非 Store 全量；历史未滚入视口的消息可能漏档。  
 2. TG 媒体点译依赖气泡内 `img`/`audio` URL 可 fetch（blob/跨域失败时需再适配）。  
-3. TTS/素材发 TG 走附件控件，发送按钮选择器易碎；失败时可能「已附加待手动发」。  
+3. TTS 发 TG：优先语音气泡（`isVoiceMessage`）；managers 不可用时回退附件自动发。  
 4. 管理端接管/归档页 TG 文案与 ID 展示 polish 仍属 Phase 5。
 
 ---

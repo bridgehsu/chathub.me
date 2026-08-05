@@ -56,7 +56,7 @@ const PHASE_LABELS: Record<ProgressPhase, string> = {
   synthesizing: "正在合成语音…",
   downloading: "正在下载音频…",
   converting: "正在转换语音格式…",
-  sending: "正在发送到 WhatsApp…",
+  sending: "正在发送…",
   sending_fallback: "正在自动发送音频…",
   done: "完成"
 };
@@ -283,9 +283,12 @@ export function TtsGenerateModal({
       if (sendRes.sent) {
         setProgress(100);
         setPhase("done");
+        const mode = sendRes.send_mode ?? "voice_note";
         setNotice(
           platform === "telegram"
-            ? "语音已生成并尝试发送到 Telegram（附件方式；若未发出请在输入区确认发送）。"
+            ? (mode === "voice_note"
+              ? "语音已生成并自动发送到 Telegram（语音消息，可即时播放）。"
+              : "语音已生成并已发送到 Telegram（附件兜底；若未发出请在聊天窗口确认）。")
             : "语音已生成并自动发送到 WhatsApp（音频消息，非文字）。"
         );
         setText("");
@@ -297,7 +300,8 @@ export function TtsGenerateModal({
             account_env_id: accountEnvId,
             template_id: templateId,
             sent_to_platform: true,
-            send_mode: sendRes.send_mode ?? "voice_note",
+            send_mode: mode,
+            platform,
             no_chat_text_logged: true
           }
         });
@@ -305,7 +309,9 @@ export function TtsGenerateModal({
       } else if (sendRes.attached) {
         setProgress(95);
         setError(
-          `语音已附加到 WhatsApp，但未能自动点击发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送音频，勿发送输入框文字。`
+          platform === "telegram"
+            ? `语音已附加到 Telegram，但未能自动发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送。`
+            : `语音已附加到 WhatsApp，但未能自动点击发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送音频，勿发送输入框文字。`
         );
         await recordDesktopAudit({
           action_type: "TTS_SEND_FAILED",
@@ -320,7 +326,7 @@ export function TtsGenerateModal({
         setError(
           sendRes.error === "audio_download_failed"
             ? "语音已生成，但下载音频失败（请确认后端地址含端口，如 http://127.0.0.1:4000）。"
-            : (sendRes.error ?? sendRes.reason ?? "语音已生成，但发送到 WhatsApp 失败")
+            : (sendRes.error ?? sendRes.reason ?? `语音已生成，但发送到 ${platformLabel} 失败`)
         );
         await recordDesktopAudit({
           action_type: "TTS_SEND_FAILED",
@@ -479,11 +485,13 @@ export function TtsGenerateModal({
       <div className="hx-stack">
         {!backendOnline && <Alert tone="warning">后端离线，无法生成语音。</Alert>}
         {!waMode && open && step === "compose" && (
-          <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 WhatsApp。</Alert>
+          <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 {platform === "telegram" ? "Telegram" : "WhatsApp"}。</Alert>
         )}
         {waMode && step === "compose" && (
           <Alert tone="info">
-            将生成语音并自动发送为 WhatsApp 语音消息。开启「先翻译」时，须确认译文后才会合成发送。
+            {platform === "telegram"
+              ? "将生成语音并自动发送为 Telegram 语音消息（可即时播放）。开启「先翻译」时，须确认译文后才会合成发送。"
+              : "将生成语音并自动发送为 WhatsApp 语音消息。开启「先翻译」时，须确认译文后才会合成发送。"}
           </Alert>
         )}
         {!loadingTemplates && !hasTemplates && (
@@ -563,7 +571,7 @@ export function TtsGenerateModal({
               onChange={(e) => setTranslatedText(e.target.value)}
             />
             <Alert tone="info">
-              确认后才会调用语音合成{waMode ? "并发送到 WhatsApp" : ""}；敏感内容会被拦截。
+              确认后才会调用语音合成{waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}；敏感内容会被拦截。
             </Alert>
           </>
         )}

@@ -57,6 +57,46 @@ export function buildTgEnsureMediaButtonsInjection(): string {
       busy: {},
       results: {}
     });
+    if (!store.results) store.results = {};
+    function mkLabel(text){
+      var el = document.createElement("div");
+      el.style.cssText = "color:rgba(15,23,42,0.55);font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
+      el.textContent = text;
+      return el;
+    }
+    function mkBody(text, color){
+      var el = document.createElement("div");
+      el.style.cssText = "color:"+color+";font:13px/1.45 system-ui,-apple-system,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8px;";
+      el.textContent = text || "—";
+      return el;
+    }
+    function mountCachedResult(bubble, mid, r){
+      if (!r || bubble.querySelector("[data-hx-tg-media-result]")) return;
+      bubble.querySelectorAll("[data-hx-tg-translation]").forEach(function(n){ n.remove(); });
+      var panel = document.createElement("div");
+      panel.setAttribute("data-hx-tg-media-result", "1");
+      panel.setAttribute("data-hx-ui", "1");
+      panel.style.cssText =
+        "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);";
+      if (!r.ok) {
+        panel.style.borderColor = "rgba(248,113,113,0.45)";
+        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#f87171"));
+      } else {
+        var kind = r.kind === "image" ? "image" : "audio";
+        panel.appendChild(mkLabel(kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）"));
+        panel.appendChild(mkBody(String(r.recognized_text || "").trim() || "—", "#0f172a"));
+        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文"));
+        panel.appendChild(mkBody(String(r.translated_text || r.recognized_text || "").trim() || "—", "#0f9f6e"));
+        if (r.skipped_same_language) {
+          var tip = document.createElement("div");
+          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+          tip.textContent = "已是目标语言，未调用翻译";
+          panel.appendChild(tip);
+        }
+      }
+      var mount = bubble.querySelector(".bubble-content, .message") || bubble;
+      mount.appendChild(panel);
+    }
     function bubbles(){
       var set = {};
       var list = [];
@@ -67,7 +107,6 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         if (!el.closest("#column-center, .bubbles, .chat") && !el.getAttribute("data-mid") && !el.querySelector("[data-mid]")) return;
         var k = el.getAttribute("data-mid") || el.getAttribute("data-hx-tg-msg-id") || String(list.length);
         if (set[k] && set[k] === el) return;
-        // 用对象引用去重
         for (var j=0;j<list.length;j++){ if (list[j]===el) return; }
         list.push(el);
         set[k]=el;
@@ -82,62 +121,121 @@ export function buildTgEnsureMediaButtonsInjection(): string {
     }
     function ensureBtn(bubble, kind){
       var mid = resolveTgMessageId(bubble);
+      var prevId = bubble.getAttribute("data-hx-tg-msg-id") || "";
       bubble.setAttribute("data-hx-tg-msg-id", mid);
+      // 自己刚发出的消息：临时 mid → 正式 mid 后，把 busy/results/queue 迁到新 id
+      if (prevId && prevId !== mid) {
+        try {
+          if (store.busy && store.busy[prevId]) {
+            store.busy[mid] = store.busy[prevId];
+            delete store.busy[prevId];
+          }
+          if (store.results && store.results[prevId] && !store.results[mid]) {
+            store.results[mid] = store.results[prevId];
+            store.results[mid].message_id = mid;
+            delete store.results[prevId];
+          }
+          if (store.queue && store.queue.length) {
+            for (var qi=0; qi<store.queue.length; qi++) {
+              if (store.queue[qi] && store.queue[qi].message_id === prevId) {
+                store.queue[qi].message_id = mid;
+              }
+            }
+          }
+        } catch (e) {}
+      }
       var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
-      if (bubble.querySelector("[" + attr + "]")) return;
-      var mount =
-        bubble.querySelector(".bubble-content, .message") || bubble;
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.setAttribute(attr, "1");
-      btn.setAttribute("data-hx-ui", "1");
-      btn.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
-      btn.style.cssText =
-        "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;";
-      btn.addEventListener("click", function(ev){
-        try { ev.preventDefault(); ev.stopPropagation(); } catch(e){}
-        if (store.busy[mid]) return;
-        store.queue.push({ message_id: mid, kind: kind, enqueued_at: Date.now() });
-        btn.textContent = "识别翻译中…";
-        btn.disabled = true;
-        store.busy[mid] = kind;
-      }, true);
-      mount.appendChild(btn);
+      var existing = bubble.querySelector("[" + attr + "]");
+      if (!existing) {
+        var mount = bubble.querySelector(".bubble-content, .message") || bubble;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute(attr, "1");
+        btn.setAttribute("data-hx-ui", "1");
+        btn.style.cssText =
+          "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;";
+        btn.addEventListener("click", function(ev){
+          try { ev.preventDefault(); ev.stopPropagation(); } catch(e){}
+          // 关键时重新解析 mid：新发图临时 mid 会变，不能用创建按钮时的闭包 id
+          var liveBubble = null;
+          try {
+            liveBubble = (ev.currentTarget && ev.currentTarget.closest)
+              ? ev.currentTarget.closest(".bubble")
+              : bubble;
+          } catch (e2) { liveBubble = bubble; }
+          if (!liveBubble) liveBubble = bubble;
+          var liveMid = resolveTgMessageId(liveBubble);
+          try { liveBubble.setAttribute("data-hx-tg-msg-id", liveMid); } catch (e3) {}
+          if (store.busy[liveMid]) return;
+          try { delete store.results[liveMid]; } catch(e){}
+          liveBubble.querySelectorAll("[data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
+          store.queue.push({ message_id: liveMid, kind: kind, enqueued_at: Date.now(), retries: 0 });
+          btn.textContent = "识别翻译中…";
+          btn.disabled = true;
+          store.busy[liveMid] = kind;
+        }, true);
+        mount.appendChild(btn);
+        existing = btn;
+      }
+      // 恢复 busy / 常态文案（勿每秒重建按钮）
+      if (store.busy[mid] === kind) {
+        existing.disabled = true;
+        existing.textContent = "识别翻译中…";
+      } else {
+        existing.disabled = false;
+        existing.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
+      }
+      // TG 重绘丢面板时，从缓存贴回（含 mid 迁移后的 key）
+      if (store.results[mid]) mountCachedResult(bubble, mid, store.results[mid]);
+      else if (prevId && store.results[prevId]) mountCachedResult(bubble, mid, store.results[prevId]);
     }
     var list = bubbles();
     var added = 0;
     var stripped = 0;
+    var restored = 0;
     for (var i=0;i<list.length;i++){
       var bubble = list[i];
-      // 文件 / 视频：不挂图片翻译按钮，并清掉误挂 UI
       if (isTgFileOrVideoBubble(bubble)) {
         try { stripTgTranslationUi(bubble); stripped++; } catch(e){}
         continue;
       }
-      // 仅真实图片气泡挂按钮；反应/头像里的 img 不能当成「点击翻译图片」
+      // 语音气泡常带波形/缩略图 img，绝不能再挂「翻译图片」；图片也要避开反应/头像里的 img
+      var hasAudio = !!bubble.querySelector("audio, .audio, .audio-time, .voice-message, audio source, .document-message.audio, .media-voice-message");
       var mediaRoot = bubble.querySelector(
         ".media-photo, .attachment.photo, .album-item, .media-container .media-photo, .bubble-content .photo"
       );
       var hasImg = false;
-      if (mediaRoot && !mediaRoot.closest(".reactions, .reaction, .avatar, .peer-avatar, .user-avatar, .chatlist")) {
-        hasImg = !!mediaRoot.querySelector("img") || mediaRoot.matches("img") || mediaRoot.classList.contains("media-photo");
+      if (!hasAudio && mediaRoot && !mediaRoot.closest(".reactions, .reaction, .avatar, .peer-avatar, .user-avatar, .chatlist")) {
+        hasImg = !!mediaRoot.querySelector("img") || mediaRoot.matches("img") || mediaRoot.classList.contains("media-photo")
+          || !!bubble.querySelector("img.media-photo, .media-photo img, .attachment.photo img, .photo img, .media-container img.media-photo, .attachment.photo canvas, canvas.media-photo");
       }
-      var hasAudio = !!bubble.querySelector("audio, .audio, .audio-time, .voice-message, audio source, .document-message.audio, .media-voice-message");
-      if (!hasImg) {
+      if (hasAudio) {
+        try {
+          bubble.querySelectorAll("[data-hx-tg-translation],[data-hx-tg-media-img-btn]").forEach(function(n){ n.remove(); });
+        } catch(e){}
+        var midA = resolveTgMessageId(bubble);
+        var had = !!bubble.querySelector("[data-hx-tg-media-result]");
+        ensureBtn(bubble, "audio"); added++;
+        if (!had && store.results[midA] && bubble.querySelector("[data-hx-tg-media-result]")) restored++;
+      } else if (hasImg) {
+        var midI = resolveTgMessageId(bubble);
+        var hadI = !!bubble.querySelector("[data-hx-tg-media-result]");
+        ensureBtn(bubble, "image"); added++;
+        if (!hadI && store.results[midI] && bubble.querySelector("[data-hx-tg-media-result]")) restored++;
+      } else {
         try {
           bubble.querySelectorAll("[data-hx-tg-media-img-btn], [data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
         } catch(e){}
       }
-      if (hasImg) { ensureBtn(bubble, "image"); added++; }
-      if (hasAudio) { ensureBtn(bubble, "audio"); added++; }
     }
-    return { ok:true, buttons_touched: added, stripped_file_video: stripped, queue: store.queue.length, outgoing_enabled: true };
+    return { ok:true, buttons_touched: added, stripped_file_video: stripped, restored_results: restored, queue: store.queue.length, outgoing_enabled: true };
   })()`;
 }
 
 export function buildTgDrainMediaTranslationRequestsInjection(): string {
   return `(async function(){
     var w = window;
+    var resolveTgMessageId=${resolveTgMessageId.toString()};
     var store = w.__hxTgMediaXlate;
     if (!store) return { requests: [], errors: [] };
     var batch = store.queue.splice(0, 4);
@@ -252,41 +350,352 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
       return null;
     }
     async function extractAudio(bubble){
-      var audio = bubble.querySelector("audio") || bubble.querySelector("audio source");
-      var url = (audio && (audio.currentSrc || audio.src)) || "";
-      if (!url) {
-        var srcEl = bubble.querySelector("[data-src], source");
-        url = srcEl && (srcEl.getAttribute("src") || srcEl.getAttribute("data-src")) || "";
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      function pushUrl(list, u){
+        var url = String(u || "").trim();
+        if (!url || list.indexOf(url) >= 0) return;
+        list.push(url);
       }
-      if (!url) return null;
-      return await fetchUrl(url);
+      function collectUrls(root){
+        var urls = [];
+        if (!root) return urls;
+        root.querySelectorAll("audio, source").forEach(function(el){
+          pushUrl(urls, el.currentSrc || el.src || el.getAttribute("src") || "");
+        });
+        root.querySelectorAll("a[href^='blob:'], a[href*='.ogg'], a[href*='.opus'], a[href*='.mp3'], a[href*='.oga']").forEach(function(el){
+          pushUrl(urls, el.href || el.getAttribute("href") || "");
+        });
+        root.querySelectorAll("[data-src], [data-url], [data-blob-url]").forEach(function(el){
+          pushUrl(urls, el.getAttribute("data-src") || el.getAttribute("data-url") || el.getAttribute("data-blob-url") || "");
+        });
+        return urls;
+      }
+      function expectedDurationSec(){
+        // TG：短语音常显示 1" / 0:01；长语音 1:07
+        var nodes = bubble.querySelectorAll(".audio-time, .audio .time, .time, .time-inner, .audio-subtitle, .audio");
+        for (var i=0;i<nodes.length;i++){
+          var t = String(nodes[i].textContent || "").trim();
+          var m = t.match(/(\\d{1,2}):(\\d{2})(?:\\s*\\/\\s*(\\d{1,2}):(\\d{2}))?/);
+          if (m) {
+            // 优先取总时长（右侧 1:07），否则取单一时间
+            if (m[3] != null) return parseInt(m[3],10)*60 + parseInt(m[4],10);
+            return parseInt(m[1],10)*60 + parseInt(m[2],10);
+          }
+          var m2 = t.match(/(\\d{1,3})\\s*[\"″]/);
+          if (m2) return parseInt(m2[1],10);
+        }
+        return 0;
+      }
+      function approxDurationFromBytes(bytes, mime){
+        // opus/ogg voip ~16kbps；保守估计
+        var bps = /mpeg|mp3/i.test(String(mime||"")) ? 32000 : 16000;
+        return Math.max(1, Math.round((bytes * 8) / bps));
+      }
+      function durationMatches(got){
+        var expect = expectedDurationSec();
+        if (!expect || expect <= 0 || !got) return true;
+        var approx = approxDurationFromBytes(got.bytes, got.mime);
+        // 允许较大误差，但 1s vs 67s 必须拦下
+        var lo = Math.max(1, expect * 0.35);
+        var hi = Math.max(expect + 8, expect * 2.8);
+        return approx >= lo && approx <= hi;
+      }
+      async function tryUrls(urls){
+        for (var i=0;i<urls.length;i++){
+          try {
+            var got = await fetchUrl(urls[i]);
+            if (got && got.bytes >= 64) {
+              if (!got.mime || got.mime.indexOf("audio/") !== 0) {
+                if (got.mime === "application/ogg" || /\\.ogg|\\.opus|\\.oga/i.test(urls[i])) got.mime = "audio/ogg";
+                else if (!got.mime || got.mime === "application/octet-stream") got.mime = "audio/ogg";
+              }
+              if (!durationMatches(got)) continue;
+              return got;
+            }
+          } catch (e) {}
+        }
+        return null;
+      }
+      function pausePlayback(){
+        try {
+          bubble.querySelectorAll("audio").forEach(function(a){
+            try { a.pause(); a.currentTime = 0; } catch (e) {}
+          });
+        } catch (e) {}
+        // 停掉连播：页面上其它正在播的语音一并 pause（避免抓到下一段）
+        try {
+          document.querySelectorAll("audio").forEach(function(a){
+            try { if (!a.paused) { a.pause(); } } catch (e) {}
+          });
+        } catch (e) {}
+        // 若仍显示播放中，再点一次 toggle 暂停
+        try {
+          var tog =
+            bubble.querySelector(".audio.is-playing .toggle, .audio.is-playing .audio-toggle, .audio.playing .toggle")
+            || bubble.querySelector(".audio-toggle, .toggle.audio-toggle, .audio .btn-icon.toggle");
+          var root = bubble.querySelector(".audio.is-playing, .audio.playing, .media-voice-message.is-playing");
+          if (root && tog) {
+            try { tog.dispatchEvent(new MouseEvent("click", { bubbles:true, cancelable:true, view:window })); } catch (e) {
+              try { tog.click(); } catch (e2) {}
+            }
+          }
+        } catch (e) {}
+      }
+      async function maybeAwait(v){
+        if (v && typeof v.then === "function") {
+          try { return await v; } catch (e) { return null; }
+        }
+        return v;
+      }
+      async function downloadViaManagers(){
+        try {
+          var midAttr = bubble.getAttribute("data-mid")
+            || (bubble.querySelector("[data-mid]") && bubble.querySelector("[data-mid]").getAttribute("data-mid"))
+            || "";
+          var midNum = Number(midAttr);
+          if (!Number.isFinite(midNum)) midNum = Number(String(midAttr).replace(/[^0-9-]/g, ""));
+          if (!Number.isFinite(midNum)) return null;
+          function resolvePeer(){
+            try {
+              var im = w.appImManager;
+              if (im && im.chat && im.chat.peerId != null) return im.chat.peerId;
+            } catch (e) {}
+            var raw =
+              bubble.getAttribute("data-peer-id")
+              || (document.querySelector(".chat.active, #column-center .chat") || {}).getAttribute?.("data-peer-id")
+              || "";
+            if (!raw) return null;
+            var n = Number(raw);
+            return Number.isFinite(n) ? n : raw;
+          }
+          var peer = resolvePeer();
+          var managers = (w.rootScope && w.rootScope.managers) || w.Managers || null;
+          var appMessages = (managers && managers.appMessagesManager) || w.appMessagesManager;
+          try {
+            var im2 = w.appImManager;
+            if (!appMessages && im2 && im2.managers) appMessages = im2.managers.appMessagesManager;
+            if (!appMessages && im2 && im2.chat && im2.chat.managers) appMessages = im2.chat.managers.appMessagesManager;
+          } catch (e) {}
+          var apiFile = (managers && managers.apiFileManager) || w.apiFileManager;
+          var appDocs = (managers && managers.appDocsManager) || w.appDocsManager;
+          var msg = null;
+          if (appMessages) {
+            if (peer != null && appMessages.getMessageByPeer) {
+              msg = await maybeAwait(appMessages.getMessageByPeer(peer, midNum));
+            }
+            if (!msg && appMessages.getMessageById) msg = await maybeAwait(appMessages.getMessageById(midNum));
+            if (!msg && appMessages.getMessage) msg = await maybeAwait(appMessages.getMessage(midNum));
+          }
+          var media = (msg && (msg.media || (msg.message && msg.message.media))) || null;
+          var doc = media && (media.document || media.voice || (media.webpage && media.webpage.document) || null);
+          if (!doc && media && media._ === "document") doc = media;
+          if (doc && appDocs && appDocs.getDoc && doc.id) {
+            try { doc = (await maybeAwait(appDocs.getDoc(doc.id))) || doc; } catch (e) {}
+          }
+          if (!doc || !apiFile) return null;
+          if (apiFile.downloadMediaURL) {
+            try {
+              var url = await maybeAwait(apiFile.downloadMediaURL({ media: doc }));
+              if (url) {
+                var g1 = await fetchUrl(url);
+                if (g1 && g1.bytes >= 64) {
+                  if (!g1.mime || g1.mime.indexOf("audio/") !== 0) g1.mime = "audio/ogg";
+                  if (durationMatches(g1)) return g1;
+                }
+              }
+            } catch (e) {}
+          }
+          if (apiFile.downloadMedia) {
+            try {
+              var blob = await maybeAwait(apiFile.downloadMedia({ media: doc }));
+              if (blob && blob.size >= 64) {
+                var b64 = await blobToB64(blob);
+                var g2 = { base64: b64, mime: blob.type || "audio/ogg", bytes: blob.size };
+                if (durationMatches(g2)) return g2;
+              }
+            } catch (e) {}
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      // 1) 优先按 mid 走 managers 下载（不点播放，避免 TG 连播下一段）
+      var got = await downloadViaManagers();
+      if (got) return got;
+
+      // 2) 仅当前气泡内已有 src / blob（绝不扫整页 document）
+      got = await tryUrls(collectUrls(bubble));
+      if (got) return got;
+
+      // 3) 仍无流：点播放拉流，但只认本气泡 URL，拿到立刻暂停，防止连播污染
+      var play =
+        bubble.querySelector(".audio-toggle, .toggle.audio-toggle, .audio .btn-icon.toggle, .audio-play, .voice-message .btn-icon, .audio .tgico-play, .audio .tgico-download, button.audio-play")
+        || bubble.querySelector(".audio .toggle, .media-voice-message .toggle, .document-message.audio .toggle");
+      if (play) {
+        try { play.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window })); } catch (e) {
+          try { play.click(); } catch (e2) {}
+        }
+        for (var t=0;t<12;t++){
+          await sleep(250);
+          got = await tryUrls(collectUrls(bubble));
+          if (got) {
+            pausePlayback();
+            return got;
+          }
+        }
+        pausePlayback();
+      }
+
+      // 4) 最后再试一次 managers（播放可能触发了本地缓存）
+      got = await downloadViaManagers();
+      if (got) {
+        pausePlayback();
+        return got;
+      }
+      pausePlayback();
+      return null;
     }
-    function findBubble(mid){
+    function findBubble(mid, kind){
+      var id = String(mid || "");
+      var raw = id.replace(/^tg_/, "");
       var nodes = Array.from(document.querySelectorAll("[data-hx-tg-msg-id]"));
       for (var i=0;i<nodes.length;i++){
-        if (nodes[i].getAttribute("data-hx-tg-msg-id") === mid) return nodes[i];
+        var attr = nodes[i].getAttribute("data-hx-tg-msg-id") || "";
+        if (attr === id || attr === raw || attr === ("tg_" + raw)) {
+          return nodes[i].classList && nodes[i].classList.contains("bubble")
+            ? nodes[i]
+            : (nodes[i].closest ? (nodes[i].closest(".bubble") || nodes[i]) : nodes[i]);
+        }
       }
-      // 兼容 mid 数字：data-mid
-      var dig = String(mid || "").replace(/^tg_/, "");
-      if (dig) {
-        var byMid = document.querySelector('.bubble[data-mid="'+dig.replace(/"/g,"")+'"]');
-        if (byMid) return byMid;
+      if (raw) {
+        var esc = raw.replace(/"/g, "");
+        var byMid =
+          document.querySelector('.bubble[data-mid="'+esc+'"]')
+          || document.querySelector('[data-mid="'+esc+'"]');
+        if (byMid) {
+          var bubble = byMid.closest ? (byMid.closest(".bubble") || byMid) : byMid;
+          try { bubble.setAttribute("data-hx-tg-msg-id", id.indexOf("tg_") === 0 ? id : ("tg_" + raw)); } catch (e) {}
+          return bubble;
+        }
       }
+      // 临时 mid 已翻成正式 mid：按「识别中」按钮 + busy 回绑（仅唯一候选时）
+      try {
+        var btnAttr = kind === "audio" ? "data-hx-tg-media-audio-btn" : "data-hx-tg-media-img-btn";
+        var matches = [];
+        var busyBtns = document.querySelectorAll("[" + btnAttr + "]");
+        for (var bi=0; bi<busyBtns.length; bi++) {
+          var bbtn = busyBtns[bi];
+          if (!bbtn.disabled) continue;
+          var bb = bbtn.closest ? bbtn.closest(".bubble") : null;
+          if (!bb) continue;
+          var nowId = resolveTgMessageId(bb);
+          if (nowId === id || nowId === ("tg_" + raw) || String(nowId).replace(/^tg_/, "") === raw) {
+            try { bb.setAttribute("data-hx-tg-msg-id", nowId); } catch (e) {}
+            return bb;
+          }
+          if (store.busy && store.busy[nowId] === kind) matches.push(bb);
+        }
+        if (matches.length === 1) {
+          var only = matches[0];
+          var onlyId = resolveTgMessageId(only);
+          try { only.setAttribute("data-hx-tg-msg-id", onlyId); } catch (e) {}
+          return only;
+        }
+      } catch (e) {}
       return null;
+    }
+    function requeue(item, mid, kind){
+      var retries = Number(item && item.retries || 0);
+      if (retries >= 15) return false;
+      try {
+        if (store.busy) store.busy[mid] = kind;
+      } catch (e) {}
+      store.queue.push({
+        message_id: mid,
+        kind: kind,
+        enqueued_at: Date.now(),
+        retries: retries + 1
+      });
+      return true;
+    }
+    function failLocal(mid, kind, code, safeMsg){
+      errors.push({ message_id: mid, kind: kind, error: code });
+      try { if (store.busy) delete store.busy[mid]; } catch (e) {}
+      if (!store.results) store.results = {};
+      store.results[mid] = {
+        message_id: mid,
+        kind: kind,
+        ok: false,
+        error_safe_message: safeMsg
+      };
+      var bubble = findBubble(mid, kind);
+      if (!bubble) return;
+      try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
+      var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
+      var btn = bubble.querySelector("["+attr+"]");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
+      }
+      if (bubble.querySelector("[data-hx-tg-media-result]")) return;
+      var panel = document.createElement("div");
+      panel.setAttribute("data-hx-tg-media-result", "1");
+      panel.setAttribute("data-hx-ui", "1");
+      panel.style.cssText =
+        "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(248,113,113,0.45);";
+      var body = document.createElement("div");
+      body.style.cssText = "color:#f87171;font:13px/1.45 system-ui,-apple-system,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;";
+      body.textContent = safeMsg || "识别失败";
+      panel.appendChild(body);
+      var mount = bubble.querySelector(".bubble-content, .message") || bubble;
+      mount.appendChild(panel);
     }
     for (var i=0;i<batch.length;i++){
       var item = batch[i];
       var mid = String(item.message_id || "");
       var kind = item.kind === "image" ? "image" : "audio";
       try {
-        var bubble = findBubble(mid);
+        var bubble = findBubble(mid, kind);
         if (!bubble) {
-          errors.push({ message_id: mid, kind: kind, error: "bubble_not_found" });
+          if (requeue(item, mid, kind)) continue;
+          failLocal(mid, kind, "bubble_not_found", "找不到对应消息气泡，请滚动到该消息可见后再试");
+          continue;
+        }
+        // 气泡 mid 已从临时值翻成正式值：迁移 busy，后续请求用新 id
+        var liveMid = resolveTgMessageId(bubble);
+        if (liveMid && liveMid !== mid) {
+          try {
+            if (store.busy && store.busy[mid]) {
+              store.busy[liveMid] = store.busy[mid];
+              delete store.busy[mid];
+            }
+          } catch (e) {}
+          mid = liveMid;
+          try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
+        }
+        // 自己刚发出的临时 mid（负值）媒体常未就绪 → 静默重试，避免误报「找不到气泡」
+        var midAttrNow = bubble.getAttribute("data-mid")
+          || (bubble.querySelector("[data-mid]") && bubble.querySelector("[data-mid]").getAttribute("data-mid"))
+          || "";
+        var midNumNow = Number(midAttrNow);
+        if (Number.isFinite(midNumNow) && midNumNow < 0) {
+          if (requeue(item, mid, kind)) continue;
+          failLocal(mid, kind, "message_pending", "消息还在发送中，请等发送成功后再点翻译");
           continue;
         }
         var got = kind === "image" ? await extractImage(bubble) : await extractAudio(bubble);
-        if (!got || !got.base64 || got.bytes < 400) {
-          errors.push({ message_id: mid, kind: kind, error: kind === "image" ? "media_extract_failed" : "media_url_missing" });
+        var minBytes = kind === "audio" ? 64 : 400;
+        if (!got || !got.base64 || got.bytes < minBytes) {
+          // 新发图可能还在加载：多等几轮再失败
+          if (Number(item.retries || 0) < 8 && requeue(item, mid, kind)) continue;
+          failLocal(
+            mid,
+            kind,
+            kind === "image" ? "media_extract_failed" : "media_url_missing",
+            kind === "audio"
+              ? "无法读取语音，请先点击播放待波形加载后再点「点击翻译语音」"
+              : "无法读取图片内容，请点开预览加载完成后再试"
+          );
           continue;
         }
         var mimeHint = kind === "image" ? "image/jpeg" : "audio/ogg";
@@ -305,7 +714,7 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
           message_fingerprint_hash: msgFp
         });
       } catch (e) {
-        errors.push({ message_id: mid, kind: kind, error: String(e && e.message || e || "extract_failed") });
+        failLocal(mid, kind, "extract_failed", "读取媒体失败，请稍后重试");
       }
     }
     return { requests: requests, errors: errors };
@@ -323,7 +732,8 @@ export function buildTgMediaBusyInjection(input: {
     var busy=${input.busy ? "true" : "false"};
     var store = window.__hxTgMediaXlate || (window.__hxTgMediaXlate = { queue:[], cancels:[], busy:{}, results:{} });
     if (busy) store.busy[mid] = kind; else delete store.busy[mid];
-    var bubble = document.querySelector('[data-hx-tg-msg-id="'+mid.replace(/"/g,'')+'"]');
+    var bubble = document.querySelector('[data-hx-tg-msg-id="'+mid.replace(/"/g,'')+'"]')
+      || document.querySelector('.bubble[data-mid="'+String(mid).replace(/^tg_/,"").replace(/"/g,"")+'"]');
     if (!bubble) return { ok:false };
     var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
     var btn = bubble.querySelector("["+attr+"]");
@@ -350,47 +760,127 @@ export function buildTgApplyMediaResultsInjection(
 ): string {
   return `(function(){
     var results=${JSON.stringify(results)};
-    var applied = 0, skipped = 0;
+    var applied = 0, skipped = 0, deferred = 0;
+    function mkLabel(text){
+      var el = document.createElement("div");
+      el.style.cssText = "color:rgba(15,23,42,0.55);font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
+      el.textContent = text;
+      return el;
+    }
+    function mkBody(text, color){
+      var el = document.createElement("div");
+      el.style.cssText = "color:"+color+";font:13px/1.45 system-ui,-apple-system,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8px;";
+      el.textContent = text || "—";
+      return el;
+    }
+    function clearTextOverlays(mid){
+      try {
+        var root = document.getElementById("hx-tg-translation-layer");
+        if (root) {
+          var raw = String(mid||"").replace(/^tg_/, "").replace(/"/g,"");
+          root.querySelectorAll('[data-hx-tg-mid="'+raw+'"],[data-hx-tg-mid="tg_'+raw+'"]').forEach(function(n){ n.remove(); });
+        }
+      } catch (e) {}
+    }
     for (var i=0;i<results.length;i++){
       var r = results[i];
       var mid = String(r.message_id || "");
-      var bubble = document.querySelector('[data-hx-tg-msg-id="'+mid.replace(/"/g,'')+'"]');
-      if (!bubble) { skipped++; continue; }
-      bubble.querySelectorAll("[data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
+      var store = window.__hxTgMediaXlate || (window.__hxTgMediaXlate = { queue:[], cancels:[], busy:{}, results:{} });
+      if (!store.results) store.results = {};
+      // 先缓存：即便当前气泡被 TG 重绘掉了，后续 ensure 也能贴回
+      store.results[mid] = {
+        message_id: mid,
+        kind: r.kind === "image" ? "image" : "audio",
+        ok: !!r.ok,
+        recognized_text: r.recognized_text,
+        translated_text: r.translated_text,
+        skipped_same_language: !!r.skipped_same_language,
+        error_safe_message: r.error_safe_message
+      };
+      if (store.busy) delete store.busy[mid];
+      var rawMid = mid.replace(/^tg_/, "").replace(/"/g, "");
+      var bubble =
+        document.querySelector('[data-hx-tg-msg-id="'+mid.replace(/"/g,'')+'"]')
+        || document.querySelector('.bubble[data-mid="'+rawMid+'"]')
+        || document.querySelector('[data-mid="'+rawMid+'"]');
+      if (!bubble) {
+        // 虚拟列表：气泡不在 DOM 时先缓存，ensure 轮询滚回可见后会 mountCachedResult
+        deferred++;
+        skipped++;
+        continue;
+      }
+      if (bubble && !bubble.classList.contains("bubble") && bubble.closest) {
+        bubble = bubble.closest(".bubble") || bubble;
+      }
+      try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
+      // 清掉媒体结果 + 误挂的文本译文条 + overlay
+      bubble.querySelectorAll("[data-hx-tg-media-result],[data-hx-tg-translation]").forEach(function(n){ n.remove(); });
+      clearTextOverlays(mid);
+      try {
+        var storeText = window.__hxTgTrans;
+        if (storeText && storeText.byKey) {
+          Object.keys(storeText.byKey).forEach(function(k){
+            var row = storeText.byKey[k];
+            if (row && (row.mid === rawMid || row.mid === mid || row.message_id === mid)) delete storeText.byKey[k];
+          });
+        }
+      } catch (e) {}
       var panel = document.createElement("div");
       panel.setAttribute("data-hx-tg-media-result", "1");
       panel.setAttribute("data-hx-ui", "1");
       panel.style.cssText =
-        "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.08);font:12px/1.45 system-ui,-apple-system,sans-serif;color:#38bdf8;white-space:pre-wrap;overflow-wrap:anywhere;";
+        "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);";
       if (!r.ok) {
-        panel.style.color = "#f87171";
-        panel.textContent = r.error_safe_message || "识别失败";
-      } else if (r.skipped_same_language) {
-        panel.style.cssText =
-          "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.04);border:1px dashed rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;white-space:pre-wrap;overflow-wrap:anywhere;";
-        panel.textContent = "已是目标语言，未调用翻译";
+        panel.style.borderColor = "rgba(248,113,113,0.45)";
+        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#f87171"));
       } else {
-        panel.style.cssText =
-          "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;white-space:pre-wrap;overflow-wrap:anywhere;";
-        var lines = [];
-        if (r.recognized_text) lines.push("识别：" + r.recognized_text);
-        if (r.translated_text) lines.push("译文：" + r.translated_text);
-        panel.textContent = lines.join("\\n") || "完成";
+        var kind = r.kind === "image" ? "image" : "audio";
+        var recLabel = kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）";
+        var recText = String(r.recognized_text || "").trim() || "—";
+        var trText = String(r.translated_text || r.recognized_text || "").trim() || "—";
+        panel.appendChild(mkLabel(recLabel));
+        panel.appendChild(mkBody(recText, "#0f172a"));
+        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文"));
+        panel.appendChild(mkBody(trText, "#0f9f6e"));
+        if (r.skipped_same_language) {
+          var tip = document.createElement("div");
+          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+          tip.textContent = "已是目标语言，未调用翻译";
+          panel.appendChild(tip);
+        }
+        var controls = document.createElement("div");
+        controls.style.cssText = "display:flex;gap:8px;margin-top:4px;align-items:center;";
+        var retry = document.createElement("button");
+        retry.type = "button";
+        retry.setAttribute("data-hx-ui", "1");
+        retry.setAttribute("title", "重新识别翻译");
+        retry.setAttribute("aria-label", "重新识别翻译");
+        retry.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+        retry.style.cssText =
+          "border:0;background:transparent;padding:2px;cursor:pointer;color:#0f9f6e;display:inline-flex;align-items:center;line-height:1;";
+        retry.addEventListener("click", function(ev){
+          try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
+          try { delete store.results[mid]; } catch (e) {}
+          var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
+          var btn = bubble.querySelector("["+attr+"]");
+          panel.remove();
+          if (btn) btn.click();
+        }, true);
+        controls.appendChild(retry);
+        panel.appendChild(controls);
       }
       var mount = bubble.querySelector(".bubble-content, .message") || bubble;
       mount.appendChild(panel);
-      var kind = r.kind === "image" ? "image" : "audio";
-      var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
+      var kindBtn = r.kind === "image" ? "image" : "audio";
+      var attr = kindBtn === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
       var btn = bubble.querySelector("["+attr+"]");
       if (btn) {
         btn.disabled = false;
-        btn.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
+        btn.textContent = kindBtn === "image" ? "点击翻译图片" : "点击翻译语音";
       }
-      var store = window.__hxTgMediaXlate;
-      if (store && store.busy) delete store.busy[mid];
       applied++;
     }
-    return { applied: applied, skipped: skipped };
+    return { applied: applied, skipped: skipped, deferred: deferred };
   })()`;
 }
 
@@ -416,5 +906,37 @@ export function buildTgResetStuckMediaInjection(): string {
       else btn.textContent = "点击翻译语音";
     });
     return { reset: reset };
+  })()`;
+}
+
+export function buildTgShowToastInjection(input: {
+  message: string;
+  tone?: "info" | "danger";
+  ms?: number;
+}): string {
+  const message = JSON.stringify(String(input.message || "").slice(0, 240));
+  const tone = input.tone === "danger" ? "danger" : "info";
+  const ms = Math.max(1200, Math.min(8000, Number(input.ms) || 2800));
+  return `(function(){
+    var msg=${message};
+    var tone=${JSON.stringify(tone)};
+    var ms=${ms};
+    var id="hx-tg-toast";
+    var old=document.getElementById(id);
+    if(old) try{ old.remove(); }catch(e){}
+    var el=document.createElement("div");
+    el.id=id;
+    el.setAttribute("data-hx-ui","1");
+    el.textContent=msg;
+    el.style.cssText=
+      "position:fixed;left:50%;bottom:88px;transform:translateX(-50%);z-index:2147483646;max-width:min(480px,86vw);"+
+      "padding:10px 14px;border-radius:10px;font:13px/1.4 system-ui,-apple-system,sans-serif;"+
+      "box-shadow:0 8px 24px rgba(15,23,42,0.28);pointer-events:none;"+
+      (tone==="danger"
+        ? "background:#7f1d1d;color:#fecaca;border:1px solid rgba(248,113,113,0.55);"
+        : "background:#0f172a;color:#e2e8f0;border:1px solid rgba(148,163,184,0.45);");
+    document.body.appendChild(el);
+    setTimeout(function(){ try{ el.remove(); }catch(e){} }, ms);
+    return { ok:true };
   })()`;
 }

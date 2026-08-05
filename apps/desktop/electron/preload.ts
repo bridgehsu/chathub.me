@@ -217,7 +217,7 @@ const tg = {
   closeEnvironment: (input?: { account_env_id?: string }) => ipcRenderer.invoke("hx:tg:close-environment", input || {}),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:tg:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:tg:set-visible", v),
-  reload: () => ipcRenderer.send("hx:tg:reload"),
+  reload: () => ipcRenderer.invoke("hx:tg:reload"),
   getStatus: () => ipcRenderer.invoke("hx:tg:get-status"),
   enabled: () => ipcRenderer.invoke("hx:tg:enabled"),
   onStatus: (cb: (s: WaStatus & { platform?: string }) => void) => {
@@ -241,7 +241,9 @@ const tg = {
       ipcRenderer.invoke("hx:tg:translation-media-busy", input),
     applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:tg:translation-media-apply", { results }),
     resetStuckMedia: () => ipcRenderer.invoke("hx:tg:translation-media-reset-stuck"),
-    ensureMediaButtons: () => ipcRenderer.invoke("hx:tg:translation-media-ensure")
+    ensureMediaButtons: () => ipcRenderer.invoke("hx:tg:translation-media-ensure"),
+    showToast: (input: { message: string; ms?: number; tone?: "info" | "danger" }) =>
+      ipcRenderer.invoke("hx:tg:translation-toast", input)
   },
   sendGuard: {
     enable: (input?: { target_lang?: string; source_lang?: string }) =>
