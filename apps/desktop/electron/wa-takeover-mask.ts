@@ -11,6 +11,8 @@ export interface TakeoverMaskTarget {
   by_username?: string;
   target_username?: string;
   peer_name?: string;
+  /** TG 等场景下管理端常把 peer_account（如 tg_peer:123）写入 conversation_id；保留原文便于归一化匹配 */
+  peer_account?: string;
   chat_type?: string;
   since?: string;
   session_id?: string;

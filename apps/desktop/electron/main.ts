@@ -109,7 +109,10 @@ import {
 } from "./telegram-view";
 import { TelegramArchiveTrace } from "./tg-archive-trace.js";
 import { buildTgPresenceSnapshotInjection, type TgPresenceSnapshot } from "./tg-presence-heartbeat.js";
-import { buildTgTakeoverMaskApplyInjection } from "./tg-takeover-mask.js";
+import {
+  buildTgTakeoverMaskApplyInjection,
+  buildTgTakeoverMaskClearInjection
+} from "./tg-takeover-mask.js";
 import {
   buildSendGuardEnableInjection,
   buildSendGuardDisableInjection,
@@ -396,6 +399,15 @@ function stopTakeoverWatch(reason?: string): void {
       /* ignore */
     }
   }
+  for (const wc of listTelegramWebContents()) {
+    try {
+      if (!wc.isDestroyed()) {
+        void wc.executeJavaScript(buildTgTakeoverMaskClearInjection(), true).catch(() => undefined);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   publishTakeoverState();
   if (reason) diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
 }
@@ -436,7 +448,9 @@ function parseMaskTargetsFromState(data: Record<string, unknown> | null): Takeov
     for (const raw of rawList) {
       if (!raw || typeof raw !== "object") continue;
       const s = raw as Record<string, unknown>;
-      const conversationId = typeof s.conversation_id === "string" ? s.conversation_id.trim() : "";
+      const peerAccount = typeof s.peer_account === "string" ? s.peer_account.trim() : "";
+      const conversationId =
+        (typeof s.conversation_id === "string" ? s.conversation_id.trim() : "") || peerAccount;
       if (!conversationId) continue;
       next.push({
         conversation_id: conversationId,
@@ -444,6 +458,7 @@ function parseMaskTargetsFromState(data: Record<string, unknown> | null): Takeov
         by_username: typeof s.by_username === "string" ? s.by_username : undefined,
         target_username: typeof s.target_username === "string" ? s.target_username : undefined,
         peer_name: typeof s.peer_name === "string" ? s.peer_name : undefined,
+        peer_account: peerAccount || undefined,
         chat_type: typeof s.chat_type === "string" ? s.chat_type : undefined,
         since: typeof s.since === "string" ? s.since : undefined,
         session_id: typeof s.session_id === "string" ? s.session_id : undefined
