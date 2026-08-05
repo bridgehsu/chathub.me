@@ -1,6 +1,6 @@
 /**
- * Telegram Phase 2 — 最近消息数字序列锁（对齐 WA recent-message-dlp）。
- * 只阻断交互，从不自动发送；审计仅 metadata。
+ * Telegram Recent Message DLP — 对齐 WA recent-message-dlp。
+ * 最近窗口数字序列风险 → 锁定会话 + metadata 报警；Admin 解锁 acknowledge；主进程 drain → audit。
  */
 import { hashStr } from "./wa-visible-redaction.js";
 import {
@@ -10,33 +10,121 @@ import {
   ENGLISH_NUMBER_WORDS,
   RECENT_DLP_THRESHOLD
 } from "./numeric-sequence-detector.js";
+import type { AggregateRisk } from "./numeric-sequence-detector.js";
 import { TG_CONV_ROOT_SELS, TG_MSG_SELS, TG_TEXT_SELS, TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-1.0.0";
+export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-2.0.0";
 
-type TgRecentDlpStore = {
-  enabled: boolean;
+interface TgRecentDlpMetadata {
+  platform: string;
+  tenant_id: string;
+  user_id: string;
+  role: string;
+  account_env_id: string;
+  conversation_fingerprint_hash: string;
+  recent_window_size: number;
+  risk_types: string[];
+  digit_unit_count: number;
+  arabic_digit_count: number;
+  english_digit_word_count: number;
+  mixed_digit_count: number;
+  message_count_involved: number;
+  message_fingerprint_hashes: string[];
+  severity: string;
   locked: boolean;
-  version: string;
-  blockedInput: number;
-  lastRiskHash: string | null;
-  handler: ((e: Event) => void) | null;
-  observer: MutationObserver | null;
-  overlay: HTMLElement | null;
-};
+  action_type: string;
+  reason_code: string;
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+  timestamp: string;
+}
 
-function ensureStore(): TgRecentDlpStore {
+interface TgRecentDlpCtx {
+  user_id?: string;
+  role?: string;
+  tenant_id?: string;
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+}
+
+interface TgRecentDlpStore {
+  installed: boolean;
+  enabled: boolean;
+  version: string;
+  locked: boolean;
+  autoLock: boolean;
+  ctx: TgRecentDlpCtx;
+  lastRiskHash: string | null;
+  lastAlertHash: string | null;
+  lockRiskTypes: string[];
+  lockReason: string | null;
+  events: TgRecentDlpMetadata[];
+  pendingAlertCount: number;
+  lockCount: number;
+  alertCount: number;
+  dedupSkippedCount: number;
+  blockedInput: number;
+  blockedPaste: number;
+  blockedCopy: number;
+  blockedClick: number;
+  guardHandler: ((e: Event) => void) | null;
+  boundEvents: string[];
+  observer: MutationObserver | null;
+  observerTimer: ReturnType<typeof setTimeout> | null;
+  overlayEl: Element | null;
+  lastScan: {
+    risk_detected: boolean;
+    risk_types: string[];
+    digit_unit_count: number;
+    message_count_involved: number;
+  } | null;
+  acknowledgedRisks: string[];
+  acknowledgedRiskScopes: { conv_key: string; message_fingerprint_hashes: string[] }[];
+}
+
+const LOCK_GUARD_EVENTS = [
+  "keydown",
+  "keypress",
+  "beforeinput",
+  "input",
+  "paste",
+  "copy",
+  "pointerdown",
+  "mousedown",
+  "click"
+];
+
+export function ensureTgRecentDlpStore(): TgRecentDlpStore {
   const w = window as unknown as { __hxTgRecentDlp?: TgRecentDlpStore };
   if (!w.__hxTgRecentDlp) {
     w.__hxTgRecentDlp = {
+      installed: false,
       enabled: false,
-      locked: false,
       version: TG_RECENT_DLP_VERSION,
-      blockedInput: 0,
+      locked: false,
+      autoLock: true,
+      ctx: {},
       lastRiskHash: null,
-      handler: null,
+      lastAlertHash: null,
+      lockRiskTypes: [],
+      lockReason: null,
+      events: [],
+      pendingAlertCount: 0,
+      lockCount: 0,
+      alertCount: 0,
+      dedupSkippedCount: 0,
+      blockedInput: 0,
+      blockedPaste: 0,
+      blockedCopy: 0,
+      blockedClick: 0,
+      guardHandler: null,
+      boundEvents: [],
       observer: null,
-      overlay: null
+      observerTimer: null,
+      overlayEl: null,
+      lastScan: null,
+      acknowledgedRisks: [],
+      acknowledgedRiskScopes: []
     };
   }
   return w.__hxTgRecentDlp;
@@ -50,155 +138,480 @@ function getRoot(): Element | null {
   return document.querySelector("#column-center") || document.body;
 }
 
-function readRecentTexts(): string[] {
+function messageTextOf(bubble: Element): string {
+  for (const ts of TG_TEXT_SELS) {
+    try {
+      const el = bubble.querySelector(ts);
+      if (el?.textContent) {
+        const clone = el.cloneNode(true) as HTMLElement;
+        clone
+          .querySelectorAll(
+            ".time, .time-inner, .message-status, .reactions, [data-hx-tg-translation], [data-hx-ui]"
+          )
+          .forEach((n) => n.remove());
+        const t = (clone.textContent || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim();
+        if (t) return t;
+      }
+    } catch {
+      /* */
+    }
+  }
+  return "";
+}
+
+export function readTgRecentMessages(): string[] {
   const root = getRoot();
   if (!root) return [];
   let bubbles: Element[] = [];
   for (const s of TG_MSG_SELS) {
-    const found = Array.from(root.querySelectorAll(s));
-    if (found.length) {
-      bubbles = found;
-      break;
-    }
-  }
-  const texts: string[] = [];
-  for (const b of bubbles.slice(-RECENT_WINDOW_SIZE)) {
-    let t = "";
-    for (const ts of TG_TEXT_SELS) {
-      const el = b.querySelector(ts);
-      if (el?.textContent) {
-        t = el.textContent.trim();
+    try {
+      const found = Array.from(root.querySelectorAll(s));
+      if (found.length) {
+        bubbles = found;
         break;
       }
-    }
-    if (t) texts.push(t);
-  }
-  return texts;
-}
-
-function showOverlay(on: boolean, reason?: string): void {
-  const store = ensureStore();
-  if (!on) {
-    store.overlay?.remove();
-    store.overlay = null;
-    return;
-  }
-  if (!store.overlay) {
-    const el = document.createElement("div");
-    el.setAttribute("data-hx-tg-lock-ui", "1");
-    el.style.cssText =
-      "position:fixed;inset:0;z-index:2147482900;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;pointer-events:none;";
-    el.innerHTML =
-      '<div style="pointer-events:none;background:#111827;color:#fff;padding:16px 20px;border-radius:12px;font:14px/1.4 system-ui;max-width:320px;text-align:center">会话已锁定<br/><span style="opacity:.8;font-size:12px">最近消息疑似敏感数字序列</span></div>';
-    document.body.appendChild(el);
-    store.overlay = el;
-  }
-  if (reason) store.overlay.setAttribute("data-reason", reason);
-}
-
-function scanAndMaybeLock(): void {
-  const store = ensureStore();
-  if (!store.enabled) return;
-  const texts = readRecentTexts();
-  const agg = aggregateRecentRisk(texts);
-  if (!agg.risk_detected) return;
-  const riskHash = hashStr(agg.risk_types.join("|") + "|" + agg.digit_unit_count);
-  if (store.lastRiskHash === riskHash && store.locked) return;
-  store.lastRiskHash = riskHash;
-  store.locked = true;
-  showOverlay(true, agg.risk_types.join(","));
-}
-
-function guardHandler(e: Event): void {
-  const store = ensureStore();
-  if (!store.enabled || !store.locked) return;
-  const t = e.target as Element | null;
-  if (!t) return;
-  const inCompose = TG_COMPOSE_SELS.some((s) => {
-    try {
-      return !!t.closest(s);
-    } catch {
-      return false;
-    }
-  });
-  const onSend = TG_SEND_SELS.some((s) => {
-    try {
-      return !!t.closest(s);
-    } catch {
-      return false;
-    }
-  });
-  if (
-    inCompose ||
-    onSend ||
-    e.type === "paste" ||
-    e.type === "copy" ||
-    (e.type === "keydown" && (e as KeyboardEvent).key === "Enter")
-  ) {
-    try {
-      e.preventDefault();
-      e.stopPropagation();
-      (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
     } catch {
       /* */
     }
-    store.blockedInput += 1;
+  }
+  const out: string[] = [];
+  for (const b of bubbles.slice(-RECENT_WINDOW_SIZE)) {
+    const txt = messageTextOf(b);
+    if (txt) out.push(txt);
+  }
+  return out;
+}
+
+function currentConversationKey(): string {
+  try {
+    const store = ensureTgRecentDlpStore();
+    const ctxHash = store.ctx && store.ctx.conversation_fingerprint_hash;
+    if (ctxHash) return hashStr("tg-conv|ctx|" + ctxHash);
+  } catch {
+    /* */
+  }
+  let title = "";
+  try {
+    const el =
+      document.querySelector("#column-center .sidebar-header .peer-title") ||
+      document.querySelector("#column-center .chat-info .peer-title") ||
+      document.querySelector(".chat-info-container .peer-title");
+    title = (el?.textContent || "").trim();
+  } catch {
+    title = "";
+  }
+  const peer =
+    document.querySelector(".chat.active, #column-center .chat")?.getAttribute("data-peer-id") || "";
+  return hashStr("tg-conv|" + (peer || title || "tg"));
+}
+
+function riskTypeLabels(types: string[]): string[] {
+  const map: Record<string, string> = {
+    PHONE_LIKE_SEQUENCE: "手机号疑似",
+    DIGIT_WORD_SEQUENCE: "数字词疑似",
+    MIXED_DIGIT_SEQUENCE: "混合数字疑似",
+    SPLIT_NUMERIC_SEQUENCE_LAST_10: "拆分号码疑似",
+    NUMERIC_SEQUENCE: "数字序列疑似"
+  };
+  const out: string[] = [];
+  for (const t of types) {
+    const label = map[t] || "数字序列疑似";
+    if (out.indexOf(label) < 0) out.push(label);
+  }
+  return out;
+}
+
+function actionTypeFor(agg: AggregateRisk): string {
+  if (agg.risk_types.indexOf("SPLIT_NUMERIC_SEQUENCE_LAST_10") >= 0) {
+    return "RECENT_MESSAGE_DLP_SPLIT_SEQUENCE_DETECTED";
+  }
+  if (agg.risk_types.indexOf("MIXED_DIGIT_SEQUENCE") >= 0) {
+    return "RECENT_MESSAGE_DLP_MIXED_SEQUENCE_DETECTED";
+  }
+  if (agg.risk_types.indexOf("DIGIT_WORD_SEQUENCE") >= 0) {
+    return "RECENT_MESSAGE_DLP_NUMERIC_WORD_DETECTED";
+  }
+  return "RECENT_MESSAGE_DLP_LOCKED";
+}
+
+function buildTgRecentDlpMetadata(
+  agg: AggregateRisk,
+  actionType: string,
+  store: TgRecentDlpStore
+): TgRecentDlpMetadata {
+  const ctx = store.ctx || {};
+  const convHash = ctx.conversation_fingerprint_hash || currentConversationKey();
+  return {
+    platform: "telegram",
+    tenant_id: ctx.tenant_id || "unknown",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash: convHash,
+    recent_window_size: agg.recent_window_size,
+    risk_types: agg.risk_types,
+    digit_unit_count: agg.digit_unit_count,
+    arabic_digit_count: agg.arabic_digit_count,
+    english_digit_word_count: agg.english_digit_word_count,
+    mixed_digit_count: agg.mixed_digit_count,
+    message_count_involved: agg.message_count_involved,
+    message_fingerprint_hashes: agg.message_fingerprint_hashes,
+    severity: agg.severity,
+    locked: store.locked,
+    action_type: actionType,
+    reason_code: agg.reason_code,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+}
+
+function recordDlpEvent(store: TgRecentDlpStore, meta: TgRecentDlpMetadata): void {
+  if (!store.events) store.events = [];
+  store.events.push(meta);
+  if (store.events.length > 500) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+  store.alertCount = (store.alertCount || 0) + 1;
+}
+
+export function drainTgRecentDlpEvents(): TgRecentDlpMetadata[] {
+  const store = ensureTgRecentDlpStore();
+  const out = store.events ? store.events.slice() : [];
+  store.events = [];
+  store.pendingAlertCount = 0;
+  return out;
+}
+
+function tgRecentDlpGuardHandler(e: Event): void {
+  const store = ensureTgRecentDlpStore();
+  if (!store.locked) return;
+  const t = e.target as Element | null;
+  if (t && t.closest && t.closest("[data-hx-tg-lock-ui],[data-hx-ui]")) return;
+  const stop = (): void => {
+    try {
+      e.preventDefault();
+      (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      e.stopPropagation();
+    } catch {
+      /* */
+    }
+  };
+  if (e.type === "copy") {
+    stop();
+    store.blockedCopy = (store.blockedCopy || 0) + 1;
+    return;
+  }
+  if (e.type === "click" || e.type === "pointerdown" || e.type === "mousedown") {
+    const onSend = TG_SEND_SELS.some((s) => {
+      try {
+        if (!t || !t.closest(s)) return false;
+        return !!t.closest("#column-center .chat-input, .chat-input, .new-message-wrapper, .btn-send-container");
+      } catch {
+        return false;
+      }
+    });
+    if (onSend) {
+      stop();
+      store.blockedClick = (store.blockedClick || 0) + 1;
+    }
+    return;
+  }
+  const inCompose = TG_COMPOSE_SELS.some((s) => {
+    try {
+      return !!(t && t.closest(s));
+    } catch {
+      return false;
+    }
+  });
+  const editable = t && t.closest ? t.closest('[contenteditable="true"]') : null;
+  if (
+    inCompose ||
+    (editable && editable.closest("#column-center .chat-input, .chat-input, .new-message-wrapper")) ||
+    (e.type === "keydown" && (e as KeyboardEvent).key === "Enter" && inCompose) ||
+    e.type === "paste"
+  ) {
+    stop();
+    if (e.type === "paste") store.blockedPaste = (store.blockedPaste || 0) + 1;
+    else store.blockedInput = (store.blockedInput || 0) + 1;
   }
 }
 
-export function installTgRecentDlp(): Record<string, unknown> {
-  const store = ensureStore();
+function installLockGuards(): void {
+  const store = ensureTgRecentDlpStore();
+  if (store.guardHandler) return;
+  const handler = (e: Event): void => tgRecentDlpGuardHandler(e);
+  for (const ev of LOCK_GUARD_EVENTS) window.addEventListener(ev, handler, true);
+  store.guardHandler = handler;
+  store.boundEvents = LOCK_GUARD_EVENTS.slice();
+}
+
+function uninstallLockGuards(): void {
+  const store = ensureTgRecentDlpStore();
+  if (store.guardHandler) {
+    for (const ev of store.boundEvents || []) window.removeEventListener(ev, store.guardHandler, true);
+    store.guardHandler = null;
+    store.boundEvents = [];
+  }
+}
+
+function hideLockOverlay(): void {
+  const store = ensureTgRecentDlpStore();
+  if (store.overlayEl) {
+    try {
+      store.overlayEl.parentNode?.removeChild(store.overlayEl);
+    } catch {
+      /* */
+    }
+    store.overlayEl = null;
+  }
+}
+
+function showLockOverlay(agg: AggregateRisk): void {
+  const store = ensureTgRecentDlpStore();
+  hideLockOverlay();
+  if (!document.body) return;
+  const el = document.createElement("div");
+  el.setAttribute("data-hx-tg-lock-ui", "1");
+  el.setAttribute("role", "alert");
+  el.style.cssText =
+    "position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#2a0d12;color:#ffd7d7;padding:14px 18px;font:13px/1.5 system-ui,-apple-system,sans-serif;border-top:2px solid #ff5470;box-shadow:0 -4px 20px rgba(0,0,0,.4);pointer-events:none;";
+  const title = document.createElement("div");
+  title.style.cssText = "font-weight:600;font-size:14px;margin-bottom:4px";
+  title.textContent = "🔒 当前会话已被安全锁定";
+  const body = document.createElement("div");
+  body.textContent =
+    "最近消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
+  const meta = document.createElement("div");
+  meta.style.cssText = "margin-top:6px;opacity:.85;font-size:12px";
+  meta.textContent =
+    "命中类型：" +
+    riskTypeLabels(agg.risk_types).join(" / ") +
+    "　处理结果：已锁定　后台报警：" +
+    ((store.pendingAlertCount || 0) > 0 ? "待同步" : "已同步") +
+    "　解锁方式：联系 Manager / Admin";
+  el.appendChild(title);
+  el.appendChild(body);
+  el.appendChild(meta);
+  document.body.appendChild(el);
+  store.overlayEl = el;
+}
+
+function ackKeyFor(riskHash: string): string {
+  return currentConversationKey() + "|" + riskHash;
+}
+
+function isSubsetOf(xs: string[], ys: string[]): boolean {
+  for (const x of xs || []) {
+    if ((ys || []).indexOf(x) < 0) return false;
+  }
+  return true;
+}
+
+function isAcknowledgedRisk(agg: AggregateRisk): boolean {
+  const store = ensureTgRecentDlpStore();
+  const convKey = currentConversationKey();
+  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) return true;
+  for (const scope of store.acknowledgedRiskScopes || []) {
+    if (
+      scope.conv_key === convKey &&
+      isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function lockChat(agg: AggregateRisk): void {
+  const store = ensureTgRecentDlpStore();
+  if (isAcknowledgedRisk(agg)) return;
+  const wasLocked = store.locked;
+  store.locked = true;
+  store.lockRiskTypes = agg.risk_types;
+  store.lockReason = agg.reason_code;
+  installLockGuards();
+  showLockOverlay(agg);
+  if (!wasLocked) store.lockCount = (store.lockCount || 0) + 1;
+  if (store.lastAlertHash === agg.risk_hash) {
+    store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+    return;
+  }
+  store.lastAlertHash = agg.risk_hash;
+  recordDlpEvent(store, buildTgRecentDlpMetadata(agg, actionTypeFor(agg), store));
+}
+
+export function scanTgRecentWindow(): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  const msgs = readTgRecentMessages();
+  const agg = aggregateRecentRisk(msgs);
+  store.lastRiskHash = agg.risk_hash;
+  store.lastScan = {
+    risk_detected: agg.risk_detected,
+    risk_types: agg.risk_types,
+    digit_unit_count: agg.digit_unit_count,
+    message_count_involved: agg.message_count_involved
+  };
+  if (agg.risk_detected && store.autoLock) lockChat(agg);
+  return {
+    risk_detected: agg.risk_detected,
+    risk_types: agg.risk_types,
+    digit_unit_count: agg.digit_unit_count,
+    message_count_involved: agg.message_count_involved,
+    severity: agg.severity,
+    locked: store.locked,
+    risk_hash: agg.risk_hash,
+    reason_code: agg.reason_code,
+    platform: "telegram",
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  };
+}
+
+export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  const role = (opts && opts.role) || (store.ctx && store.ctx.role) || "Agent";
+  const reqAgg = aggregateRecentRisk(readTgRecentMessages());
+  recordDlpEvent(store, buildTgRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCK_REQUESTED", store));
+  if (role !== "Admin") {
+    return { unlocked: false, reason_code: "role_not_allowed", role, platform: "telegram", no_chat_text_logged: true };
+  }
+  if (reqAgg.risk_detected) {
+    if (!store.acknowledgedRisks) store.acknowledgedRisks = [];
+    const k = ackKeyFor(reqAgg.risk_hash);
+    if (store.acknowledgedRisks.indexOf(k) < 0) store.acknowledgedRisks.push(k);
+    if (!store.acknowledgedRiskScopes) store.acknowledgedRiskScopes = [];
+    store.acknowledgedRiskScopes.push({
+      conv_key: currentConversationKey(),
+      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || []
+    });
+    if (store.acknowledgedRiskScopes.length > 100) store.acknowledgedRiskScopes.shift();
+  }
+  store.locked = false;
+  store.lockRiskTypes = [];
+  store.lockReason = null;
+  uninstallLockGuards();
+  hideLockOverlay();
+  recordDlpEvent(store, buildTgRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCKED", store));
+  return {
+    unlocked: true,
+    reason_code: reqAgg.risk_detected ? "admin_unlocked_acknowledged_risk" : "admin_unlocked",
+    role,
+    acknowledged_risk: reqAgg.risk_detected,
+    platform: "telegram",
+    no_chat_text_logged: true
+  };
+}
+
+export function startTgRecentDlpObserver(): boolean {
+  const store = ensureTgRecentDlpStore();
+  if (store.observer) return true;
+  if (typeof MutationObserver === "undefined") return false;
+  const root = getRoot();
+  if (!root) return false;
+  const obs = new MutationObserver((): void => {
+    if (store.observerTimer) return;
+    store.observerTimer = setTimeout(() => {
+      store.observerTimer = null;
+      try {
+        if (store.enabled) scanTgRecentWindow();
+      } catch {
+        /* */
+      }
+    }, 250);
+  });
+  obs.observe(root, { childList: true, subtree: true, characterData: true });
+  store.observer = obs;
+  return true;
+}
+
+export function stopTgRecentDlpObserver(): void {
+  const store = ensureTgRecentDlpStore();
+  if (store.observer) {
+    try {
+      store.observer.disconnect();
+    } catch {
+      /* */
+    }
+    store.observer = null;
+  }
+  if (store.observerTimer) {
+    try {
+      clearTimeout(store.observerTimer);
+    } catch {
+      /* */
+    }
+    store.observerTimer = null;
+  }
+}
+
+export function installTgRecentDlp(opts?: {
+  autoLock?: boolean;
+  ctx?: TgRecentDlpCtx;
+}): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  store.autoLock = !opts || opts.autoLock !== false;
+  store.ctx = (opts && opts.ctx) || store.ctx || {};
   store.enabled = true;
-  if (!store.handler) {
-    store.handler = (e) => guardHandler(e);
-    for (const ev of ["keydown", "paste", "copy", "pointerdown", "mousedown", "click"]) {
-      window.addEventListener(ev, store.handler, true);
-    }
-  }
-  if (!store.observer) {
-    const root = getRoot();
-    if (root) {
-      store.observer = new MutationObserver(() => {
-        window.setTimeout(() => scanAndMaybeLock(), 200);
-      });
-      store.observer.observe(root, { childList: true, subtree: true, characterData: true });
-    }
-  }
-  scanAndMaybeLock();
-  return { ok: true, enabled: true, locked: store.locked, version: store.version, platform: "telegram" };
+  store.installed = true;
+  startTgRecentDlpObserver();
+  scanTgRecentWindow();
+  return getTgRecentDlpStatus();
 }
 
 export function uninstallTgRecentDlp(): Record<string, unknown> {
-  const store = ensureStore();
+  const store = ensureTgRecentDlpStore();
   store.enabled = false;
+  store.installed = false;
   store.locked = false;
-  if (store.handler) {
-    for (const ev of ["keydown", "paste", "copy", "pointerdown", "mousedown", "click"]) {
-      window.removeEventListener(ev, store.handler, true);
-    }
-    store.handler = null;
-  }
-  store.observer?.disconnect();
-  store.observer = null;
-  showOverlay(false);
-  return { ok: true, enabled: false };
-}
-
-export function unlockTgRecentDlp(): Record<string, unknown> {
-  const store = ensureStore();
-  store.locked = false;
-  showOverlay(false);
-  return { ok: true, locked: false };
+  stopTgRecentDlpObserver();
+  uninstallLockGuards();
+  hideLockOverlay();
+  return getTgRecentDlpStatus();
 }
 
 export function getTgRecentDlpStatus(): Record<string, unknown> {
-  const s = ensureStore();
+  const store = ensureTgRecentDlpStore();
   return {
-    enabled: s.enabled,
-    locked: s.locked,
-    blocked_input_count: s.blockedInput,
-    version: s.version,
-    platform: "telegram"
+    enabled: !!store.enabled,
+    installed: !!store.installed,
+    version: store.version,
+    locked: !!store.locked,
+    auto_lock: !!store.autoLock,
+    lock_risk_types: store.lockRiskTypes || [],
+    lock_reason: store.lockReason || null,
+    recent_window_size: RECENT_WINDOW_SIZE,
+    lock_count: store.lockCount || 0,
+    alert_count: store.alertCount || 0,
+    dedup_skipped_count: store.dedupSkippedCount || 0,
+    blocked_input_count: store.blockedInput || 0,
+    blocked_paste_count: store.blockedPaste || 0,
+    blocked_copy_count: store.blockedCopy || 0,
+    blocked_click_count: store.blockedClick || 0,
+    pending_alert_count: store.pendingAlertCount || 0,
+    buffered_event_count: store.events ? store.events.length : 0,
+    backend_alert_status: (store.pendingAlertCount || 0) > 0 ? "pending" : "synced",
+    observer_running: !!store.observer,
+    lock_guards_installed: !!store.guardHandler,
+    platform: "telegram",
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    evidence_scope: "json_only"
+  };
+}
+
+export function getTgRecentDlpDiagnostics(): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  const msgs = readTgRecentMessages();
+  return {
+    ...getTgRecentDlpStatus(),
+    recent_messages_read: msgs.length,
+    per_message_digit_units: msgs.map((m) => detectNumericRisk(m).digit_unit_count),
+    acknowledged_risk_count:
+      (store.acknowledgedRisks || []).length + (store.acknowledgedRiskScopes || []).length,
+    last_scan: store.lastScan,
+    lock_guard_events: store.boundEvents || [],
+    overlay_present: !!store.overlayEl,
+    no_chat_text_logged: true
   };
 }
 
@@ -213,19 +626,37 @@ function buildDefs(): string {
     "var TG_TEXT_SELS=" + JSON.stringify(TG_TEXT_SELS) + ";",
     "var TG_COMPOSE_SELS=" + JSON.stringify(TG_COMPOSE_SELS) + ";",
     "var TG_SEND_SELS=" + JSON.stringify(TG_SEND_SELS) + ";",
+    "var LOCK_GUARD_EVENTS=" + JSON.stringify(LOCK_GUARD_EVENTS) + ";",
     "var hashStr=" + hashStr.toString() + ";",
     "var detectNumericRisk=" + detectNumericRisk.toString() + ";",
     "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
-    "var ensureStore=" + ensureStore.toString() + ";",
+    "var ensureTgRecentDlpStore=" + ensureTgRecentDlpStore.toString() + ";",
     "var getRoot=" + getRoot.toString() + ";",
-    "var readRecentTexts=" + readRecentTexts.toString() + ";",
-    "var showOverlay=" + showOverlay.toString() + ";",
-    "var scanAndMaybeLock=" + scanAndMaybeLock.toString() + ";",
-    "var guardHandler=" + guardHandler.toString() + ";",
+    "var messageTextOf=" + messageTextOf.toString() + ";",
+    "var readTgRecentMessages=" + readTgRecentMessages.toString() + ";",
+    "var currentConversationKey=" + currentConversationKey.toString() + ";",
+    "var riskTypeLabels=" + riskTypeLabels.toString() + ";",
+    "var actionTypeFor=" + actionTypeFor.toString() + ";",
+    "var buildTgRecentDlpMetadata=" + buildTgRecentDlpMetadata.toString() + ";",
+    "var recordDlpEvent=" + recordDlpEvent.toString() + ";",
+    "var drainTgRecentDlpEvents=" + drainTgRecentDlpEvents.toString() + ";",
+    "var tgRecentDlpGuardHandler=" + tgRecentDlpGuardHandler.toString() + ";",
+    "var installLockGuards=" + installLockGuards.toString() + ";",
+    "var uninstallLockGuards=" + uninstallLockGuards.toString() + ";",
+    "var hideLockOverlay=" + hideLockOverlay.toString() + ";",
+    "var showLockOverlay=" + showLockOverlay.toString() + ";",
+    "var ackKeyFor=" + ackKeyFor.toString() + ";",
+    "var isSubsetOf=" + isSubsetOf.toString() + ";",
+    "var isAcknowledgedRisk=" + isAcknowledgedRisk.toString() + ";",
+    "var lockChat=" + lockChat.toString() + ";",
+    "var scanTgRecentWindow=" + scanTgRecentWindow.toString() + ";",
+    "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
+    "var startTgRecentDlpObserver=" + startTgRecentDlpObserver.toString() + ";",
+    "var stopTgRecentDlpObserver=" + stopTgRecentDlpObserver.toString() + ";",
     "var installTgRecentDlp=" + installTgRecentDlp.toString() + ";",
     "var uninstallTgRecentDlp=" + uninstallTgRecentDlp.toString() + ";",
-    "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
     "var getTgRecentDlpStatus=" + getTgRecentDlpStatus.toString() + ";",
+    "var getTgRecentDlpDiagnostics=" + getTgRecentDlpDiagnostics.toString() + ";",
     "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,TG_RECENT_DLP_VERSION:TG_RECENT_DLP_VERSION};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};",
     "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
@@ -233,18 +664,33 @@ function buildDefs(): string {
   ].join("\n");
 }
 
-export function buildTgRecentDlpEnableInjection(): string {
-  return "(function(){" + buildDefs() + "\nreturn installTgRecentDlp();})()";
+export function buildTgRecentDlpEnableInjection(opts?: {
+  autoLock?: boolean;
+  ctx?: TgRecentDlpCtx;
+}): string {
+  return "(function(){" + buildDefs() + "\nreturn installTgRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
 }
 
 export function buildTgRecentDlpDisableInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn uninstallTgRecentDlp();})()";
 }
 
-export function buildTgRecentDlpUnlockInjection(): string {
-  return "(function(){" + buildDefs() + "\nreturn unlockTgRecentDlp();})()";
+export function buildTgRecentDlpUnlockInjection(opts?: { role?: string }): string {
+  return "(function(){" + buildDefs() + "\nreturn unlockTgRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
 }
 
 export function buildTgRecentDlpStatusInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn getTgRecentDlpStatus();})()";
+}
+
+export function buildTgRecentDlpDiagInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn getTgRecentDlpDiagnostics();})()";
+}
+
+export function buildTgRecentDlpScanInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn scanTgRecentWindow();})()";
+}
+
+export function buildTgRecentDlpDrainInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn drainTgRecentDlpEvents();})()";
 }

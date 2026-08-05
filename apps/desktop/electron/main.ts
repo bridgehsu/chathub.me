@@ -79,12 +79,18 @@ import {
   tgReadCompose,
   tgSendTranslatedText,
   tgSendGuardStatus,
+  tgDrainSendGuardEvents,
+  tgInstallSendGuardPolicies,
   tgEnableRecentDlp,
   tgDisableRecentDlp,
   tgUnlockRecentDlp,
   tgRecentDlpStatus,
+  tgDrainRecentDlpEvents,
+  tgRecentDlpDiag,
+  tgRecentDlpScan,
   tgEnableAutoRedaction,
   tgDisableAutoRedaction,
+  tgConfigureBlockedTerms,
   isTelegramEnabled,
   listTelegramWebContents,
   getActiveTelegramWebContents,
@@ -211,6 +217,9 @@ const cachedWaViews = new Map<string, CachedWaView>();
 const inflightWaCreates = new Map<string, Promise<CachedWaView | null>>();
 let sendGuardDesired = false;
 let recentDlpDesired = false;
+/** TG 发送保护 / 最近消息 DLP 期望态（与 WA desired 同模式，便于 reload 后重注入 + 周期 drain） */
+let tgSendGuardDesired = false;
+let tgRecentDlpDesired = false;
 /** 渲染层「聊天区全屏」：WA 焦点下 Esc 通知退出 */
 let waChromeExpanded = false;
 /**
@@ -242,6 +251,8 @@ let sendGuardPolicyPollTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardPolicyFingerprint = "";
 const SEND_GUARD_POLICY_POLL_MS = 15_000;
 let recentDlpTimer: ReturnType<typeof setInterval> | null = null;
+let tgSendGuardTimer: ReturnType<typeof setInterval> | null = null;
+let tgRecentDlpTimer: ReturnType<typeof setInterval> | null = null;
 const archiveTrace = new WhatsAppArchiveTrace();
 const tgArchiveTrace = new TelegramArchiveTrace();
 let tgArchiveDesired: ArchiveTraceConfig | null = null;
@@ -1207,7 +1218,8 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   const payload = {
     severity: typeof ev.severity === "string" ? ev.severity : "high",
     source: "desktop_send_guard",
-    platform: "whatsapp",
+    platform:
+      ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp",
     conversation_fingerprint_hash: typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
     rule_ids: ruleIds,
     action_taken: typeof ev.policy_action === "string" ? ev.policy_action : typeof ev.action_type === "string" ? ev.action_type : "alert_only",
@@ -1985,11 +1997,17 @@ function waAuditContext(): { account_env_id: string } {
   return { account_env_id: currentWaAccountEnvId || "unknown" };
 }
 
+function tgAuditContext(): { account_env_id: string } {
+  return { account_env_id: getCurrentTgAccountEnvId() || "unknown" };
+}
+
 function stopSafetyTimers(): void {
   if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
   if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
   if (sendGuardPolicyPollTimer) { clearInterval(sendGuardPolicyPollTimer); sendGuardPolicyPollTimer = null; }
   if (recentDlpTimer) { clearInterval(recentDlpTimer); recentDlpTimer = null; }
+  if (tgSendGuardTimer) { clearInterval(tgSendGuardTimer); tgSendGuardTimer = null; }
+  if (tgRecentDlpTimer) { clearInterval(tgRecentDlpTimer); tgRecentDlpTimer = null; }
 }
 
 function fingerprintSendGuardPolicies(policies: SendGuardPolicyRule[]): string {
@@ -2522,10 +2540,107 @@ function archiveTraceConfigMissing(payload: unknown): string[] {
 }
 
 function registerIpc(): void {
+  const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
+  const recentDlpQueuePath = (): string => path.join(app.getPath("userData"), "recentdlp-audit-queue.jsonl");
+
+  const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
+    const res = await tgDrainSendGuardEvents();
+    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    let queuedTotal = 0;
+    if (events.length) {
+      try {
+        const queued: Record<string, unknown>[] = [];
+        for (const ev of events) {
+          const backendSynced = await postBackendDlpAlert(ev);
+          const auditStatus = await auditSafetyRawEvent(ev, "send_guard");
+          queued.push({ ...ev, backend_synced: backendSynced, audit_sync_status: auditStatus });
+        }
+        const lines = queued.map((ev) => JSON.stringify(ev)).join("\n") + "\n";
+        fs.appendFileSync(sendGuardQueuePath(), lines, "utf8");
+      } catch (e) {
+        diagLog("tg_sendguard_queue_write_error", { error: String(e) });
+      }
+      for (const ev of events) {
+        diagLog("tg_sendguard_event", {
+          action_type: String(ev.action_type ?? "unknown"),
+          severity: String(ev.severity ?? "none"),
+          sent_to_platform: String(ev.sent_to_platform ?? false),
+          platform: "telegram",
+          no_chat_text_logged: true
+        });
+      }
+    }
+    try {
+      queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length;
+    } catch {
+      queuedTotal = 0;
+    }
+    return { drained: events.length, queued_total: queuedTotal };
+  };
+
+  const drainTgRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
+    const res = await tgDrainRecentDlpEvents();
+    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    let queuedTotal = 0;
+    if (events.length) {
+      try {
+        const queued: Record<string, unknown>[] = [];
+        for (const ev of events) {
+          const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
+          queued.push({ ...ev, backend_synced: auditStatus === "synced", audit_sync_status: auditStatus });
+        }
+        const lines = queued.map((ev) => JSON.stringify(ev)).join("\n") + "\n";
+        fs.appendFileSync(recentDlpQueuePath(), lines, "utf8");
+      } catch (e) {
+        diagLog("tg_recentdlp_queue_write_error", { error: String(e) });
+      }
+      for (const ev of events) {
+        diagLog("tg_recentdlp_event", {
+          action_type: String(ev.action_type ?? "unknown"),
+          severity: String(ev.severity ?? "none"),
+          locked: Boolean(ev.locked),
+          platform: "telegram",
+          no_chat_text_logged: true
+        });
+      }
+    }
+    try {
+      queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length;
+    } catch {
+      queuedTotal = 0;
+    }
+    return { drained: events.length, queued_total: queuedTotal };
+  };
+
+  const ensureTgSendGuardDrainTimer = (): void => {
+    if (!tgSendGuardTimer) {
+      tgSendGuardTimer = setInterval(() => {
+        if (!tgSendGuardDesired) return;
+        void drainTgSendGuard();
+      }, 2000);
+    }
+  };
+  const ensureTgRecentDlpDrainTimer = (): void => {
+    if (!tgRecentDlpTimer) {
+      tgRecentDlpTimer = setInterval(() => {
+        if (!tgRecentDlpDesired) return;
+        void drainTgRecentDlp();
+      }, 4000);
+    }
+  };
+
   initTelegramViewModule({
     getMainWindow: () => win,
     diagLog,
-    applySessionProxy: (ses, proxy) => applyWaSessionProxy(ses, proxy as EnvProxyConfig | null)
+    applySessionProxy: (ses, proxy) => applyWaSessionProxy(ses, proxy as EnvProxyConfig | null),
+    getSendGuardPolicyRules: () => sendGuardPolicyCache,
+    getAuditContext: () => tgAuditContext(),
+    ensureTgSafetyDrains: () => {
+      tgSendGuardDesired = true;
+      tgRecentDlpDesired = true;
+      ensureTgSendGuardDrainTimer();
+      ensureTgRecentDlpDrainTimer();
+    }
   });
   onTelegramStatus((status) => {
     if (win && !win.isDestroyed()) win.webContents.send("hx:tg:status", status);
@@ -2753,15 +2868,53 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:tg:translation-restore", async () => tgRestoreTranslation());
   ipcMain.handle("hx:tg:translation-status", async () => tgTranslationStatus());
+  ipcMain.handle("hx:tg:translation-configure-blocked-terms", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const raw = Array.isArray(p.terms) ? p.terms : [];
+    const terms: Array<{ term: string; match_type?: string; term_hash?: string }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const term = typeof row.term === "string" ? row.term.trim() : "";
+      if (!term || term.length > 500) continue;
+      terms.push({
+        term,
+        match_type: typeof row.match_type === "string" ? row.match_type : "contains",
+        term_hash: typeof row.term_hash === "string" ? row.term_hash : undefined
+      });
+      if (terms.length >= 1000) break;
+    }
+    diagLog("tg_translation_configure_blocked_terms", { count: terms.length, no_chat_text_logged: true });
+    try {
+      return await tgConfigureBlockedTerms(terms);
+    } catch (e) {
+      return { ok: false, error: String(e).slice(0, 120), count: terms.length, no_chat_text_logged: true };
+    }
+  });
   ipcMain.handle("hx:tg:enabled", async () => ({ enabled: isTelegramEnabled() }));
   ipcMain.handle("hx:tg:sendguard-enable", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    diagLog("tg_sendguard_enable");
+    tgSendGuardDesired = true;
+    // 与 WA 一样：启用时拉一次规则；无 confirm 时仍允许（ClientShell 自动启用）
+    const policyRefresh = await refreshSendGuardPolicies();
+    diagLog("tg_sendguard_policy_refresh_on_enable", {
+      ok: policyRefresh.ok,
+      policy_count: policyRefresh.policy_count,
+      source: policyRefresh.source || "unknown",
+      reason: policyRefresh.reason || "",
+      no_chat_text_logged: true
+    });
     const out = await tgEnableSendGuard({
       target_lang: typeof p.target_lang === "string" ? p.target_lang : undefined,
-      source_lang: typeof p.source_lang === "string" ? p.source_lang : undefined
+      source_lang: typeof p.source_lang === "string" ? p.source_lang : undefined,
+      ctx: tgAuditContext(),
+      policyRules: sendGuardPolicyCache
     });
+    ensureTgSendGuardDrainTimer();
+    startSendGuardPolicyPoll();
     const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
-    diagLog("tg_sendguard_enable", {
+    diagLog("tg_sendguard_enable_status", {
       ok: o.ok === true,
       button_mounted: o.button_mounted === true,
       has_compose: o.has_compose === true,
@@ -2769,10 +2922,38 @@ function registerIpc(): void {
       error: typeof o.error === "string" ? String(o.error).slice(0, 120) : "",
       no_chat_text_logged: true
     });
-    return out;
+    return { ...(o as Record<string, unknown>), ...policyRefresh };
   });
-  ipcMain.handle("hx:tg:sendguard-disable", async () => tgDisableSendGuard());
-  ipcMain.handle("hx:tg:sendguard-status", async () => tgSendGuardStatus());
+  ipcMain.handle("hx:tg:sendguard-disable", async () => {
+    diagLog("tg_sendguard_disable");
+    tgSendGuardDesired = false;
+    await drainTgSendGuard();
+    if (tgSendGuardTimer) {
+      clearInterval(tgSendGuardTimer);
+      tgSendGuardTimer = null;
+    }
+    if (!sendGuardDesired && sendGuardPolicyPollTimer) {
+      clearInterval(sendGuardPolicyPollTimer);
+      sendGuardPolicyPollTimer = null;
+    }
+    return tgDisableSendGuard();
+  });
+  ipcMain.handle("hx:tg:sendguard-status", async () => {
+    const status = await tgSendGuardStatus();
+    const q = await drainTgSendGuard();
+    return {
+      ...(status as Record<string, unknown>),
+      local_queue_total: q.queued_total,
+      drained_now: q.drained,
+      backend_policy_count: sendGuardPolicyCache.length,
+      backend_policy_configured: hasPolicyFetchCapability(),
+      policy_keyword_rule_count: sendGuardPolicyCache.filter((p) => p.rule_type === "KEYWORD" && p.enabled).length
+    };
+  });
+  ipcMain.handle("hx:tg:sendguard-policy-refresh", async () => {
+    diagLog("tg_sendguard_policy_refresh_requested");
+    return refreshSendGuardPolicies({ force: true });
+  });
   ipcMain.handle("hx:tg:configure-outbound", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     return tgConfigureOutbound({
@@ -2780,10 +2961,50 @@ function registerIpc(): void {
       source_lang: typeof p.source_lang === "string" ? p.source_lang : "auto"
     });
   });
-  ipcMain.handle("hx:tg:recentdlp-enable", async () => tgEnableRecentDlp());
-  ipcMain.handle("hx:tg:recentdlp-disable", async () => tgDisableRecentDlp());
-  ipcMain.handle("hx:tg:recentdlp-status", async () => tgRecentDlpStatus());
-  ipcMain.handle("hx:tg:recentdlp-unlock", async () => tgUnlockRecentDlp());
+  ipcMain.handle("hx:tg:recentdlp-enable", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    if (p.confirm !== true) return { error: "confirm_required" };
+    diagLog("tg_recentdlp_enable");
+    tgRecentDlpDesired = true;
+    const status = await tgEnableRecentDlp({ ctx: tgAuditContext() });
+    ensureTgRecentDlpDrainTimer();
+    return status;
+  });
+  ipcMain.handle("hx:tg:recentdlp-disable", async () => {
+    diagLog("tg_recentdlp_disable");
+    tgRecentDlpDesired = false;
+    await drainTgRecentDlp();
+    if (tgRecentDlpTimer) {
+      clearInterval(tgRecentDlpTimer);
+      tgRecentDlpTimer = null;
+    }
+    return tgDisableRecentDlp();
+  });
+  ipcMain.handle("hx:tg:recentdlp-status", async () => {
+    const status = await tgRecentDlpStatus();
+    const q = await drainTgRecentDlp();
+    return {
+      ...(status as Record<string, unknown>),
+      local_queue_total: q.queued_total,
+      drained_now: q.drained
+    };
+  });
+  ipcMain.handle("hx:tg:recentdlp-diag", async () => {
+    diagLog("tg_recentdlp_diag");
+    return tgRecentDlpDiag();
+  });
+  ipcMain.handle("hx:tg:recentdlp-scan", async () => {
+    diagLog("tg_recentdlp_scan");
+    return tgRecentDlpScan();
+  });
+  ipcMain.handle("hx:tg:recentdlp-unlock", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const role = typeof p.role === "string" ? p.role : "Agent";
+    diagLog("tg_recentdlp_unlock_requested", { role });
+    const r = await tgUnlockRecentDlp({ role });
+    await drainTgRecentDlp();
+    return r;
+  });
   ipcMain.handle("hx:tg:redaction-enable", async () => tgEnableAutoRedaction());
   ipcMain.handle("hx:tg:redaction-disable", async () => tgDisableAutoRedaction());
   ipcMain.on("hx:tg:outbound-translate-clicked", () => {
@@ -3805,7 +4026,7 @@ function registerIpc(): void {
 
   // ── M3.9 Outbound Send Guard（敏感 → 占位符替换 + 占位符自动发送；仅测试会话，手动启用）──
   // metadata-only 本地队列（绝不含原文；M4.9 接 backend 后改为 POST 成功出队）。
-  const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
+  // sendGuardQueuePath / recentDlpQueuePath 已在 registerIpc 顶部定义（WA/TG 共用本地队列）。
   const refreshSendGuardPolicies = async (opts?: {
     force?: boolean;
   }): Promise<{ ok: boolean; policy_count: number; reason?: string; source?: string; unchanged?: boolean }> => {
@@ -3820,7 +4041,16 @@ function registerIpc(): void {
         return { ok: true, policy_count: next.length, source, reason, unchanged: true };
       }
       sendGuardPolicyFingerprint = fp;
-      await execWA(buildSendGuardPolicyInstallInjection(next));
+      try {
+        await execWA(buildSendGuardPolicyInstallInjection(next));
+      } catch {
+        /* WA 视图未就绪时忽略 */
+      }
+      try {
+        await tgInstallSendGuardPolicies(next);
+      } catch {
+        /* TG 视图未就绪时忽略 */
+      }
       return { ok: true, policy_count: next.length, source, reason, unchanged: false };
     };
     if (policies) {
@@ -3842,7 +4072,7 @@ function registerIpc(): void {
   const startSendGuardPolicyPoll = (): void => {
     if (sendGuardPolicyPollTimer) return;
     sendGuardPolicyPollTimer = setInterval(() => {
-      if (!sendGuardDesired) return;
+      if (!sendGuardDesired && !tgSendGuardDesired) return;
       void refreshSendGuardPolicies().then((r) => {
         if (r.unchanged) return;
         diagLog("sendguard_policy_poll_applied", {
@@ -4127,7 +4357,10 @@ function registerIpc(): void {
     await drainSendGuard(); // 卸前最后一次 drain
     if (sendGuardTimer) { clearInterval(sendGuardTimer); sendGuardTimer = null; }
     if (sendGuardNativeTimer) { clearInterval(sendGuardNativeTimer); sendGuardNativeTimer = null; }
-    if (sendGuardPolicyPollTimer) { clearInterval(sendGuardPolicyPollTimer); sendGuardPolicyPollTimer = null; }
+    if (!tgSendGuardDesired && sendGuardPolicyPollTimer) {
+      clearInterval(sendGuardPolicyPollTimer);
+      sendGuardPolicyPollTimer = null;
+    }
     return execWA(buildSendGuardDisableInjection());
   });
   ipcMain.handle("hx:wa:sendguard-status", async () => {
@@ -4153,7 +4386,6 @@ function registerIpc(): void {
   });
 
   // ── M3.10 最近 10 条消息数字 DLP 锁定（仅测试会话，手动启用）──
-  const recentDlpQueuePath = (): string => path.join(app.getPath("userData"), "recentdlp-audit-queue.jsonl");
   const drainRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await execWA(buildRecentDlpDrainInjection());
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];

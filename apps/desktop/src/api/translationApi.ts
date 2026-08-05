@@ -457,16 +457,25 @@ export async function retranslateVisibleTargets(
   invalidateRulesCache();
   try {
     const rules = await fetchGlossaryRules(client);
-    // 同步黑名单到 WA 页，供「查看安全状态」即时匹配
-    const bridge = typeof window !== "undefined" ? window.hx?.wa?.translation : undefined;
-    if (bridge?.configureBlockedTerms) {
-      await bridge.configureBlockedTerms({
-        terms: rules.blockedTerms.map((t) => ({
-          term: t.term,
-          match_type: t.matchType,
-          term_hash: t.termHash
-        }))
-      });
+    // 同步黑名单到 WA/TG 页，供即时匹配与状态诊断
+    const payload = {
+      terms: rules.blockedTerms.map((t) => ({
+        term: t.term,
+        match_type: t.matchType,
+        term_hash: t.termHash
+      }))
+    };
+    if (typeof window !== "undefined") {
+      const bridges = [window.hx?.wa?.translation, window.hx?.tg?.translation].filter(Boolean);
+      await Promise.all(
+        bridges.map(async (bridge) => {
+          try {
+            await bridge?.configureBlockedTerms?.(payload);
+          } catch {
+            /* */
+          }
+        })
+      );
     }
   } catch {
     /* 规则不可用时仍继续翻译，闸门内会降级为空规则 */

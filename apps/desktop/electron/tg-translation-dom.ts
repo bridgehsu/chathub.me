@@ -36,8 +36,15 @@ export interface TgTranslationApplyResult {
   ok: boolean;
   translated_text?: string;
   error_safe_message?: string;
+  error_code?: string;
+  retry_count?: number;
   skipped_same_language?: boolean;
+  blocked_terms?: string[];
 }
+
+type TgPaintTone = "ok" | "same_lang" | "blocked" | "failed";
+
+type BlockedTermPatternInject = { term: string; match_type?: string; term_hash?: string };
 
 function djb2(str: string): string {
   let h = 5381;
@@ -57,7 +64,7 @@ function lightRedact(text: string): string {
 
 type TgTransStore = {
   byTrace: Record<string, { key: string; mid: string; message_id: string; text: string }>;
-  byKey: Record<string, { trace_id: string; mid: string; text: string; sameLang?: boolean }>;
+  byKey: Record<string, { trace_id: string; mid: string; text: string; sameLang?: boolean; tone?: TgPaintTone }>;
   timer: ReturnType<typeof setInterval> | null;
 };
 
@@ -170,7 +177,30 @@ function ensureOverlayRoot(): HTMLElement {
 const TG_RETRANSLATE_ICON_SVG =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 
-function paintInBubblePanel(bubble: Element, text: string, sameLang = false): void {
+function panelStyleForTone(tone: TgPaintTone): string {
+  if (tone === "same_lang") {
+    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.04);border:1px dashed rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+  }
+  if (tone === "blocked") {
+    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(127,29,29,0.08);border:1px solid rgba(220,38,38,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b91c1c;";
+  }
+  if (tone === "failed") {
+    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(120,53,15,0.08);border:1px solid rgba(217,119,6,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b45309;";
+  }
+  return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+}
+
+function overlayStyleForTone(tone: TgPaintTone): string {
+  if (tone === "blocked") {
+    return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(60,10,14,0.94);border:1px solid rgba(255,84,112,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#ffd7d7;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
+  }
+  if (tone === "failed") {
+    return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(60,36,8,0.94);border:1px solid rgba(245,158,11,0.55);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#fde68a;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
+  }
+  return "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(8,28,22,0.92);border:1px solid rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#1fd18e;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
+}
+
+function paintInBubblePanel(bubble: Element, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
   const mount =
     getTgBubbleTextContainer(bubble)?.parentElement ||
     bubble.querySelector(".bubble-content .message, .bubble-content, .message") ||
@@ -182,11 +212,10 @@ function paintInBubblePanel(bubble: Element, text: string, sameLang = false): vo
     panel.setAttribute("data-hx-ui", "1");
     mount.appendChild(panel);
   }
-  const base = sameLang
-    ? "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.04);border:1px dashed rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;"
-    : "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+  const resolved: TgPaintTone = sameLang ? "same_lang" : tone;
+  panel.setAttribute("data-hx-tg-translation-state", resolved);
   panel.style.cssText =
-    base + "display:flex;align-items:flex-start;gap:8px;white-space:normal;pointer-events:auto;";
+    panelStyleForTone(resolved) + "display:flex;align-items:flex-start;gap:8px;white-space:normal;pointer-events:auto;";
 
   let textEl = panel.querySelector("[data-hx-tg-translation-text]") as HTMLElement | null;
   if (!textEl) {
@@ -238,11 +267,12 @@ function paintInBubblePanel(bubble: Element, text: string, sameLang = false): vo
   }
 }
 
-function paintOverlayPanel(key: string, mid: string, text: string, sameLang = false): void {
+function paintOverlayPanel(key: string, mid: string, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
   const bubble = findBubbleByMid(mid);
+  const resolved: TgPaintTone = sameLang ? "same_lang" : tone;
   if (bubble) {
     try {
-      paintInBubblePanel(bubble, text, sameLang);
+      paintInBubblePanel(bubble, text, sameLang, resolved);
     } catch {
       /* */
     }
@@ -257,10 +287,10 @@ function paintOverlayPanel(key: string, mid: string, text: string, sameLang = fa
     panel.setAttribute("data-hx-tg-mid", mid);
     panel.setAttribute("data-hx-tg-translation", "overlay");
     panel.setAttribute("data-hx-ui", "1");
-    panel.style.cssText =
-      "position:fixed;box-sizing:border-box;max-width:min(420px,70vw);padding:6px 10px;border-radius:8px;background:rgba(8,28,22,0.92);border:1px solid rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#1fd18e;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.28);";
     root.appendChild(panel);
   }
+  panel.setAttribute("data-hx-tg-translation-state", resolved);
+  panel.style.cssText = overlayStyleForTone(resolved);
   panel.textContent = text;
   if (!bubble) {
     panel.style.visibility = "hidden";
@@ -305,7 +335,7 @@ function refreshAllOverlayPanels(): void {
       delete store.byKey[key];
       continue;
     }
-    if (entry.text) paintOverlayPanel(key, entry.mid, entry.text, !!entry.sameLang);
+    if (entry.text) paintOverlayPanel(key, entry.mid, entry.text, !!entry.sameLang, entry.tone || "ok");
   }
   const root = document.getElementById("hx-tg-translation-layer");
   if (!root) return;
@@ -464,19 +494,17 @@ function collectDriver(limit: number): {
   };
 }
 
-function applyDriver(results: TgTranslationApplyResult[]): { applied: number; skipped: number; mode: string } {
+function applyDriver(results: TgTranslationApplyResult[]): {
+  applied: number;
+  skipped: number;
+  failed: number;
+  mode: string;
+} {
   const store = ensureTgTransStore();
   let applied = 0;
   let skipped = 0;
+  let failed = 0;
   for (const r of results) {
-    const sameLang = !!r.skipped_same_language;
-    const text = sameLang
-      ? "已是目标语言，未调用翻译"
-      : sanitizeTgMessagePlainText(String(r.translated_text || ""));
-    if (!r.ok || !text) {
-      skipped += 1;
-      continue;
-    }
     const pending = store.byTrace[r.trace_id];
     const mid = pending?.mid || "";
     const key = pending?.key || (mid ? cacheKey(currentPeerId(), mid) : "");
@@ -484,14 +512,56 @@ function applyDriver(results: TgTranslationApplyResult[]): { applied: number; sk
       skipped += 1;
       continue;
     }
-    store.byKey[key] = { trace_id: r.trace_id, mid, text, sameLang };
-    if (pending) pending.text = text;
-    paintOverlayPanel(key, mid, text, sameLang);
-    applied += 1;
+
+    const sameLang = !!r.skipped_same_language;
+    if (r.ok) {
+      const text = sameLang
+        ? "已是目标语言，未调用翻译"
+        : sanitizeTgMessagePlainText(String(r.translated_text || ""));
+      if (!text) {
+        skipped += 1;
+        continue;
+      }
+      store.byKey[key] = { trace_id: r.trace_id, mid, text, sameLang, tone: sameLang ? "same_lang" : "ok" };
+      if (pending) pending.text = text;
+      paintOverlayPanel(key, mid, text, sameLang, sameLang ? "same_lang" : "ok");
+      applied += 1;
+      continue;
+    }
+
+    const isBlocked = r.error_code === "BLOCKED_TERM_DETECTED";
+    const safe = r.error_safe_message || (isBlocked ? "翻译结果含有黑名单词，已拦截展示" : "翻译失败，可重试");
+    const failText = `${safe} · ${r.error_code || "UNKNOWN_ERROR"}${typeof r.retry_count === "number" ? ` · retry ${r.retry_count}` : ""}`;
+    const tone: TgPaintTone = isBlocked ? "blocked" : "failed";
+    store.byKey[key] = { trace_id: r.trace_id, mid, text: failText, sameLang: false, tone };
+    if (pending) pending.text = failText;
+    paintOverlayPanel(key, mid, failText, false, tone);
+    failed += 1;
   }
   startOverlayKeeper();
   refreshAllOverlayPanels();
-  return { applied, skipped, mode: "overlay_mid_cache" };
+  return { applied, skipped, failed, mode: "overlay_mid_cache" };
+}
+
+function configureBlockedTermsDriver(input: { terms?: BlockedTermPatternInject[] }): Record<string, unknown> {
+  const terms = Array.isArray(input?.terms) ? input.terms : [];
+  const cleaned: BlockedTermPatternInject[] = [];
+  for (const t of terms) {
+    const term = typeof t?.term === "string" ? t.term.trim() : "";
+    if (!term || term.length > 500) continue;
+    cleaned.push({
+      term,
+      match_type: typeof t.match_type === "string" ? t.match_type : "contains",
+      term_hash: typeof t.term_hash === "string" ? t.term_hash : undefined
+    });
+    if (cleaned.length >= 1000) break;
+  }
+  try {
+    (window as Window & { __hxBlockedTermPatterns?: BlockedTermPatternInject[] }).__hxBlockedTermPatterns = cleaned;
+  } catch {
+    /* */
+  }
+  return { ok: true, count: cleaned.length, platform: "telegram", no_chat_text_logged: true };
 }
 
 function restoreDriver(): { restored: number } {
@@ -541,6 +611,8 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     var findBubbleByMid=${findBubbleByMid.toString()};
     var ensureOverlayRoot=${ensureOverlayRoot.toString()};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
+    var panelStyleForTone=${panelStyleForTone.toString()};
+    var overlayStyleForTone=${overlayStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};
     var paintOverlayPanel=${paintOverlayPanel.toString()};
     var refreshAllOverlayPanels=${refreshAllOverlayPanels.toString()};
@@ -589,6 +661,8 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     var findBubbleByMid=${findBubbleByMid.toString()};
     var ensureOverlayRoot=${ensureOverlayRoot.toString()};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
+    var panelStyleForTone=${panelStyleForTone.toString()};
+    var overlayStyleForTone=${overlayStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};
     var paintOverlayPanel=${paintOverlayPanel.toString()};
     var refreshAllOverlayPanels=${refreshAllOverlayPanels.toString()};
@@ -602,7 +676,13 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     };
     var exports={TG_TEXT_SELS:TG_TEXT_SELS,sanitizeTgMessagePlainText:sanitizeTgMessagePlainText};
     try { return applyDriver(${JSON.stringify(results)}); }
-    catch (e) { return { applied: 0, skipped: 0, error: String(e).slice(0, 160), mode: "overlay_mid_cache" }; }
+    catch (e) { return { applied: 0, skipped: 0, failed: 0, error: String(e).slice(0, 160), mode: "overlay_mid_cache" }; }
+  })()`;
+
+export const buildTgConfigureBlockedTermsInjection = (terms: BlockedTermPatternInject[]): string =>
+  `(function(){
+    var configureBlockedTermsDriver=${configureBlockedTermsDriver.toString()};
+    return configureBlockedTermsDriver(${JSON.stringify({ terms })});
   })()`;
 
 export const buildTgRestoreTranslationInjection = (): string =>

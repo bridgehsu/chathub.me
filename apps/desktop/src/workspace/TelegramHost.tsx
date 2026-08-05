@@ -38,6 +38,11 @@ type GuardStatus = {
   button_mounted?: boolean;
   blocked_count?: number;
   placeholder?: string;
+  backend_policy_count?: number;
+  backend_policy_configured?: boolean;
+  policy_keyword_rule_count?: number;
+  local_queue_total?: number;
+  pending_alert_count?: number;
 };
 
 type DlpStatus = {
@@ -46,6 +51,7 @@ type DlpStatus = {
   lock_count?: number;
   alert_count?: number;
   blocked_input_count?: number;
+  local_queue_total?: number;
 };
 
 type RedactionStatus = {
@@ -431,6 +437,13 @@ export function TelegramHost({
               <Button
                 variant="primary"
                 onClick={() => {
+                  if (
+                    !window.confirm(
+                      "仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？"
+                    )
+                  ) {
+                    return;
+                  }
                   void tg.sendGuard?.enable?.().then((r) => {
                     if (r && typeof r === "object") setGuard(r as GuardStatus);
                     void refreshSafety();
@@ -446,6 +459,14 @@ export function TelegramHost({
                 }}
               >
                 关闭
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  void tg.sendGuard?.refreshPolicies?.().then(() => void refreshSafety());
+                }}
+              >
+                刷新规则
               </Button>
               <Button variant="ghost" onClick={() => void refreshSafety()}>
                 刷新状态
@@ -467,7 +488,12 @@ export function TelegramHost({
                   <Badge tone={guard.button_mounted ? "success" : "warning"}>
                     译发按钮 {guard.button_mounted ? "已挂" : "未挂"}
                   </Badge>
+                  <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
+                    规则 {guard.backend_policy_count ?? 0}
+                    {guard.backend_policy_configured === false ? "（未登录/无 token）" : ""}
+                  </Badge>
                   <span>拦截 {guard.blocked_count ?? 0}</span>
+                  <span>队列 {guard.local_queue_total ?? 0}</span>
                 </span>
               ) : null}
             </div>
@@ -479,6 +505,13 @@ export function TelegramHost({
               <Button
                 variant="primary"
                 onClick={() => {
+                  if (
+                    !window.confirm(
+                      "仅在【测试会话】启用最近10条消息数字 DLP：检测到疑似敏感数字序列（手机号/银行卡/拆分号码等）将立即锁定会话、禁止输入与发送。不要在真实客户会话使用。确认？"
+                    )
+                  ) {
+                    return;
+                  }
                   void tg.recentDlp?.enable?.().then((r) => {
                     if (r && typeof r === "object") setDlp(r as DlpStatus);
                     void refreshSafety();
@@ -502,7 +535,14 @@ export function TelegramHost({
                 <Button
                   variant="ghost"
                   onClick={() => {
-                    void tg.recentDlp?.unlock?.().then(() => void refreshSafety());
+                    if (
+                      !window.confirm(
+                        "以 Admin 身份解锁当前会话。解锁会重扫最近10条，风险仍在将被拒绝并重新锁定。确认？"
+                      )
+                    ) {
+                      return;
+                    }
+                    void tg.recentDlp?.unlock?.("Admin").then(() => void refreshSafety());
                   }}
                 >
                   解锁
@@ -525,7 +565,9 @@ export function TelegramHost({
                     {dlp.locked ? "已锁定" : dlp.enabled ? "监控中" : "未启用"}
                   </Badge>
                   <span>锁定 {dlp.lock_count ?? 0}</span>
-                  <span>拦截输入 {dlp.blocked_input_count ?? dlp.alert_count ?? 0}</span>
+                  <span>报警 {dlp.alert_count ?? 0}</span>
+                  <span>拦截输入 {dlp.blocked_input_count ?? 0}</span>
+                  <span>队列 {dlp.local_queue_total ?? 0}</span>
                 </span>
               ) : null}
             </div>
@@ -537,9 +579,8 @@ export function TelegramHost({
 
             <div style={{ padding: "8px 12px 12px" }}>
               <Alert tone="info">
-                TG 已接入：归档、脱敏、发送保护/译发、数字 DLP（登录后自动注入）。相对 WhatsApp
-                尚未对齐的面板能力：策略规则热刷新诊断、发送保护三层诊断、文字转语音快捷入口（请用右侧工具栏）、完整
-                Admin Unlock 权限矩阵。文件/视频消息不提供点译与译文条。
+                TG 已对齐 WhatsApp：后台 DLP 规则热刷新、发送保护报警（/dlp/alerts）、最近消息锁定审计、Admin
+                解锁确认。登录后自动注入发送保护 / 脱敏 / 数字 DLP。
               </Alert>
             </div>
           </div>

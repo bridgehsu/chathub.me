@@ -7,7 +7,7 @@ export interface SafetyAuditEventBody {
   resource_type: string;
   reason_code?: string;
   metadata: Record<string, unknown>;
-  platform: "whatsapp" | "desktop";
+  platform: "whatsapp" | "telegram" | "desktop";
   conversation_fingerprint_hash?: string;
   message_fingerprint_hash?: string;
 }
@@ -275,10 +275,15 @@ export function buildSafetyAuditEvent(rawEvent: Record<string, unknown>, resourc
 } {
   const actionType = normalizeSafetyAuditActionType(rawEvent.action_type);
   const counts = countMetadata(rawEvent);
+  const platformRaw = typeof rawEvent.platform === "string" ? rawEvent.platform.toLowerCase() : "whatsapp";
+  const platform: SafetyAuditEventBody["platform"] =
+    platformRaw === "telegram" ? "telegram"
+    : platformRaw === "desktop" ? "desktop"
+    : "whatsapp";
   const metadataInput: Record<string, unknown> = {
     ...rawEvent,
     ...(Object.keys(counts).length ? { counts: { ...counts, ...(typeof rawEvent.counts === "object" && rawEvent.counts ? rawEvent.counts as Record<string, unknown> : {}) } } : {}),
-    platform: typeof rawEvent.platform === "string" ? rawEvent.platform : "whatsapp",
+    platform,
     no_chat_text_logged: true,
     no_sensitive_value_logged: true,
     no_dom_html_logged: true
@@ -298,7 +303,7 @@ export function buildSafetyAuditEvent(rawEvent: Record<string, unknown>, resourc
       resource_type: resourceType,
       reason_code: typeof rawEvent.reason_code === "string" ? rawEvent.reason_code : undefined,
       metadata: sanitized.clean,
-      platform: "whatsapp",
+      platform,
       conversation_fingerprint_hash: conversationHash,
       message_fingerprint_hash: messageHash
     }

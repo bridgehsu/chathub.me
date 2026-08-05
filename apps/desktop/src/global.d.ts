@@ -380,6 +380,9 @@ declare global {
         source_lang?: string;
         access_token?: string | null;
       }): Promise<Record<string, unknown> | { error: string }>;
+      configureBlockedTerms?(input: {
+        terms: Array<{ term: string; match_type?: string; term_hash?: string }>;
+      }): Promise<Record<string, unknown> | { error: string }>;
       drainMediaRequests?(): Promise<Record<string, unknown> | { error: string }>;
       drainMediaCancels?(): Promise<Record<string, unknown> | { error: string }>;
       setMediaBusy?(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
@@ -391,12 +394,15 @@ declare global {
       enable(input?: { target_lang?: string; source_lang?: string }): Promise<Record<string, unknown>>;
       disable(): Promise<Record<string, unknown>>;
       status(): Promise<Record<string, unknown>>;
+      refreshPolicies?(): Promise<Record<string, unknown>>;
     };
     recentDlp?: {
       enable(): Promise<Record<string, unknown>>;
       disable(): Promise<Record<string, unknown>>;
       status(): Promise<Record<string, unknown>>;
-      unlock(): Promise<Record<string, unknown>>;
+      diag?(): Promise<Record<string, unknown>>;
+      scan?(): Promise<Record<string, unknown>>;
+      unlock(role: string): Promise<Record<string, unknown>>;
     };
     redaction?: {
       enable(): Promise<Record<string, unknown>>;

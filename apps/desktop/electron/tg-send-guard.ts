@@ -1,14 +1,47 @@
 /**
  * Telegram Phase 2 — Send Guard + 出站「译发」按钮。
  * 红线：敏感出站拦截；原文不进日志；译发走预览弹窗后写回输入框（可点发送）。
+ * 对齐 WA：策略引擎评估 + metadata 事件队列（主进程 drain → audit / dlp alerts）。
  * 自包含 Function.toString 注入。
  */
 import { redactText } from "./redaction.js";
 import { hashStr } from "./wa-visible-redaction.js";
-import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER } from "./wa-send-guard.js";
+import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPolicyRule } from "./wa-send-guard.js";
+import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-1.2.0";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.1";
+
+type TgSendGuardCtx = {
+  user_id?: string;
+  role?: string;
+  tenant_id?: string;
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
+};
+
+type TgSendGuardEvent = {
+  platform: string;
+  tenant_id: string;
+  user_id: string;
+  role: string;
+  account_env_id: string;
+  conversation_fingerprint_hash: string;
+  action_type: string;
+  reason_code: string;
+  severity: string;
+  policy_rule_ids?: string[];
+  policy_levels?: string[];
+  policy_action?: string;
+  policy_counts?: Record<string, number>;
+  sensitive_types?: string[];
+  sensitive_counts?: Record<string, number>;
+  risk_hash?: string;
+  attempted_message_hash?: string;
+  no_chat_text_logged: true;
+  no_sensitive_value_logged: true;
+  timestamp: string;
+};
 
 type TgSendGuardStore = {
   enabled: boolean;
@@ -19,6 +52,12 @@ type TgSendGuardStore = {
   sourceLang: string;
   handler: ((e: Event) => void) | null;
   btnTimer: ReturnType<typeof setInterval> | null;
+  ctx: TgSendGuardCtx;
+  policyRules: DlpPolicy[];
+  events: TgSendGuardEvent[];
+  pendingAlertCount: number;
+  /** 已脱敏/占位文本指纹：放行一次自动发送，避免二次拦截 */
+  safeSendHash: string | null;
 };
 
 function ensureTgSendGuardStore(): TgSendGuardStore {
@@ -32,10 +71,199 @@ function ensureTgSendGuardStore(): TgSendGuardStore {
       targetLang: "en",
       sourceLang: "auto",
       handler: null,
-      btnTimer: null
+      btnTimer: null,
+      ctx: {},
+      policyRules: [],
+      events: [],
+      pendingAlertCount: 0,
+      safeSendHash: null
     };
   }
   return w.__hxTgSendGuard;
+}
+
+function sendGuardPolicyToDlp(rule: SendGuardPolicyRule): DlpPolicy {
+  return {
+    id: rule.id,
+    name: rule.name,
+    level: rule.level,
+    rule_type: (rule.rule_type as DlpPolicy["rule_type"]) || "CUSTOM",
+    enabled: rule.enabled !== false,
+    priority: rule.priority || 0,
+    conditions: rule.conditions || {},
+    actions: rule.actions || [],
+    placeholder: rule.placeholder,
+    applies_to_roles: rule.applies_to_roles,
+    applies_to_platforms: rule.applies_to_platforms,
+    scan_direction: (rule.scan_direction as DlpPolicy["scan_direction"]) || "outgoing"
+  };
+}
+
+function recordTgSendGuardEvent(store: TgSendGuardStore, meta: TgSendGuardEvent): void {
+  if (!store.events) store.events = [];
+  store.events.push(meta);
+  if (store.events.length > 500) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+}
+
+export function drainTgSendGuardEvents(): TgSendGuardEvent[] {
+  const store = ensureTgSendGuardStore();
+  const out = store.events ? store.events.slice() : [];
+  store.events = [];
+  store.pendingAlertCount = 0;
+  return out;
+}
+
+function buildTgSendGuardEvent(
+  store: TgSendGuardStore,
+  partial: Partial<TgSendGuardEvent> & { action_type: string; reason_code: string }
+): TgSendGuardEvent {
+  const ctx = store.ctx || {};
+  return {
+    platform: "telegram",
+    tenant_id: ctx.tenant_id || "unknown",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash: ctx.conversation_fingerprint_hash || hashStr("tg-send|unknown"),
+    severity: partial.severity || "high",
+    policy_rule_ids: partial.policy_rule_ids,
+    policy_levels: partial.policy_levels,
+    policy_action: partial.policy_action,
+    policy_counts: partial.policy_counts,
+    sensitive_types: partial.sensitive_types,
+    sensitive_counts: partial.sensitive_counts,
+    risk_hash: partial.risk_hash,
+    attempted_message_hash: partial.attempted_message_hash,
+    action_type: partial.action_type,
+    reason_code: partial.reason_code,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+}
+
+/** 自包含策略评估（可注入页面；平台固定 telegram） */
+function evaluateTgOutgoingPolicies(
+  text: string,
+  store: TgSendGuardStore
+): {
+  matched: boolean;
+  action: "lock_chat" | "replace_with_placeholder" | "alert_only" | "none";
+  highest_level: string;
+  matched_policy_ids: string[];
+  matched_keywords: string[];
+  levels: string[];
+  sensitive_types: string[];
+  counts: Record<string, number>;
+  risk_hash: string;
+  reason_code: string;
+  placeholder: string;
+} {
+  const rank: Record<string, number> = {
+    LEVEL_1_LOCK_CHAT: 3,
+    LEVEL_2_REPLACE_AND_ALERT: 2,
+    LEVEL_3_ALERT_ONLY: 1
+  };
+  const actionMap: Record<string, "lock_chat" | "replace_with_placeholder" | "alert_only"> = {
+    LEVEL_1_LOCK_CHAT: "lock_chat",
+    LEVEL_2_REPLACE_AND_ALERT: "replace_with_placeholder",
+    LEVEL_3_ALERT_ONLY: "alert_only"
+  };
+  const ctx = store.ctx || {};
+  const role = ctx.role || "Agent";
+  const lower = (text || "").toLowerCase();
+  const matchedIds: string[] = [];
+  const matchedKeywords: string[] = [];
+  const levels: string[] = [];
+  const sensitiveTypes: string[] = [];
+  const counts: Record<string, number> = {};
+  let bestLevel = "none";
+  let bestRank = 0;
+  let placeholder = store.placeholder || SEND_GUARD_PLACEHOLDER;
+
+  const addType = (t: string, n = 1): void => {
+    if (sensitiveTypes.indexOf(t) < 0) sensitiveTypes.push(t);
+    counts[t] = (counts[t] || 0) + n;
+  };
+
+  const rules = (store.policyRules || []).slice().sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  for (const policy of rules) {
+    if (!policy || !policy.enabled) continue;
+    const roles = policy.applies_to_roles || [];
+    if (roles.length && roles.indexOf(role) < 0) continue;
+    const platforms = (policy.applies_to_platforms || []).map((p) => String(p || "").toLowerCase());
+    if (platforms.length && platforms.indexOf("telegram") < 0) continue;
+    const dir = policy.scan_direction || "all";
+    if (dir !== "all" && dir !== "both" && dir !== "outgoing") continue;
+
+    const c = policy.conditions || {};
+    const local: string[] = [];
+    if (policy.rule_type === "KEYWORD" || policy.rule_type === "CUSTOM") {
+      for (const kw of c.keywords || []) {
+        const word = String(kw || "").trim();
+        if (word && lower.indexOf(word.toLowerCase()) >= 0) {
+          local.push("KEYWORD");
+          if (matchedKeywords.indexOf(word) < 0) matchedKeywords.push(word);
+        }
+      }
+    }
+    if (policy.rule_type === "REGEX" && c.regex) {
+      try {
+        if (new RegExp(c.regex).test(text)) local.push("REGEX");
+      } catch {
+        /* */
+      }
+    }
+    if (policy.rule_type === "SENSITIVE_TYPE" || policy.rule_type === "CUSTOM") {
+      try {
+        const det = detectOutboundSensitiveTypes(text);
+        const wanted = c.sensitive_types && c.sensitive_types.length ? c.sensitive_types : det.hits.map((h) => h.type);
+        for (const h of det.hits) {
+          if (wanted.indexOf(h.type) >= 0) {
+            local.push(h.type);
+            counts[h.type] = (counts[h.type] || 0) + (h.count || 1);
+          }
+        }
+      } catch {
+        /* */
+      }
+    }
+    if (!local.length) continue;
+    matchedIds.push(policy.id);
+    levels.push(policy.level);
+    for (const t of local) addType(t, 1);
+    const r = rank[policy.level] || 0;
+    if (r > bestRank) {
+      bestRank = r;
+      bestLevel = policy.level;
+      placeholder = policy.placeholder || placeholder;
+    }
+  }
+
+  const matched = matchedIds.length > 0;
+  const totalUnits = Object.keys(counts).reduce((a, k) => a + (counts[k] || 0), 0);
+  return {
+    matched,
+    action: matched && bestLevel !== "none" ? actionMap[bestLevel] || "none" : "none",
+    highest_level: bestLevel,
+    matched_policy_ids: matchedIds,
+    matched_keywords: matchedKeywords,
+    levels,
+    sensitive_types: sensitiveTypes,
+    counts,
+    risk_hash: hashStr(
+      "tg-policy|" + matchedIds.slice().sort().join(",") + "|" + sensitiveTypes.slice().sort().join(",") + "|bucket:" + Math.min(totalUnits, 60)
+    ),
+    reason_code: !matched
+      ? "no_match"
+      : bestLevel === "LEVEL_1_LOCK_CHAT"
+        ? "level1_lock"
+        : bestLevel === "LEVEL_2_REPLACE_AND_ALERT"
+          ? "level2_replace"
+          : "level3_alert",
+    placeholder
+  };
 }
 
 function firstEl(sels: string[]): HTMLElement | null {
@@ -51,7 +279,52 @@ function getTgComposeEl(): HTMLElement | null {
 }
 
 function getTgSendButton(): HTMLElement | null {
+  // 仅认聊天输入栏里的发送钮，避免把建群/加人页的 ButtonCorner 当成发送
+  const scoped = document.querySelector(
+    "#column-center .chat-input button.btn-send, #column-center .new-message-wrapper button.btn-send, .chat-input .btn-send-container button.btn-send, .chat-input button.btn-send"
+  ) as HTMLElement | null;
+  if (scoped) return scoped;
   return firstEl(TG_SEND_SELS);
+}
+
+/** 左侧建群 / 加人 / 新建会话流程（勿拦截发送保护；勿盖「译发」） */
+function isTgGroupCreationUiOpen(): boolean {
+  try {
+    if (document.querySelector(".new-group-container")) return true;
+    if (document.querySelector(".add-members-container, .add-chat-members, .addmembers-container")) return true;
+    const left = document.querySelector("#column-left .tabs-tab:not(.hide), #column-left .sidebar-slider .tabs-tab.active");
+    if (left) {
+      const t = String(
+        (left.querySelector(".sidebar-header .sidebar-header__title, .sidebar-header, .animated-close-header")?.textContent || "")
+        + " "
+        + (left.getAttribute("data-tab") || "")
+      ).toLowerCase();
+      if (
+        t.includes("new group")
+        || t.includes("add members")
+        || t.includes("新建群")
+        || t.includes("添加成员")
+        || t.includes("new channel")
+        || t.includes("新建频道")
+      ) {
+        return true;
+      }
+    }
+    // 注意：侧栏常驻「新建会话」ButtonCorner 不能当建群态，否则聊天发送保护会被整段跳过。
+    // 建群确认箭头仅在 .new-group-container 内时才算（上面已覆盖）。
+  } catch {
+    /* */
+  }
+  return false;
+}
+
+function isInTgChatSendArea(el: Element | null): boolean {
+  if (!el || !el.closest) return false;
+  if (el.closest("[data-hx-ui], #hx-tg-outbound-translate-btn")) return false;
+  if (el.closest("#column-left, .new-group-container, .sidebar-left")) return false;
+  return !!el.closest(
+    "#column-center .chat-input, #column-center .new-message-wrapper, .chat-input, .new-message-wrapper, .btn-send-container"
+  );
 }
 
 function readTgComposeText(el?: HTMLElement | null): string {
@@ -77,19 +350,83 @@ function writeTgComposeText(text: string): boolean {
 function isSendGesture(e: Event): boolean {
   const t = e.target as Element | null;
   if (!t) return false;
+  // 建群/加人等侧栏流程：Telegram 用 ButtonCorner + attachClickEvent；
+  // 绝不能当发送手势拦截，否则 mousedown 被吞后 click 目标不一致，建群按钮会点了没反应。
+  if (isTgGroupCreationUiOpen()) return false;
   if (e.type === "keydown") {
     const ke = e as KeyboardEvent;
     if (ke.key === "Enter" && !ke.shiftKey && !ke.isComposing) {
       const compose = getTgComposeEl();
-      if (compose && (compose === t || compose.contains(t))) return true;
+      if (compose && (compose === t || compose.contains(t)) && isInTgChatSendArea(compose)) return true;
     }
   }
   if (e.type === "click" || e.type === "pointerdown" || e.type === "mousedown") {
+    if (!isInTgChatSendArea(t)) return false;
     for (const s of TG_SEND_SELS) {
-      if (t.closest(s)) return true;
+      try {
+        if (t.closest(s)) return true;
+      } catch {
+        /* */
+      }
     }
   }
   return false;
+}
+
+function escapeRegExpLiteral(text: string): string {
+  return String(text || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function replaceMatchedKeywordsWithMask(text: string, keywords: string[], maskChar: string): string {
+  let out = String(text || "");
+  const seen: string[] = [];
+  for (const kw of keywords || []) {
+    const word = String(kw || "").trim();
+    if (!word || seen.indexOf(word.toLowerCase()) >= 0) continue;
+    seen.push(word.toLowerCase());
+    const re = new RegExp(escapeRegExpLiteral(word), "gi");
+    const repl = String(maskChar || "🔒").repeat(Math.max(word.length, 1));
+    out = out.replace(re, repl);
+  }
+  return out;
+}
+
+function keywordOnlyPolicyReplace(policy: {
+  action: string;
+  sensitive_types: string[];
+  matched_keywords: string[];
+}): boolean {
+  return (
+    policy.action === "replace_with_placeholder" &&
+    policy.sensitive_types.length > 0 &&
+    policy.sensitive_types.every((t) => t === "KEYWORD") &&
+    policy.matched_keywords.length > 0
+  );
+}
+
+function scheduleTgSafeSend(store: TgSendGuardStore, safeText: string): void {
+  const trimmed = String(safeText || "").trim();
+  if (!trimmed) return;
+  store.safeSendHash = hashStr(trimmed);
+  writeTgComposeText(trimmed);
+  const trySend = (): void => {
+    const btn = getTgSendButton();
+    if (btn) {
+      try {
+        btn.click();
+        return;
+      } catch {
+        /* */
+      }
+    }
+    // 无发送钮：保留已写入的安全文本，由用户确认发送
+    showTgGuardToast("敏感内容已替换，请确认后发送");
+  };
+  try {
+    setTimeout(trySend, 40);
+  } catch {
+    trySend();
+  }
 }
 
 function handleTgSendAttempt(e: Event): void {
@@ -98,14 +435,57 @@ function handleTgSendAttempt(e: Event): void {
   if (!isSendGesture(e)) return;
   const text = readTgComposeText();
   if (!text) return;
-  if (text === store.placeholder) return;
-  let det: { anyHit: boolean };
-  try {
-    det = detectOutboundSensitiveTypes(text);
-  } catch {
+
+  const trimmed = text.trim();
+  if (store.safeSendHash && store.safeSendHash === hashStr(trimmed)) {
+    store.safeSendHash = null;
     return;
   }
-  if (!det.anyHit) return;
+  if (trimmed === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return;
+
+  const policy = evaluateTgOutgoingPolicies(text, store);
+
+  let builtinHit = false;
+  let builtinTypes: string[] = [];
+  let builtinCounts: Record<string, number> = {};
+  let messageHash = hashStr("tg-msg|" + text);
+  try {
+    const det = detectOutboundSensitiveTypes(text);
+    builtinHit = !!det.anyHit;
+    if (builtinHit) {
+      builtinTypes = (det.hits || []).map((h: { type: string }) => h.type);
+      for (const h of det.hits || []) builtinCounts[h.type] = (builtinCounts[h.type] || 0) + (h.count || 1);
+      messageHash = det.attempted_message_hash || messageHash;
+    }
+  } catch {
+    /* */
+  }
+
+  // L3 仅报警：放行发送，但记事件
+  if (policy.matched && policy.action === "alert_only" && !builtinHit) {
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(store, {
+        action_type: "DLP_LEVEL_3_ALERT_ONLY",
+        reason_code: policy.reason_code || "policy_alert_only",
+        severity: "medium",
+        policy_rule_ids: policy.matched_policy_ids,
+        policy_levels: policy.levels,
+        policy_action: policy.action,
+        policy_counts: policy.counts,
+        sensitive_types: policy.sensitive_types,
+        risk_hash: policy.risk_hash,
+        attempted_message_hash: messageHash
+      })
+    );
+    return;
+  }
+
+  const shouldBlock =
+    (policy.matched && (policy.action === "lock_chat" || policy.action === "replace_with_placeholder")) ||
+    builtinHit;
+  if (!shouldBlock) return;
+
   try {
     e.preventDefault();
     e.stopPropagation();
@@ -114,8 +494,72 @@ function handleTgSendAttempt(e: Event): void {
     /* */
   }
   store.blockedCount += 1;
-  writeTgComposeText(store.placeholder);
-  showTgGuardToast("敏感内容已拦截，未发送原文");
+
+  const placeholder = policy.placeholder || store.placeholder || SEND_GUARD_PLACEHOLDER;
+  let safeText = placeholder;
+  let reasonCode = policy.matched ? policy.reason_code || "policy_blocked" : "builtin_sensitive_blocked";
+  let actionType =
+    policy.highest_level === "LEVEL_1_LOCK_CHAT"
+      ? "DLP_LEVEL_1_CHAT_LOCKED"
+      : policy.highest_level === "LEVEL_2_REPLACE_AND_ALERT"
+        ? "DLP_LEVEL_2_REPLACED_AND_SENT"
+        : "SEND_GUARD_BLOCKED_REPLACED_AND_SENT";
+
+  if (policy.matched && policy.action === "lock_chat") {
+    writeTgComposeText("");
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(store, {
+        action_type: actionType,
+        reason_code: reasonCode,
+        severity: "critical",
+        policy_rule_ids: policy.matched_policy_ids,
+        policy_levels: policy.levels,
+        policy_action: policy.action,
+        policy_counts: policy.counts,
+        sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : builtinTypes,
+        sensitive_counts: Object.keys(policy.counts).length ? policy.counts : builtinCounts,
+        risk_hash: policy.risk_hash || hashStr("tg-builtin|" + builtinTypes.join(",")),
+        attempted_message_hash: messageHash
+      })
+    );
+    showTgGuardToast("会话已按一级规则锁定，原文未发送");
+    return;
+  }
+
+  if (keywordOnlyPolicyReplace(policy)) {
+    const masked = replaceMatchedKeywordsWithMask(text, policy.matched_keywords, placeholder);
+    if (masked && masked !== text) {
+      try {
+        if (!detectOutboundSensitiveTypes(masked).anyHit) {
+          safeText = masked;
+          reasonCode = "policy_keyword_mask_and_send";
+        }
+      } catch {
+        safeText = masked;
+        reasonCode = "policy_keyword_mask_and_send";
+      }
+    }
+  }
+
+  recordTgSendGuardEvent(
+    store,
+    buildTgSendGuardEvent(store, {
+      action_type: actionType,
+      reason_code: reasonCode,
+      severity: "high",
+      policy_rule_ids: policy.matched_policy_ids,
+      policy_levels: policy.levels,
+      policy_action: policy.action || "replace_with_placeholder",
+      policy_counts: policy.counts,
+      sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : builtinTypes,
+      sensitive_counts: Object.keys(policy.counts).length ? policy.counts : builtinCounts,
+      risk_hash: policy.risk_hash || hashStr("tg-builtin|" + builtinTypes.join(",")),
+      attempted_message_hash: messageHash
+    })
+  );
+  scheduleTgSafeSend(store, safeText);
+  showTgGuardToast("敏感内容已替换发送");
 }
 
 function showTgGuardToast(msg: string): void {
@@ -183,16 +627,32 @@ function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
 }
 
 function positionTgOutboundButton(btn: HTMLElement): void {
-  // TG：贴在发送栏右侧（mic/send 圆钮右边），不挡会话区
+  // 每次定位前清掉互斥属性，避免 left+right 把按钮拉长
+  btn.style.left = "";
+  btn.style.right = "";
+  btn.style.top = "";
+  btn.style.bottom = "";
   btn.style.transform = "none";
-  btn.style.visibility = "visible";
-  btn.style.opacity = "1";
-  btn.style.pointerEvents = "auto";
+
+  const hide = () => {
+    btn.style.visibility = "hidden";
+    btn.style.opacity = "0";
+    btn.style.pointerEvents = "none";
+    btn.style.left = "0";
+    btn.style.top = "0";
+  };
+
+  // 建群/加人页：ButtonCorner 与「译发」同位，盖住会导致 mousedown/click 目标不一致，Telegram 直接吞掉建群点击
+  if (isTgGroupCreationUiOpen()) {
+    hide();
+    return;
+  }
 
   const sendWrap =
-    (document.querySelector(".btn-send-container") as HTMLElement | null) ||
-    getTgSendButton() ||
-    (document.querySelector(".chat-input .btn-send") as HTMLElement | null);
+    (document.querySelector(
+      "#column-center .chat-input .btn-send-container, #column-center .chat-input button.btn-send, .chat-input .btn-send-container"
+    ) as HTMLElement | null) ||
+    getTgSendButton();
   if (sendWrap && typeof sendWrap.getBoundingClientRect === "function") {
     const r = sendWrap.getBoundingClientRect();
     if (r.width >= 12 && r.height >= 12 && r.bottom > 0 && r.top < (window.innerHeight || 800)) {
@@ -200,39 +660,20 @@ function positionTgOutboundButton(btn: HTMLElement): void {
       let left = Math.round(r.right + gap);
       const maxLeft = (window.innerWidth || 800) - 72;
       if (left > maxLeft) {
-        // 右侧空间不够：叠在发送钮左侧一点，仍与发送栏同行
         left = Math.round(Math.max(8, r.left - gap - 72));
       }
+      btn.style.visibility = "visible";
+      btn.style.opacity = "1";
+      btn.style.pointerEvents = "auto";
       btn.style.left = left + "px";
       btn.style.top = Math.round(r.top + r.height / 2) + "px";
-      btn.style.right = "auto";
-      btn.style.bottom = "auto";
       btn.style.transform = "translateY(-50%)";
       return;
     }
   }
 
-  const chatInput =
-    (document.querySelector(".chat-input") as HTMLElement | null) ||
-    (document.querySelector(".new-message-wrapper") as HTMLElement | null) ||
-    getTgComposeEl();
-  if (chatInput && typeof chatInput.getBoundingClientRect === "function") {
-    const r = chatInput.getBoundingClientRect();
-    if (r.width > 40 && r.height > 16) {
-      btn.style.left = Math.round(Math.min(r.right + 8, (window.innerWidth || 800) - 72)) + "px";
-      btn.style.top = Math.round(r.top + r.height / 2) + "px";
-      btn.style.right = "auto";
-      btn.style.bottom = "auto";
-      btn.style.transform = "translateY(-50%)";
-      return;
-    }
-  }
-
-  btn.style.left = "auto";
-  btn.style.right = "12px";
-  btn.style.top = "auto";
-  btn.style.bottom = "18px";
-  btn.style.transform = "none";
+  // 发送钮未就绪：必须隐藏。禁止右下角兜底（会盖住建群箭头 ButtonCorner）
+  hide();
 }
 
 function ensureTgOutboundButton(store: TgSendGuardStore): void {
@@ -280,12 +721,18 @@ export function installTgSendGuard(opts?: {
   placeholder?: string;
   target_lang?: string;
   source_lang?: string;
+  ctx?: TgSendGuardCtx;
+  policyRules?: SendGuardPolicyRule[];
 }): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   store.enabled = true;
   store.placeholder = opts?.placeholder || SEND_GUARD_PLACEHOLDER;
   if (opts?.target_lang) store.targetLang = opts.target_lang;
   if (opts?.source_lang) store.sourceLang = opts.source_lang;
+  if (opts?.ctx) store.ctx = { ...store.ctx, ...opts.ctx };
+  if (opts && Array.isArray(opts.policyRules)) {
+    store.policyRules = opts.policyRules.map(sendGuardPolicyToDlp).slice(0, 200);
+  }
   if (!store.handler) {
     store.handler = (e) => handleTgSendAttempt(e);
     for (const ev of ["keydown", "click", "pointerdown", "mousedown"]) {
@@ -301,9 +748,16 @@ export function installTgSendGuard(opts?: {
     platform: "telegram",
     button_mounted: !!btn,
     has_compose: !!getTgComposeEl(),
+    policy_rule_count: store.policyRules.length,
     has_bridge: !!(window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge
       ?.requestOutboundTranslate
   };
+}
+
+export function installTgSendGuardPolicyRules(rules: SendGuardPolicyRule[]): Record<string, unknown> {
+  const store = ensureTgSendGuardStore();
+  store.policyRules = Array.isArray(rules) ? rules.map(sendGuardPolicyToDlp).slice(0, 200) : [];
+  return { ok: true, policy_rule_count: store.policyRules.length, platform: "telegram" };
 }
 
 export function uninstallTgSendGuard(): Record<string, unknown> {
@@ -338,19 +792,70 @@ export function readTgCompose(): { ok: boolean; text?: string; error?: string } 
 }
 
 export function sendTgTranslatedText(translatedText: string): Record<string, unknown> {
+  const store = ensureTgSendGuardStore();
   const trimmed = String(translatedText || "").trim();
   if (!trimmed) return { ok: false, error: "empty_text" };
+
+  const policy = evaluateTgOutgoingPolicies(trimmed, store);
+  let safeText = trimmed;
+  if (policy.matched && (policy.action === "lock_chat" || policy.action === "replace_with_placeholder")) {
+    const placeholder = policy.placeholder || store.placeholder || SEND_GUARD_PLACEHOLDER;
+    if (policy.action === "lock_chat") {
+      return { ok: false, error: "policy_level1_lock", reason_code: policy.reason_code };
+    }
+    if (keywordOnlyPolicyReplace(policy)) {
+      const masked = replaceMatchedKeywordsWithMask(trimmed, policy.matched_keywords, placeholder);
+      safeText = masked && masked !== trimmed ? masked : placeholder;
+    } else {
+      safeText = placeholder;
+    }
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(store, {
+        action_type: "DLP_LEVEL_2_REPLACED_AND_SENT",
+        reason_code: "translated_text_policy_replaced",
+        severity: "high",
+        policy_rule_ids: policy.matched_policy_ids,
+        policy_levels: policy.levels,
+        policy_action: policy.action,
+        policy_counts: policy.counts,
+        sensitive_types: policy.sensitive_types,
+        risk_hash: policy.risk_hash,
+        attempted_message_hash: hashStr("tg-msg|" + trimmed)
+      })
+    );
+  } else if (policy.matched && policy.action === "alert_only") {
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(store, {
+        action_type: "DLP_LEVEL_3_ALERT_ONLY",
+        reason_code: "translated_text_policy_alert",
+        severity: "medium",
+        policy_rule_ids: policy.matched_policy_ids,
+        policy_levels: policy.levels,
+        policy_action: policy.action,
+        policy_counts: policy.counts,
+        sensitive_types: policy.sensitive_types,
+        risk_hash: policy.risk_hash,
+        attempted_message_hash: hashStr("tg-msg|" + trimmed)
+      })
+    );
+  }
+
   let det: { anyHit: boolean };
   try {
-    det = detectOutboundSensitiveTypes(trimmed);
+    det = detectOutboundSensitiveTypes(safeText);
   } catch {
     det = { anyHit: false };
   }
-  if (det.anyHit) return { ok: false, error: "translated_text_unsafe" };
-  if (!writeTgComposeText(trimmed)) return { ok: false, error: "replace_failed" };
+  if (det.anyHit) {
+    const placeholder = store.placeholder || SEND_GUARD_PLACEHOLDER;
+    safeText = placeholder;
+  }
+  store.safeSendHash = hashStr(safeText);
+  if (!writeTgComposeText(safeText)) return { ok: false, error: "replace_failed" };
   const btn = getTgSendButton();
   if (!btn) {
-    // 计划对齐：写回输入框后可由用户自点发送
     showTgGuardToast("译文已写入输入框，请手动点击发送");
     return { ok: true, replaced: true, send_clicked: false, manual_send_required: true };
   }
@@ -370,7 +875,11 @@ export function getTgSendGuardStatus(): Record<string, unknown> {
     version: s.version,
     blocked_count: s.blockedCount,
     target_lang: s.targetLang,
-    platform: "telegram"
+    platform: "telegram",
+    policy_rule_count: (s.policyRules || []).length,
+    pending_alert_count: s.pendingAlertCount || 0,
+    buffered_event_count: s.events ? s.events.length : 0,
+    backend_alert_status: (s.pendingAlertCount || 0) > 0 ? "pending" : "synced"
   };
 }
 
@@ -384,12 +893,23 @@ function buildTgSendGuardDefs(): string {
     "var hashStr=" + hashStr.toString() + ";",
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
     "var ensureTgSendGuardStore=" + ensureTgSendGuardStore.toString() + ";",
+    "var sendGuardPolicyToDlp=" + sendGuardPolicyToDlp.toString() + ";",
+    "var recordTgSendGuardEvent=" + recordTgSendGuardEvent.toString() + ";",
+    "var drainTgSendGuardEvents=" + drainTgSendGuardEvents.toString() + ";",
+    "var buildTgSendGuardEvent=" + buildTgSendGuardEvent.toString() + ";",
+    "var evaluateTgOutgoingPolicies=" + evaluateTgOutgoingPolicies.toString() + ";",
     "var firstEl=" + firstEl.toString() + ";",
     "var getTgComposeEl=" + getTgComposeEl.toString() + ";",
     "var getTgSendButton=" + getTgSendButton.toString() + ";",
+    "var isTgGroupCreationUiOpen=" + isTgGroupCreationUiOpen.toString() + ";",
+    "var isInTgChatSendArea=" + isInTgChatSendArea.toString() + ";",
     "var readTgComposeText=" + readTgComposeText.toString() + ";",
     "var writeTgComposeText=" + writeTgComposeText.toString() + ";",
     "var isSendGesture=" + isSendGesture.toString() + ";",
+    "var escapeRegExpLiteral=" + escapeRegExpLiteral.toString() + ";",
+    "var replaceMatchedKeywordsWithMask=" + replaceMatchedKeywordsWithMask.toString() + ";",
+    "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
+    "var scheduleTgSafeSend=" + scheduleTgSafeSend.toString() + ";",
     "var showTgGuardToast=" + showTgGuardToast.toString() + ";",
     "var handleTgSendAttempt=" + handleTgSendAttempt.toString() + ";",
     "var removeTgOutboundButton=" + removeTgOutboundButton.toString() + ";",
@@ -397,12 +917,12 @@ function buildTgSendGuardDefs(): string {
     "var positionTgOutboundButton=" + positionTgOutboundButton.toString() + ";",
     "var ensureTgOutboundButton=" + ensureTgOutboundButton.toString() + ";",
     "var installTgSendGuard=" + installTgSendGuard.toString() + ";",
+    "var installTgSendGuardPolicyRules=" + installTgSendGuardPolicyRules.toString() + ";",
     "var uninstallTgSendGuard=" + uninstallTgSendGuard.toString() + ";",
     "var configureTgOutbound=" + configureTgOutbound.toString() + ";",
     "var readTgCompose=" + readTgCompose.toString() + ";",
     "var sendTgTranslatedText=" + sendTgTranslatedText.toString() + ";",
     "var getTgSendGuardStatus=" + getTgSendGuardStatus.toString() + ";",
-    // CommonJS namespace / exports 别名（与 wa-send-guard 同模式）
     "var exports={TG_SEND_GUARD_VERSION:TG_SEND_GUARD_VERSION};",
     "var redaction_js_1={redactText:redactText};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};",
@@ -415,6 +935,8 @@ export function buildTgSendGuardEnableInjection(opts?: {
   placeholder?: string;
   target_lang?: string;
   source_lang?: string;
+  ctx?: TgSendGuardCtx;
+  policyRules?: SendGuardPolicyRule[];
 }): string {
   return "(function(){" + buildTgSendGuardDefs() + "\nreturn installTgSendGuard(" + JSON.stringify(opts || {}) + ");})()";
 }
@@ -437,4 +959,18 @@ export function buildTgSendTranslatedTextInjection(text: string): string {
 
 export function buildTgSendGuardStatusInjection(): string {
   return "(function(){" + buildTgSendGuardDefs() + "\nreturn getTgSendGuardStatus();})()";
+}
+
+export function buildTgSendGuardDrainInjection(): string {
+  return "(function(){" + buildTgSendGuardDefs() + "\nreturn drainTgSendGuardEvents();})()";
+}
+
+export function buildTgSendGuardPolicyInstallInjection(rules: SendGuardPolicyRule[]): string {
+  return (
+    "(function(){" +
+    buildTgSendGuardDefs() +
+    "\nreturn installTgSendGuardPolicyRules(" +
+    JSON.stringify(rules || []) +
+    ");})()"
+  );
 }

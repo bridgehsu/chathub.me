@@ -98,7 +98,7 @@ export function getRulesFingerprint(rules: RulesCache | null = rulesCache): stri
 }
 
 /**
- * 强制拉取最新保护词/黑名单/术语表，并在变更时把黑名单注入 WA 页。
+ * 强制拉取最新保护词/黑名单/术语表，并在变更时把黑名单注入 WA/TG 页。
  * 供桌面端定时同步；不依赖用户点刷新或触发翻译。
  */
 export async function syncTranslationRulesFromBackend(
@@ -109,15 +109,24 @@ export async function syncTranslationRulesFromBackend(
   const fingerprint = getRulesFingerprint(rules);
   const changed = fingerprint !== lastSyncedRulesFingerprint;
   lastSyncedRulesFingerprint = fingerprint;
-  const bridge = typeof window !== "undefined" ? window.hx?.wa?.translation : undefined;
-  if (changed && bridge?.configureBlockedTerms) {
-    await bridge.configureBlockedTerms({
+  if (changed && typeof window !== "undefined") {
+    const payload = {
       terms: rules.blockedTerms.map((t) => ({
         term: t.term,
         match_type: t.matchType,
         term_hash: t.termHash
       }))
-    });
+    };
+    const bridges = [window.hx?.wa?.translation, window.hx?.tg?.translation].filter(Boolean);
+    await Promise.all(
+      bridges.map(async (bridge) => {
+        try {
+          await bridge?.configureBlockedTerms?.(payload);
+        } catch {
+          /* 某一端视图未就绪时忽略 */
+        }
+      })
+    );
   }
   return { fingerprint, changed, blocked_count: rules.blockedTerms.length };
 }

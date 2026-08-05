@@ -1,0 +1,36 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const src = readFileSync(join(__dirname, "../tg-send-guard.ts"), "utf8");
+
+describe("tg-send-guard group creation safety", () => {
+  it("scopes send gestures away from New Group / Add Members UI", () => {
+    expect(src).toContain("isTgGroupCreationUiOpen");
+    expect(src).toContain("isInTgChatSendArea");
+    expect(src).toContain("new-group-container");
+    expect(src).toContain("if (isTgGroupCreationUiOpen()) return false");
+  });
+
+  it("hides outbound translate button instead of bottom-right fallback over ButtonCorner", () => {
+    expect(src).toContain("禁止右下角兜底");
+    expect(src).toContain("ButtonCorner");
+    expect(src).not.toMatch(/btn\.style\.bottom\s*=\s*["']18px["']/);
+    expect(src).toContain("tg-send-guard-2.0.1");
+  });
+
+  it("wires DLP policy evaluate + event drain with platform telegram", () => {
+    expect(src).toContain("evaluateTgOutgoingPolicies");
+    expect(src).toContain("drainTgSendGuardEvents");
+    expect(src).toContain('platform: "telegram"');
+    expect(src).toContain("installTgSendGuardPolicyRules");
+    expect(src).toContain("buildTgSendGuardDrainInjection");
+  });
+
+  it("does not treat sidebar new-chat ButtonCorner as group-creation (which skipped all send guards)", () => {
+    expect(src).toContain("侧栏常驻「新建会话」ButtonCorner 不能当建群态");
+    expect(src).not.toMatch(/#column-left button\.btn-circle\.btn-corner/);
+    expect(src).toContain("scheduleTgSafeSend");
+    expect(src).toContain("replaceMatchedKeywordsWithMask");
+  });
+});

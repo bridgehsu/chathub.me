@@ -233,6 +233,8 @@ const tg = {
     status: () => ipcRenderer.invoke("hx:tg:translation-status"),
     configureOutbound: (input: { enabled?: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) =>
       ipcRenderer.invoke("hx:tg:configure-outbound", input),
+    configureBlockedTerms: (input: { terms: Array<{ term: string; match_type?: string; term_hash?: string }> }) =>
+      ipcRenderer.invoke("hx:tg:translation-configure-blocked-terms", input),
     drainMediaRequests: () => ipcRenderer.invoke("hx:tg:translation-media-drain"),
     drainMediaCancels: () => ipcRenderer.invoke("hx:tg:translation-media-cancels"),
     setMediaBusy: (input: { message_id: string; kind: "image" | "audio"; busy: boolean }) =>
@@ -243,15 +245,18 @@ const tg = {
   },
   sendGuard: {
     enable: (input?: { target_lang?: string; source_lang?: string }) =>
-      ipcRenderer.invoke("hx:tg:sendguard-enable", input || {}),
+      ipcRenderer.invoke("hx:tg:sendguard-enable", { confirm: true, ...(input || {}) }),
     disable: () => ipcRenderer.invoke("hx:tg:sendguard-disable"),
-    status: () => ipcRenderer.invoke("hx:tg:sendguard-status")
+    status: () => ipcRenderer.invoke("hx:tg:sendguard-status"),
+    refreshPolicies: () => ipcRenderer.invoke("hx:tg:sendguard-policy-refresh")
   },
   recentDlp: {
-    enable: () => ipcRenderer.invoke("hx:tg:recentdlp-enable"),
+    enable: () => ipcRenderer.invoke("hx:tg:recentdlp-enable", { confirm: true }),
     disable: () => ipcRenderer.invoke("hx:tg:recentdlp-disable"),
     status: () => ipcRenderer.invoke("hx:tg:recentdlp-status"),
-    unlock: () => ipcRenderer.invoke("hx:tg:recentdlp-unlock")
+    diag: () => ipcRenderer.invoke("hx:tg:recentdlp-diag"),
+    scan: () => ipcRenderer.invoke("hx:tg:recentdlp-scan"),
+    unlock: (role: string) => ipcRenderer.invoke("hx:tg:recentdlp-unlock", { role })
   },
   redaction: {
     enable: () => ipcRenderer.invoke("hx:tg:redaction-enable"),

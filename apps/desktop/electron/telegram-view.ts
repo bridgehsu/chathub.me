@@ -22,6 +22,7 @@ import {
   buildTgCollectTranslationTargetsInjection,
   buildTgRestoreTranslationInjection,
   buildTgTranslationDomStatusInjection,
+  buildTgConfigureBlockedTermsInjection,
   type TgTranslationApplyResult
 } from "./tg-translation-dom";
 import {
@@ -30,13 +31,18 @@ import {
   buildTgOutboundConfigInjection,
   buildTgReadComposeInjection,
   buildTgSendTranslatedTextInjection,
-  buildTgSendGuardStatusInjection
+  buildTgSendGuardStatusInjection,
+  buildTgSendGuardDrainInjection,
+  buildTgSendGuardPolicyInstallInjection
 } from "./tg-send-guard";
 import {
   buildTgRecentDlpEnableInjection,
   buildTgRecentDlpDisableInjection,
   buildTgRecentDlpUnlockInjection,
-  buildTgRecentDlpStatusInjection
+  buildTgRecentDlpStatusInjection,
+  buildTgRecentDlpDrainInjection,
+  buildTgRecentDlpDiagInjection,
+  buildTgRecentDlpScanInjection
 } from "./tg-recent-dlp";
 import {
   buildTgAutoRedactionEnableInjection,
@@ -91,6 +97,14 @@ type Deps = {
   getMainWindow: () => BrowserWindow | null;
   diagLog: (action: string, extra?: Record<string, string | number | boolean>) => void;
   applySessionProxy: (ses: Session, proxy: TgEnvProxyConfig | null) => Promise<boolean>;
+  getSendGuardPolicyRules?: () => import("./wa-send-guard.js").SendGuardPolicyRule[];
+  getAuditContext?: () => {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    account_env_id?: string;
+  };
+  ensureTgSafetyDrains?: () => void;
 };
 
 const cachedTgViews = new Map<string, CachedTgView>();
@@ -366,14 +380,20 @@ async function createTelegramView(
     };
     const enablePostLoginSafetyIfNeeded = async (reason: string): Promise<void> => {
       if (currentTgEnvironmentHash !== environmentHash || wc.isDestroyed()) return;
+      const ctx = depsRef?.getAuditContext?.();
+      const policyRules = depsRef?.getSendGuardPolicyRules?.();
+      const safetyOpts = {
+        target_lang: tgSafetyDesired.target_lang,
+        source_lang: tgSafetyDesired.source_lang,
+        ctx,
+        policyRules
+      };
       if (!tgSafetyDesired.enabled) {
         // 未由渲染层显式 enable 时，仍至少装一次默认 译发（登录后）
         try {
-          await tgEnablePostLoginSafety({
-            target_lang: tgSafetyDesired.target_lang,
-            source_lang: tgSafetyDesired.source_lang
-          });
+          await tgEnablePostLoginSafety(safetyOpts);
           tgSafetyDesired.enabled = true;
+          depsRef?.ensureTgSafetyDrains?.();
           depsRef?.diagLog("tg_post_login_safety_enabled", { reason, no_chat_text_logged: true });
         } catch (e) {
           depsRef?.diagLog("tg_post_login_safety_error", {
@@ -385,10 +405,8 @@ async function createTelegramView(
         return;
       }
       try {
-        await tgEnablePostLoginSafety({
-          target_lang: tgSafetyDesired.target_lang,
-          source_lang: tgSafetyDesired.source_lang
-        });
+        await tgEnablePostLoginSafety(safetyOpts);
+        depsRef?.ensureTgSafetyDrains?.();
         depsRef?.diagLog("tg_post_login_safety_reenabled", { reason, no_chat_text_logged: true });
       } catch (e) {
         depsRef?.diagLog("tg_post_login_safety_error", {
@@ -636,6 +654,12 @@ export async function tgTranslationStatus(): Promise<unknown> {
   return execTg(buildTgTranslationDomStatusInjection());
 }
 
+export async function tgConfigureBlockedTerms(
+  terms: Array<{ term: string; match_type?: string; term_hash?: string }>
+): Promise<unknown> {
+  return execTg(buildTgConfigureBlockedTermsInjection(terms));
+}
+
 export function getCurrentTgAccountEnvId(): string | null {
   return currentTgAccountEnvId;
 }
@@ -705,6 +729,14 @@ export async function tgSendMedia(payload: TgMaterialSendPayload): Promise<unkno
 export async function tgEnableSendGuard(opts?: {
   target_lang?: string;
   source_lang?: string;
+  ctx?: {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    account_env_id?: string;
+    conversation_fingerprint_hash?: string;
+  };
+  policyRules?: import("./wa-send-guard.js").SendGuardPolicyRule[];
 }): Promise<unknown> {
   setTgSafetyDesired({
     enabled: true,
@@ -714,7 +746,9 @@ export async function tgEnableSendGuard(opts?: {
   return execTg(
     buildTgSendGuardEnableInjection({
       target_lang: opts?.target_lang || tgSafetyDesired.target_lang,
-      source_lang: opts?.source_lang || tgSafetyDesired.source_lang
+      source_lang: opts?.source_lang || tgSafetyDesired.source_lang,
+      ctx: opts?.ctx,
+      policyRules: opts?.policyRules
     })
   );
 }
@@ -745,20 +779,50 @@ export async function tgSendGuardStatus(): Promise<unknown> {
   return execTg(buildTgSendGuardStatusInjection());
 }
 
-export async function tgEnableRecentDlp(): Promise<unknown> {
-  return execTg(buildTgRecentDlpEnableInjection());
+export async function tgDrainSendGuardEvents(): Promise<unknown> {
+  return execTg(buildTgSendGuardDrainInjection());
+}
+
+export async function tgInstallSendGuardPolicies(
+  rules: import("./wa-send-guard.js").SendGuardPolicyRule[]
+): Promise<unknown> {
+  return execTg(buildTgSendGuardPolicyInstallInjection(rules));
+}
+
+export async function tgEnableRecentDlp(opts?: {
+  ctx?: {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    account_env_id?: string;
+    conversation_fingerprint_hash?: string;
+  };
+}): Promise<unknown> {
+  return execTg(buildTgRecentDlpEnableInjection({ ctx: opts?.ctx }));
 }
 
 export async function tgDisableRecentDlp(): Promise<unknown> {
   return execTg(buildTgRecentDlpDisableInjection());
 }
 
-export async function tgUnlockRecentDlp(): Promise<unknown> {
-  return execTg(buildTgRecentDlpUnlockInjection());
+export async function tgUnlockRecentDlp(opts?: { role?: string }): Promise<unknown> {
+  return execTg(buildTgRecentDlpUnlockInjection(opts));
 }
 
 export async function tgRecentDlpStatus(): Promise<unknown> {
   return execTg(buildTgRecentDlpStatusInjection());
+}
+
+export async function tgDrainRecentDlpEvents(): Promise<unknown> {
+  return execTg(buildTgRecentDlpDrainInjection());
+}
+
+export async function tgRecentDlpDiag(): Promise<unknown> {
+  return execTg(buildTgRecentDlpDiagInjection());
+}
+
+export async function tgRecentDlpScan(): Promise<unknown> {
+  return execTg(buildTgRecentDlpScanInjection());
 }
 
 export async function tgEnableAutoRedaction(): Promise<unknown> {
@@ -773,12 +837,24 @@ export async function tgDisableAutoRedaction(): Promise<unknown> {
 export async function tgEnablePostLoginSafety(opts?: {
   target_lang?: string;
   source_lang?: string;
+  ctx?: {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    account_env_id?: string;
+  };
+  policyRules?: import("./wa-send-guard.js").SendGuardPolicyRule[];
 }): Promise<void> {
-  await tgEnableSendGuard(opts);
+  await tgEnableSendGuard({
+    target_lang: opts?.target_lang,
+    source_lang: opts?.source_lang,
+    ctx: opts?.ctx,
+    policyRules: opts?.policyRules
+  });
   await tgConfigureOutbound({
     target_lang: opts?.target_lang || "en",
     source_lang: opts?.source_lang || "auto"
   });
   await tgEnableAutoRedaction();
-  await tgEnableRecentDlp();
+  await tgEnableRecentDlp({ ctx: opts?.ctx });
 }
