@@ -3,7 +3,7 @@
  * 选择器对齐 tweb：`.bubble[data-mid]`、`.message` / `.text-content`、`.is-out`。
  */
 
-export const TG_ADAPTER_VERSION = "tg-adapter-1.3.6";
+export const TG_ADAPTER_VERSION = "tg-adapter-1.3.7";
 
 /** 会话消息列表根 */
 export const TG_CONV_ROOT_SELS = [

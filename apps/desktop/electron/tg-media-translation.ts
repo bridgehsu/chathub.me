@@ -121,7 +121,29 @@ export function buildTgEnsureMediaButtonsInjection(): string {
     }
     function ensureBtn(bubble, kind){
       var mid = resolveTgMessageId(bubble);
+      var prevId = bubble.getAttribute("data-hx-tg-msg-id") || "";
       bubble.setAttribute("data-hx-tg-msg-id", mid);
+      // 自己刚发出的消息：临时 mid → 正式 mid 后，把 busy/results/queue 迁到新 id
+      if (prevId && prevId !== mid) {
+        try {
+          if (store.busy && store.busy[prevId]) {
+            store.busy[mid] = store.busy[prevId];
+            delete store.busy[prevId];
+          }
+          if (store.results && store.results[prevId] && !store.results[mid]) {
+            store.results[mid] = store.results[prevId];
+            store.results[mid].message_id = mid;
+            delete store.results[prevId];
+          }
+          if (store.queue && store.queue.length) {
+            for (var qi=0; qi<store.queue.length; qi++) {
+              if (store.queue[qi] && store.queue[qi].message_id === prevId) {
+                store.queue[qi].message_id = mid;
+              }
+            }
+          }
+        } catch (e) {}
+      }
       var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
       var existing = bubble.querySelector("[" + attr + "]");
       if (!existing) {
@@ -134,14 +156,23 @@ export function buildTgEnsureMediaButtonsInjection(): string {
           "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;";
         btn.addEventListener("click", function(ev){
           try { ev.preventDefault(); ev.stopPropagation(); } catch(e){}
-          if (store.busy[mid]) return;
-          // 重新识别时清掉缓存结果
-          try { delete store.results[mid]; } catch(e){}
-          bubble.querySelectorAll("[data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
-          store.queue.push({ message_id: mid, kind: kind, enqueued_at: Date.now() });
+          // 关键时重新解析 mid：新发图临时 mid 会变，不能用创建按钮时的闭包 id
+          var liveBubble = null;
+          try {
+            liveBubble = (ev.currentTarget && ev.currentTarget.closest)
+              ? ev.currentTarget.closest(".bubble")
+              : bubble;
+          } catch (e2) { liveBubble = bubble; }
+          if (!liveBubble) liveBubble = bubble;
+          var liveMid = resolveTgMessageId(liveBubble);
+          try { liveBubble.setAttribute("data-hx-tg-msg-id", liveMid); } catch (e3) {}
+          if (store.busy[liveMid]) return;
+          try { delete store.results[liveMid]; } catch(e){}
+          liveBubble.querySelectorAll("[data-hx-tg-media-result]").forEach(function(n){ n.remove(); });
+          store.queue.push({ message_id: liveMid, kind: kind, enqueued_at: Date.now(), retries: 0 });
           btn.textContent = "识别翻译中…";
           btn.disabled = true;
-          store.busy[mid] = kind;
+          store.busy[liveMid] = kind;
         }, true);
         mount.appendChild(btn);
         existing = btn;
@@ -154,8 +185,9 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         existing.disabled = false;
         existing.textContent = kind === "image" ? "点击翻译图片" : "点击翻译语音";
       }
-      // TG 重绘丢面板时，从缓存贴回
+      // TG 重绘丢面板时，从缓存贴回（含 mid 迁移后的 key）
       if (store.results[mid]) mountCachedResult(bubble, mid, store.results[mid]);
+      else if (prevId && store.results[prevId]) mountCachedResult(bubble, mid, store.results[prevId]);
     }
     var list = bubbles();
     var added = 0;
@@ -194,6 +226,7 @@ export function buildTgEnsureMediaButtonsInjection(): string {
 export function buildTgDrainMediaTranslationRequestsInjection(): string {
   return `(async function(){
     var w = window;
+    var resolveTgMessageId=${resolveTgMessageId.toString()};
     var store = w.__hxTgMediaXlate;
     if (!store) return { requests: [], errors: [] };
     var batch = store.queue.splice(0, 4);
@@ -513,13 +546,17 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
       pausePlayback();
       return null;
     }
-    function findBubble(mid){
+    function findBubble(mid, kind){
       var id = String(mid || "");
       var raw = id.replace(/^tg_/, "");
       var nodes = Array.from(document.querySelectorAll("[data-hx-tg-msg-id]"));
       for (var i=0;i<nodes.length;i++){
         var attr = nodes[i].getAttribute("data-hx-tg-msg-id") || "";
-        if (attr === id || attr === raw || attr === ("tg_" + raw)) return nodes[i];
+        if (attr === id || attr === raw || attr === ("tg_" + raw)) {
+          return nodes[i].classList && nodes[i].classList.contains("bubble")
+            ? nodes[i]
+            : (nodes[i].closest ? (nodes[i].closest(".bubble") || nodes[i]) : nodes[i]);
+        }
       }
       if (raw) {
         var esc = raw.replace(/"/g, "");
@@ -532,7 +569,45 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
           return bubble;
         }
       }
+      // 临时 mid 已翻成正式 mid：按「识别中」按钮 + busy 回绑（仅唯一候选时）
+      try {
+        var btnAttr = kind === "audio" ? "data-hx-tg-media-audio-btn" : "data-hx-tg-media-img-btn";
+        var matches = [];
+        var busyBtns = document.querySelectorAll("[" + btnAttr + "]");
+        for (var bi=0; bi<busyBtns.length; bi++) {
+          var bbtn = busyBtns[bi];
+          if (!bbtn.disabled) continue;
+          var bb = bbtn.closest ? bbtn.closest(".bubble") : null;
+          if (!bb) continue;
+          var nowId = resolveTgMessageId(bb);
+          if (nowId === id || nowId === ("tg_" + raw) || String(nowId).replace(/^tg_/, "") === raw) {
+            try { bb.setAttribute("data-hx-tg-msg-id", nowId); } catch (e) {}
+            return bb;
+          }
+          if (store.busy && store.busy[nowId] === kind) matches.push(bb);
+        }
+        if (matches.length === 1) {
+          var only = matches[0];
+          var onlyId = resolveTgMessageId(only);
+          try { only.setAttribute("data-hx-tg-msg-id", onlyId); } catch (e) {}
+          return only;
+        }
+      } catch (e) {}
       return null;
+    }
+    function requeue(item, mid, kind){
+      var retries = Number(item && item.retries || 0);
+      if (retries >= 15) return false;
+      try {
+        if (store.busy) store.busy[mid] = kind;
+      } catch (e) {}
+      store.queue.push({
+        message_id: mid,
+        kind: kind,
+        enqueued_at: Date.now(),
+        retries: retries + 1
+      });
+      return true;
     }
     function failLocal(mid, kind, code, safeMsg){
       errors.push({ message_id: mid, kind: kind, error: code });
@@ -544,7 +619,7 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
         ok: false,
         error_safe_message: safeMsg
       };
-      var bubble = findBubble(mid);
+      var bubble = findBubble(mid, kind);
       if (!bubble) return;
       try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
       var attr = kind === "image" ? "data-hx-tg-media-img-btn" : "data-hx-tg-media-audio-btn";
@@ -571,21 +646,39 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
       var mid = String(item.message_id || "");
       var kind = item.kind === "image" ? "image" : "audio";
       try {
-        var bubble = findBubble(mid);
+        var bubble = findBubble(mid, kind);
         if (!bubble) {
+          if (requeue(item, mid, kind)) continue;
           failLocal(mid, kind, "bubble_not_found", "找不到对应消息气泡，请滚动到该消息可见后再试");
           continue;
         }
-        // 自己刚发出的临时 mid（负值）媒体常未就绪
-        var midAttrNow = bubble.getAttribute("data-mid") || "";
+        // 气泡 mid 已从临时值翻成正式值：迁移 busy，后续请求用新 id
+        var liveMid = resolveTgMessageId(bubble);
+        if (liveMid && liveMid !== mid) {
+          try {
+            if (store.busy && store.busy[mid]) {
+              store.busy[liveMid] = store.busy[mid];
+              delete store.busy[mid];
+            }
+          } catch (e) {}
+          mid = liveMid;
+          try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
+        }
+        // 自己刚发出的临时 mid（负值）媒体常未就绪 → 静默重试，避免误报「找不到气泡」
+        var midAttrNow = bubble.getAttribute("data-mid")
+          || (bubble.querySelector("[data-mid]") && bubble.querySelector("[data-mid]").getAttribute("data-mid"))
+          || "";
         var midNumNow = Number(midAttrNow);
         if (Number.isFinite(midNumNow) && midNumNow < 0) {
+          if (requeue(item, mid, kind)) continue;
           failLocal(mid, kind, "message_pending", "消息还在发送中，请等发送成功后再点翻译");
           continue;
         }
         var got = kind === "image" ? await extractImage(bubble) : await extractAudio(bubble);
         var minBytes = kind === "audio" ? 64 : 400;
         if (!got || !got.base64 || got.bytes < minBytes) {
+          // 新发图可能还在加载：多等几轮再失败
+          if (Number(item.retries || 0) < 8 && requeue(item, mid, kind)) continue;
           failLocal(
             mid,
             kind,
@@ -658,7 +751,7 @@ export function buildTgApplyMediaResultsInjection(
 ): string {
   return `(function(){
     var results=${JSON.stringify(results)};
-    var applied = 0, skipped = 0;
+    var applied = 0, skipped = 0, deferred = 0;
     function mkLabel(text){
       var el = document.createElement("div");
       el.style.cssText = "color:rgba(15,23,42,0.55);font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
@@ -701,7 +794,15 @@ export function buildTgApplyMediaResultsInjection(
         document.querySelector('[data-hx-tg-msg-id="'+mid.replace(/"/g,'')+'"]')
         || document.querySelector('.bubble[data-mid="'+rawMid+'"]')
         || document.querySelector('[data-mid="'+rawMid+'"]');
-      if (!bubble) { skipped++; continue; }
+      if (!bubble) {
+        // 虚拟列表：气泡不在 DOM 时先缓存，ensure 轮询滚回可见后会 mountCachedResult
+        deferred++;
+        skipped++;
+        continue;
+      }
+      if (bubble && !bubble.classList.contains("bubble") && bubble.closest) {
+        bubble = bubble.closest(".bubble") || bubble;
+      }
       try { bubble.setAttribute("data-hx-tg-msg-id", mid); } catch (e) {}
       // 清掉媒体结果 + 误挂的文本译文条 + overlay
       bubble.querySelectorAll("[data-hx-tg-media-result],[data-hx-tg-translation]").forEach(function(n){ n.remove(); });
@@ -770,7 +871,7 @@ export function buildTgApplyMediaResultsInjection(
       }
       applied++;
     }
-    return { applied: applied, skipped: skipped };
+    return { applied: applied, skipped: skipped, deferred: deferred };
   })()`;
 }
 

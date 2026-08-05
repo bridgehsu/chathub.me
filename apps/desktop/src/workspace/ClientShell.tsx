@@ -1296,13 +1296,13 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 skipped_same_language: recognized.skipped_same_language
               }]);
               finishMediaJob(req.message_id, generation);
+              const deferred = Number((applyOut as { deferred?: number } | undefined)?.deferred || 0);
               const stashed = Number((applyOut as { stashed?: number } | undefined)?.stashed || 0);
               const skipped = Number((applyOut as { skipped?: number } | undefined)?.skipped || 0);
-              if (stashed > 0) {
-                // 已暂存：滚回历史消息时会自动挂上，无需再点
-                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+              await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
+              if (deferred > 0 || stashed > 0) {
+                toast("识别完成，请滚回该消息查看译文", "info", 2800);
               } else if (applyOut && typeof applyOut === "object" && skipped > 0) {
-                await bridge.setMediaBusy?.({ message_id: req.message_id, kind: req.kind, busy: false });
                 toast("识别完成，但未找到对应气泡，请滚回该消息查看", "danger", 3600);
               }
             } catch (e) {

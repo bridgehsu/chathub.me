@@ -83,8 +83,8 @@ type CachedTgView = {
   layoutCssKey?: string;
 };
 
-/** 顶栏左右各 200px；底栏左右各 100px；气泡不变 */
-const TG_LAYOUT_EPOCH = "chrome-top200-bottom100-v9";
+/** 气泡保持；顶/底 inset；bubbles 仅 max-width（防虚拟列表丢气泡） */
+const TG_LAYOUT_EPOCH = "bubbles-maxwidth-only-v10";
 
 
 
@@ -272,13 +272,13 @@ export function normalizeTelegramEnvironmentPayload(payload: unknown): {
   const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
   const proxy: TgEnvProxyConfig | undefined = proxyRaw
     ? {
-        enabled: proxyRaw.enabled === true,
-        type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
-        host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
-        port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
-        username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
-        password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
-      }
+      enabled: proxyRaw.enabled === true,
+      type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
+      host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
+      port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
+      username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
+      password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
+    }
     : undefined;
   return {
     partition: partitionFor(telegramPlugin, environmentHash),

@@ -118,10 +118,23 @@ function scrubTgTimeUndefined(): void {
 
 function findBubbleByMid(mid: string): HTMLElement | null {
   if (!mid) return null;
+  const raw = String(mid).replace(/^tg_/, "");
+  const full = raw.indexOf("tg_") === 0 ? raw : "tg_" + raw;
+  // 优先我们打的稳定标记（虚拟列表重绘后仍可能保留在节点上）
+  try {
+    const tagged =
+      document.querySelector('[data-hx-tg-msg-id="' + full.replace(/"/g, "") + '"]') ||
+      document.querySelector('[data-hx-tg-msg-id="' + raw.replace(/"/g, "") + '"]');
+    if (tagged) {
+      return (tagged.classList.contains("bubble") ? tagged : tagged.closest(".bubble") || tagged) as HTMLElement;
+    }
+  } catch {
+    /* */
+  }
   const sels = [
-    `.bubble[data-mid="${mid}"]`,
-    `[data-mid="${mid}"].bubble`,
-    `.bubbles [data-mid="${mid}"]`
+    `.bubble[data-mid="${raw}"]`,
+    `[data-mid="${raw}"].bubble`,
+    `.bubbles [data-mid="${raw}"]`
   ];
   for (const s of sels) {
     try {
@@ -288,6 +301,23 @@ function startTranslationKeeper(): void {
   }, 600);
   window.addEventListener("scroll", refreshAllTranslationPanels, true);
   window.addEventListener("resize", refreshAllTranslationPanels, true);
+  // 新气泡进 DOM（含虚拟列表滚回）时立刻重贴译文
+  try {
+    const w = window as unknown as { __hxTgTransMo?: MutationObserver };
+    if (!w.__hxTgTransMo) {
+      w.__hxTgTransMo = new MutationObserver(() => {
+        try {
+          refreshAllTranslationPanels();
+        } catch {
+          /* */
+        }
+      });
+      const root = document.querySelector("#column-center .bubbles, #column-center, .bubbles") || document.body;
+      w.__hxTgTransMo.observe(root, { childList: true, subtree: true });
+    }
+  } catch {
+    /* */
+  }
 }
 
 function collectDriver(limit: number): {
@@ -336,6 +366,15 @@ function collectDriver(limit: number): {
     if (!b.closest("#column-center, .bubbles, .chat") && !b.getAttribute("data-mid") && !b.querySelector("[data-mid]"))
       return false;
     return true;
+  });
+  // 新消息优先：按 mid 数值从大到小（临时负 mid 放最后）
+  bubbles.sort((a, b) => {
+    const ma = Number(extractMid("", a) || 0);
+    const mb = Number(extractMid("", b) || 0);
+    const aNeg = Number.isFinite(ma) && ma < 0;
+    const bNeg = Number.isFinite(mb) && mb < 0;
+    if (aNeg !== bNeg) return aNeg ? 1 : -1;
+    return (mb || 0) - (ma || 0);
   });
 
   const peer = currentPeerId();
@@ -421,6 +460,11 @@ function collectDriver(limit: number): {
       continue;
     }
     const messageId = resolveTgMessageId(bubble);
+    try {
+      (bubble as HTMLElement).setAttribute("data-hx-tg-msg-id", messageId);
+    } catch {
+      /* */
+    }
     const redacted = lightRedact(raw);
     const msgHash = "tg_msg_" + djb2(messageId + "|" + djb2(redacted) + (retry ? "|retry" : ""));
     store.byTrace[msgHash] = {
@@ -514,6 +558,14 @@ function applyDriver(results: TgTranslationApplyResult[]): {
     }
     store.byKey[key] = { trace_id: r.trace_id, mid, text, sameLang };
     if (pending) pending.text = text;
+    // 打稳定标记，方便虚拟列表重绘后找回
+    if (bubble) {
+      try {
+        bubble.setAttribute("data-hx-tg-msg-id", pending?.message_id || "tg_" + mid);
+      } catch {
+        /* */
+      }
+    }
     paintCachedTranslation(key, mid, text, sameLang);
     applied += 1;
   }

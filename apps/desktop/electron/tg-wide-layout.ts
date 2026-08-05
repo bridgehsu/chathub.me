@@ -15,9 +15,8 @@ html.hx-tg-wide #column-center .bubbles {
   max-width: none !important;
 }
 html.hx-tg-wide #column-center .bubbles-inner {
+  /* 只抬 max-width；不要写 width/margin（会干扰 tweb 虚拟列表，导致新气泡/媒体对不上） */
   max-width: calc(100% - ${TG_CHAT_SIDE_GAP}px) !important;
-  width: auto !important;
-  margin-inline: auto !important;
   box-sizing: border-box !important;
 }
 
