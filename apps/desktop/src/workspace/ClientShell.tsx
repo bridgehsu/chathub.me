@@ -80,15 +80,20 @@ const PANEL_TITLE: Record<ToolPanel, string> = {
   material: "素材库"
 };
 
-function fingerprintSaveFailureMessage(error: unknown, afterSaveAction: string): string {
+const cls = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(" ");
+
+const fingerprintSaveFailureMessage = (error: unknown, afterSaveAction: string): string => {
   const prefix = `指纹环境保存到数据库失败，${afterSaveAction}。`;
-  if (error instanceof ApiError) {
-    const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
-    const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
-    return `${prefix}\n${status}：${error.message}${reason}`;
-  }
-  return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
-}
+  if (!(error instanceof ApiError)) return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
+  const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
+  const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
+  return `${prefix}\n${status}：${error.message}${reason}`;
+};
+
+const newLocalId = (prefix: string) =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? `${prefix}-${crypto.randomUUID()}`
+    : `${prefix}-${Date.now()}`;
 
 export interface ClientShellProps {
   user: AuthUser;
@@ -98,8 +103,8 @@ export interface ClientShellProps {
   onPermissionDenied: (reasonCode: string) => Promise<void>;
 }
 
-/** 客户端四栏主外壳（T2.2 骨架）。五个区域在 T2.3–T2.7 逐步填充。 */
-export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) {
+/** 客户端主外壳：平台栏、会话环境、WA/TG 宿主、工具面板与会话配置。 */
+export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) => {
   const { currentVersion } = useUpdateGate();
   const open = new URLSearchParams(window.location.search).get("open");
   const ws = useWorkspace({
@@ -148,21 +153,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     >()
   );
 
+  const mediaJobId = (messageId: string) => String(messageId || "").trim();
+
   const abortMediaJob = (messageId: string) => {
-    const id = String(messageId || "").trim();
-    if (!id) return;
-    const job = mediaJobsRef.current.get(id);
-    if (!job) return;
+    const id = mediaJobId(messageId);
+    const job = id ? mediaJobsRef.current.get(id) : undefined;
+    if (!id || !job) return;
     job.abort.abort();
-    const taskId = job.taskId;
     mediaJobsRef.current.delete(id);
-    if (taskId) {
-      void cancelSpeechTask(taskId).catch(() => undefined);
-    }
+    if (job.taskId) void cancelSpeechTask(job.taskId).catch(() => undefined);
   };
 
   const beginMediaJob = (messageId: string, kind: "image" | "audio") => {
-    const id = String(messageId || "").trim();
+    const id = mediaJobId(messageId);
     const prev = mediaJobsRef.current.get(id);
     if (prev) {
       prev.abort.abort();
@@ -175,19 +178,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const isMediaJobActive = (messageId: string, generation: number) => {
-    const job = mediaJobsRef.current.get(String(messageId || "").trim());
+    const job = mediaJobsRef.current.get(mediaJobId(messageId));
     return Boolean(job && job.generation === generation);
   };
 
   const finishMediaJob = (messageId: string, generation: number) => {
-    const id = String(messageId || "").trim();
+    const id = mediaJobId(messageId);
     const job = mediaJobsRef.current.get(id);
-    if (job && job.generation === generation) mediaJobsRef.current.delete(id);
+    if (job?.generation === generation) mediaJobsRef.current.delete(id);
   };
 
   const bindSpeechTaskId = (messageId: string, generation: number, taskId: string) => {
-    const job = mediaJobsRef.current.get(String(messageId || "").trim());
-    if (job && job.generation === generation) job.taskId = taskId;
+    const job = mediaJobsRef.current.get(mediaJobId(messageId));
+    if (job?.generation === generation) job.taskId = taskId;
   };
   useEffect(() => {
     const next = loadSessionEnvironments(user);
@@ -248,7 +251,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
   );
   const env = platformEnvs.find((e) => e.id === ws.selectedEnvId) || platformEnvs[0];
+  const selectedAccountEnvId = env?.id || ws.selectedEnvId;
   const envLoggedOut = env?.loginStatus === "logged_out";
+  const selectedFingerprint = fingerprintConfigs[selectedAccountEnvId];
+  const selectedProxy = proxyConfigs[selectedAccountEnvId];
+  const selectedProtocol = protocolConfigs[selectedAccountEnvId];
 
   // 切换平台栏时：选中该平台下第一个环境
   useEffect(() => {
@@ -259,35 +266,49 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.setSelectedEnvId(envs[0]?.id ?? "");
   }, [activePlatform, sessionEnvs, ws.selectedEnvId, ws]);
 
-  const launchNewSession = (payload: SessionLaunchPayload) => {
-    void (async () => {
-      try {
-        const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-        const targetGroupId =
-          (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null)
-          || fallbackGroupId;
-        const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
-        const result = await launchSession({
-          user,
-          sessionEnvs,
-          defaultGroupId: targetGroupId,
-          fingerprint,
-          proxy: payload.proxy,
-          protocol: payload.protocol,
-          platform: activePlatform
-        });
-        setSessionEnvs(result.nextEnvs);
-        setFingerprintConfigs(result.fingerprintConfigs);
-        setProxyConfigs(result.proxyConfigs);
-        setProtocolConfigs(result.protocolConfigs);
-        ws.setSelectedEnvId(result.nextEnv.id);
-        setSessionConfigMode("create");
-        setEditingEnvId(null);
-        ws.closeSessionConfig();
-      } catch (error) {
-        window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
-      }
-    })();
+  const refreshLocalConfigs = () => {
+    setFingerprintConfigs(loadFingerprintConfigs(user));
+    setProxyConfigs(loadProxyConfigs(user));
+    setProtocolConfigs(loadProtocolConfigs(user));
+  };
+
+  const resetSessionConfigUi = () => {
+    setSessionConfigMode("create");
+    setEditingEnvId(null);
+    ws.closeSessionConfig();
+  };
+
+  const openNewSession = () => {
+    hideNativeViewForOverlay();
+    setSessionConfigMode("create");
+    setEditingEnvId(null);
+    ws.openSessionConfig();
+  };
+
+  const launchNewSession = async (payload: SessionLaunchPayload) => {
+    try {
+      const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+      const targetGroupId =
+        (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null) || fallbackGroupId;
+      const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId: targetGroupId,
+        fingerprint,
+        proxy: payload.proxy,
+        protocol: payload.protocol,
+        platform: activePlatform
+      });
+      setSessionEnvs(result.nextEnvs);
+      setFingerprintConfigs(result.fingerprintConfigs);
+      setProxyConfigs(result.proxyConfigs);
+      setProtocolConfigs(result.protocolConfigs);
+      ws.setSelectedEnvId(result.nextEnv.id);
+      resetSessionConfigUi();
+    } catch (error) {
+      window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
+    }
   };
 
   const openEditFingerprint = (envId: string) => {
@@ -297,97 +318,88 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.openSessionConfig();
   };
 
-  const viewFingerprintInfo = (envId: string) => {
+  const viewFingerprintInfo = async (envId: string) => {
     hideNativeViewForOverlay();
-    void (async () => {
-      try {
-        const data = await fetchSessionEnvBootstrap();
-        const saved = data.environments.find((environment) => environment.id === envId)?.fingerprint?.snapshot ?? null;
-        setFingerprintInfoSnapshot(saved);
-      } catch {
-        // 离线时仅作为回退读取本地已同步副本；在线展示始终以数据库返回为准。
-        setFingerprintInfoSnapshot(fingerprintConfigs[envId]?.snapshot ?? null);
-      }
-      setFingerprintInfoEnvId(envId);
-    })();
+    try {
+      const data = await fetchSessionEnvBootstrap();
+      setFingerprintInfoSnapshot(data.environments.find((environment) => environment.id === envId)?.fingerprint?.snapshot ?? null);
+    } catch {
+      // 离线时仅作为回退读取本地已同步副本；在线展示始终以数据库返回为准。
+      setFingerprintInfoSnapshot(fingerprintConfigs[envId]?.snapshot ?? null);
+    }
+    setFingerprintInfoEnvId(envId);
   };
 
-  const saveExistingFingerprint = (payload: SessionLaunchPayload) => {
+  const saveExistingFingerprint = async (payload: SessionLaunchPayload) => {
     const envId = editingEnvId;
     if (!envId) return;
     const { fingerprint, proxy, protocol } = payload;
-    void (async () => {
-      // 任何保存都会形成新的固定指纹实例，并在启动前解析具体参数。
-      const nextFingerprint = await resolveFingerprintInstance({ ...fingerprint, snapshot: createFingerprintSnapshot() });
-      saveFingerprintConfig(user, envId, nextFingerprint);
-      saveProxyConfig(user, envId, proxy);
-      saveProtocolConfig(user, envId, protocol);
-      setFingerprintConfigs(loadFingerprintConfigs(user));
-      setProxyConfigs(loadProxyConfigs(user));
-      setProtocolConfigs(loadProtocolConfigs(user));
-      const nextEnvs = sessionEnvs.map((e) =>
-        e.id === envId
-          ? { ...e, fingerprintOn: nextFingerprint.enabled !== false, proxyOn: proxy.enabled === true }
-          : e
-      );
-      setSessionEnvs(nextEnvs);
-      saveLocalSessionEnvironments(user, nextEnvs);
+    // 任何保存都会形成新的固定指纹实例，并在启动前解析具体参数。
+    const nextFingerprint = await resolveFingerprintInstance({ ...fingerprint, snapshot: createFingerprintSnapshot() });
+    saveFingerprintConfig(user, envId, nextFingerprint);
+    saveProxyConfig(user, envId, proxy);
+    saveProtocolConfig(user, envId, protocol);
+    refreshLocalConfigs();
+    const nextEnvs = sessionEnvs.map((e) =>
+      e.id === envId
+        ? { ...e, fingerprintOn: nextFingerprint.enabled !== false, proxyOn: proxy.enabled === true }
+        : e
+    );
+    setSessionEnvs(nextEnvs);
+    saveLocalSessionEnvironments(user, nextEnvs);
 
-      let patchedOnline = false;
-      let saveError: unknown;
-      try {
-        await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
-        clearFingerprintDirty(user, envId);
-        patchedOnline = true;
-      } catch (error) {
-        saveError = error;
-        markFingerprintDirty(user, envId);
-      }
+    let patchedOnline = false;
+    let saveError: unknown;
+    try {
+      await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
+      clearFingerprintDirty(user, envId);
+      patchedOnline = true;
+    } catch (error) {
+      saveError = error;
+      markFingerprintDirty(user, envId);
+    }
 
-      if (!patchedOnline) {
-        window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
-        return;
-      }
+    if (!patchedOnline) {
+      window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
+      return;
+    }
 
-      const wa = window.hx?.wa;
-      if (wa && ws.selectedEnvId === envId) {
-        const rebuilt = await wa.rebuildEnvironment({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: envId,
-          fingerprint: nextFingerprint,
-          proxy
+    const wa = window.hx?.wa;
+    if (wa && ws.selectedEnvId === envId) {
+      const rebuilt = await wa.rebuildEnvironment({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        fingerprint: nextFingerprint,
+        proxy
+      });
+      if (rebuilt.rebuilt) {
+        await recordDesktopAudit({
+          action_type: "SESSION_ENV_FINGERPRINT_APPLIED",
+          reason_code: "SESSION_ENV_FINGERPRINT_APPLIED",
+          metadata: {
+            ...desktopAuditMetadataForUser(user),
+            account_env_id: envId,
+            status: "applied",
+            enabled: nextFingerprint.enabled !== false,
+            os: nextFingerprint.os,
+            bluetooth: nextFingerprint.bluetooth,
+            webrtc: nextFingerprint.webrtc,
+            proxy_enabled: proxy.enabled === true,
+            protocol_enabled: protocol.enabled === true,
+            ...(rebuilt.fingerprint_runtime?.config_digest
+              ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
+              : {}),
+            ua_len: nextFingerprint.user_agent?.length ?? 0,
+            backend_synced: patchedOnline,
+            no_chat_text_logged: true
+          }
         });
-        if (rebuilt.rebuilt) {
-          await recordDesktopAudit({
-            action_type: "SESSION_ENV_FINGERPRINT_APPLIED",
-            reason_code: "SESSION_ENV_FINGERPRINT_APPLIED",
-            metadata: {
-              ...desktopAuditMetadataForUser(user),
-              account_env_id: envId,
-              status: "applied",
-              enabled: nextFingerprint.enabled !== false,
-              os: nextFingerprint.os,
-              bluetooth: nextFingerprint.bluetooth,
-              webrtc: nextFingerprint.webrtc,
-              proxy_enabled: proxy.enabled === true,
-              protocol_enabled: protocol.enabled === true,
-              ...(rebuilt.fingerprint_runtime?.config_digest
-                ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
-                : {}),
-              ua_len: nextFingerprint.user_agent?.length ?? 0,
-              backend_synced: patchedOnline,
-              no_chat_text_logged: true
-            }
-          });
-        }
       }
+    }
 
-      setSessionConfigMode("create");
-      setEditingEnvId(null);
-      ws.closeSessionConfig();
-    })();
+    resetSessionConfigUi();
   };
 
   const handleNewGroup = () => {
@@ -396,64 +408,52 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     setNewGroupOpen(true);
   };
 
-  const submitNewGroup = () => {
+  const submitNewGroup = async () => {
     const name = newGroupName.trim();
     if (!name) return;
     setNewGroupOpen(false);
-    void (async () => {
-      try {
-        const group = await createGroupRemote(user, name);
-        const next = [...envGroups.filter((g) => g.id !== group.id), group];
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      } catch {
-        const id =
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? `g-local-${crypto.randomUUID()}`
-            : `g-local-${Date.now()}`;
-        const group: Group = { id, name };
-        const next = [...envGroups, group];
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      }
-    })();
+    try {
+      const group = await createGroupRemote(user, name);
+      const next = [...envGroups.filter((g) => g.id !== group.id), group];
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    } catch {
+      const group: Group = { id: newLocalId("g-local"), name };
+      const next = [...envGroups, group];
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    }
   };
 
-  const handleRenameGroup = (groupId: string, name: string) => {
-    void (async () => {
-      try {
-        const group = await renameGroupRemote(user, groupId, name);
-        const next = envGroups.map((g) => (g.id === groupId ? group : g));
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      } catch {
-        const next = envGroups.map((g) => (g.id === groupId ? { ...g, name } : g));
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      }
-    })();
+  const handleRenameGroup = async (groupId: string, name: string) => {
+    try {
+      const group = await renameGroupRemote(user, groupId, name);
+      const next = envGroups.map((g) => (g.id === groupId ? group : g));
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    } catch {
+      const next = envGroups.map((g) => (g.id === groupId ? { ...g, name } : g));
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    }
   };
 
-  const handleRenameEnv = (envId: string, name: string) => {
+  const handleRenameEnv = async (envId: string, name: string) => {
     const target = sessionEnvs.find((e) => e.id === envId);
     if (!target) return;
-    void (async () => {
-      const updated = await renameEnvironmentRemote(user, target, name);
-      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-    })();
+    const updated = await renameEnvironmentRemote(user, target, name);
+    const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+    setSessionEnvs(next);
+    saveLocalSessionEnvironments(user, next);
   };
 
-  const handleMoveEnv = (envId: string, groupId: string) => {
+  const handleMoveEnv = async (envId: string, groupId: string) => {
     const target = sessionEnvs.find((e) => e.id === envId);
     if (!target) return;
-    void (async () => {
-      const updated = await moveEnvironmentRemote(user, target, groupId);
-      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-    })();
+    const updated = await moveEnvironmentRemote(user, target, groupId);
+    const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+    setSessionEnvs(next);
+    saveLocalSessionEnvironments(user, next);
   };
 
   const requestDeleteGroup = (groupId: string) => {
@@ -483,48 +483,42 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     setDeleteError(null);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteConfirm || deleteBusy) return;
     setDeleteBusy(true);
     setDeleteError(null);
-    void (async () => {
-      try {
-        if (deleteConfirm.kind === "group") {
-          const result = await deleteGroupRemote(user, deleteConfirm.id);
-          if (!result.ok) {
-            setDeleteError(result.error);
-            return;
-          }
-          const nextGroups = envGroups.filter((g) => g.id !== deleteConfirm.id);
-          const nextEnvs = sessionEnvs.filter((e) => e.groupId !== deleteConfirm.id);
-          setEnvGroups(nextGroups);
-          setSessionEnvs(nextEnvs);
-          setFingerprintConfigs(loadFingerprintConfigs(user));
-          setProxyConfigs(loadProxyConfigs(user));
-          setProtocolConfigs(loadProtocolConfigs(user));
-          if (!nextEnvs.some((e) => e.id === ws.selectedEnvId)) {
-            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
-          }
-        } else {
-          const result = await deleteEnvironmentRemote(user, deleteConfirm.id);
-          if (!result.ok) {
-            setDeleteError(result.error);
-            return;
-          }
-          const nextEnvs = sessionEnvs.filter((e) => e.id !== deleteConfirm.id);
-          setSessionEnvs(nextEnvs);
-          setFingerprintConfigs(loadFingerprintConfigs(user));
-          setProxyConfigs(loadProxyConfigs(user));
-          setProtocolConfigs(loadProtocolConfigs(user));
-          if (ws.selectedEnvId === deleteConfirm.id) {
-            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
-          }
+    try {
+      if (deleteConfirm.kind === "group") {
+        const result = await deleteGroupRemote(user, deleteConfirm.id);
+        if (!result.ok) {
+          setDeleteError(result.error);
+          return;
         }
-        setDeleteConfirm(null);
-      } finally {
-        setDeleteBusy(false);
+        const nextGroups = envGroups.filter((g) => g.id !== deleteConfirm.id);
+        const nextEnvs = sessionEnvs.filter((e) => e.groupId !== deleteConfirm.id);
+        setEnvGroups(nextGroups);
+        setSessionEnvs(nextEnvs);
+        refreshLocalConfigs();
+        if (!nextEnvs.some((e) => e.id === ws.selectedEnvId)) {
+          ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+        }
+      } else {
+        const result = await deleteEnvironmentRemote(user, deleteConfirm.id);
+        if (!result.ok) {
+          setDeleteError(result.error);
+          return;
+        }
+        const nextEnvs = sessionEnvs.filter((e) => e.id !== deleteConfirm.id);
+        setSessionEnvs(nextEnvs);
+        refreshLocalConfigs();
+        if (ws.selectedEnvId === deleteConfirm.id) {
+          ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+        }
       }
-    })();
+      setDeleteConfirm(null);
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const handleToggleGroupCollapsed = (groupId: string) => {
@@ -1515,7 +1509,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   }, [waMode]);
 
   return (
-    <div className={["hx-root", "hx-starfield", "hx-shell-wrap", waExpanded ? "hx-shell-wrap--wa-expanded" : ""].filter(Boolean).join(" ")}>
+    <div className={cls("hx-root", "hx-starfield", "hx-shell-wrap", waExpanded && "hx-shell-wrap--wa-expanded")}>
       {!waExpanded ? (
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
@@ -1533,14 +1527,12 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       </div>
       ) : null}
       <div
-        className={[
+        className={cls(
           "hx-shell",
-          waMode ? "hx-shell--wa" : "",
-          envSidebarCollapsed ? "hx-shell--env-collapsed" : "",
-          waExpanded ? "hx-shell--wa-expanded" : ""
-        ]
-          .filter(Boolean)
-          .join(" ")}
+          waMode && "hx-shell--wa",
+          envSidebarCollapsed && "hx-shell--env-collapsed",
+          waExpanded && "hx-shell--wa-expanded"
+        )}
       >
         {!waExpanded ? (
         <div className="hx-shell__col" aria-label="平台栏">
@@ -1548,18 +1540,13 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         </div>
         ) : null}
         {!waExpanded ? (
-        <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
+        <div className={cls("hx-shell__col", envSidebarCollapsed && "hx-shell__col--env-rail")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={platformEnvs}
             groups={envGroups}
-            selectedEnvId={env?.id || ws.selectedEnvId}
+            selectedEnvId={selectedAccountEnvId}
             onSelectEnv={ws.setSelectedEnvId}
-            onNewSession={() => {
-              hideNativeViewForOverlay();
-              setSessionConfigMode("create");
-              setEditingEnvId(null);
-              ws.openSessionConfig();
-            }}
+            onNewSession={openNewSession}
             onNewGroup={handleNewGroup}
             onRenameGroup={handleRenameGroup}
             onRenameEnv={handleRenameEnv}
@@ -1581,9 +1568,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               <TelegramHost
                 active={!overlayOpen}
                 user={user}
-                accountEnvId={env?.id || ws.selectedEnvId}
-                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
-                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                accountEnvId={selectedAccountEnvId}
+                fingerprint={selectedFingerprint}
+                proxy={selectedProxy}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
@@ -1595,22 +1582,23 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 onExitExpand={exitWaExpand}
                 role={user.role}
                 user={user}
-                accountEnvId={env?.id || ws.selectedEnvId}
-                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
-                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
-                protocol={protocolConfigs[env?.id || ws.selectedEnvId]}
+                accountEnvId={selectedAccountEnvId}
+                fingerprint={selectedFingerprint}
+                proxy={selectedProxy}
+                protocol={selectedProtocol}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
                 onPermissionDenied={onPermissionDenied}
                 onFingerprintSnapshot={(snapshot) => {
-                  const envId = env?.id || ws.selectedEnvId;
-                  const current = fingerprintConfigs[envId];
+                  const current = fingerprintConfigs[selectedAccountEnvId];
                   if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
                   const next = { ...current, snapshot };
-                  saveFingerprintConfig(user, envId, next);
-                  setFingerprintConfigs(loadFingerprintConfigs(user));
-                  void patchSessionEnvironment(envId, { fingerprint: next }).catch(() => markFingerprintDirty(user, envId));
+                  saveFingerprintConfig(user, selectedAccountEnvId, next);
+                  refreshLocalConfigs();
+                  void patchSessionEnvironment(selectedAccountEnvId, { fingerprint: next }).catch(() =>
+                    markFingerprintDirty(user, selectedAccountEnvId)
+                  );
                 }}
               />
             )}
@@ -1682,11 +1670,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <SessionConfigModal
         open={ws.sessionConfigOpen}
-        onClose={() => {
-          setSessionConfigMode("create");
-          setEditingEnvId(null);
-          ws.closeSessionConfig();
-        }}
+        onClose={resetSessionConfigUi}
         mode={sessionConfigMode}
         groups={envGroups}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
@@ -1703,7 +1687,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <Modal
         open={fingerprintInfoEnvId !== null}
-        title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((env) => env.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
+        title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((item) => item.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
         onClose={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}
         footer={<Button variant="primary" onClick={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}>关闭</Button>}
       >
@@ -1723,7 +1707,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             <Button variant="ghost" onClick={() => setNewGroupOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" disabled={!newGroupName.trim()} onClick={submitNewGroup}>
+            <Button variant="primary" disabled={!newGroupName.trim()} onClick={() => void submitNewGroup()}>
               创建
             </Button>
           </>
@@ -1736,7 +1720,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           autoFocus
           onChange={(e) => setNewGroupName(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && newGroupName.trim()) submitNewGroup();
+            if (e.key === "Enter" && newGroupName.trim()) void submitNewGroup();
           }}
         />
       </Modal>
@@ -1750,7 +1734,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             <Button variant="ghost" disabled={deleteBusy} onClick={closeDeleteConfirm}>
               取消
             </Button>
-            <Button variant="primary" disabled={deleteBusy} onClick={confirmDelete}>
+            <Button variant="primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>
               {deleteBusy ? "删除中…" : "确认删除"}
             </Button>
           </>
@@ -1773,7 +1757,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       <TranslateConfirmModal
         open={Boolean(outboundPreview) || ws.translateConfirmOpen}
         original={outboundPreview?.original ?? ws.composer}
-        accountEnvId={env?.id || ws.selectedEnvId}
+        accountEnvId={selectedAccountEnvId}
         platform={activePlatform}
         onCancel={() => {
           setOutboundSending(false);
@@ -1813,4 +1797,4 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       />
     </div>
   );
-}
+};
