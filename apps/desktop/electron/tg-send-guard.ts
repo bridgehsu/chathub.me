@@ -10,7 +10,7 @@ import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPol
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.1";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.2";
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -58,6 +58,8 @@ type TgSendGuardStore = {
   pendingAlertCount: number;
   /** 已脱敏/占位文本指纹：放行一次自动发送，避免二次拦截 */
   safeSendHash: string | null;
+  /** L3 等仅报警事件去重（同 risk+action 不重复刷） */
+  policyEventDedup: string[];
 };
 
 function ensureTgSendGuardStore(): TgSendGuardStore {
@@ -76,9 +78,11 @@ function ensureTgSendGuardStore(): TgSendGuardStore {
       policyRules: [],
       events: [],
       pendingAlertCount: 0,
-      safeSendHash: null
+      safeSendHash: null,
+      policyEventDedup: []
     };
   }
+  if (!Array.isArray(w.__hxTgSendGuard.policyEventDedup)) w.__hxTgSendGuard.policyEventDedup = [];
   return w.__hxTgSendGuard;
 }
 
@@ -99,11 +103,28 @@ function sendGuardPolicyToDlp(rule: SendGuardPolicyRule): DlpPolicy {
   };
 }
 
-function recordTgSendGuardEvent(store: TgSendGuardStore, meta: TgSendGuardEvent): void {
+function recordTgSendGuardEvent(store: TgSendGuardStore, meta: TgSendGuardEvent, dedup = false): boolean {
+  if (dedup) {
+    const key = String(meta.risk_hash || "") + "|" + String(meta.attempted_message_hash || "") + "|" + meta.action_type;
+    if (!store.policyEventDedup) store.policyEventDedup = [];
+    if (store.policyEventDedup.indexOf(key) >= 0) return false;
+    store.policyEventDedup.push(key);
+    if (store.policyEventDedup.length > 100) store.policyEventDedup.shift();
+  }
   if (!store.events) store.events = [];
   store.events.push(meta);
   if (store.events.length > 500) store.events.shift();
   store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+  return true;
+}
+
+function notifyTgSendGuardEventsPending(): void {
+  try {
+    const bridge = (window as unknown as { hxTgBridge?: { notifySendGuardEvents?: () => void } }).hxTgBridge;
+    bridge?.notifySendGuardEvents?.();
+  } catch {
+    /* */
+  }
 }
 
 export function drainTgSendGuardEvents(): TgSendGuardEvent[] {
@@ -200,7 +221,15 @@ function evaluateTgOutgoingPolicies(
     const c = policy.conditions || {};
     const local: string[] = [];
     if (policy.rule_type === "KEYWORD" || policy.rule_type === "CUSTOM") {
-      for (const kw of c.keywords || []) {
+      const keywordList = (c.keywords || []).slice();
+      // 规则名称常被当作触发词测试（如规则名「报警器」）；短名称一并匹配，与关键词同效
+      if (policy.rule_type === "KEYWORD" && typeof policy.name === "string") {
+        const nm = policy.name.trim();
+        if (nm && nm.length <= 32 && keywordList.every((k) => String(k || "").trim() !== nm)) {
+          keywordList.push(nm);
+        }
+      }
+      for (const kw of keywordList) {
         const word = String(kw || "").trim();
         if (word && lower.indexOf(word.toLowerCase()) >= 0) {
           local.push("KEYWORD");
@@ -429,9 +458,40 @@ function scheduleTgSafeSend(store: TgSendGuardStore, safeText: string): void {
   }
 }
 
+function handleTgComposeInputAlert(): void {
+  const store = ensureTgSendGuardStore();
+  if (!store.enabled) return;
+  if (!(store.policyRules || []).length) return;
+  const text = readTgComposeText();
+  if (!text || text === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return;
+  const policy = evaluateTgOutgoingPolicies(text, store);
+  if (!policy.matched || policy.action !== "alert_only") return;
+  const recorded = recordTgSendGuardEvent(
+    store,
+    buildTgSendGuardEvent(store, {
+      action_type: "DLP_LEVEL_3_ALERT_ONLY",
+      reason_code: policy.reason_code || "policy_alert_only_input",
+      severity: "medium",
+      policy_rule_ids: policy.matched_policy_ids,
+      policy_levels: policy.levels,
+      policy_action: policy.action,
+      policy_counts: policy.counts,
+      sensitive_types: policy.sensitive_types,
+      risk_hash: policy.risk_hash,
+      attempted_message_hash: hashStr("tg-msg|" + text)
+    }),
+    true
+  );
+  if (recorded) notifyTgSendGuardEventsPending();
+}
+
 function handleTgSendAttempt(e: Event): void {
   const store = ensureTgSendGuardStore();
   if (!store.enabled) return;
+  if (e.type === "input") {
+    handleTgComposeInputAlert();
+    return;
+  }
   if (!isSendGesture(e)) return;
   const text = readTgComposeText();
   if (!text) return;
@@ -461,9 +521,9 @@ function handleTgSendAttempt(e: Event): void {
     /* */
   }
 
-  // L3 仅报警：放行发送，但记事件
+  // L3 仅报警：放行发送，但记事件并立刻通知主进程 drain → /dlp/alerts
   if (policy.matched && policy.action === "alert_only" && !builtinHit) {
-    recordTgSendGuardEvent(
+    const recorded = recordTgSendGuardEvent(
       store,
       buildTgSendGuardEvent(store, {
         action_type: "DLP_LEVEL_3_ALERT_ONLY",
@@ -476,8 +536,13 @@ function handleTgSendAttempt(e: Event): void {
         sensitive_types: policy.sensitive_types,
         risk_hash: policy.risk_hash,
         attempted_message_hash: messageHash
-      })
+      }),
+      true
     );
+    if (recorded) {
+      notifyTgSendGuardEventsPending();
+      showTgGuardToast("三级规则已报警（原文已放行）");
+    }
     return;
   }
 
@@ -523,6 +588,7 @@ function handleTgSendAttempt(e: Event): void {
         attempted_message_hash: messageHash
       })
     );
+    notifyTgSendGuardEventsPending();
     showTgGuardToast("会话已按一级规则锁定，原文未发送");
     return;
   }
@@ -558,6 +624,7 @@ function handleTgSendAttempt(e: Event): void {
       attempted_message_hash: messageHash
     })
   );
+  notifyTgSendGuardEventsPending();
   scheduleTgSafeSend(store, safeText);
   showTgGuardToast("敏感内容已替换发送");
 }
@@ -754,7 +821,7 @@ export function installTgSendGuard(opts?: {
   }
   if (!store.handler) {
     store.handler = (e) => handleTgSendAttempt(e);
-    for (const ev of ["keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "keydown", "click", "pointerdown", "mousedown"]) {
       window.addEventListener(ev, store.handler, true);
     }
   }
@@ -783,7 +850,7 @@ export function uninstallTgSendGuard(): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   store.enabled = false;
   if (store.handler) {
-    for (const ev of ["keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "keydown", "click", "pointerdown", "mousedown"]) {
       window.removeEventListener(ev, store.handler, true);
     }
     store.handler = null;
@@ -843,6 +910,7 @@ export function sendTgTranslatedText(translatedText: string): Record<string, unk
         attempted_message_hash: hashStr("tg-msg|" + trimmed)
       })
     );
+    notifyTgSendGuardEventsPending();
   } else if (policy.matched && policy.action === "alert_only") {
     recordTgSendGuardEvent(
       store,
@@ -857,8 +925,10 @@ export function sendTgTranslatedText(translatedText: string): Record<string, unk
         sensitive_types: policy.sensitive_types,
         risk_hash: policy.risk_hash,
         attempted_message_hash: hashStr("tg-msg|" + trimmed)
-      })
+      }),
+      true
     );
+    notifyTgSendGuardEventsPending();
   }
 
   let det: { anyHit: boolean };
@@ -914,6 +984,7 @@ function buildTgSendGuardDefs(): string {
     "var ensureTgSendGuardStore=" + ensureTgSendGuardStore.toString() + ";",
     "var sendGuardPolicyToDlp=" + sendGuardPolicyToDlp.toString() + ";",
     "var recordTgSendGuardEvent=" + recordTgSendGuardEvent.toString() + ";",
+    "var notifyTgSendGuardEventsPending=" + notifyTgSendGuardEventsPending.toString() + ";",
     "var drainTgSendGuardEvents=" + drainTgSendGuardEvents.toString() + ";",
     "var buildTgSendGuardEvent=" + buildTgSendGuardEvent.toString() + ";",
     "var evaluateTgOutgoingPolicies=" + evaluateTgOutgoingPolicies.toString() + ";",
@@ -930,6 +1001,7 @@ function buildTgSendGuardDefs(): string {
     "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
     "var scheduleTgSafeSend=" + scheduleTgSafeSend.toString() + ";",
     "var showTgGuardToast=" + showTgGuardToast.toString() + ";",
+    "var handleTgComposeInputAlert=" + handleTgComposeInputAlert.toString() + ";",
     "var handleTgSendAttempt=" + handleTgSendAttempt.toString() + ";",
     "var removeTgOutboundButton=" + removeTgOutboundButton.toString() + ";",
     "var applyTgOutboundButtonBaseStyle=" + applyTgOutboundButtonBaseStyle.toString() + ";",

@@ -8,5 +8,9 @@ contextBridge.exposeInMainWorld("hxTgBridge", {
   /** 预留给 Phase 2 出站译发按钮 */
   requestOutboundTranslate: () => {
     ipcRenderer.send("hx:tg:outbound-translate-clicked");
+  },
+  /** Send Guard / DLP 事件待 drain → 主进程立刻上报 /dlp/alerts */
+  notifySendGuardEvents: () => {
+    ipcRenderer.send("hx:tg:sendguard-events");
   }
 });

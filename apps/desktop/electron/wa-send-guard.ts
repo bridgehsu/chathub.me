@@ -758,7 +758,14 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
     };
 
     if (policy.rule_type === "KEYWORD" || policy.rule_type === "CUSTOM") {
-      for (const kw of c.keywords || []) {
+      const keywordList = (c.keywords || []).slice();
+      if (policy.rule_type === "KEYWORD" && typeof policy.name === "string") {
+        const nm = policy.name.trim();
+        if (nm && nm.length <= 32 && keywordList.every((k) => String(k || "").trim() !== nm)) {
+          keywordList.push(nm);
+        }
+      }
+      for (const kw of keywordList) {
         const word = String(kw || "").trim();
         if (word && lower.indexOf(word.toLowerCase()) >= 0) {
           addLocal("KEYWORD", 1);

@@ -107,7 +107,41 @@ describe("MVP5.6 Quality Events API", () => {
     expect(body.data.total_events).toBe(2);
     expect(body.data.low_quality_count).toBe(1);
     expect(body.data.blocked_term_hits).toBe(1);
+    expect(body.data.today_counts.total).toBeGreaterThanOrEqual(2);
+    expect(body.data.today_counts.blocked_term_hits).toBeGreaterThanOrEqual(1);
     expect(body.data.no_chat_text_logged).toBe(true);
+  });
+
+  it("5b. 接受 Telegram 指纹格式 tg_msg_/tg_conv_hash_", async () => {
+    const r = await app.inject({
+      method: "POST",
+      url: "/translation/quality-events",
+      headers: agentAuth(),
+      payload: {
+        ...goodEvent,
+        message_fingerprint_hash: "tg_msg_hash_a1b2c3d4",
+        conversation_fingerprint_hash: "tg_conv_hash_deadbeef",
+        score: 40,
+        quality_flags: ["BLOCKED_TERM_DETECTED"]
+      }
+    });
+    expect(r.statusCode).toBe(201);
+  });
+
+  it("5c. 接受旧版 tg_msg_ 指纹（无 hash 子串）", async () => {
+    const r = await app.inject({
+      method: "POST",
+      url: "/translation/quality-events",
+      headers: agentAuth(),
+      payload: {
+        ...goodEvent,
+        message_fingerprint_hash: "tg_msg_a1b2c3d4",
+        conversation_fingerprint_hash: "tg_conv_deadbeef",
+        score: 40,
+        quality_flags: ["BLOCKED_TERM_DETECTED"]
+      }
+    });
+    expect(r.statusCode).toBe(201);
   });
 
   it("6. blocked term detection 触发低质量 audit", async () => {

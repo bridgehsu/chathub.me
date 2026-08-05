@@ -397,7 +397,7 @@ function collectDriver(limit: number): {
   });
 
   const peer = currentPeerId();
-  const convHash = "tg_conv_" + djb2(peer);
+  const convHash = "tg_conv_hash_" + djb2(peer);
   const store = ensureTgTransStore();
   const out: TgTranslationTarget[] = [];
   let skipped = 0;
@@ -485,7 +485,7 @@ function collectDriver(limit: number): {
       /* */
     }
     const redacted = lightRedact(raw);
-    const msgHash = "tg_msg_" + djb2(messageId + "|" + djb2(redacted) + (retry ? "|retry" : ""));
+    const msgHash = "tg_msg_hash_" + djb2(messageId + "|" + djb2(redacted) + (retry ? "|retry" : ""));
     store.byTrace[msgHash] = {
       key,
       mid,

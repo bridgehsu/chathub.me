@@ -116,25 +116,35 @@ export async function gateTranslatedText(
       displayResult.flags.includes("UNSAFE_SENSITIVE_IN_RESULT") ||
       displayResult.flags.includes("EMPTY_TRANSLATION"));
   if (shouldReport) {
+    const payload = {
+      provider: input.provider || "google",
+      direction: input.direction,
+      source_lang: input.sourceLang,
+      target_lang: input.targetLang,
+      message_fingerprint_hash: input.messageFingerprintHash,
+      conversation_fingerprint_hash: input.conversationFingerprintHash,
+      // 黑名单命中按低质量计入统计（score < 70），同时保留 BLOCKED_TERM_DETECTED 旗帜。
+      score: blocked ? Math.min(displayResult.score, 69) : displayResult.score,
+      quality_flags: displayResult.flags,
+      blocked_term_ids: displayResult.qualityResult.blockedTermsDetected,
+      protected_term_missing_ids: [] as string[]
+    };
     try {
-      await reportTranslationQualityEvent(
-        {
-          provider: input.provider || "google",
-          direction: input.direction,
-          source_lang: input.sourceLang,
-          target_lang: input.targetLang,
-          message_fingerprint_hash: input.messageFingerprintHash,
-          conversation_fingerprint_hash: input.conversationFingerprintHash,
-          // 黑名单命中按低质量计入统计（score < 70），同时保留 BLOCKED_TERM_DETECTED 旗帜。
-          score: blocked ? Math.min(displayResult.score, 69) : displayResult.score,
-          quality_flags: displayResult.flags,
-          blocked_term_ids: displayResult.qualityResult.blockedTermsDetected,
-          protected_term_missing_ids: []
-        },
-        client
-      );
+      await reportTranslationQualityEvent(payload, client);
     } catch {
-      // 质量事件失败不影响主流程
+      // 指纹格式被后端拒收时降级为无指纹上报，避免黑名单命中丢统计
+      try {
+        await reportTranslationQualityEvent(
+          {
+            ...payload,
+            message_fingerprint_hash: undefined,
+            conversation_fingerprint_hash: undefined
+          },
+          client
+        );
+      } catch {
+        // 质量事件失败不影响主流程
+      }
     }
   }
 

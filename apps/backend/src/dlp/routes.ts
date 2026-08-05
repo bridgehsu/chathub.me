@@ -227,6 +227,16 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       if (existing) return reply.status(200).send({ ok: true, data: { id: existing.id, deduped: true } });
     }
     const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: a.level ?? null, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
+    const resolvedLevel =
+      a.level && ["LEVEL_1_LOCK_CHAT", "LEVEL_2_REPLACE_AND_ALERT", "LEVEL_3_ALERT_ONLY"].includes(a.level)
+        ? a.level
+        : a.action_taken === "alert_only" || a.action_taken === "DLP_LEVEL_3_ALERT_ONLY" || a.action_taken === "DLP_POLICY_LEVEL3_ALERT_ONLY"
+          ? "LEVEL_3_ALERT_ONLY"
+          : a.action_taken === "replace_with_placeholder" || (a.action_taken || "").includes("LEVEL_2")
+            ? "LEVEL_2_REPLACE_AND_ALERT"
+            : a.action_taken === "lock_chat" || (a.action_taken || "").includes("LEVEL_1")
+              ? "LEVEL_1_LOCK_CHAT"
+              : a.level || a.severity;
     const created = await prisma.dlpAlert.create({
       data: {
         tenantId: u.tenant_id, severity: a.severity, status: "open", source: a.source,
@@ -242,9 +252,9 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         data: {
           tenantId: u.tenant_id, policyId: pid, userId: u.sub, role: u.role, platform: a.platform,
           conversationHash: a.conversation_fingerprint_hash ? hashForLookup(a.conversation_fingerprint_hash) : null,
-          riskHash: a.risk_hash ?? null, level: a.level ?? a.severity, actionTaken: a.action_taken ?? "alert_only",
+          riskHash: a.risk_hash ?? null, level: resolvedLevel, actionTaken: a.action_taken ?? "alert_only",
           sensitiveTypes: JSON.stringify(a.sensitive_types), hitCounts: JSON.stringify(a.counts),
-          metadataEncrypted: encryptJson(metadata), dedupKey: a.dedup_key ?? null
+          metadataEncrypted: encryptJson({ ...metadata, level: resolvedLevel }), dedupKey: a.dedup_key ?? null
         }
       });
     }

@@ -1238,6 +1238,32 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   const token = await backendPolicyAccessToken();
   if (!token) return false;
   const counts = (ev.policy_counts && typeof ev.policy_counts === "object" ? ev.policy_counts : ev.sensitive_counts && typeof ev.sensitive_counts === "object" ? ev.sensitive_counts : {}) as Record<string, unknown>;
+  const levelRank: Record<string, number> = {
+    LEVEL_1_LOCK_CHAT: 3,
+    LEVEL_2_REPLACE_AND_ALERT: 2,
+    LEVEL_3_ALERT_ONLY: 1
+  };
+  let level: string | undefined;
+  if (Array.isArray(ev.policy_levels)) {
+    let best = "";
+    let bestR = 0;
+    for (const lv of ev.policy_levels) {
+      if (typeof lv !== "string") continue;
+      const r = levelRank[lv] || 0;
+      if (r > bestR) {
+        bestR = r;
+        best = lv;
+      }
+    }
+    if (best) level = best;
+  }
+  const actionType = typeof ev.action_type === "string" ? ev.action_type : "";
+  const policyAction = typeof ev.policy_action === "string" ? ev.policy_action : "";
+  if (!level) {
+    if (policyAction === "alert_only" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
+    else if (policyAction === "replace_with_placeholder" || actionType.includes("LEVEL_2")) level = "LEVEL_2_REPLACE_AND_ALERT";
+    else if (policyAction === "lock_chat" || actionType.includes("LEVEL_1")) level = "LEVEL_1_LOCK_CHAT";
+  }
   const payload = {
     severity: typeof ev.severity === "string" ? ev.severity : "high",
     source: "desktop_send_guard",
@@ -1245,10 +1271,10 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
       ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp",
     conversation_fingerprint_hash: typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
     rule_ids: ruleIds,
-    action_taken: typeof ev.policy_action === "string" ? ev.policy_action : typeof ev.action_type === "string" ? ev.action_type : "alert_only",
-    level: Array.isArray(ev.policy_levels) && typeof ev.policy_levels[0] === "string" ? ev.policy_levels[0] : undefined,
+    action_taken: policyAction || actionType || "alert_only",
+    level,
     risk_hash: typeof ev.risk_hash === "string" ? ev.risk_hash : typeof ev.attempted_message_hash === "string" ? ev.attempted_message_hash : undefined,
-    dedup_key: typeof ev.risk_hash === "string" && typeof ev.action_type === "string" ? `${ev.risk_hash}:${ev.action_type}` : undefined,
+    dedup_key: typeof ev.risk_hash === "string" && actionType ? `${ev.risk_hash}:${actionType}` : undefined,
     sensitive_types: Array.isArray(ev.sensitive_types) ? ev.sensitive_types.filter((x): x is string => typeof x === "string") : [],
     counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => typeof v === "number")),
     reason_code: typeof ev.reason_code === "string" ? ev.reason_code : undefined
@@ -3031,6 +3057,17 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:tg:redaction-enable", async () => tgEnableAutoRedaction());
   ipcMain.handle("hx:tg:redaction-disable", async () => tgDisableAutoRedaction());
+  ipcMain.on("hx:tg:sendguard-events", () => {
+    void drainTgSendGuard().then((q) => {
+      if (q.drained > 0) {
+        diagLog("tg_sendguard_events_flushed", {
+          drained: q.drained,
+          queued_total: q.queued_total,
+          no_chat_text_logged: true
+        });
+      }
+    }).catch(() => undefined);
+  });
   ipcMain.on("hx:tg:outbound-translate-clicked", () => {
     void (async () => {
       try {

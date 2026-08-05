@@ -7,7 +7,13 @@ import { encryptJson, hashForLookup } from "../crypto/encryption.js";
 import { writeAudit } from "../audit/write.js";
 import { containsForbiddenTranslationField } from "./sanitize.js";
 
-const safeHashSchema = z.string().min(8).max(256).regex(/^(?:[A-Za-z0-9_-]*hash[A-Za-z0-9_-]*|[a-f0-9]{16,128})$/i).optional();
+/** 桌面端 fingerprint：允许 tg_msg_/tg_conv_/含 hash/纯 hex 等 opaque id（绝不含聊天原文）。 */
+const safeHashSchema = z
+  .string()
+  .min(8)
+  .max(256)
+  .regex(/^(?:[A-Za-z0-9_-]*hash[A-Za-z0-9_-]*|[a-f0-9]{16,128}|tg_(?:msg|conv)(?:_hash)?_[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]{7,255})$/i)
+  .optional();
 
 const qualityEventSchema = z.object({
   provider: z.string().min(1).max(64),
@@ -165,12 +171,22 @@ export async function qualityRoutes(app: FastifyInstance): Promise<void> {
 
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
-    const todayRows = rows.filter((r) => r.createdAt >= todayStart);
+    // 今日统计独立查库，避免受全局 take:10000 / 日期筛选影响而漏计
+    const todayWhere = { tenantId: u.tenant_id, createdAt: { gte: todayStart }, ...(q.provider ? { provider: q.provider } : {}) };
+    const todayRows = await prisma.translationQualityEvent.findMany({
+      where: todayWhere,
+      select: { score: true, qualityFlags: true },
+      take: 20000
+    });
     const todayCounts = {
       total: todayRows.length,
       low_quality: todayRows.filter((r) => r.score < 70).length,
       blocked_term_hits: todayRows.filter((r) => {
-        try { return (JSON.parse(r.qualityFlags) as string[]).includes("BLOCKED_TERM_DETECTED"); } catch { return false; }
+        try {
+          return (JSON.parse(r.qualityFlags) as string[]).includes("BLOCKED_TERM_DETECTED");
+        } catch {
+          return false;
+        }
       }).length
     };
 

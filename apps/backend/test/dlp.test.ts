@@ -112,6 +112,25 @@ describe("M3.11 DLP alerts + stats (metadata-only)", () => {
     const r2 = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
     expect(r2.json().data.deduped).toBe(true); // dedup
   });
+  it("L3 alert_only 无 level 字段时 hit 记为 LEVEL_3_ALERT_ONLY", async () => {
+    const payload = {
+      severity: "medium",
+      action_taken: "alert_only",
+      rule_ids: ["seed_l3_keyword"],
+      sensitive_types: ["KEYWORD"],
+      counts: { KEYWORD: 1 },
+      risk_hash: "rh_l3_fallback",
+      dedup_key: "dk_l3_fallback",
+      platform: "telegram"
+    };
+    const r = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
+    expect(r.statusCode).toBe(201);
+    const hit = await prisma.dlpPolicyHit.findFirst({
+      where: { riskHash: "rh_l3_fallback" },
+      orderBy: { createdAt: "desc" }
+    });
+    expect(hit?.level).toBe("LEVEL_3_ALERT_ONLY");
+  });
   it("alert response/storage carries no plaintext", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/alerts", headers: auth(tok.manager) });
     expect(r.statusCode).toBe(200);
