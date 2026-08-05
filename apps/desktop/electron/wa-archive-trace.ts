@@ -81,13 +81,14 @@ type ResolvePreSendBodyInput = {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  if (w.__hxArchiveTrace?.version === "mvp7-archive-v35") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
+  if (w.__hxArchiveTrace?.version === "mvp7-archive-v37") return { installed: true, reused: true, attached: !!w.__hxArchiveTrace.attached, queue_size: w.__hxArchiveTrace.queue.length };
   // mediaById：大文件不进 drain 回传，避免 IPC 序列化失败把整批（含文本）丢掉
   // groupSnapshots：抑制无意义群「更新」刷屏；人数 0 不采纳
   // groupJoinTs：进群时间自管（创建批=建群时间；后续加人=添加当下）
+  // kindById/fromMeById：消息入队时留档类型/方向，remove 时模型字段可能已拆空，据此兜底识别出站媒体
   // 热升级：丢掉旧版注入
-  try { if (w.__hxArchiveTrace && w.__hxArchiveTrace.version !== "mvp7-archive-v35") w.__hxArchiveTrace = null; } catch (e) {}
-  const state = { version: "mvp7-archive-v35", queue: [], mediaById: {}, outboundMedia: [], groupSnapshots: {}, groupJoinTs: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
+  try { if (w.__hxArchiveTrace && w.__hxArchiveTrace.version !== "mvp7-archive-v37") w.__hxArchiveTrace = null; } catch (e) {}
+  const state = { version: "mvp7-archive-v37", queue: [], mediaById: {}, outboundMedia: [], groupSnapshots: {}, groupJoinTs: {}, kindById: {}, fromMeById: {}, seen: {}, installed_at: new Date().toISOString(), installed_unix: Math.floor(Date.now() / 1000), attached: false, scanner_started: false };
   w.__hxArchiveTrace = state;
 
   const serializedId = (value) => {
@@ -1026,7 +1027,8 @@ const TRACE_INJECTION = String.raw`
     if (message.fromMe === true) return true;
     if (typeof message.ack === "number" && message.ack >= 1) return true;
     if (typeof message.timestamp !== "number") return false;
-    return message.timestamp >= state.installed_unix - 30;
+    // 放宽窗口：私聊刚加载的历史/ack 未置位的文本也尽量采，后端按 fingerprint 去重不会刷屏
+    return message.timestamp >= state.installed_unix - 300;
   };
   const enqueueCreatedMessage = (msg) => {
     const data = messageData(msg);
@@ -1036,6 +1038,18 @@ const TRACE_INJECTION = String.raw`
     if (isRevokedMessage(data, message)) return;
     // 必须等正式 WA id；临时 id/空 id 入库会在编辑删除时裂成两条
     if (!message.id || String(message.id).startsWith("tmp:")) return;
+    // 留档类型/方向：WA 上传出站媒体时会 remove 临时模型，彼时字段常已拆空，remove 守卫靠这份留档兜底
+    try {
+      state.kindById[message.id] = String(message.type || "");
+      if (message.fromMe === true) state.fromMeById[message.id] = true;
+      const kindKeys = Object.keys(state.kindById);
+      if (kindKeys.length > 5000) {
+        kindKeys.slice(0, kindKeys.length - 4000).forEach((k) => {
+          delete state.kindById[k];
+          delete state.fromMeById[k];
+        });
+      }
+    } catch (e) {}
     if (!isRecentNewMessage(data, message)) return;
     if (wasSeen("message:create:" + message.id)) return;
     // 自己在群内发言时也补采成员电话（静默更新，不刷标题/人数流水）
@@ -1316,6 +1330,7 @@ const TRACE_INJECTION = String.raw`
     });
     // 部分环境撤回走 remove；仍按原 id 记删除，不新建行。
     // 出站媒体上传过程中 WA 也会 remove 临时模型，绝不能当成用户撤回。
+    // remove 时模型字段常已拆空（type/mimetype 丢失），须用入队时的留档（kindById/fromMeById/mediaById）兜底识别。
     if (typeof storeMsg.on === "function") {
       try {
         storeMsg.on("remove", (msg) => {
@@ -1323,14 +1338,18 @@ const TRACE_INJECTION = String.raw`
           if (!message.id) return;
           const t = String(message.type || "").toLowerCase();
           const mediaTypes = ["image", "video", "ptt", "audio", "sticker", "document"];
+          const recordedKind = String((state.kindById && state.kindById[message.id]) || "").toLowerCase();
           const looksMedia =
             mediaTypes.includes(t)
+            || mediaTypes.includes(recordedKind)
+            || !!(state.mediaById && state.mediaById[message.id])
             || msg?.isMedia === true
             || msg?.isVideo === true
             || msg?.isImage === true
             || !!msg?.mimetype
             || !!msg?.__x_mimetype;
-          if (message.fromMe === true && looksMedia && !isRevokedMessage(msg, message)) {
+          const fromMe = message.fromMe === true || (state.fromMeById && state.fromMeById[message.id] === true);
+          if (fromMe && looksMedia && !isRevokedMessage(msg, message)) {
             return;
           }
           enqueueDeletedMessage(msg);
@@ -1390,7 +1409,8 @@ const TRACE_INJECTION = String.raw`
   const scanRecentMessages = () => {
     const models = storeMessages();
     if (!Array.isArray(models) || models.length === 0) return;
-    const recent = models.slice(-80);
+    // 扩大到 400 条：协议/系统消息刷屏时避免把真正的私聊文本挤出采集窗口
+    const recent = models.slice(-400);
     for (const msg of recent) enqueueCreatedMessage(msg);
   };
   const startScanner = () => {
@@ -1416,14 +1436,18 @@ const TRACE_INJECTION = String.raw`
 })()
 `;
 
+// 两阶段 drain：peek 只读不 splice；主进程处理完再 commit 精确删除已投递前缀。
+// 旧版 splice 与回传同一次 IPC：序列化/传输失败时事件已出队却到不了主进程，整批永久丢失（出站视频 create 丢档的根因）。
 const DRAIN_INJECTION = String.raw`
 (() => {
   const state = window.__hxArchiveTrace;
   if (!state?.queue) return { missing: true };
   if (!state.mediaById) state.mediaById = {};
-  const batch = state.queue.splice(0, 200);
-  // 绝对禁止把 mediaBase64 塞进 IPC 回传：序列化失败时 splice 已执行，整批（含文本）会永久丢失
-  return batch.map((ev) => {
+  const batch = state.queue.slice(0, 200);
+  const head = batch[0];
+  const headKey = head ? [head.kind, head.event, (head.message && head.message.id) || (head.group && head.group.id) || ""].join(":") : "";
+  // 绝对禁止把 mediaBase64 塞进 IPC 回传：序列化失败会丢整批（含文本）
+  const events = batch.map((ev) => {
     if (!ev || ev.kind !== "message" || !ev.message || !ev.message.mediaBase64) return ev;
     const id = ev.message.id;
     if (id) {
@@ -1437,8 +1461,26 @@ const DRAIN_INJECTION = String.raw`
     delete message.mediaBase64;
     return Object.assign({}, ev, { message: message });
   });
+  return { events: events, head_key: headKey, queue_size: state.queue.length };
 })()
 `;
+
+/** 主进程确认批次已投递后调用：校验队首与 peek 时一致，再精确删除该前缀。 */
+export function buildWaArchiveTraceCommitInjection(count: number, headKey: string): string {
+  const safeCount = Math.max(0, Math.floor(count));
+  return `(() => {
+  const state = window.__hxArchiveTrace;
+  if (!state || !Array.isArray(state.queue) || ${safeCount} <= 0) return { ok: true };
+  const expected = ${JSON.stringify(headKey)};
+  if (expected) {
+    const head = state.queue[0];
+    const headKey = head ? [head.kind, head.event, (head.message && head.message.id) || (head.group && head.group.id) || ""].join(":") : "";
+    if (headKey !== expected) return { ok: false, reason: "prefix_mismatch" };
+  }
+  state.queue.splice(0, ${safeCount});
+  return { ok: true, remaining: state.queue.length };
+})()`;
+}
 
 /** 读取当前激活会话的归档上下文（群/单聊、账户），供主进程出站兜底入库使用。 */
 export function buildActiveChatArchiveContextInjection(): string {
@@ -1873,36 +1915,44 @@ export class WhatsAppArchiveTrace {
     this.syncing = true;
     try {
       if (!this.installed) await this.install();
-      let drained: RawTraceEvent[] | { missing?: boolean };
+      let peeked: { missing?: boolean; events?: RawTraceEvent[]; head_key?: string };
       try {
-        drained = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as RawTraceEvent[] | { missing?: boolean };
+        peeked = await this.wc.executeJavaScript(DRAIN_INJECTION, true) as { missing?: boolean; events?: RawTraceEvent[]; head_key?: string };
       } catch (error) {
-        // 页面侧可能已 splice；勿整批丢弃主进程 pending。仅记错，下轮靠轻量 drain 恢复。
+        // peek 失败不丢数据：页面侧队列原样保留，下轮重试
         this.markSyncFail(`archive_drain_ipc:${String(error)}`);
-        drained = [];
+        return;
       }
-      if (!Array.isArray(drained)) {
+      if (!peeked || peeked.missing || !Array.isArray(peeked.events)) {
         this.installed = false;
         this.status.installed = false;
         await this.install();
         return;
       }
+      const drained = peeked.events;
       const events = [...this.pendingEvents, ...drained];
       this.pendingEvents = [];
-      if (events.length === 0) return;
-      let anyOk = false;
-      for (const event of events) {
-        try {
-          if (event.kind === "message") await this.syncMessage(event.event, event.message);
-          if (event.kind === "group") await this.syncGroup(event.event, event.group);
-          anyOk = true;
-        } catch (error) {
-          this.markSyncFail(error);
-          this.pendingEvents.push(event);
+      if (events.length > 0) {
+        let anyOk = false;
+        for (const event of events) {
+          try {
+            if (event.kind === "message") await this.syncMessage(event.event, event.message);
+            if (event.kind === "group") await this.syncGroup(event.event, event.group);
+            anyOk = true;
+          } catch (error) {
+            this.markSyncFail(error);
+            this.pendingEvents.push(event);
+          }
         }
+        if (anyOk && this.pendingEvents.length === 0) this.markSyncOk();
+        if (this.pendingEvents.length > 500) this.pendingEvents.splice(0, this.pendingEvents.length - 500);
       }
-      if (anyOk && this.pendingEvents.length === 0) this.markSyncOk();
-      if (this.pendingEvents.length > 500) this.pendingEvents.splice(0, this.pendingEvents.length - 500);
+      // commit：失败的单条已转 pendingEvents（主进程持有），整批前缀都可安全出队
+      if (drained.length > 0) {
+        await this.wc
+          .executeJavaScript(buildWaArchiveTraceCommitInjection(drained.length, peeked.head_key || ""), true)
+          .catch(() => undefined);
+      }
     } catch (error) {
       this.markSyncFail(error);
     } finally {
