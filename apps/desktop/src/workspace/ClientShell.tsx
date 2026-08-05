@@ -4,7 +4,7 @@ import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
-import { WhatsAppHost } from "./WhatsAppHost";
+import { WhatsAppHost } from "./wa";
 import { TelegramHost } from "./TelegramHost";
 import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
