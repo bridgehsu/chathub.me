@@ -191,8 +191,11 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
   useEffect(() => {
     const next = loadSessionEnvironments(user);
+    const groups = loadCachedGroups(user);
+    // 把本地缓存写成去重后的列表，避免旧版堆出的「VIP 客户」继续占满侧栏
+    saveCachedGroups(user, groups);
     setSessionEnvs(next);
-    setEnvGroups(loadCachedGroups(user));
+    setEnvGroups(groups);
     setCollapsedGroupIds(loadCollapsedGroupIds(user));
     if (!next.some((e) => e.id === ws.selectedEnvId)) ws.setSelectedEnvId(next[0]?.id ?? "");
   }, [user.tenant_id, user.user_id, user.nickname]);

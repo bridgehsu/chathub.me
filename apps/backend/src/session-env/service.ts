@@ -248,12 +248,47 @@ export async function listEnvironments(
   return rows.map(envDto);
 }
 
+/** 同用户同名非默认分组合并：环境迁到最早一条，删掉重复行。 */
+export async function dedupeNamedGroups(
+  prisma: PrismaClient,
+  tenantId: string,
+  userId: string
+): Promise<number> {
+  const rows = await prisma.sessionEnvGroup.findMany({
+    where: { tenantId, userId, isDefault: false },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, name: true }
+  });
+  const keepByName = new Map<string, string>();
+  const dupes: Array<{ id: string; keepId: string }> = [];
+  for (const row of rows) {
+    const key = row.name.trim().toLowerCase();
+    if (!key) continue;
+    const keepId = keepByName.get(key);
+    if (!keepId) {
+      keepByName.set(key, row.id);
+      continue;
+    }
+    dupes.push({ id: row.id, keepId });
+  }
+  for (const d of dupes) {
+    await prisma.accountEnv.updateMany({
+      where: { tenantId, groupId: d.id },
+      data: { groupId: d.keepId }
+    });
+    await prisma.sessionEnvGroup.delete({ where: { id: d.id } });
+  }
+  return dupes.length;
+}
+
 export async function bootstrapSessionEnv(
   prisma: PrismaClient,
   tenantId: string,
   userId: string
 ): Promise<{ groups: GroupDto[]; environments: EnvironmentDto[] }> {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
+  // 启动时清掉历史堆出来的同名分组（如大量「VIP 客户」）
+  await dedupeNamedGroups(prisma, tenantId, userId);
 
   // 把仍无分组的环境挂到默认分组
   await prisma.accountEnv.updateMany({

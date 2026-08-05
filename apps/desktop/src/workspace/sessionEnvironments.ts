@@ -157,6 +157,46 @@ function defaultLocalGroups(): Group[] {
   return [{ id: "g-default", name: "默认分组", isDefault: true }];
 }
 
+/** 侧栏/缓存按「同名只留一条」折叠；默认分组优先保留 isDefault。 */
+export function dedupeGroupsByName(groups: Group[]): Group[] {
+  const out: Group[] = [];
+  const seen = new Map<string, number>();
+  for (const g of groups) {
+    const key = g.name.trim().toLowerCase();
+    if (!key) continue;
+    const idx = seen.get(key);
+    if (idx == null) {
+      seen.set(key, out.length);
+      out.push(g);
+      continue;
+    }
+    // 后来的若是默认分组，替换先前的同名非默认
+    if (g.isDefault && !out[idx].isDefault) out[idx] = g;
+  }
+  return out;
+}
+
+/** 把会话环境的 groupId 映射到去重后仍存在的分组（同名落到保留 id）。 */
+export function remapEnvsToDedupedGroups(envs: SessionEnv[], groups: Group[], previousGroups: Group[]): SessionEnv[] {
+  const keepByName = new Map<string, string>();
+  for (const g of groups) {
+    const key = g.name.trim().toLowerCase();
+    if (key && !keepByName.has(key)) keepByName.set(key, g.id);
+  }
+  const idToKeep = new Map<string, string>();
+  for (const g of previousGroups) {
+    const key = g.name.trim().toLowerCase();
+    const keepId = keepByName.get(key);
+    if (keepId) idToKeep.set(g.id, keepId);
+  }
+  for (const g of groups) idToKeep.set(g.id, g.id);
+  const fallback = groups.find((g) => g.isDefault)?.id || groups[0]?.id;
+  return envs.map((e) => {
+    const mapped = idToKeep.get(e.groupId) || keepByName.get(e.groupId) || fallback || e.groupId;
+    return mapped === e.groupId ? e : { ...e, groupId: mapped };
+  });
+}
+
 export function loadCachedGroups(user: AuthUser): Group[] {
   if (typeof localStorage === "undefined") {
     return defaultLocalGroups();
@@ -167,7 +207,7 @@ export function loadCachedGroups(user: AuthUser): Group[] {
     if (!Array.isArray(parsed) || parsed.length === 0) {
       return defaultLocalGroups();
     }
-    return (parsed as unknown[])
+    const groups = (parsed as unknown[])
       .map((g: unknown): Group | null => {
         if (!g || typeof g !== "object") return null;
         const v = g as Record<string, unknown>;
@@ -177,6 +217,7 @@ export function loadCachedGroups(user: AuthUser): Group[] {
         return { id, name, isDefault: v.isDefault === true };
       })
       .filter((g): g is Group => g !== null);
+    return dedupeGroupsByName(groups);
   } catch {
     return defaultLocalGroups();
   }
@@ -184,7 +225,7 @@ export function loadCachedGroups(user: AuthUser): Group[] {
 
 export function saveCachedGroups(user: AuthUser, groups: Group[]): void {
   if (typeof localStorage === "undefined") return;
-  localStorage.setItem(groupsStorageKey(user), JSON.stringify(groups));
+  localStorage.setItem(groupsStorageKey(user), JSON.stringify(dedupeGroupsByName(groups)));
 }
 
 export function loadCollapsedGroupIds(user: AuthUser): Set<string> {
@@ -293,14 +334,16 @@ function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: Sess
   envs: SessionEnv[];
 } {
   const prevMap = new Map(previous.map((e) => [e.id, e]));
-  const groups = data.groups.map(groupFromDto);
+  const rawGroups = data.groups.map(groupFromDto);
+  const groups = dedupeGroupsByName(rawGroups);
   const envs = data.environments.map((e) => {
     if (e.fingerprint) saveFingerprintConfig(user, e.id, e.fingerprint);
     if (e.proxy) saveProxyConfig(user, e.id, e.proxy);
     if (e.protocol) saveProtocolConfig(user, e.id, e.protocol);
     return envFromDto(e, user, prevMap.get(e.id) ?? null);
   });
-  return { groups, envs: mergeLoginState(envs, previous) };
+  const remapped = remapEnvsToDedupedGroups(envs, groups, rawGroups);
+  return { groups, envs: mergeLoginState(remapped, previous) };
 }
 
 /**
