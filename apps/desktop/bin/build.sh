@@ -39,9 +39,18 @@ build_macos_dmg() {
     qa_args+=(--config.extraMetadata.qaCrashTestEnabled=true)
     echo "==> 构建 QA 崩溃测试包（正式包不会启用测试入口）"
   fi
-  # 本地无签名证书时跳过，避免 hdiutil/dmg 步骤异常
+  # 无 Developer ID 时用 ad-hoc 签名（identity=-）。M 系列未签名会报「已损坏」。
+  # 注意：网站下载仍带 quarantine，内网分发需用户执行 bin/fix-mac-quarantine.sh，或走 Apple 公证。
   export CSC_IDENTITY_AUTO_DISCOVERY=false
-  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch} "${qa_args[@]}"
+  # Prefer local Electron dist to avoid network download failures
+  local electron_dist=""
+  if [[ -d "${PROJECT_DIR}/node_modules/electron/dist/Electron.app" ]]; then
+    electron_dist="--config.electronDist=${PROJECT_DIR}/node_modules/electron/dist"
+  fi
+  # set -u 下空数组 "${qa_args[@]}" 会报 unbound variable
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --${arch} \
+    --config.mac.identity=- \
+    ${electron_dist} ${qa_args[@]+"${qa_args[@]}"}
 }
 
 build_macos_app() {
@@ -51,7 +60,14 @@ build_macos_app() {
     qa_args+=(--config.extraMetadata.qaCrashTestEnabled=true)
     echo "==> 构建 QA 崩溃测试包（正式包不会启用测试入口）"
   fi
-  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch} "${qa_args[@]}"
+  export CSC_IDENTITY_AUTO_DISCOVERY=false
+  local electron_dist=""
+  if [[ -d "${PROJECT_DIR}/node_modules/electron/dist/Electron.app" ]]; then
+    electron_dist="--config.electronDist=${PROJECT_DIR}/node_modules/electron/dist"
+  fi
+  NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch} \
+    --config.mac.identity=- \
+    ${electron_dist} ${qa_args[@]+"${qa_args[@]}"}
 }
 
 usage() {
