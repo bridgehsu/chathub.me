@@ -134,6 +134,38 @@ export interface Profile {
   agentNote: string;
 }
 
+/** 客户画像 AI 初始化状态（预留 AI 接入）。 */
+export type CustomerProfileAiInitStatus = "none" | "pending" | "done" | "manual";
+
+/** 后端/API 客户画像记录（snake_case 字段与 Profile 对齐）。 */
+export interface CustomerProfileRecord {
+  id?: string;
+  env_id: string;
+  platform: "whatsapp" | "telegram";
+  conversation_id: string;
+  conversation_id_masked?: string;
+  peer_name?: string | null;
+  name: string;
+  region: string;
+  language: string;
+  phone_masked: string;
+  email_masked: string;
+  summary: string;
+  tags: string[];
+  recharge_history_placeholder: string;
+  source: string;
+  risk: string;
+  ai_summary: string;
+  follow_ups: string[];
+  agent_note: string;
+  ai_init_status: CustomerProfileAiInitStatus;
+  ai_init_at?: string | null;
+  updated_by_user_id?: string | null;
+  updated_by_username?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface TranslationSettings {
   recvOn: boolean;
   sendOn: boolean;

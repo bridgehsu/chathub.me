@@ -106,6 +106,13 @@ interface HxWaBridge {
     proxyConfigured?: boolean;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
+  getActiveConversation(): Promise<{
+    ok: boolean;
+    conversation_id?: string;
+    peer_name?: string | null;
+    chat_type?: "direct" | "group";
+    reason?: string;
+  }>;
   runDiagnostic(): Promise<unknown>;
   bubble: {
     enable(): Promise<unknown>;
@@ -345,6 +352,13 @@ declare global {
       errorDesc?: string;
       proxyConfigured?: boolean;
       platform?: string;
+    }>;
+    getActiveConversation(): Promise<{
+      ok: boolean;
+      conversation_id?: string;
+      peer_name?: string | null;
+      chat_type?: "direct" | "group";
+      reason?: string;
     }>;
     enabled(): Promise<{ enabled?: boolean }>;
     onStatus(cb: (s: {

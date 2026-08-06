@@ -66,7 +66,7 @@ import {
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
 import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
-import { defaultTranslationSettings } from "@hx/mock-data";
+import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
 import type { FingerprintSnapshot } from "../api/sessionEnvApi";
@@ -1656,7 +1656,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         {ws.activePanel === "translation" && (
           <TranslationPanel accountEnvId={ws.selectedEnvId} platform={activePlatform} />
         )}
-        {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
+        {ws.activePanel === "profile" && (
+          <ProfilePanel
+            accountEnvId={ws.selectedEnvId}
+            platform={activePlatform}
+            conversationId={ws.selectedConversationId}
+            peerName={conversationItems.find((c) => c.id === ws.selectedConversationId)?.peerName}
+            waMode={waMode}
+          />
+        )}
         {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
         {ws.activePanel === "material" && (

@@ -114,6 +114,10 @@ import {
   buildTgTakeoverMaskClearInjection
 } from "./tg-takeover-mask.js";
 import {
+  buildWaActiveConversationInjection,
+  buildTgActiveConversationInjection
+} from "./active-conversation.js";
+import {
   buildSendGuardEnableInjection,
   buildSendGuardDisableInjection,
   buildSendGuardStatusInjection,
@@ -2930,6 +2934,15 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:tg:reload", async () => reloadTelegram());
   ipcMain.handle("hx:tg:get-status", async () => getTelegramStatus());
+  ipcMain.handle("hx:tg:get-active-conversation", async () => {
+    const wc = getActiveTelegramWebContents();
+    if (!wc || wc.isDestroyed()) return { ok: false, reason: "tg_not_open" };
+    try {
+      return await wc.executeJavaScript(buildTgActiveConversationInjection(), true);
+    } catch {
+      return { ok: false, reason: "exec_failed" };
+    }
+  });
   ipcMain.handle("hx:tg:close-environment", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : undefined;
@@ -3719,6 +3732,16 @@ function registerIpc(): void {
       proxyConfigured: entry?.proxyConfigured ?? waProxyConfigured(),
       fingerprint_runtime: entry?.fingerprintRuntime ?? null
     };
+  });
+
+  ipcMain.handle("hx:wa:get-active-conversation", async () => {
+    const wc = waView?.webContents;
+    if (!wc || wc.isDestroyed()) return { ok: false, reason: "wa_not_open" };
+    try {
+      return await wc.executeJavaScript(buildWaActiveConversationInjection(), true);
+    } catch {
+      return { ok: false, reason: "exec_failed" };
+    }
   });
 
   ipcMain.handle("hx:wa:sync-login-state", async (_e, payload: unknown) => {

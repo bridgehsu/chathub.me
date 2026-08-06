@@ -65,6 +65,7 @@ const wa = {
   openDevTools: () => ipcRenderer.send("hx:wa:open-devtools"),
   clearSession: () => ipcRenderer.invoke("hx:wa:clear-session", { confirm: true }),
   getStatus: () => ipcRenderer.invoke("hx:wa:get-status"),
+  getActiveConversation: () => ipcRenderer.invoke("hx:wa:get-active-conversation"),
   syncLoginState: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-login-state", env),
   syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
@@ -219,6 +220,7 @@ const tg = {
   setVisible: (v: boolean) => ipcRenderer.send("hx:tg:set-visible", v),
   reload: () => ipcRenderer.invoke("hx:tg:reload"),
   getStatus: () => ipcRenderer.invoke("hx:tg:get-status"),
+  getActiveConversation: () => ipcRenderer.invoke("hx:tg:get-active-conversation"),
   enabled: () => ipcRenderer.invoke("hx:tg:enabled"),
   onStatus: (cb: (s: WaStatus & { platform?: string }) => void) => {
     const handler = (_e: unknown, s: WaStatus & { platform?: string }) => cb(s);

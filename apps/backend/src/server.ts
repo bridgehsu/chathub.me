@@ -20,6 +20,7 @@ import { imRoutes } from "./im/routes.js";
 import { imAttachmentRoutes } from "./im/attachments.js";
 import { realtimeRoutes } from "./im/realtime.js";
 import { assignmentRoutes } from "./assignment/routes.js";
+import { customerProfileRoutes } from "./customer-profile/routes.js";
 import { releaseRoutes } from "./releases/routes.js";
 import { releaseArtifactRoutes } from "./releases/artifacts.js";
 import { updateStreamRoutes } from "./releases/stream.js";
@@ -117,6 +118,7 @@ export async function buildServer(_config: AppConfig): Promise<FastifyInstance> 
   void app.register(qualityRoutes);
   void app.register(imRoutes);
   void app.register(assignmentRoutes);
+  void app.register(customerProfileRoutes);
 
   void app.register(imAttachmentRoutes);
   void app.register(releaseArtifactRoutes);
