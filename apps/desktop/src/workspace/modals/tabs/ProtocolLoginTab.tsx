@@ -1,4 +1,4 @@
-import { Switch, Input, Alert, Button } from "@hx/ui";
+import { Textarea, Alert, Button } from "@hx/ui";
 import type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 
 export type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
@@ -49,25 +49,24 @@ export function ProtocolLoginTab({
           </Button>
         </div>
       ) : null}
-      <div className="hx-panel-row" style={{ marginBottom: "var(--hx-space-3)" }}>
-        <span>启用协议号登录</span>
-        <Switch
-          checked={value.enabled}
-          onChange={(enabled) => onChange({ ...value, enabled })}
-          label="启用协议号登录"
-        />
-      </div>
       <Alert tone="info">
-        默认会为本会话生成 32 位协议号。若要复制已有会话，请开启复用并粘贴该会话的协议号；指纹和代理配置会一并复制。
+        粘贴已有会话的 32 位协议号即可使用协议号登录；清空输入框则按普通新会话创建。
       </Alert>
-      <div className="hx-form-grid" style={{ marginTop: "var(--hx-space-3)", opacity: value.enabled ? 1 : 0.5 }}>
-        <Input
+      <div className="hx-form-grid hx-form-grid--full" style={{ marginTop: "var(--hx-space-3)" }}>
+        <Textarea
           label="协议号"
           value={value.protocol_code || ""}
           placeholder="粘贴 32 位协议号"
           maxLength={32}
-          disabled={!value.enabled}
-          onChange={(e) => onChange({ ...value, protocol_code: e.currentTarget.value.trim().toLowerCase() || undefined })}
+          rows={3}
+          onChange={(e) => {
+            const protocolCode = e.currentTarget.value.trim().toLowerCase();
+            onChange({
+              ...value,
+              protocol_code: protocolCode || undefined,
+              enabled: /^[a-f0-9]{32}$/.test(protocolCode)
+            });
+          }}
         />
       </div>
     </div>

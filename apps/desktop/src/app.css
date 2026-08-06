@@ -1088,6 +1088,7 @@ html, body, #root { height: 100%; margin: 0; }
   flex-wrap: wrap;
 }
 .hx-wa__meta { color: var(--hx-text-muted); font-size: var(--hx-fs-12); display: flex; gap: var(--hx-space-2); min-width: 0; }
+.hx-wa__protocol-button .hx-badge { min-width: 88px; justify-content: center; }
 .hx-wa__meta b { color: var(--hx-text-secondary); font-weight: var(--hx-fw-regular); }
 .hx-wa__spacer { flex: 1; }
 .hx-wa__region {

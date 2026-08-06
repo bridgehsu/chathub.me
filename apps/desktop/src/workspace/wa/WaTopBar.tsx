@@ -71,6 +71,7 @@ export const WaTopBar = ({
       </span>
       {protocolKey ? (
         <span
+          className="hx-wa__protocol-button"
           role="button"
           tabIndex={0}
           title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
