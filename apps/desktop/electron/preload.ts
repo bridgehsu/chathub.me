@@ -48,6 +48,8 @@ type WaEnvironment = {
   };
   session_name?: string;
   source_path?: string;
+  /** 远端环境包的分区 32 位随机码；主进程下载后按普通环境包导入。 */
+  remote_partition_random_key?: string;
 };
 
 const wa = {
@@ -76,7 +78,7 @@ const wa = {
   syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-partition-snapshot", env),
   exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:export-partition-snapshot", env),
   pickEnvBundle: () => ipcRenderer.invoke("hx:wa:pick-env-bundle"),
-  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string }) =>
+  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string; remote_partition_random_key?: string }) =>
     ipcRenderer.invoke("hx:wa:import-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
   runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),

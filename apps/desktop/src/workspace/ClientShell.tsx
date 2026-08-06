@@ -307,6 +307,11 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const launchNewSession = async (payload: SessionLaunchPayload) => {
+    const remotePartitionKey = (payload.protocol.protocol_code || "").trim().toLowerCase();
+    if (payload.protocol.enabled && /^[a-f0-9]{32}$/.test(remotePartitionKey)) {
+      await restoreSessionFromEnvBundle(payload.groupId, remotePartitionKey);
+      return;
+    }
     try {
       const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
       const targetGroupId =
@@ -341,22 +346,22 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
   };
 
-  /** 新增会话 · 协议号登录 Tab：从本地环境包恢复（对齐 example「从环境包恢复」）。 */
-  const restoreSessionFromEnvBundle = async (groupId?: string) => {
+  /** 新增会话：从本地环境包或分区随机码对应的远端环境包恢复。 */
+  const restoreSessionFromEnvBundle = async (groupId?: string, remotePartitionKey?: string) => {
     const wa = window.hx?.wa;
-    if (!wa?.pickEnvBundle || !wa?.importPartitionSnapshot) {
+    if (!wa?.importPartitionSnapshot || (!remotePartitionKey && !wa.pickEnvBundle)) {
       window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
       return;
     }
     setRestoreFromBundleBusy(true);
     try {
-      const picked = await wa.pickEnvBundle();
-      if (!picked?.ok) {
-        const error = picked && "error" in picked ? picked.error : "pick_failed";
+      const picked = remotePartitionKey ? null : await wa.pickEnvBundle!();
+      if (picked && !picked.ok) {
+        const error = "error" in picked ? picked.error : "pick_failed";
         window.alert(`从环境包恢复失败：${error}`);
         return;
       }
-      if ("canceled" in picked && picked.canceled) return;
+      if (picked && "canceled" in picked && picked.canceled) return;
 
       const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
       const targetGroupId =
@@ -364,7 +369,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
       const rawFp =
-        picked.fingerprint && typeof picked.fingerprint === "object"
+        picked?.fingerprint && typeof picked.fingerprint === "object"
           ? (picked.fingerprint as unknown as FingerprintConfig)
           : null;
       const fingerprint: FingerprintConfig =
@@ -377,7 +382,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           : createFingerprintConfig();
 
       const rawProxy =
-        picked.proxy && typeof picked.proxy === "object"
+        picked?.proxy && typeof picked.proxy === "object"
           ? (picked.proxy as unknown as ProxyConfig)
           : null;
       const proxy: ProxyConfig =
@@ -404,7 +409,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         user_id: user.user_id,
         account_env_id: result.nextEnv.id,
         partition_persist_key: result.partitionPersistKey,
-        source_path: picked.path
+        ...(remotePartitionKey
+          ? { remote_partition_random_key: remotePartitionKey }
+          : { source_path: picked!.path })
       });
       if (!imported?.ok) {
         const error = imported && "error" in imported ? imported.error : "import_failed";
@@ -424,13 +431,25 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         return;
       }
 
+      const importedFingerprint =
+        imported.fingerprint && typeof imported.fingerprint === "object"
+          ? ({ ...createFingerprintConfig(), ...(imported.fingerprint as FingerprintConfig), snapshot: (imported.fingerprint as FingerprintConfig).snapshot ?? createFingerprintSnapshot() } as FingerprintConfig)
+          : fingerprint;
+      const importedProxy =
+        imported.proxy && typeof imported.proxy === "object"
+          ? ({ ...createProxyConfig(), ...(imported.proxy as ProxyConfig) } as ProxyConfig)
+          : proxy;
+      const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: importedFingerprint };
+      const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: importedProxy };
+      saveFingerprintConfig(user, result.nextEnv.id, importedFingerprint);
+      saveProxyConfig(user, result.nextEnv.id, importedProxy);
       const persistName = result.partitionPersistKey;
 
       // 一次 flush：envs + persist key + 选中，避免选中时 sessionEnvs 尚未包含新会话而落到旧环境。
       flushSync(() => {
         setSessionEnvs(result.nextEnvs);
-        setFingerprintConfigs(result.fingerprintConfigs);
-        setProxyConfigs(result.proxyConfigs);
+        setFingerprintConfigs(nextFingerprintConfigs);
+        setProxyConfigs(nextProxyConfigs);
         setProtocolConfigs(result.protocolConfigs);
         setPartitionPersistKeys(result.partitionPersistKeys);
         ws.setSelectedEnvId(result.nextEnv.id);
@@ -451,8 +470,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         account_env_id: result.nextEnv.id,
         partition_persist_key: persistName,
         access_token: token,
-        fingerprint: result.fingerprintConfigs[result.nextEnv.id] || fingerprint,
-        proxy: result.proxyConfigs[result.nextEnv.id] || proxy
+        fingerprint: nextFingerprintConfigs[result.nextEnv.id] || fingerprint,
+        proxy: nextProxyConfigs[result.nextEnv.id] || proxy
       });
       wa.setVisible(true);
       await waitForShellPaint();
@@ -467,8 +486,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       const okMsg =
         idbBytes !== null
-          ? `已从环境包恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
-          : "已从环境包恢复。";
+          ? `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
+          : `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复。`;
       if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
         window.alert(`${okMsg}\n但 WhatsApp 视图打开失败，请点侧栏该会话或「重新加载」。`);
       } else {

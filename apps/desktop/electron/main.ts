@@ -3998,6 +3998,34 @@ function registerIpc(): void {
     const sourcePath =
       typeof raw.source_path === "string" && raw.source_path.trim() ? raw.source_path.trim() : "";
     let sourceFile = sourcePath;
+    let remoteTmpRoot: string | null = null;
+    const remotePartitionKey =
+      typeof raw.remote_partition_random_key === "string"
+        ? raw.remote_partition_random_key.trim().toLowerCase()
+        : "";
+    if (!sourceFile && remotePartitionKey) {
+      if (!/^[a-f0-9]{32}$/.test(remotePartitionKey)) {
+        return { ok: false, error: "invalid_partition_random_key" };
+      }
+      const token =
+        typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+      if (!token) return { ok: false, error: "missing_access_token" };
+      partitionSnapshotReport("downloading");
+      try {
+        const response = await fetch(
+          `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(remotePartitionKey)}`,
+          { headers: { authorization: `Bearer ${token}` } }
+        );
+        if (!response.ok) return { ok: false, error: response.status === 404 ? "remote_snapshot_not_found" : `download_http_${response.status}` };
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length === 0) return { ok: false, error: "remote_snapshot_empty" };
+        remoteTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-import-"));
+        sourceFile = path.join(remoteTmpRoot, "snapshot.waenv.tgz");
+        fs.writeFileSync(sourceFile, bytes);
+      } catch (error) {
+        return { ok: false, error: `remote_download_${error instanceof Error ? error.name : "failed"}` };
+      }
+    }
     if (!sourceFile) {
       const pick = await dialog.showOpenDialog(win, {
         title: "选择环境包 / Partition 快照",
@@ -4052,6 +4080,10 @@ function registerIpc(): void {
       const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
       partitionSnapshotReport("import_failed", reason);
       return { ok: false, error: reason || "import_failed" };
+    } finally {
+      if (remoteTmpRoot) {
+        try { fs.rmSync(remoteTmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
     }
   });
 

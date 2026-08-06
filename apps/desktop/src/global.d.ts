@@ -43,6 +43,8 @@ type HxWaEnvironment = {
   session_name?: string;
   /** 已选文件路径时跳过二次选文件对话框（导入）。 */
   source_path?: string;
+  /** 从后端按该 32 位分区随机码下载环境包后导入。 */
+  remote_partition_random_key?: string;
 };
 
 type HxCanceledOk = { ok: true; canceled: true };

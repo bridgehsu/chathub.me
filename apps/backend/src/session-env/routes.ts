@@ -4,7 +4,7 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { getObjectStream, publicUrl, uploadObject } from "../media/minio.js";
+import { publicUrl, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -227,13 +227,17 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
   app.get("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
     const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
     if (!partitionKey.success) return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
-    const u = req.user!;
     try {
-      const stream = await getObjectStream(partitionSnapshotObjectKey(u.tenant_id, partitionKey.data));
-      return reply
-        .header("content-type", "application/gzip")
-        .send(stream);
-    } catch {
+      const mapping = await prisma.partitionSnapshotFile.findUnique({
+        where: { partitionRandomKey: partitionKey.data },
+        select: { fileUrl: true }
+      });
+      if (!mapping?.fileUrl) {
+        return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+      }
+      return reply.redirect(mapping.fileUrl);
+    } catch (error) {
+      req.log.warn({ reqId: req.id, error_name: error instanceof Error ? error.name : "Error" }, "partition_snapshot_mapping_lookup_failed");
       return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
     }
   });
