@@ -68,11 +68,11 @@ import {
   clearFingerprintDirty,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
-import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, savePartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
-import type { FingerprintSnapshot } from "../api/sessionEnvApi";
+import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig } from "../api/sessionEnvApi";
 import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
@@ -272,6 +272,20 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.setSelectedEnvId(envs[0]?.id ?? "");
   }, [activePlatform, sessionEnvs, ws.selectedEnvId, ws]);
 
+  // 旧会话尚无 partition 绑定时：按历史哈希规则一次性迁移，保留已登录分区。
+  useEffect(() => {
+    if (!selectedAccountEnvId) return;
+    if (partitionPersistKeys[selectedAccountEnvId]) return;
+    let cancelled = false;
+    void migrateLegacyPartitionPersistKey(user, selectedAccountEnvId, activePlatform).then((key) => {
+      if (cancelled || !key) return;
+      setPartitionPersistKeys(loadPartitionPersistKeys(user));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedAccountEnvId, activePlatform, partitionPersistKeys]);
+
   const refreshLocalConfigs = () => {
     setFingerprintConfigs(loadFingerprintConfigs(user));
     setProxyConfigs(loadProxyConfigs(user));
@@ -311,6 +325,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       setFingerprintConfigs(result.fingerprintConfigs);
       setProxyConfigs(result.proxyConfigs);
       setProtocolConfigs(result.protocolConfigs);
+      setPartitionPersistKeys(result.partitionPersistKeys);
       ws.setSelectedEnvId(result.nextEnv.id);
       resetSessionConfigUi();
     } catch (error) {
@@ -350,9 +365,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
       const rawFp =
         picked.fingerprint && typeof picked.fingerprint === "object"
-          ? (picked.fingerprint as ReturnType<typeof createFingerprintConfig>)
+          ? (picked.fingerprint as unknown as FingerprintConfig)
           : null;
-      const fingerprint: ReturnType<typeof createFingerprintConfig> =
+      const fingerprint: FingerprintConfig =
         rawFp && typeof rawFp.os === "string"
           ? {
               ...createFingerprintConfig(),
@@ -363,9 +378,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       const rawProxy =
         picked.proxy && typeof picked.proxy === "object"
-          ? (picked.proxy as ReturnType<typeof createProxyConfig>)
+          ? (picked.proxy as unknown as ProxyConfig)
           : null;
-      const proxy =
+      const proxy: ProxyConfig =
         rawProxy && typeof rawProxy.enabled === "boolean"
           ? { ...createProxyConfig(), ...rawProxy }
           : createProxyConfig();
@@ -385,12 +400,14 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       setFingerprintConfigs(result.fingerprintConfigs);
       setProxyConfigs(result.proxyConfigs);
       setProtocolConfigs(result.protocolConfigs);
+      setPartitionPersistKeys(result.partitionPersistKeys);
 
-      // 关键：不传 protocol_account_id，partition = hash(tenant|user|accountEnvId)。
+      // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
       const imported = await wa.importPartitionSnapshot({
         tenant_id: user.tenant_id,
         user_id: user.user_id,
         account_env_id: result.nextEnv.id,
+        partition_persist_key: result.partitionPersistKey,
         source_path: picked.path
       });
       if (!imported?.ok) {
@@ -411,15 +428,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         return;
       }
 
-      const persistName =
-        "partition" in imported && typeof imported.partition === "string"
-          ? imported.partition.replace(/^persist:/, "")
-          : "";
-      if (!persistName) {
-        window.alert("导入成功但未返回 partition，请重启桌面端后重试");
-        return;
-      }
-      savePartitionPersistKey(user, result.nextEnv.id, persistName);
+      const persistName = result.partitionPersistKey;
 
       // 关键：先关弹窗并选中会话，再 openEnvironment。
       // 若在 sessionConfigOpen 时 open，主进程会把视图 detach/0 尺寸；再叠加 alert 阻塞布局 → 中间空白。

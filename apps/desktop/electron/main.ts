@@ -6,11 +6,8 @@ import * as os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
 import {
-  extractPartitionSnapshot,
   importPartitionFromArchive,
   packEnvBundle,
-  packPartitionSnapshot,
-  partitionIndexedDbBytes,
   partitionStoragePath,
   peekEnvBundleArchive,
   purgePartitionStorage
@@ -213,9 +210,6 @@ let openShellDevToolsFn: (() => void) | null = null;
 /** 递增序号：丢弃隐藏后迟到的 set-bounds，避免 Mac 上幽灵容器。 */
 let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
-let lastPartitionSnapshotError: string | undefined;
-/** 当前正在进行的 partition 快照上传 Promise；重启前用于等待其完成。 */
-let inflightPartitionUpload: Promise<boolean> | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
 interface CachedWaView {
@@ -1914,6 +1908,23 @@ function stableEnvironmentHash(parts: string[]): string {
   return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
 }
 
+function parseEnvProxy(p: Record<string, unknown>): EnvProxyConfig | undefined {
+  const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
+  if (!proxyRaw) return undefined;
+  return {
+    enabled: proxyRaw.enabled === true,
+    type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
+    host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
+    port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
+    username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
+    password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
+  };
+}
+
+/**
+ * Partition 仅认本机绑定名 `partition_persist_key`（创建会话时 32 hex 随机，或环境包恢复写入）。
+ * 不再用协议号推导 partition；跨设备恢复走独立 IPC（环境包导入 / 协议快照同步），不在 open 里做。
+ */
 function normalizeEnvironmentPayload(payload: unknown): {
   partition: string;
   environmentHash: string;
@@ -1925,61 +1936,36 @@ function normalizeEnvironmentPayload(payload: unknown): {
   const p = payload as Record<string, unknown>;
   const tenantId = typeof p.tenant_id === "string" ? p.tenant_id.trim() : "";
   const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
-  const accountEnvId = typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
+  const accountEnvId =
+    typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
   if (!tenantId || !userId) return null;
 
-  // 环境包恢复等场景：显式绑定本机 partition（最高优先级，对齐 example 固定 partition 名）。
+  const fingerprint =
+    p.fingerprint && typeof p.fingerprint === "object"
+      ? (p.fingerprint as Record<string, unknown>)
+      : undefined;
+  const proxy = parseEnvProxy(p);
+
   const persistKeyRaw =
     typeof p.partition_persist_key === "string" ? p.partition_persist_key.trim() : "";
-  if (persistKeyRaw) {
-    const name = persistKeyRaw.startsWith("persist:") ? persistKeyRaw.slice("persist:".length) : persistKeyRaw;
-    if (!name) return null;
-    const environmentHash = name.startsWith("hx-whatsapp-")
-      ? name.slice("hx-whatsapp-".length)
-      : name.startsWith("hx-telegram-")
-        ? name.slice("hx-telegram-".length)
-        : name;
-    const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
-    const proxy: EnvProxyConfig | undefined = proxyRaw
-      ? {
-          enabled: proxyRaw.enabled === true,
-          type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
-          host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
-          port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
-          username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
-          password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
-        }
-      : undefined;
-    return {
-      partition: `persist:${name}`,
-      environmentHash: environmentHash || stableEnvironmentHash([tenantId, userId, accountEnvId]),
-      accountEnvId,
-      fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
-      proxy
-    };
-  }
+  if (!persistKeyRaw) return null;
 
-  // 指定会话环境复制码时，以该 32 位随机码计算 partition，使复制的环境共享本机登录态。
-  const protocolAccountId = typeof p.protocol_account_id === "string" ? p.protocol_account_id.trim() : "";
-  const environmentHash = protocolAccountId
-    ? stableEnvironmentHash([tenantId, userId, protocolAccountId])
-    : stableEnvironmentHash([tenantId, userId, accountEnvId]);
-  const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
-  const proxy: EnvProxyConfig | undefined = proxyRaw
-    ? {
-        enabled: proxyRaw.enabled === true,
-        type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
-        host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
-        port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
-        username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
-        password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
-      }
-    : undefined;
+  const name = persistKeyRaw.startsWith("persist:")
+    ? persistKeyRaw.slice("persist:".length)
+    : persistKeyRaw;
+  if (!name) return null;
+
+  const environmentHash = name.startsWith("hx-whatsapp-")
+    ? name.slice("hx-whatsapp-".length)
+    : name.startsWith("hx-telegram-")
+      ? name.slice("hx-telegram-".length)
+      : name;
+
   return {
-    partition: WA_PARTITION_PREFIX + environmentHash,
-    environmentHash,
+    partition: `persist:${name}`,
+    environmentHash: environmentHash || name,
     accountEnvId,
-    fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
+    fingerprint,
     proxy
   };
 }
@@ -1987,29 +1973,6 @@ function normalizeEnvironmentPayload(payload: unknown): {
 function loginStateApiBase(raw: Record<string, unknown>): string {
   const explicit = typeof raw.api_base_url === "string" ? raw.api_base_url.trim().replace(/\/$/, "") : "";
   return explicit || backendBaseUrl();
-}
-
-async function restoreWhatsAppLoginState(partition: string, raw: Record<string, unknown>): Promise<boolean> {
-  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
-  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  if (!/^[a-fA-F0-9]{32}$/.test(code) || !token) return false;
-  try {
-    const res = await fetch(`${loginStateApiBase(raw)}/session-env/login-state/${encodeURIComponent(code)}`, {
-      headers: { authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) return false;
-    const body = await res.json() as { data?: { cookies?: unknown[] } };
-    const cookies = body.data?.cookies;
-    if (!Array.isArray(cookies)) return false;
-    const ses = session.fromPartition(partition);
-    for (const item of cookies) {
-      if (!item || typeof item !== "object") continue;
-      const c = item as Record<string, unknown>;
-      if (typeof c.url !== "string" || typeof c.name !== "string" || typeof c.value !== "string") continue;
-      await ses.cookies.set(c as unknown as Electron.CookiesSetDetails);
-    }
-    return cookies.length > 0;
-  } catch { return false; }
 }
 
 async function uploadWhatsAppLoginState(partition: string, raw: Record<string, unknown>): Promise<boolean> {
@@ -2034,76 +1997,69 @@ async function uploadWhatsAppLoginState(partition: string, raw: Record<string, u
 }
 
 function partitionSnapshotReport(state: string, reason?: string): void {
-  if (reason) lastPartitionSnapshotError = reason;
   win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason });
 }
 
-/** 对齐 example/partition.cjs：先复制再打包，保留 IndexedDB MANIFEST/CURRENT/.ldb。 */
-async function uploadPartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
+/**
+ * 将当前环境以与本地导出完全相同的 .waenv.tgz 格式上传。
+ * 以 partition_persist_key 作为远端文件键；不查询协议号。
+ */
+async function uploadPartitionSnapshotRemote(
+  partition: string,
+  raw: Record<string, unknown>
+): Promise<{ ok: boolean; error?: string }> {
   partitionSnapshotReport("uploading");
-  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+  const partitionKey = typeof raw.partition_persist_key === "string"
+    ? raw.partition_persist_key.trim().replace(/^persist:/, "")
+    : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  if (!partitionStoragePath(partition)) {
-    partitionSnapshotReport("upload_failed", "step_1_partition_path_unavailable");
-    return false;
-  }
-  if (!/^[a-fA-F0-9]{32}$/.test(code)) {
-    partitionSnapshotReport("upload_failed", "invalid_protocol_code");
-    return false;
-  }
-  if (!token) {
-    partitionSnapshotReport("upload_failed", "missing_access_token");
-    return false;
-  }
+  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(partitionKey)) return { ok: false, error: "invalid_partition_key" };
+  if (!token) return { ok: false, error: "missing_access_token" };
 
   let tmpRoot: string | null = null;
   try {
-    partitionSnapshotReport("uploading", "step_2_packing_partition");
-    const packed = await packPartitionSnapshot(partition);
-    tmpRoot = packed.tmpRoot;
-    const bytes = fs.readFileSync(packed.file);
-    partitionSnapshotReport("uploading", `step_3_archive_ready_${bytes.length}_bytes`);
-
+    // 与本地导出一致，先将 Cookie / IndexedDB 等内存状态落盘。
+    await session.fromPartition(partition).flushStorageData();
+    await new Promise<void>((resolve) => setTimeout(resolve, 400));
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-bundle-"));
+    const file = path.join(tmpRoot, "snapshot.waenv.tgz");
+    await packEnvBundle(partition, file, {
+      fingerprint: raw.fingerprint && typeof raw.fingerprint === "object" ? raw.fingerprint as Record<string, unknown> : null,
+      proxy: raw.proxy && typeof raw.proxy === "object" ? raw.proxy as Record<string, unknown> : null,
+      sessionName: typeof raw.session_name === "string" ? raw.session_name.trim() : undefined,
+      accountEnvId: typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : undefined
+    });
+    const bytes = fs.readFileSync(file);
     const form = new FormData();
     form.append("platform", process.platform);
-    form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.tgz");
+    form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.waenv.tgz");
     const res = await fetch(
-      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`,
+      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}`,
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
     );
     if (res.ok) {
-      partitionSnapshotReport("synced", "step_4_upload_ok");
-      return true;
+      partitionSnapshotReport("synced", "remote_upload_ok");
+      return { ok: true };
     }
-    let backendError = "unknown";
+    let reason = `http_${res.status}`;
     try {
-      const body = (await res.json()) as { error?: unknown; message?: unknown };
-      backendError = String(body.error || body.message || "unknown")
-        .replace(/[^a-zA-Z0-9_.-]/g, "_")
-        .slice(0, 80);
-    } catch {
-      /* non-JSON */
-    }
-    partitionSnapshotReport("upload_failed", `step_4_http_${res.status}_${backendError}`);
-    return false;
+      const body = await res.json() as { error?: unknown };
+      reason = `${reason}_${String(body.error || "unknown").replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80)}`;
+    } catch { /* non-JSON response */ }
+    partitionSnapshotReport("upload_failed", reason);
+    return { ok: false, error: reason };
   } catch (error) {
-    const detail = error instanceof Error ? `${error.name}_${error.message}` : "unknown";
-    partitionSnapshotReport(
-      "upload_failed",
-      `step_2_or_4_exception_${detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160)}`
-    );
-    return false;
+    const reason = `upload_exception_${error instanceof Error ? error.name : "unknown"}`;
+    partitionSnapshotReport("upload_failed", reason);
+    return { ok: false, error: reason };
   } finally {
     if (tmpRoot) {
-      try {
-        fs.rmSync(tmpRoot, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
+      try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 }
 
+/** 对齐 example/partition.cjs：先复制再打包，保留 IndexedDB MANIFEST/CURRENT/.ldb。 */
 /**
  * 对齐 example/main.cjs sessions:export + env-bundle.cjs：
  * 保存对话框 → flush → 关闭视图 → 导出 meta + fingerprint + partition。
@@ -2121,7 +2077,15 @@ async function exportPartitionSnapshotLocal(
   if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
   if (!partitionStoragePath(partition)) return { ok: false, error: "partition_path_unavailable" };
 
-  const defaultName = `wa-env-${(opts.accountEnvId || "session").slice(0, 24)}.waenv.tgz`;
+  const partitionKey = partition
+    .replace(/^persist:/, "")
+    .replace(/^hx-(?:whatsapp|telegram)-/, "")
+    .trim()
+    .toLowerCase();
+  const filenameKey = /^[a-f0-9]{32}$/.test(partitionKey)
+    ? partitionKey
+    : (opts.accountEnvId || "session").slice(0, 24);
+  const defaultName = `wa-env-${filenameKey}.waenv.tgz`;
   const save = await dialog.showSaveDialog(win, {
     title: "导出环境包（指纹 + Partition）",
     defaultPath: path.join(app.getPath("downloads"), defaultName),
@@ -2172,55 +2136,6 @@ async function exportPartitionSnapshotLocal(
     const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
     partitionSnapshotReport("export_failed", reason);
     return { ok: false, error: reason || "export_failed" };
-  }
-}
-
-/** 对齐 example/partition.cjs：解压前勿 fromPartition；恢复后校验 IndexedDB。 */
-async function restorePartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
-  const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
-  const token =
-    typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  if (!partitionStoragePath(partition) || !/^[a-fA-F0-9]{32}$/.test(code) || !token) {
-    partitionSnapshotReport("restore_failed", "invalid_restore_request");
-    return false;
-  }
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-"));
-  const file = path.join(tmpRoot, "snapshot.tgz");
-  try {
-    partitionSnapshotReport("downloading");
-    const res = await fetch(
-      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`,
-      { headers: { authorization: `Bearer ${token}` } }
-    );
-    if (!res.ok) {
-      partitionSnapshotReport("restore_failed", `download_http_${res.status}`);
-      return false;
-    }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    const hash = res.headers.get("x-hx-snapshot-sha256");
-    if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) {
-      partitionSnapshotReport("restore_failed", "snapshot_hash_mismatch");
-      return false;
-    }
-    partitionSnapshotReport("restoring");
-    fs.writeFileSync(file, bytes);
-    await extractPartitionSnapshot(partition, file);
-    partitionSnapshotReport("restored");
-    return true;
-  } catch (error) {
-    const reason =
-      error instanceof Error && error.message
-        ? `restore_exception_${error.message.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80)}`
-        : `restore_exception_${error instanceof Error ? error.name : "unknown"}`;
-    partitionSnapshotReport("restore_failed", reason);
-    return false;
-  } finally {
-    try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
   }
 }
 
@@ -3691,12 +3606,8 @@ function registerIpc(): void {
       .update(envProxyToRaw(env.proxy) || "off")
       .digest("hex")
       .slice(0, 12);
-    // 协议号会话：复制码相同时共享同一 environmentHash
-    // 和 Electron session partition。无需因指纹 digest 不同而 rebuild——共享会话以首次配置的指纹为准。
-    const rawPayload = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
-    const hasProtocolAccountId = typeof rawPayload.protocol_account_id === "string" && rawPayload.protocol_account_id.trim().length > 0;
     let cached = cachedWaViews.get(env.environmentHash);
-    if (cached && cached.fingerprintDigest !== nextDigest && !hasProtocolAccountId) {
+    if (cached && cached.fingerprintDigest !== nextDigest) {
       diagLog("wa_environment_fingerprint_changed_rebuild", {
         environment_hash: env.environmentHash,
         prev_digest: cached.fingerprintDigest,
@@ -3706,23 +3617,6 @@ function registerIpc(): void {
       destroyCachedWaView(cached);
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       cached = undefined;
-    }
-    // 新设备 / 协议号复用：仅当本机该 partition 尚无可用 IndexedDB 时，才拉云端快照。
-    // 本地「从环境包恢复」写入后禁止云端覆盖（曾出现 rmSync 后再校验失败，登录态被清空）。
-    if (!cached) {
-      const localIdbBytes = partitionIndexedDbBytes(env.partition);
-      if (localIdbBytes < 1024) {
-        const snapshotRestored = await restorePartitionSnapshot(env.partition, rawPayload);
-        if (!snapshotRestored) {
-          await restoreWhatsAppLoginState(env.partition, rawPayload);
-        }
-      } else {
-        diagLog("wa_skip_cloud_partition_restore_local_indexeddb", {
-          environment_hash: env.environmentHash,
-          idb_bytes: localIdbBytes,
-          no_chat_text_logged: true
-        });
-      }
     }
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
     const seedArchiveFromOpen = (): void => {
@@ -3926,25 +3820,15 @@ function registerIpc(): void {
     const saved = await uploadWhatsAppLoginState(env.partition, raw);
     return { ok: saved };
   });
+
   ipcMain.handle("hx:wa:sync-partition-snapshot", async (_e, payload: unknown) => {
     const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const env = normalizeEnvironmentPayload(raw);
     if (!env) return { ok: false, error: "invalid_environment" };
-    // 优先用当前 WebView 实际运行的 partition，而不是用 protocol_account_id 重新计算。
-    // 场景：普通创建会话扫码登录后再配置协议号时，WebView 的 partition 基于 account_env_id，
-    // 而 protocol_account_id 会计算出不同的 partition（目录为空），上传会得到空快照。
-    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
-    const runningEntry = accountEnvId
-      ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
-      : undefined;
-    const actualPartition = runningEntry?.partition ?? env.partition;
-    const uploadPromise = uploadPartitionSnapshot(actualPartition, raw);
-    inflightPartitionUpload = uploadPromise;
-    void uploadPromise.finally(() => { if (inflightPartitionUpload === uploadPromise) inflightPartitionUpload = null; });
-    const ok = await uploadPromise;
-    return { ok, error: ok ? undefined : lastPartitionSnapshotError || "snapshot_upload_failed" };
+    const runningEntry = [...cachedWaViews.values()].find((entry) => entry.accountEnvId === env.accountEnvId);
+    if (!runningEntry) return { ok: false, error: "wa_environment_not_running" };
+    return uploadPartitionSnapshotRemote(runningEntry.partition, raw);
   });
-
   /** 手动导出本机 partition 到用户所选路径（对齐 example sessions:export）。 */
   ipcMain.handle("hx:wa:export-partition-snapshot", async (_e, payload: unknown) => {
     const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -4195,15 +4079,7 @@ function registerIpc(): void {
     const env = normalizeEnvironmentPayload(raw);
     if (!env) return { deleted: false, error: "invalid_environment" };
 
-    // 快照上传中先等一会，避免与 tar/复制并发损坏目录。
-    if (inflightPartitionUpload) {
-      await Promise.race([
-        inflightPartitionUpload,
-        new Promise<void>((resolve) => setTimeout(resolve, 10_000))
-      ]);
-    }
-
-    // 优先用当前 WebView 实际 partition；无协议号时可能只按 account_env_id 建过目录。
+    // 优先用当前 WebView 实际 partition。
     const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
     const runningEntry = accountEnvId
       ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
@@ -4221,26 +4097,12 @@ function registerIpc(): void {
       }
     }
 
-    // 同时清理「按 envId」与「按协议号」两种可能目录，避免历史切换协议号后残留。
+    // 清理当前绑定目录；历史协议号目录若仍残留则按旧命名一并删。
     const partitionsToPurge = new Set<string>([actualPartition]);
-    if (accountEnvId) {
-      const byEnvOnly = normalizeEnvironmentPayload({
-        tenant_id: raw.tenant_id,
-        user_id: raw.user_id,
-        account_env_id: accountEnvId
-      });
-      if (byEnvOnly?.partition) partitionsToPurge.add(byEnvOnly.partition);
-    }
     const protocolCode =
-      typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
-    if (protocolCode) {
-      const byProtocol = normalizeEnvironmentPayload({
-        tenant_id: raw.tenant_id,
-        user_id: raw.user_id,
-        account_env_id: accountEnvId || "default",
-        protocol_account_id: protocolCode
-      });
-      if (byProtocol?.partition) partitionsToPurge.add(byProtocol.partition);
+      typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim().toLowerCase() : "";
+    if (/^[a-f0-9]{32}$/.test(protocolCode)) {
+      partitionsToPurge.add(WA_PARTITION_PREFIX + protocolCode);
     }
 
     try {
@@ -4263,12 +4125,6 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:wa:restart-after-partition-cleanup", async () => {
-    if (inflightPartitionUpload) {
-      await Promise.race([
-        inflightPartitionUpload,
-        new Promise<void>((resolve) => setTimeout(resolve, 10_000))
-      ]);
-    }
     app.relaunch();
     setTimeout(() => app.exit(0), 250);
     return { restarting: true };

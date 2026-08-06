@@ -21,6 +21,9 @@ import { WaFingerprintProbeModal } from "./WaFingerprintProbeModal";
 import { WaProtocolModal } from "./WaProtocolModal";
 import { useWaNativeView, useWaOpenLifecycle, useWaSafetyTools, useWaFingerprintCapture } from "./hooks";
 
+/** 调试开关：true 导出本地环境包；false 上传当前 partition 到远端快照。 */
+const EXPORT_PARTITION_TO_LOCAL = false;
+
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
   active: boolean;
@@ -34,7 +37,7 @@ export interface WhatsAppHostProps {
   proxy?: ProxyConfig;
   /** 会话环境复制码：主进程据此选择稳定的本机登录分区。 */
   protocol?: ProtocolConfig;
-  /** 本机 partition 绑定（环境包恢复后固定；优先于 protocol_account_id）。 */
+  /** 本机 partition 绑定（创建/环境包恢复后固定；open 只认此字段）。 */
   partitionPersistKey?: string;
   backendOnline: boolean;
   onOpenTts: () => void;
@@ -92,10 +95,7 @@ export const WhatsAppHost = ({
   const protocolKey = protocol?.protocol_code || "";
   const persistKey = (partitionPersistKey || "").replace(/^persist:/, "").trim();
   const envId = (accountEnvId || "").trim() || "default";
-  const partitionFields = useMemo(
-    () => waPartitionFields(persistKey, protocolKey),
-    [persistKey, protocolKey]
-  );
+  const partitionFields = useMemo(() => waPartitionFields(persistKey), [persistKey]);
 
   const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useWaNativeView({
     wa,
@@ -130,7 +130,6 @@ export const WhatsAppHost = ({
     envId,
     fingerprintKey,
     proxyKey,
-    protocolKey,
     persistKey,
     getOpenEnvPayload,
     visibleRef,
@@ -187,46 +186,59 @@ export const WhatsAppHost = ({
     if (showDiag && wa && diag === null) void wa.runDiagnostic().then(setDiag);
   }, [showDiag, wa, diag]);
 
-  const exportPartitionSnapshotNow = useCallback(async () => {
-    if (!wa?.exportPartitionSnapshot) {
-      setPartitionSnapshotState("export_failed");
-      setPartitionSnapshotError("desktop_bridge_unavailable");
+  const snapshotPayload = useMemo(
+    () => ({
+      tenant_id: user.tenant_id,
+      user_id: user.user_id,
+      account_env_id: accountEnvId,
+      ...partitionFields,
+      fingerprint: fingerprint || undefined,
+      proxy: proxy || undefined,
+      session_name: accountEnvId
+    }),
+    [user.tenant_id, user.user_id, accountEnvId, partitionFields, fingerprint, proxy]
+  );
+
+  const uploadPartitionSnapshot = useCallback(async () => {
+    if (!wa?.syncPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
+    const result = await wa.syncPartitionSnapshot({
+      ...snapshotPayload,
+      access_token: apiClient.tokens.getAccess() || undefined,
+      api_base_url: archiveApiBaseUrl()
+    });
+    if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
+    setPartitionSnapshotState("synced");
+    window.alert("环境快照已上传到远端");
+  }, [wa, snapshotPayload]);
+
+  const exportPartitionSnapshotLocal = useCallback(async () => {
+    if (!wa?.exportPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
+    const result = await wa.exportPartitionSnapshot(snapshotPayload);
+    if (!result?.ok) throw new Error("error" in result ? result.error : "export_failed");
+    if ("canceled" in result && result.canceled) {
+      setPartitionSnapshotState(null);
       return;
     }
+    setPartitionSnapshotState("exported");
+    const savedPath = "path" in result ? result.path : "";
+    if (savedPath) window.alert(`环境包已导出（含指纹配置）到：\n${savedPath}`);
+    await wa.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+  }, [wa, snapshotPayload, getOpenEnvPayload]);
+
+  /** 本地导出或远端上传的单一入口，由代码调试开关决定。 */
+  const exportPartitionSnapshotNow = useCallback(async () => {
     setPartitionSnapshotState("exporting");
     setPartitionSnapshotError(null);
     try {
-      const result = await wa.exportPartitionSnapshot({
-        tenant_id: user.tenant_id,
-        user_id: user.user_id,
-        account_env_id: accountEnvId,
-        ...partitionFields,
-        fingerprint: fingerprint || undefined,
-        proxy: proxy || undefined,
-        session_name: accountEnvId
-      });
-      if (!result?.ok) {
-        const error = result && "error" in result ? result.error : "export_failed";
-        setPartitionSnapshotState("export_failed");
-        setPartitionSnapshotError(error);
-        window.alert(`环境导出失败：${error}`);
-        return;
-      }
-      if ("canceled" in result && result.canceled) {
-        setPartitionSnapshotState(null);
-        return;
-      }
-      setPartitionSnapshotState("exported");
-      const savedPath = "path" in result ? result.path : "";
-      if (savedPath) window.alert(`环境包已导出（含指纹配置）到：\n${savedPath}`);
-      const token = apiClient.tokens.getAccess() || undefined;
-      await wa.openEnvironment(getOpenEnvPayload(token));
-    } catch {
-      setPartitionSnapshotState("export_failed");
-      setPartitionSnapshotError("ipc_exception");
-      window.alert("环境导出失败：IPC 调用异常");
+      await (EXPORT_PARTITION_TO_LOCAL ? exportPartitionSnapshotLocal() : uploadPartitionSnapshot());
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "ipc_exception";
+      const uploading = !EXPORT_PARTITION_TO_LOCAL;
+      setPartitionSnapshotState(uploading ? "upload_failed" : "export_failed");
+      setPartitionSnapshotError(reason);
+      window.alert(`${uploading ? "环境快照上传" : "环境导出"}失败：${reason}`);
     }
-  }, [wa, user.tenant_id, user.user_id, accountEnvId, partitionFields, fingerprint, proxy, getOpenEnvPayload]);
+  }, [exportPartitionSnapshotLocal, uploadPartitionSnapshot]);
 
   const importPartitionSnapshotNow = useCallback(async () => {
     if (!wa?.importPartitionSnapshot) {

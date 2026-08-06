@@ -1,5 +1,86 @@
 export {};
 
+/**
+ * 桌面渲染进程 `window.hx` 类型声明（与 electron/preload.ts 白名单对齐）。
+ * 优化点：抽取重复环境/结果类型；导出/导入环境包字段与 preload 一致。
+ */
+
+// —— 通用原语 ————————————————————————————————————————————————
+
+type HxBounds = { x: number; y: number; width: number; height: number };
+type HxUnsubscribe = () => void;
+type HxIpcError = { error: string };
+type HxOkOrError = { ok?: boolean; error?: string };
+type HxJsonOrError = Record<string, unknown> | HxIpcError;
+type HxMediaKind = "image" | "audio";
+type HxToastTone = "info" | "danger";
+type HxEnvBundleFormat = "partition-only" | "env-bundle";
+
+type HxProxyConfig = {
+  enabled: boolean;
+  type?: string;
+  host?: string;
+  port?: string;
+  username?: string;
+  password?: string;
+};
+
+/** 打开/重建/导出/导入 WA 环境时的公共载荷（与 preload WaEnvironment 对齐）。 */
+type HxWaEnvironment = {
+  tenant_id: string;
+  user_id: string;
+  role?: string;
+  account_env_id?: string;
+  access_token?: string;
+  api_base_url?: string;
+  // —— 会话环境 / Chromium partition ——————————————————————————
+  /** 协议号：仅用于快照同步等独立 IPC，open-environment 不再据此选 partition。 */
+  protocol_account_id?: string;
+  /** 本机固定 partition 名（创建时 32 hex 随机；open 必填）。 */
+  partition_persist_key?: string;
+  fingerprint?: object;
+  proxy?: object;
+  session_name?: string;
+  /** 已选文件路径时跳过二次选文件对话框（导入）。 */
+  source_path?: string;
+};
+
+type HxCanceledOk = { ok: true; canceled: true };
+type HxFail = { ok: false; error: string };
+
+type HxExportPartitionResult =
+  | { ok: true; canceled?: false; path: string; bytes: number }
+  | HxCanceledOk
+  | HxFail;
+
+type HxPickEnvBundleResult =
+  | {
+      ok: true;
+      canceled?: false;
+      path: string;
+      format: HxEnvBundleFormat;
+      has_fingerprint: boolean;
+      fingerprint?: Record<string, unknown> | null;
+      proxy?: Record<string, unknown> | null;
+    }
+  | HxCanceledOk
+  | HxFail;
+
+type HxImportPartitionResult =
+  | {
+      ok: true;
+      canceled?: false;
+      format: HxEnvBundleFormat;
+      path: string;
+      partition?: string;
+      idb_bytes?: number;
+      has_fingerprint: boolean;
+      fingerprint?: Record<string, unknown> | null;
+      proxy?: Record<string, unknown> | null;
+    }
+  | HxCanceledOk
+  | HxFail;
+
 type FingerprintRuntimeStatus = {
   applied_at: string;
   partition_hash: string;
@@ -14,159 +95,155 @@ type FingerprintRuntimeStatus = {
   last_error?: string;
 };
 
+type HxWaStatus = {
+  state: string;
+  urlHost: string;
+  title: string;
+  errorCode?: number;
+  errorDesc?: string;
+  proxyConfigured?: boolean;
+  fingerprint_runtime?: FingerprintRuntimeStatus | null;
+};
+
+type HxFingerprintProbeResult = {
+  ok: boolean;
+  probed_at?: string;
+  user_agent?: string;
+  platform?: string;
+  language?: string;
+  languages?: string[];
+  hardware_concurrency?: number | null;
+  device_memory?: number | null;
+  do_not_track?: string | null;
+  webgl_vendor?: string | null;
+  webgl_renderer?: string | null;
+  webgpu?: string;
+  speech_voices_count?: number | null;
+  battery?: { charging: boolean | null; level: number | null } | null;
+  screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
+  timezone?: string;
+  hx_webrtc_marker?: string | null;
+  hx_privacy_marker?: string | null;
+  client_rect_sample?: { width: number; height: number } | null;
+  network?: {
+    ip?: string | null;
+    country?: string | null;
+    region?: string | null;
+    city?: string | null;
+    org?: string | null;
+    timezone?: string | null;
+    fetch_error?: string;
+  } | null;
+  error?: string;
+};
+
+type HxMaterialItem = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  thumbnailDataUrl: string;
+};
+
+type HxRemoteMediaInput = {
+  media_id: string;
+  type: string;
+  name: string;
+  mime_type: string;
+  file_url?: string;
+  access_token?: string;
+  api_base_url?: string;
+  account_env_id?: string;
+};
+
+type HxSendMediaResult = {
+  ok?: boolean;
+  sent?: boolean;
+  attached?: boolean;
+  reason?: string;
+  error?: string;
+  status?: number;
+  send_mode?: string;
+};
+
+type HxArchiveTraceInput = {
+  tenant_id: string;
+  user_id: string;
+  role?: string;
+  account_env_id: string;
+  access_token: string;
+  api_base_url?: string;
+};
+
+type HxTranslationCollectInput = {
+  target_lang?: string;
+  source_lang?: string;
+  limit?: number;
+};
+
+type HxOutboundConfigInput = {
+  enabled: boolean;
+  target_lang?: string;
+  source_lang?: string;
+  access_token?: string | null;
+};
+
+type HxBlockedTermsInput = {
+  terms: Array<{ term: string; match_type?: string; term_hash?: string }>;
+};
+
+type HxMediaBusyInput = {
+  message_id: string;
+  kind: HxMediaKind;
+  busy: boolean;
+};
+
+// —— WhatsApp 桥 ————————————————————————————————————————————
+
 interface HxWaBridge {
-  openEnvironment(env: {
-    tenant_id: string;
-    user_id: string;
-    role?: string;
-    account_env_id?: string;
-    access_token?: string;
-    api_base_url?: string;
-    /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
-    protocol_account_id?: string;
-    /** 显式绑定本机 partition（环境包恢复用，优先于 protocol）。 */
-    partition_persist_key?: string;
-    fingerprint?: object;
-    proxy?: object;
-  }): Promise<{
+
+  openEnvironment(env: HxWaEnvironment): Promise<{
     opened: boolean;
     reused?: boolean;
     environment_hash?: string;
     error?: string;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
-  syncLoginState(env: {
-    tenant_id: string;
-    user_id: string;
-    account_env_id?: string;
-    access_token?: string;
-    api_base_url?: string;
-    protocol_account_id?: string;
-  }): Promise<{ ok: boolean; error?: string }>;
-  syncPartitionSnapshot(env: {
-    tenant_id: string; user_id: string; account_env_id?: string; access_token?: string; api_base_url?: string; protocol_account_id?: string;
-  }): Promise<{ ok: boolean; error?: string }>;
+
+  syncLoginState(env: HxWaEnvironment): Promise<{ ok: boolean; error?: string }>;
+
+  syncPartitionSnapshot(env: HxWaEnvironment): Promise<{ ok: boolean; error?: string }>;
+
   /** 手动导出环境包：meta + fingerprint + partition（对齐 example）。 */
-  exportPartitionSnapshot(env: {
-    tenant_id: string;
-    user_id: string;
-    account_env_id?: string;
-    protocol_account_id?: string;
-    fingerprint?: object;
-    proxy?: object;
-    session_name?: string;
-  }): Promise<
-    | { ok: true; canceled?: false; path: string; bytes: number }
-    | { ok: true; canceled: true }
-    | { ok: false; error: string }
-  >;
+  exportPartitionSnapshot(env: HxWaEnvironment): Promise<HxExportPartitionResult>;
+
   /** 选择环境包并读取指纹/代理（不写入 partition；新增会话「从环境包恢复」）。 */
-  pickEnvBundle(): Promise<
-    | {
-        ok: true;
-        canceled?: false;
-        path: string;
-        format: "partition-only" | "env-bundle";
-        has_fingerprint: boolean;
-        fingerprint?: Record<string, unknown> | null;
-        proxy?: Record<string, unknown> | null;
-      }
-    | { ok: true; canceled: true }
-    | { ok: false; error: string }
-  >;
-  /** 从本地环境包 / partition 快照导入到当前会话（对齐 example 导入）。 */
-  importPartitionSnapshot(env: {
-    tenant_id: string;
-    user_id: string;
-    account_env_id?: string;
-    protocol_account_id?: string;
-    partition_persist_key?: string;
-    /** 已选文件路径时跳过二次选文件对话框 */
-    source_path?: string;
-  }): Promise<
-    | {
-        ok: true;
-        canceled?: false;
-        format: "partition-only" | "env-bundle";
-        path: string;
-        partition?: string;
-        idb_bytes?: number;
-        has_fingerprint: boolean;
-        fingerprint?: Record<string, unknown> | null;
-        proxy?: Record<string, unknown> | null;
-      }
-    | { ok: true; canceled: true }
-    | { ok: false; error: string }
-  >;
-  onPartitionSnapshotStatus(cb: (value: { state: string }) => void): () => void;
-  rebuildEnvironment(env: {
-    tenant_id: string;
-    user_id: string;
-    role?: string;
-    account_env_id?: string;
-    fingerprint?: object;
-    proxy?: object;
-  }): Promise<{
+  pickEnvBundle(): Promise<HxPickEnvBundleResult>;
+
+  /** 从本地环境包 / partition 快照导入到当前会话。 */
+  importPartitionSnapshot(env: HxWaEnvironment): Promise<HxImportPartitionResult>;
+  onPartitionSnapshotStatus(cb: (value: { state: string; reason?: string }) => void): HxUnsubscribe;
+
+  rebuildEnvironment(env: HxWaEnvironment): Promise<{
     rebuilt: boolean;
     environment_hash?: string;
     error?: string;
     fingerprint_runtime?: FingerprintRuntimeStatus | null;
   }>;
-  testProxy(proxy: {
-    enabled: boolean;
-    type?: string;
-    host?: string;
-    port?: string;
-    username?: string;
-    password?: string;
-  }): Promise<{ ok: boolean; ms?: number; error?: string; status?: number }>;
-  probeFingerprint(): Promise<{
-    ok: boolean;
-    probed_at?: string;
-    user_agent?: string;
-    platform?: string;
-    language?: string;
-    languages?: string[];
-    hardware_concurrency?: number | null;
-    device_memory?: number | null;
-    do_not_track?: string | null;
-    webgl_vendor?: string | null;
-    webgl_renderer?: string | null;
-    webgpu?: string;
-    speech_voices_count?: number | null;
-    battery?: { charging: boolean | null; level: number | null } | null;
-    screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
-    timezone?: string;
-    hx_webrtc_marker?: string | null;
-    hx_privacy_marker?: string | null;
-    client_rect_sample?: { width: number; height: number } | null;
-    error?: string;
-  }>;
+  testProxy(proxy: HxProxyConfig | object): Promise<{ ok: boolean; ms?: number; error?: string; status?: number }>;
+  probeFingerprint(): Promise<HxFingerprintProbeResult>;
   closeEnvironment(reason?: string): Promise<{ closed: boolean }>;
-  setBounds(r: { x: number; y: number; width: number; height: number }): void;
+  setBounds(r: HxBounds): void;
   setVisible(v: boolean): void;
   /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
   setChromeExpanded?(expanded: boolean): void;
-  onExitExpand?(cb: () => void): () => void;
+  onExitExpand?(cb: () => void): HxUnsubscribe;
   reload(): void;
   openDevTools(): void;
   clearSession(): Promise<{ cleared: boolean; need_reopen?: boolean; error?: string }>;
-  deletePartitionStorage(env: {
-    tenant_id: string;
-    user_id: string;
-    account_env_id?: string;
-    protocol_account_id?: string;
-  }): Promise<{ deleted: boolean; error?: string }>;
+  deletePartitionStorage(env: HxWaEnvironment): Promise<{ deleted: boolean; error?: string }>;
   restartAfterPartitionCleanup(): Promise<{ restarting: boolean }>;
-  getStatus(): Promise<{
-    state: string;
-    urlHost: string;
-    title: string;
-    errorCode?: number;
-    errorDesc?: string;
-    proxyConfigured?: boolean;
-    fingerprint_runtime?: FingerprintRuntimeStatus | null;
-  }>;
+  getStatus(): Promise<HxWaStatus>;
   getActiveConversation(): Promise<{
     ok: boolean;
     conversation_id?: string;
@@ -175,15 +252,27 @@ interface HxWaBridge {
     reason?: string;
   }>;
   runDiagnostic(): Promise<unknown>;
+
   bubble: {
     enable(): Promise<unknown>;
     disable(): Promise<unknown>;
     rescan(): Promise<unknown>;
     clear(): Promise<unknown>;
-    status(): Promise<{ replacement_enabled?: boolean; processed_count?: number; restored_count?: number; rejected_count?: number; last_scan_at?: string | null; last_restore_at?: string | null; overlay_detected?: boolean; external_translation_block_detected?: boolean; send_guard_status?: string }>;
+    status(): Promise<{
+      replacement_enabled?: boolean;
+      processed_count?: number;
+      restored_count?: number;
+      rejected_count?: number;
+      last_scan_at?: string | null;
+      last_restore_at?: string | null;
+      overlay_detected?: boolean;
+      external_translation_block_detected?: boolean;
+      send_guard_status?: string;
+    }>;
   };
+
   translation: {
-    collectVisible(input: { target_lang?: string; source_lang?: string; limit?: number }): Promise<{
+    collectVisible(input: HxTranslationCollectInput): Promise<{
       requested?: number;
       skipped?: number;
       scope_main_only?: boolean;
@@ -201,24 +290,26 @@ interface HxWaBridge {
       }>;
       error?: string;
     }>;
-    applyResults(results: Array<{
-      trace_id: string;
-      ok: boolean;
-      translated_text?: string;
-      provider?: string;
-      fallback_used?: boolean;
-      fallback_provider?: string | null;
-      retry_count?: number;
-      error_code?: string;
-      error_safe_message?: string;
-      low_confidence_language?: boolean;
-    }>): Promise<Record<string, unknown> | { error: string }>;
-    restore(): Promise<Record<string, unknown> | { error: string }>;
-    status(): Promise<Record<string, unknown> | { error: string }>;
+    applyResults(
+      results: Array<{
+        trace_id: string;
+        ok: boolean;
+        translated_text?: string;
+        provider?: string;
+        fallback_used?: boolean;
+        fallback_provider?: string | null;
+        retry_count?: number;
+        error_code?: string;
+        error_safe_message?: string;
+        low_confidence_language?: boolean;
+      }>
+    ): Promise<HxJsonOrError>;
+    restore(): Promise<HxJsonOrError>;
+    status(): Promise<HxJsonOrError>;
     drainMediaRequests(): Promise<{
       requests?: Array<{
         message_id: string;
-        kind: "image" | "audio";
+        kind: HxMediaKind;
         mime_type: string;
         content_base64: string;
         media_fingerprint_hash: string;
@@ -226,88 +317,97 @@ interface HxWaBridge {
         byte_length: number;
       }>;
       errors?: Array<{ message_id: string; kind: string; error: string }>;
-      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
+      cancels?: Array<{ message_id: string; kind: HxMediaKind }>;
       deferred_login?: boolean;
       error?: string;
     }>;
-    drainMediaCancels(): Promise<{
-      cancels?: Array<{ message_id: string; kind: "image" | "audio" }>;
-    } | { error: string }>;
-    setMediaBusy(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
-    applyMediaResults(results: Array<{
-      message_id: string;
-      kind: "image" | "audio";
-      ok: boolean;
-      recognized_text?: string;
-      translated_text?: string;
-      skipped_same_language?: boolean;
-      error_safe_message?: string;
-      error_code?: string;
-      quiet?: boolean;
-    }>): Promise<Record<string, unknown> | { error: string }>;
-    resetStuckMedia(): Promise<{ reset?: number } | { error: string }>;
-    showToast(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
-    configureOutbound(input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }): Promise<Record<string, unknown> | { error: string }>;
-    configureBlockedTerms(input: {
-      terms: Array<{ term: string; match_type?: string; term_hash?: string }>;
-    }): Promise<Record<string, unknown> | { error: string }>;
+    drainMediaCancels(): Promise<{ cancels?: Array<{ message_id: string; kind: HxMediaKind }> } | HxIpcError>;
+    setMediaBusy(input: HxMediaBusyInput): Promise<HxJsonOrError>;
+    applyMediaResults(
+      results: Array<{
+        message_id: string;
+        kind: HxMediaKind;
+        ok: boolean;
+        recognized_text?: string;
+        translated_text?: string;
+        skipped_same_language?: boolean;
+        error_safe_message?: string;
+        error_code?: string;
+        quiet?: boolean;
+      }>
+    ): Promise<HxJsonOrError>;
+    resetStuckMedia(): Promise<{ reset?: number } | HxIpcError>;
+    showToast(input: { message: string; ms?: number; tone?: HxToastTone }): Promise<HxJsonOrError>;
+    configureOutbound(input: HxOutboundConfigInput): Promise<HxJsonOrError>;
+    configureBlockedTerms(input: HxBlockedTermsInput): Promise<HxJsonOrError>;
   };
+
   sendGuard: {
-    enable(): Promise<SendGuardStatus | { error: string }>;
-    disable(): Promise<SendGuardStatus | { error: string }>;
-    status(): Promise<SendGuardStatus | { error: string }>;
-    diag(): Promise<Record<string, unknown> | { error: string }>;
-    refreshPolicies(): Promise<Record<string, unknown> | { error: string }>;
+    enable(): Promise<SendGuardStatus | HxIpcError>;
+    disable(): Promise<SendGuardStatus | HxIpcError>;
+    status(): Promise<SendGuardStatus | HxIpcError>;
+    diag(): Promise<HxJsonOrError>;
+    refreshPolicies(): Promise<HxJsonOrError>;
   };
+
   recentDlp: {
-    enable(): Promise<RecentDlpStatus | { error: string }>;
-    disable(): Promise<RecentDlpStatus | { error: string }>;
-    status(): Promise<RecentDlpStatus | { error: string }>;
-    diag(): Promise<Record<string, unknown> | { error: string }>;
-    scan(): Promise<Record<string, unknown> | { error: string }>;
-    unlock(role: string): Promise<Record<string, unknown> | { error: string }>;
+    enable(): Promise<RecentDlpStatus | HxIpcError>;
+    disable(): Promise<RecentDlpStatus | HxIpcError>;
+    status(): Promise<RecentDlpStatus | HxIpcError>;
+    diag(): Promise<HxJsonOrError>;
+    scan(): Promise<HxJsonOrError>;
+    unlock(role: string): Promise<HxJsonOrError>;
   };
+
   archiveTrace: {
-    start(input: { tenant_id: string; user_id: string; role?: string; account_env_id: string; access_token: string; api_base_url?: string }): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
-    stop(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
-    status(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+    start(input: HxArchiveTraceInput): Promise<Record<string, unknown> | HxOkOrError>;
+    stop(): Promise<Record<string, unknown> | HxOkOrError>;
+    status(): Promise<Record<string, unknown> | HxOkOrError>;
   };
-  onStatus(cb: (p: { state: string; urlHost: string; title: string }) => void): () => void;
-  readComposeText(): Promise<{ ok?: boolean; text?: string; has_compose?: boolean; error?: string; reason?: string }>;
+
+  onStatus(cb: (p: HxWaStatus) => void): HxUnsubscribe;
+  readComposeText(): Promise<{
+    ok?: boolean;
+    text?: string;
+    has_compose?: boolean;
+    error?: string;
+    reason?: string;
+  }>;
   clearComposeText(): Promise<{ ok?: boolean; cleared?: boolean; error?: string; reason?: string }>;
-  sendTranslatedText(input: { text: string; original_text?: string }): Promise<{ ok?: boolean; error?: string; reason?: string; replaced?: boolean; send_clicked?: boolean }>;
-  onOutboundTranslatePreview(cb: (p: { text: string; error?: string }) => void): () => void;
+  sendTranslatedText(input: {
+    text: string;
+    original_text?: string;
+  }): Promise<{
+    ok?: boolean;
+    error?: string;
+    reason?: string;
+    replaced?: boolean;
+    send_clicked?: boolean;
+  }>;
+  onOutboundTranslatePreview(cb: (p: { text: string; error?: string }) => void): HxUnsubscribe;
 }
 
+// —— 材料 / 更新 / TTS ——————————————————————————————————————
+
 interface HxMaterialsBridge {
-  list(): Promise<{ folder?: string; items?: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; thumbnailDataUrl: string }>; error?: string }>;
+  list(): Promise<{ folder?: string; items?: HxMaterialItem[]; error?: string }>;
   getFolder(): Promise<{ folder?: string; error?: string }>;
-  pickFolder(): Promise<{ folder?: string; items?: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; thumbnailDataUrl: string }>; cancelled?: boolean; error?: string }>;
-  sendToWhatsApp(input: { id: string; account_env_id?: string }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string }>;
-  sendRemoteToWhatsApp(input: {
-    media_id: string;
-    type: string;
-    name: string;
-    mime_type: string;
-    file_url?: string;
-    access_token?: string;
-    api_base_url?: string;
-    account_env_id?: string;
-  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; status?: number }>;
-  sendRemoteToTelegram?(input: {
-    media_id: string;
-    type: string;
-    name: string;
-    mime_type: string;
-    file_url?: string;
-    access_token?: string;
-    api_base_url?: string;
-    account_env_id?: string;
-  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; status?: number }>;
+  pickFolder(): Promise<{
+    folder?: string;
+    items?: HxMaterialItem[];
+    cancelled?: boolean;
+    error?: string;
+  }>;
+  sendToWhatsApp(input: { id: string; account_env_id?: string }): Promise<HxSendMediaResult>;
+  sendRemoteToWhatsApp(input: HxRemoteMediaInput): Promise<HxSendMediaResult>;
+  sendRemoteToTelegram?(input: HxRemoteMediaInput): Promise<HxSendMediaResult>;
 }
 
 interface HxUpdatesBridge {
-  getAppMeta(): Promise<{ version: string; release_platform: "mac_arm64" | "mac_x64" | "win_x64" | null }>;
+  getAppMeta(): Promise<{
+    version: string;
+    release_platform: "mac_arm64" | "mac_x64" | "win_x64" | null;
+  }>;
   openDownload(url: string): Promise<{ ok?: boolean; error?: string; will_quit?: boolean }>;
 }
 
@@ -316,14 +416,16 @@ interface HxTtsBridge {
     audio_url: string;
     account_env_id?: string;
     clear_compose?: boolean;
-  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; send_mode?: string }>;
+  }): Promise<HxSendMediaResult>;
   sendAudioToTelegram?(input: {
     audio_url: string;
     account_env_id?: string;
     clear_compose?: boolean;
-  }): Promise<{ ok?: boolean; sent?: boolean; attached?: boolean; reason?: string; error?: string; send_mode?: string }>;
-  onProgress(cb: (p: { phase: string; percent: number }) => void): () => void;
+  }): Promise<HxSendMediaResult>;
+  onProgress(cb: (p: { phase: string; percent: number }) => void): HxUnsubscribe;
 }
+
+// —— 全局（SendGuard / DLP / TG / Window）————————————————————
 
 declare global {
   interface SendGuardStatus {
@@ -369,6 +471,7 @@ declare global {
     local_queue_total?: number;
     drained_now?: number;
   }
+
   interface RecentDlpStatus {
     enabled?: boolean;
     installed?: boolean;
@@ -390,19 +493,15 @@ declare global {
     lock_guards_installed?: boolean;
     local_queue_total?: number;
   }
+
   interface HxTgBridge {
-    openEnvironment(env: {
-      tenant_id: string;
-      user_id: string;
-      role?: string;
-      account_env_id?: string;
-      access_token?: string;
-      api_base_url?: string;
-      fingerprint?: object;
-      proxy?: object;
-    }): Promise<{ opened: boolean; error?: string; platform?: string }>;
+    openEnvironment(env: HxWaEnvironment): Promise<{
+      opened: boolean;
+      error?: string;
+      platform?: string;
+    }>;
     closeEnvironment(input?: { account_env_id?: string }): Promise<{ ok?: boolean }>;
-    setBounds(r: { x: number; y: number; width: number; height: number }): void;
+    setBounds(r: HxBounds): void;
     setVisible(v: boolean): void;
     reload(): Promise<{ ok: boolean } | void> | void;
     getStatus(): Promise<{
@@ -422,16 +521,18 @@ declare global {
       reason?: string;
     }>;
     enabled(): Promise<{ enabled?: boolean }>;
-    onStatus(cb: (s: {
-      state: string;
-      urlHost: string;
-      title: string;
-      errorCode?: number;
-      errorDesc?: string;
-      platform?: string;
-    }) => void): () => void;
+    onStatus(
+      cb: (s: {
+        state: string;
+        urlHost: string;
+        title: string;
+        errorCode?: number;
+        errorDesc?: string;
+        platform?: string;
+      }) => void
+    ): HxUnsubscribe;
     translation: {
-      collectVisible(input: { target_lang?: string; source_lang?: string; limit?: number }): Promise<{
+      collectVisible(input: HxTranslationCollectInput): Promise<{
         targets?: Array<{
           trace_id: string;
           message_id: string;
@@ -446,25 +547,18 @@ declare global {
         requested?: number;
         skipped?: number;
       }>;
-      applyResults(results: unknown[]): Promise<Record<string, unknown> | { error: string }>;
-      restore(): Promise<Record<string, unknown> | { error: string }>;
-      status(): Promise<Record<string, unknown> | { error: string }>;
-      configureOutbound?(input: {
-        enabled?: boolean;
-        target_lang?: string;
-        source_lang?: string;
-        access_token?: string | null;
-      }): Promise<Record<string, unknown> | { error: string }>;
-      configureBlockedTerms?(input: {
-        terms: Array<{ term: string; match_type?: string; term_hash?: string }>;
-      }): Promise<Record<string, unknown> | { error: string }>;
-      drainMediaRequests?(): Promise<Record<string, unknown> | { error: string }>;
-      drainMediaCancels?(): Promise<Record<string, unknown> | { error: string }>;
-      setMediaBusy?(input: { message_id: string; kind: "image" | "audio"; busy: boolean }): Promise<Record<string, unknown> | { error: string }>;
-      applyMediaResults?(results: unknown[]): Promise<Record<string, unknown> | { error: string }>;
-      resetStuckMedia?(): Promise<Record<string, unknown> | { error: string }>;
-      ensureMediaButtons?(): Promise<Record<string, unknown> | { error: string }>;
-      showToast?(input: { message: string; ms?: number; tone?: "info" | "danger" }): Promise<Record<string, unknown> | { error: string }>;
+      applyResults(results: unknown[]): Promise<HxJsonOrError>;
+      restore(): Promise<HxJsonOrError>;
+      status(): Promise<HxJsonOrError>;
+      configureOutbound?(input: Partial<HxOutboundConfigInput> & { enabled?: boolean }): Promise<HxJsonOrError>;
+      configureBlockedTerms?(input: HxBlockedTermsInput): Promise<HxJsonOrError>;
+      drainMediaRequests?(): Promise<HxJsonOrError>;
+      drainMediaCancels?(): Promise<HxJsonOrError>;
+      setMediaBusy?(input: HxMediaBusyInput): Promise<HxJsonOrError>;
+      applyMediaResults?(results: unknown[]): Promise<HxJsonOrError>;
+      resetStuckMedia?(): Promise<HxJsonOrError>;
+      ensureMediaButtons?(): Promise<HxJsonOrError>;
+      showToast?(input: { message: string; ms?: number; tone?: HxToastTone }): Promise<HxJsonOrError>;
     };
     sendGuard?: {
       enable(input?: { target_lang?: string; source_lang?: string }): Promise<Record<string, unknown>>;
@@ -485,16 +579,9 @@ declare global {
       disable(): Promise<Record<string, unknown>>;
     };
     archiveTrace?: {
-      start(input: {
-        tenant_id: string;
-        user_id: string;
-        role?: string;
-        account_env_id: string;
-        access_token: string;
-        api_base_url?: string;
-      }): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
-      stop(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
-      status(): Promise<Record<string, unknown> | { ok?: boolean; error?: string }>;
+      start(input: HxArchiveTraceInput): Promise<Record<string, unknown> | HxOkOrError>;
+      stop(): Promise<Record<string, unknown> | HxOkOrError>;
+      status(): Promise<Record<string, unknown> | HxOkOrError>;
     };
     presence?: {
       start(input: {
@@ -503,9 +590,13 @@ declare global {
         api_base_url?: string;
       }): Promise<{ ok?: boolean; error?: string }>;
     };
-    onOutboundTranslatePreview?(cb: (p: { text: string; error?: string }) => void): () => void;
-    sendTranslatedText?(input: { text: string; original_text?: string }): Promise<Record<string, unknown>>;
+    onOutboundTranslatePreview?(cb: (p: { text: string; error?: string }) => void): HxUnsubscribe;
+    sendTranslatedText?(input: {
+      text: string;
+      original_text?: string;
+    }): Promise<Record<string, unknown>>;
   }
+
   interface Window {
     hx?: {
       appName: string;
@@ -517,23 +608,36 @@ declare global {
       tts?: HxTtsBridge;
       updates?: HxUpdatesBridge;
       auth?: {
-        syncAccessToken(access_token: string, reason?: string): Promise<{ ok?: boolean; error?: string }>;
-        onTokenStale(cb: () => void): () => void;
+        syncAccessToken(access_token: string, reason?: string): Promise<HxOkOrError>;
+        onTokenStale(cb: () => void): HxUnsubscribe;
       };
       crash?: {
-        record(input: { type: "renderer_exception" | "renderer_rejection"; error_name?: string; stack?: string }): Promise<{ ok?: boolean; error?: string }>;
+        record(input: {
+          type: "renderer_exception" | "renderer_rejection";
+          error_name?: string;
+          stack?: string;
+        }): Promise<HxOkOrError>;
       };
       qaCrash?: {
         isEnabled(): Promise<{ enabled?: boolean }>;
-        trigger(type: "main_exception" | "main_rejection" | "renderer_crashed" | "child_process_gone" | "previous_run_crashed"): Promise<{ ok?: boolean; error?: string }>;
+        trigger(
+          type:
+            | "main_exception"
+            | "main_rejection"
+            | "renderer_crashed"
+            | "child_process_gone"
+            | "previous_run_crashed"
+        ): Promise<HxOkOrError>;
       };
       takeover?: {
         getState(): Promise<{ ok?: boolean; data?: unknown }>;
         refresh(): Promise<{ ok?: boolean; data?: unknown }>;
-        onState(cb: (p: unknown) => void): () => void;
+        onState(cb: (p: unknown) => void): HxUnsubscribe;
       };
       presence?: {
-        onSynced(cb: (p: { envs?: Array<{ env_id: string; synced_at: string }> }) => void): () => void;
+        onSynced(
+          cb: (p: { envs?: Array<{ env_id: string; synced_at: string }> }) => void
+        ): HxUnsubscribe;
       };
     };
   }

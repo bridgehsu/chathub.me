@@ -34,6 +34,9 @@ export type LaunchInput = {
 export type LaunchResult = {
   nextEnv: SessionEnv;
   nextEnvs: SessionEnv[];
+  /** 本机 Chromium partition 名（不含 persist:），形如 hx-whatsapp-<32hex>。 */
+  partitionPersistKey: string;
+  partitionPersistKeys: Record<string, string>;
   fingerprintConfigs: Record<string, FingerprintConfig>;
   proxyConfigs: Record<string, ProxyConfig>;
   protocolConfigs: Record<string, ProtocolConfig>;
@@ -95,6 +98,30 @@ const uid = () =>
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+/** 32 位十六进制随机串（与协议号长度一致）。 */
+export const randomHex32 = (): string => {
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${uid().replace(/-/g, "")}${uid().replace(/-/g, "")}`.slice(0, 32);
+};
+
+/**
+ * 为本机会话分配固定 partition 名：`hx-whatsapp|telegram-<32hex>`。
+ * 若启用协议号且为合法 32 hex，则直接用该码，便于同协议号共享登录态。
+ */
+export const newPartitionPersistName = (
+  platform: "whatsapp" | "telegram" = "whatsapp",
+  protocol?: ProtocolConfig
+): string => {
+  const prefix = platform === "telegram" ? "hx-telegram-" : "hx-whatsapp-";
+  const code = (protocol?.protocol_code || "").trim().toLowerCase();
+  if (protocol?.enabled && /^[a-f0-9]{32}$/.test(code)) return `${prefix}${code}`;
+  return `${prefix}${randomHex32()}`;
+};
+
 export const createLocalEnv = (
   user: AuthUser,
   existing: SessionEnv[],
@@ -118,16 +145,30 @@ export const createLocalEnv = (
   };
 };
 
-export const createEnv = async (
-  user: AuthUser,
-  sessionEnvs: SessionEnv[],
-  defaultGroupId: string | undefined,
-  fingerprint: FingerprintConfig,
-  proxy: ProxyConfig,
-  protocol: ProtocolConfig,
-  platform: "whatsapp" | "telegram" = "whatsapp"
-): Promise<{ env: SessionEnv; fingerprint: FingerprintConfig; proxy: ProxyConfig; protocol: ProtocolConfig }> => {
+export type CreateEnvResult = {
+  env: SessionEnv;
+  fingerprint: FingerprintConfig;
+  proxy: ProxyConfig;
+  protocol: ProtocolConfig;
+};
+
+/** 创建会话环境记录（API 优先，失败则本地草稿）；不打开 WebUI / 不建 partition。 */
+export const createEnv = async ({
+  user,
+  sessionEnvs,
+  defaultGroupId,
+  fingerprint,
+  proxy,
+  protocol,
+  platform = "whatsapp"
+}: LaunchInput): Promise<CreateEnvResult> => {
   const draft = createLocalEnv(user, sessionEnvs, defaultGroupId, platform);
+  const offline: CreateEnvResult = {
+    env: { ...draft, proxyOn: proxy.enabled === true },
+    fingerprint,
+    proxy,
+    protocol
+  };
   try {
     const dto = await createSessionEnvironment({
       id: draft.id,
@@ -145,7 +186,7 @@ export const createEnv = async (
       protocol: dto.protocol ?? protocol
     };
   } catch {
-    return { env: { ...draft, proxyOn: proxy.enabled === true }, fingerprint, proxy, protocol };
+    return offline;
   }
 };
 
@@ -174,6 +215,42 @@ export const savePartitionPersistKey = (user: AuthUser, envId: string, key: stri
     partitionPersistKey(user),
     JSON.stringify({ ...loadPartitionPersistKeys(user), [envId]: normalized })
   );
+};
+
+/** 已有绑定则复用；否则新分配 32 位随机 partition 名并落盘。 */
+export const ensurePartitionPersistKey = (
+  user: AuthUser,
+  envId: string,
+  platform: "whatsapp" | "telegram" = "whatsapp",
+  protocol?: ProtocolConfig
+): string => {
+  const existing = (loadPartitionPersistKeys(user)[envId] || "").replace(/^persist:/, "").trim();
+  if (existing) return existing;
+  const next = newPartitionPersistName(platform, protocol);
+  savePartitionPersistKey(user, envId, next);
+  return next;
+};
+
+/** 旧版：partition = hx-whatsapp- + sha256(tenant|user|envId).slice(0,24)。缺绑定时一次性迁到 localStorage，避免已登录会话失效。 */
+export const migrateLegacyPartitionPersistKey = async (
+  user: AuthUser,
+  envId: string,
+  platform: "whatsapp" | "telegram" = "whatsapp"
+): Promise<string> => {
+  const existing = (loadPartitionPersistKeys(user)[envId] || "").replace(/^persist:/, "").trim();
+  if (existing) return existing;
+  const prefix = platform === "telegram" ? "hx-telegram-" : "hx-whatsapp-";
+  const parts = [user.tenant_id, user.user_id, envId || "default"].join("|");
+  let suffix = randomHex32().slice(0, 24);
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts));
+    suffix = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, 24);
+  }
+  const name = `${prefix}${suffix}`;
+  savePartitionPersistKey(user, envId, name);
+  return name;
 };
 
 export const saveFp = (user: AuthUser, envId: string, fingerprint: FingerprintConfig): void => {
@@ -230,30 +307,19 @@ export const persist = (
   };
 };
 
-/** 创建指纹会话环境（不碰 UI）。 */
-export const launchSession = async ({
-  user,
-  sessionEnvs,
-  defaultGroupId,
-  fingerprint,
-  proxy,
-  protocol,
-  platform = "whatsapp"
-}: LaunchInput): Promise<LaunchResult> => {
-  const created = await createEnv(
-    user,
-    sessionEnvs,
-    defaultGroupId,
-    fingerprint,
-    proxy,
-    protocol,
-    platform
-  );
+/** 创建指纹会话环境并写入本机缓存（分配 partition id；不打开 WebUI）。 */
+export const launchSession = async (input: LaunchInput): Promise<LaunchResult> => {
+  const { user, sessionEnvs, protocol, platform = "whatsapp" } = input;
+  const created = await createEnv(input);
   const nextEnv = withFp(created.env, created.fingerprint, created.proxy);
   const nextEnvs = appendEnv(sessionEnvs, nextEnv);
+  const partitionPersistKey = newPartitionPersistName(platform, protocol);
+  savePartitionPersistKey(user, nextEnv.id, partitionPersistKey);
   return {
     nextEnv,
     nextEnvs,
+    partitionPersistKey,
+    partitionPersistKeys: loadPartitionPersistKeys(user),
     ...persist(user, nextEnvs, nextEnv.id, created.fingerprint, created.proxy, created.protocol)
   };
 };

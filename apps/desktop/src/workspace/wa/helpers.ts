@@ -123,11 +123,9 @@ export const proxyDigestKey = (proxy?: ProxyConfig) =>
     ? [proxy.enabled ? "1" : "0", proxy.type || "", proxy.host || "", proxy.port || "", proxy.username || ""].join("|")
     : "";
 
-/** 打开/导入/导出共用：有绑定 key 时不用协议号哈希。 */
-export const waPartitionFields = (persistKey: string, protocolKey: string) =>
-  persistKey
-    ? { partition_persist_key: persistKey }
-    : { protocol_account_id: protocolKey || undefined };
+/** 打开/导入/导出共用：只传本机 partition 绑定（不再用协议号推导 open 分区）。 */
+export const waPartitionFields = (persistKey: string) =>
+  persistKey ? { partition_persist_key: persistKey } : {};
 
 /** 多拍 bounds：返回清理函数。 */
 export const scheduleBoundsRetries = (

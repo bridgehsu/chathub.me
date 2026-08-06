@@ -35,7 +35,7 @@ type WaEnvironment = {
   api_base_url?: string;
   /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
   protocol_account_id?: string;
-  /** 显式绑定本机 partition 名（不含 persist: 前缀亦可）；优先于 protocol_account_id。 */
+  /** 显式绑定本机 partition 名（不含 persist: 前缀亦可）；创建时 32 hex 随机，优先于 protocol_account_id。 */
   partition_persist_key?: string;
   fingerprint?: Record<string, unknown>;
   proxy?: {

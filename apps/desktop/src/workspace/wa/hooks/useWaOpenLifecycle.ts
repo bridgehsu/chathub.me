@@ -13,7 +13,6 @@ export type WaOpenEnvPayload = {
   account_env_id?: string;
   access_token?: string;
   api_base_url?: string;
-  protocol_account_id?: string;
   partition_persist_key?: string;
   fingerprint?: object;
   proxy?: object;
@@ -27,7 +26,6 @@ export function useWaOpenLifecycle(opts: {
   envId: string;
   fingerprintKey: string;
   proxyKey: string;
-  protocolKey: string;
   persistKey: string;
   getOpenEnvPayload: (accessToken?: string) => WaOpenEnvPayload;
   visibleRef: MutableRefObject<boolean>;
@@ -45,7 +43,6 @@ export function useWaOpenLifecycle(opts: {
     envId,
     fingerprintKey,
     proxyKey,
-    protocolKey,
     persistKey,
     getOpenEnvPayload,
     visibleRef,
@@ -145,7 +142,7 @@ export function useWaOpenLifecycle(opts: {
       window.clearInterval(tokenPoll);
       offStale?.();
     };
-    // fingerprint/protocol 仅通过 digest key 触发；同内容不同引用不重复 openEnvironment
+    // fingerprint / persistKey 通过 digest 触发；同内容不同引用不重复 openEnvironment
   }, [
     wa,
     user.tenant_id,
@@ -155,7 +152,6 @@ export function useWaOpenLifecycle(opts: {
     envId,
     fingerprintKey,
     proxyKey,
-    protocolKey,
     persistKey,
     syncNativeBounds,
     resetBoundsCache,

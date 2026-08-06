@@ -4,7 +4,7 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { buildObjectKey, getObjectStream, uploadObject } from "../media/minio.js";
+import { getObjectStream, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -16,12 +16,9 @@ import {
   renameGroup
 } from "./service.js";
 import {
-  hashProtocolCode,
   readRegistryLoginCookies,
-  readRegistrySnapshot,
   resolveRegistryForUser,
-  saveRegistryLoginState,
-  saveRegistrySnapshot
+  saveRegistryLoginState
 } from "./protocol-registry.js";
 
 const nameSchema = z.string().trim().min(1).max(64);
@@ -119,6 +116,12 @@ const loginStateBody = z.object({
   cookies: z.array(z.record(z.unknown())).max(256)
 }).strict();
 const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
+const partitionSnapshotKeyParam = z.string().trim().min(1).max(96).regex(/^[a-zA-Z0-9_-]+$/);
+
+function partitionSnapshotObjectKey(tenantId: string, partitionKey: string): string {
+  const keyHash = createHash("sha256").update(partitionKey).digest("hex");
+  return `partition-snapshots/${tenantId}/${keyHash}.waenv.tgz`;
+}
 
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
 export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
@@ -155,55 +158,61 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { saved: true } });
   });
 
-  // 完整 Chromium partition 快照：二进制存对象存储；索引写在 ProtocolEnvRegistry。
-  app.post("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
-    const file = await req.file();
-    if (!code.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
-    const u = req.user!;
-    let registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!registry) {
-      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    }
-    if (registry.ownerUserId !== u.sub) {
-      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of file.file) {
-      size += chunk.length;
-      if (size > 512 * 1024 * 1024) {
-        return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id });
+  // 完整 Chromium partition 快照：按 partition_persist_key 直接存对象存储，不依赖协议号登记。
+  app.post("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
+    let stage = "request_parse";
+    try {
+      const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
+      const file = await req.file();
+      if (!partitionKey.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+      const u = req.user!;
+      stage = "snapshot_read";
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of file.file) {
+        size += chunk.length;
+        if (size > 512 * 1024 * 1024) {
+          return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id });
+        }
+        chunks.push(chunk);
       }
-      chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const key = partitionSnapshotObjectKey(u.tenant_id, partitionKey.data);
+      stage = "storage_upload";
+      try {
+        await uploadObject(key, bytes, "application/gzip");
+      } catch (error) {
+        const err = error as { name?: unknown; message?: unknown };
+        req.log.error({ reqId: req.id, size_bytes: size, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "storage_error" }, "partition_snapshot_storage_upload_failed");
+        return reply.status(503).send({ ok: false, error: "snapshot_storage_unavailable", reqId: req.id });
+      }
+      return reply.status(201).send({
+        ok: true,
+        data: { partition_key: partitionKey.data, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), created_at: new Date().toISOString() }
+      });
+    } catch (error) {
+      const err = error as { name?: unknown; message?: unknown };
+      req.log.error(
+        {
+          reqId: req.id,
+          stage,
+          error_name: typeof err.name === "string" ? err.name : "Error",
+          error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "snapshot_upload_error"
+        },
+        "partition_snapshot_upload_failed"
+      );
+      return reply.status(500).send({ ok: false, error: `snapshot_${stage}_failed`, reqId: req.id });
     }
-    const bytes = Buffer.concat(chunks);
-    const key = buildObjectKey(u.tenant_id, "partition-snapshots", `${hashProtocolCode(code.data)}.tgz`);
-    await uploadObject(key, bytes, "application/gzip");
-    const snapshot = {
-      storage_key: key,
-      size_bytes: size,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      platform: "desktop",
-      created_at: new Date().toISOString()
-    };
-    await saveRegistrySnapshot(prisma, registry.id, snapshot);
-    return reply.status(201).send({ ok: true, data: { size_bytes: size, created_at: snapshot.created_at } });
   });
 
-  app.get("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
-    if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
+  app.get("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
+    const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
+    if (!partitionKey.success) return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
     const u = req.user!;
-    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!registry) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
-    const snapshot = readRegistrySnapshot(registry);
-    if (!snapshot?.storage_key) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
     try {
-      const stream = await getObjectStream(snapshot.storage_key);
+      const stream = await getObjectStream(partitionSnapshotObjectKey(u.tenant_id, partitionKey.data));
       return reply
         .header("content-type", "application/gzip")
-        .header("x-hx-snapshot-sha256", snapshot.sha256 || "")
         .send(stream);
     } catch {
       return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });

@@ -12,7 +12,7 @@ import {
   renameSessionEnvGroup
 } from "../api/sessionEnvApi";
 import { ApiError } from "../api/errors";
-import { loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { loadPartitionPersistKeys, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 
 const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
@@ -442,10 +442,12 @@ export async function deleteEnvironmentRemote(
   envId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const protocol = loadProtocolConfigs(user)[envId];
+  const persistKey = loadPartitionPersistKeys(user)[envId];
   const partitionResult = await window.hx?.wa?.deletePartitionStorage({
     tenant_id: user.tenant_id,
     user_id: user.user_id,
     account_env_id: envId,
+    partition_persist_key: persistKey,
     protocol_account_id: protocol?.protocol_code
   });
   if (!partitionResult?.deleted) {
