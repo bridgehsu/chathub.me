@@ -13,6 +13,7 @@ const GROUP_KEY = "hx_desktop_session_groups";
 const FP_KEY = "hx_desktop_fingerprints";
 const PROXY_KEY = "hx_desktop_proxies";
 const PROTOCOL_KEY = "hx_desktop_protocols";
+const PARTITION_KEY = "hx_desktop_partition_persist_keys";
 const NICK_MAX = 8;
 
 const FALLBACK_GROUPS: Group[] = [
@@ -43,6 +44,8 @@ const groupKey = ({ tenant_id, user_id }: AuthUser) => `${GROUP_KEY}:${tenant_id
 const fpKey = ({ tenant_id, user_id }: AuthUser) => `${FP_KEY}:${tenant_id}:${user_id}`;
 const proxyKey = ({ tenant_id, user_id }: AuthUser) => `${PROXY_KEY}:${tenant_id}:${user_id}`;
 const protocolKey = ({ tenant_id, user_id }: AuthUser) => `${PROTOCOL_KEY}:${tenant_id}:${user_id}`;
+const partitionPersistKey = ({ tenant_id, user_id }: AuthUser) =>
+  `${PARTITION_KEY}:${tenant_id}:${user_id}`;
 
 const nick = ({ nickname, username }: Pick<AuthUser, "nickname" | "username">) => {
   const n = (nickname || "").trim();
@@ -158,6 +161,20 @@ export const loadFp = (user: AuthUser): Record<string, FingerprintConfig> => loa
 export const loadProxyConfigs = (user: AuthUser): Record<string, ProxyConfig> => loadMap(proxyKey(user));
 export const loadProtocolConfigs = (user: AuthUser): Record<string, ProtocolConfig> =>
   loadMap(protocolKey(user));
+
+/** 本机 partition 绑定（对齐 example 的固定 persist: 名；用于环境包恢复）。 */
+export const loadPartitionPersistKeys = (user: AuthUser): Record<string, string> =>
+  loadMap(partitionPersistKey(user));
+
+export const savePartitionPersistKey = (user: AuthUser, envId: string, key: string): void => {
+  if (typeof localStorage === "undefined") return;
+  const normalized = key.replace(/^persist:/, "").trim();
+  if (!normalized) return;
+  localStorage.setItem(
+    partitionPersistKey(user),
+    JSON.stringify({ ...loadPartitionPersistKeys(user), [envId]: normalized })
+  );
+};
 
 export const saveFp = (user: AuthUser, envId: string, fingerprint: FingerprintConfig): void => {
   if (typeof localStorage === "undefined") return;

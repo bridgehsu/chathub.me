@@ -22,7 +22,7 @@ export interface WaTopBarProps {
   probeReady: boolean;
   showDiag: boolean;
   waReady: boolean;
-  onSyncSnapshot: () => void;
+  onExportSnapshot: () => void;
   onOpenProtocol: () => void;
   onReload: () => void;
   onProbe: () => void;
@@ -42,7 +42,7 @@ export const WaTopBar = ({
   probeReady,
   showDiag,
   waReady,
-  onSyncSnapshot,
+  onExportSnapshot,
   onOpenProtocol,
   onReload,
   onProbe,
@@ -56,33 +56,33 @@ export const WaTopBar = ({
     <div className="hx-wa__bar">
       <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
       <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
+      <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}>
+        <Badge tone={snapshotBadgeTone(partitionSnapshotState)}>
+          {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "可导出本机登录分区"}
+        </Badge>
+        <Button variant="ghost" disabled={!waReady} onClick={onExportSnapshot}>
+          导出环境
+        </Button>
+        {partitionSnapshotState?.includes("failed") && partitionSnapshotError ? (
+          <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>
+            {partitionSnapshotError}
+          </span>
+        ) : null}
+      </span>
       {protocolKey ? (
-        <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}>
-          <Badge tone={snapshotBadgeTone(partitionSnapshotState)}>
-            {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "环境快照待同步"}
+        <span
+          role="button"
+          tabIndex={0}
+          title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
+          style={{ cursor: "pointer" }}
+          onClick={onOpenProtocol}
+          onKeyDown={(e) => e.key === "Enter" && onOpenProtocol()}
+        >
+          <Badge tone={protocol?.enabled ? "success" : "info"}>
+            {protocol?.enabled ? "协议号 复用" : "协议号"}
           </Badge>
-          <Button variant="ghost" onClick={onSyncSnapshot}>
-            立即同步
-          </Button>
-          {partitionSnapshotState?.includes("failed") && partitionSnapshotError ? (
-            <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>
-              {partitionSnapshotError}
-            </span>
-          ) : null}
         </span>
       ) : null}
-      <span
-        role="button"
-        tabIndex={0}
-        title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
-        style={{ cursor: "pointer" }}
-        onClick={onOpenProtocol}
-        onKeyDown={(e) => e.key === "Enter" && onOpenProtocol()}
-      >
-        <Badge tone={protocol?.enabled ? "success" : "info"}>
-          {protocol?.enabled ? "协议号 复用" : "协议号"}
-        </Badge>
-      </span>
       {fpRuntime ? (
         <>
           <Badge tone={fpRuntime.enabled ? "success" : "neutral"}>

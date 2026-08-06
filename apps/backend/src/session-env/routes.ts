@@ -4,7 +4,6 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
 import { buildObjectKey, getObjectStream, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
@@ -16,6 +15,14 @@ import {
   patchEnvironment,
   renameGroup
 } from "./service.js";
+import {
+  hashProtocolCode,
+  readRegistryLoginCookies,
+  readRegistrySnapshot,
+  resolveRegistryForUser,
+  saveRegistryLoginState,
+  saveRegistrySnapshot
+} from "./protocol-registry.js";
 
 const nameSchema = z.string().trim().min(1).max(64);
 const idSchema = z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/);
@@ -113,20 +120,6 @@ const loginStateBody = z.object({
 }).strict();
 const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
 
-function codeHash(code: string): string {
-  return createHash("sha256").update(code.toLowerCase()).digest("hex");
-}
-
-async function protocolSourceForUser(prisma: ReturnType<typeof getPrisma>, tenantId: string, userId: string, code: string) {
-  return prisma.accountEnv.findFirst({
-    where: {
-      tenantId,
-      protocolCodeHash: codeHash(code),
-      OR: [{ ownerUserId: userId }, { assignedUserId: userId }]
-    }
-  });
-}
-
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
 export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
@@ -137,22 +130,16 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data });
   });
 
-  // WhatsApp Web 登录态快照仅经此接口读写；存入 account_env metadata 的 AES-GCM 密文，
-  // 不会出现在 bootstrap DTO 或日志中。
+  // WhatsApp Web 登录态：存独立 ProtocolEnvRegistry，不依赖源 AccountEnv 是否存活。
   app.get("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
     const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-    try {
-      const meta = decryptJson<{ wa_login_state?: { cookies?: unknown[] } }>(source.metadataEncrypted);
-      const cookies = meta.wa_login_state?.cookies;
-      if (!Array.isArray(cookies) || cookies.length === 0) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-      return reply.send({ ok: true, data: { cookies } });
-    } catch {
-      return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-    }
+    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    const cookies = readRegistryLoginCookies(registry);
+    if (!cookies) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    return reply.send({ ok: true, data: { cookies } });
   });
 
   app.put("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
@@ -160,51 +147,67 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const body = loginStateBody.safeParse(req.body);
     if (!code.success || !body.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    let meta: Record<string, unknown> = {};
-    if (source.metadataEncrypted) {
-      try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt snapshot safely */ }
+    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry || registry.ownerUserId !== u.sub) {
+      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
     }
-    await prisma.accountEnv.update({
-      where: { id: source.id },
-      data: { metadataEncrypted: encryptJson({ ...meta, wa_login_state: { cookies: body.data.cookies, updated_at: new Date().toISOString() } }) }
-    });
+    await saveRegistryLoginState(prisma, registry.id, body.data.cookies);
     return reply.send({ ok: true, data: { saved: true } });
   });
 
-  // 完整 Chromium partition 快照：二进制存对象存储；数据库只保存加密 metadata 索引。
+  // 完整 Chromium partition 快照：二进制存对象存储；索引写在 ProtocolEnvRegistry。
   app.post("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     const file = await req.file();
     if (!code.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    const chunks: Buffer[] = []; let size = 0;
-    for await (const chunk of file.file) { size += chunk.length; if (size > 512 * 1024 * 1024) return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id }); chunks.push(chunk); }
+    let registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry) {
+      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
+    }
+    if (registry.ownerUserId !== u.sub) {
+      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of file.file) {
+      size += chunk.length;
+      if (size > 512 * 1024 * 1024) {
+        return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id });
+      }
+      chunks.push(chunk);
+    }
     const bytes = Buffer.concat(chunks);
-    const key = buildObjectKey(u.tenant_id, "partition-snapshots", `${source.id}.tgz`);
+    const key = buildObjectKey(u.tenant_id, "partition-snapshots", `${hashProtocolCode(code.data)}.tgz`);
     await uploadObject(key, bytes, "application/gzip");
-    let meta: Record<string, unknown> = {};
-    if (source.metadataEncrypted) try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt index */ }
-    const snapshot = { storage_key: key, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), platform: "desktop", created_at: new Date().toISOString() };
-    await prisma.accountEnv.update({ where: { id: source.id }, data: { metadataEncrypted: encryptJson({ ...meta, partition_snapshot: snapshot }) } });
+    const snapshot = {
+      storage_key: key,
+      size_bytes: size,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      platform: "desktop",
+      created_at: new Date().toISOString()
+    };
+    await saveRegistrySnapshot(prisma, registry.id, snapshot);
     return reply.status(201).send({ ok: true, data: { size_bytes: size, created_at: snapshot.created_at } });
   });
 
   app.get("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
-    const u = req.user!; const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+    const u = req.user!;
+    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+    const snapshot = readRegistrySnapshot(registry);
+    if (!snapshot?.storage_key) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
     try {
-      const meta = decryptJson<{ partition_snapshot?: { storage_key?: string; sha256?: string } }>(source.metadataEncrypted);
-      const snapshot = meta.partition_snapshot;
-      if (!snapshot?.storage_key) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
       const stream = await getObjectStream(snapshot.storage_key);
-      return reply.header("content-type", "application/gzip").header("x-hx-snapshot-sha256", snapshot.sha256 || "").send(stream);
-    } catch { return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id }); }
+      return reply
+        .header("content-type", "application/gzip")
+        .header("x-hx-snapshot-sha256", snapshot.sha256 || "")
+        .send(stream);
+    } catch {
+      return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+    }
   });
 
   app.post("/session-env/groups", { preHandler: [requireAuth] }, async (req, reply) => {

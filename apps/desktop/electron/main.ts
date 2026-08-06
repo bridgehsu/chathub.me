@@ -1,11 +1,20 @@
 import "./runtime-env";
-import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, net, nativeImage, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, net, nativeImage, globalShortcut, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import * as tar from "tar";
 import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
+import {
+  extractPartitionSnapshot,
+  importPartitionFromArchive,
+  packEnvBundle,
+  packPartitionSnapshot,
+  partitionIndexedDbBytes,
+  partitionStoragePath,
+  peekEnvBundleArchive,
+  purgePartitionStorage
+} from "./partition-snapshot.js";
 import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
 import { buildDryRunInjection } from "./wa-adapter";
 import { buildReactionDiscoveryInjection } from "./m3ReactionDiscovery";
@@ -199,6 +208,8 @@ let waView: WebContentsView | null = null;
 let ttsSendForceVisible = false;
 /** 渲染进程期望的 WA 可见性；抽屉/弹窗打开时为 false。set-bounds 在隐藏态下不得把视图「撑」出来。 */
 let waViewDesiredVisible = false;
+/** createWindow 里赋值，供全局快捷键调用 */
+let openShellDevToolsFn: (() => void) | null = null;
 /** 递增序号：丢弃隐藏后迟到的 set-bounds，避免 Mac 上幽灵容器。 */
 let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
@@ -1916,6 +1927,38 @@ function normalizeEnvironmentPayload(payload: unknown): {
   const userId = typeof p.user_id === "string" ? p.user_id.trim() : "";
   const accountEnvId = typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
   if (!tenantId || !userId) return null;
+
+  // 环境包恢复等场景：显式绑定本机 partition（最高优先级，对齐 example 固定 partition 名）。
+  const persistKeyRaw =
+    typeof p.partition_persist_key === "string" ? p.partition_persist_key.trim() : "";
+  if (persistKeyRaw) {
+    const name = persistKeyRaw.startsWith("persist:") ? persistKeyRaw.slice("persist:".length) : persistKeyRaw;
+    if (!name) return null;
+    const environmentHash = name.startsWith("hx-whatsapp-")
+      ? name.slice("hx-whatsapp-".length)
+      : name.startsWith("hx-telegram-")
+        ? name.slice("hx-telegram-".length)
+        : name;
+    const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
+    const proxy: EnvProxyConfig | undefined = proxyRaw
+      ? {
+          enabled: proxyRaw.enabled === true,
+          type: typeof proxyRaw.type === "string" ? proxyRaw.type : "http",
+          host: typeof proxyRaw.host === "string" ? proxyRaw.host : "",
+          port: typeof proxyRaw.port === "string" ? proxyRaw.port : "",
+          username: typeof proxyRaw.username === "string" ? proxyRaw.username : "",
+          password: typeof proxyRaw.password === "string" ? proxyRaw.password : ""
+        }
+      : undefined;
+    return {
+      partition: `persist:${name}`,
+      environmentHash: environmentHash || stableEnvironmentHash([tenantId, userId, accountEnvId]),
+      accountEnvId,
+      fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
+      proxy
+    };
+  }
+
   // 指定会话环境复制码时，以该 32 位随机码计算 partition，使复制的环境共享本机登录态。
   const protocolAccountId = typeof p.protocol_account_id === "string" ? p.protocol_account_id.trim() : "";
   const environmentHash = protocolAccountId
@@ -1990,95 +2033,194 @@ async function uploadWhatsAppLoginState(partition: string, raw: Record<string, u
   } catch { return false; }
 }
 
-function partitionStoragePath(partition: string): string | null {
-  // 不要在恢复前调用 session.fromPartition：Electron 会缓存 persist: Session，
-  // 若先创建 Session 再解压，已清空的内存 Cookie store 不会重新读取磁盘快照。
-  // persist:<name> 的磁盘目录固定在 userData/Partitions/<name>。
-  const name = partition.startsWith("persist:") ? partition.slice("persist:".length) : "";
-  return name ? path.join(app.getPath("userData"), "Partitions", name) : null;
+function partitionSnapshotReport(state: string, reason?: string): void {
+  if (reason) lastPartitionSnapshotError = reason;
+  win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason });
 }
 
+/** 对齐 example/partition.cjs：先复制再打包，保留 IndexedDB MANIFEST/CURRENT/.ldb。 */
 async function uploadPartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
-  const report = (state: string, reason?: string) => { if (reason) lastPartitionSnapshotError = reason; win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason }); };
-  report("uploading");
+  partitionSnapshotReport("uploading");
   const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  const storage = partitionStoragePath(partition);
-  if (!storage) { report("upload_failed", "step_1_partition_path_unavailable"); return false; }
-  if (!fs.existsSync(storage)) { report("upload_failed", "step_1_partition_not_created"); return false; }
-  if (!/^[a-fA-F0-9]{32}$/.test(code)) { report("upload_failed", "invalid_protocol_code"); return false; }
-  if (!token) { report("upload_failed", "missing_access_token"); return false; }
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-")), "snapshot.tgz");
+  if (!partitionStoragePath(partition)) {
+    partitionSnapshotReport("upload_failed", "step_1_partition_path_unavailable");
+    return false;
+  }
+  if (!/^[a-fA-F0-9]{32}$/.test(code)) {
+    partitionSnapshotReport("upload_failed", "invalid_protocol_code");
+    return false;
+  }
+  if (!token) {
+    partitionSnapshotReport("upload_failed", "missing_access_token");
+    return false;
+  }
+
+  let tmpRoot: string | null = null;
   try {
-    report("uploading", "step_2_packing_partition");
-    // 尽量先把 Chromium 内存中的 Cookie/IndexedDB 写盘，再制作快照。
-    // active partition 中的缓存文件可能在打包时消失；这些缓存不属于登录态，跳过可提高稳定性。
-    await session.fromPartition(partition).flushStorageData();
-    await tar.c({
-      gzip: true,
-      file,
-      cwd: storage,
-      portable: true,
-      filter: (entryPath) => {
-        const normalized = entryPath.replace(/^\.\//, "");
-        // 排除缓存目录
-        if (/^(Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|GrShaderCache|GraphiteDawnCache)(\/|$)/.test(normalized)) return false;
-        // 排除进程锁文件
-        if (/(^|\/)(LOCK|SingletonCookie|SingletonLock|SingletonSocket)$/.test(normalized)) return false;
-        // 排除 LevelDB / IndexedDB 在 flushStorageData 后仍可能被后台线程写入的辅助文件：
-        // .log（WAL 预写日志）、MANIFEST（版本元数据）、*.tmp（临时写入文件）
-        // 这些文件不包含登录态，排除后不影响恢复，但可避免 tar EOF 错误。
-        if (/(^|\/)(MANIFEST(-\d+)?|CURRENT|LOG|LOG\.old)(\/|$)/.test(normalized)) return false;
-        if (/\.(log|tmp)$/.test(normalized)) return false;
-        return true;
-      }
-    }, ["."]);
-    const bytes = fs.readFileSync(file);
-    if (bytes.length === 0) { report("upload_failed", "step_2_empty_archive"); return false; }
-    report("uploading", `step_3_archive_ready_${bytes.length}_bytes`);
-    const form = new FormData(); form.append("platform", process.platform); form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.tgz");
-    const res = await fetch(`${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form });
-    if (res.ok) { report("synced", "step_4_upload_ok"); return true; }
+    partitionSnapshotReport("uploading", "step_2_packing_partition");
+    const packed = await packPartitionSnapshot(partition);
+    tmpRoot = packed.tmpRoot;
+    const bytes = fs.readFileSync(packed.file);
+    partitionSnapshotReport("uploading", `step_3_archive_ready_${bytes.length}_bytes`);
+
+    const form = new FormData();
+    form.append("platform", process.platform);
+    form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.tgz");
+    const res = await fetch(
+      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`,
+      { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
+    );
+    if (res.ok) {
+      partitionSnapshotReport("synced", "step_4_upload_ok");
+      return true;
+    }
     let backendError = "unknown";
     try {
-      const body = await res.json() as { error?: unknown; message?: unknown; reqId?: unknown };
-      backendError = String(body.error || body.message || "unknown").replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80);
-    } catch { /* non-JSON response */ }
-    report("upload_failed", `step_4_http_${res.status}_${backendError}`);
+      const body = (await res.json()) as { error?: unknown; message?: unknown };
+      backendError = String(body.error || body.message || "unknown")
+        .replace(/[^a-zA-Z0-9_.-]/g, "_")
+        .slice(0, 80);
+    } catch {
+      /* non-JSON */
+    }
+    partitionSnapshotReport("upload_failed", `step_4_http_${res.status}_${backendError}`);
     return false;
   } catch (error) {
     const detail = error instanceof Error ? `${error.name}_${error.message}` : "unknown";
-    report("upload_failed", `step_2_or_4_exception_${detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160)}`);
+    partitionSnapshotReport(
+      "upload_failed",
+      `step_2_or_4_exception_${detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 160)}`
+    );
     return false;
-  } finally { try { fs.rmSync(path.dirname(file), { recursive: true, force: true }); } catch { /* ignore */ } }
+  } finally {
+    if (tmpRoot) {
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
 
+/**
+ * 对齐 example/main.cjs sessions:export + env-bundle.cjs：
+ * 保存对话框 → flush → 关闭视图 → 导出 meta + fingerprint + partition。
+ */
+async function exportPartitionSnapshotLocal(
+  partition: string,
+  opts: {
+    accountEnvId?: string;
+    environmentHash?: string;
+    fingerprint?: Record<string, unknown> | null;
+    proxy?: Record<string, unknown> | null;
+    sessionName?: string;
+  }
+): Promise<{ ok: true; canceled?: false; path: string; bytes: number } | { ok: true; canceled: true } | { ok: false; error: string }> {
+  if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
+  if (!partitionStoragePath(partition)) return { ok: false, error: "partition_path_unavailable" };
+
+  const defaultName = `wa-env-${(opts.accountEnvId || "session").slice(0, 24)}.waenv.tgz`;
+  const save = await dialog.showSaveDialog(win, {
+    title: "导出环境包（指纹 + Partition）",
+    defaultPath: path.join(app.getPath("downloads"), defaultName),
+    filters: [
+      { name: "会话环境包", extensions: ["waenv.tgz", "tgz"] },
+      { name: "所有文件", extensions: ["*"] }
+    ]
+  });
+  if (save.canceled || !save.filePath) return { ok: true, canceled: true };
+
+  let dest = save.filePath;
+  if (!dest.endsWith(".tgz") && !dest.endsWith(".tar.gz") && !dest.endsWith(".waenv")) {
+    dest = `${dest}.waenv.tgz`;
+  } else if (dest.endsWith(".waenv")) {
+    dest = `${dest}.tgz`;
+  }
+
+  partitionSnapshotReport("exporting");
+  try {
+    await session.fromPartition(partition).flushStorageData();
+  } catch {
+    /* ignore */
+  }
+  const entry =
+    (opts.environmentHash ? cachedWaViews.get(opts.environmentHash) : undefined) ||
+    [...cachedWaViews.values()].find((e) => e.partition === partition);
+  if (entry) {
+    const wasCurrent = currentWaEnvironmentHash === entry.environmentHash;
+    destroyCachedWaView(entry);
+    if (wasCurrent) {
+      setCurrentWaView(null);
+      sendStatus("disabled");
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 500));
+  }
+
+  try {
+    const packed = await packEnvBundle(partition, dest, {
+      fingerprint: opts.fingerprint ?? null,
+      proxy: opts.proxy ?? null,
+      sessionName: opts.sessionName,
+      accountEnvId: opts.accountEnvId
+    });
+    partitionSnapshotReport("exported", `bytes_${packed.bytes}`);
+    return { ok: true, path: dest, bytes: packed.bytes };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "export_failed";
+    const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+    partitionSnapshotReport("export_failed", reason);
+    return { ok: false, error: reason || "export_failed" };
+  }
+}
+
+/** 对齐 example/partition.cjs：解压前勿 fromPartition；恢复后校验 IndexedDB。 */
 async function restorePartitionSnapshot(partition: string, raw: Record<string, unknown>): Promise<boolean> {
   const code = typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
-  const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  const storage = partitionStoragePath(partition);
-  if (!storage || !/^[a-fA-F0-9]{32}$/.test(code) || !token) {
-    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: "invalid_restore_request" });
+  const token =
+    typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  if (!partitionStoragePath(partition) || !/^[a-fA-F0-9]{32}$/.test(code) || !token) {
+    partitionSnapshotReport("restore_failed", "invalid_restore_request");
     return false;
   }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-"));
+  const file = path.join(tmpRoot, "snapshot.tgz");
   try {
-    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "downloading" });
-    const res = await fetch(`${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`, { headers: { authorization: `Bearer ${token}` } });
+    partitionSnapshotReport("downloading");
+    const res = await fetch(
+      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(code)}`,
+      { headers: { authorization: `Bearer ${token}` } }
+    );
     if (!res.ok) {
-      win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: `download_http_${res.status}` });
+      partitionSnapshotReport("restore_failed", `download_http_${res.status}`);
       return false;
     }
     const bytes = Buffer.from(await res.arrayBuffer());
     const hash = res.headers.get("x-hx-snapshot-sha256");
     if (hash && createHash("sha256").update(bytes).digest("hex") !== hash) {
-      win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: "snapshot_hash_mismatch" });
+      partitionSnapshotReport("restore_failed", "snapshot_hash_mismatch");
       return false;
     }
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-")), "snapshot.tgz");
-    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restoring" }); fs.writeFileSync(file, bytes); fs.rmSync(storage, { recursive: true, force: true }); fs.mkdirSync(storage, { recursive: true }); await tar.x({ file, cwd: storage, strict: true }); fs.rmSync(path.dirname(file), { recursive: true, force: true }); win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restored" }); return true;
+    partitionSnapshotReport("restoring");
+    fs.writeFileSync(file, bytes);
+    await extractPartitionSnapshot(partition, file);
+    partitionSnapshotReport("restored");
+    return true;
   } catch (error) {
-    win?.webContents.send("hx:wa:partition-snapshot-status", { state: "restore_failed", reason: `restore_exception_${error instanceof Error ? error.name : "unknown"}` });
+    const reason =
+      error instanceof Error && error.message
+        ? `restore_exception_${error.message.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80)}`
+        : `restore_exception_${error instanceof Error ? error.name : "unknown"}`;
+    partitionSnapshotReport("restore_failed", reason);
     return false;
+  } finally {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -2250,11 +2392,10 @@ async function createWhatsAppView(
   // await 间隙内再次检查，避免双开
   const raced = cachedWaViews.get(environmentHash);
   if (raced) return raced;
-  const ses = session.fromPartition(partition);
+
+  // 对齐 example：用 webPreferences.partition 建视图，避免先 session.fromPartition()
+  // 缓存空 Session，随后把刚导入的 IndexedDB 登录态冲掉。
   const ua = environmentUserAgent(fingerprint ?? null);
-  ses.setUserAgent(ua);
-  applySessionPermissionPolicy(ses, fingerprint);
-  applySessionPortScanProtection(ses, fingerprint);
   const digest = fingerprintConfigDigest(fingerprint);
   const runtime = buildFingerprintRuntime({
     partitionHash: environmentHash,
@@ -2262,12 +2403,11 @@ async function createWhatsAppView(
     uaApplied: ua,
     rebuildRequired: false
   });
-  const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
   const again = cachedWaViews.get(environmentHash);
   if (again) return again;
   const view = new WebContentsView({
     webPreferences: {
-      session: ses,
+      partition,
       preload: path.join(__dirname, "wa-preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -2275,6 +2415,11 @@ async function createWhatsAppView(
       webSecurity: true
     }
   });
+  const ses = view.webContents.session;
+  ses.setUserAgent(ua);
+  applySessionPermissionPolicy(ses, fingerprint);
+  applySessionPortScanProtection(ses, fingerprint);
+  const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
   const entry: CachedWaView = {
     view,
     partition,
@@ -3562,14 +3707,21 @@ function registerIpc(): void {
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       cached = undefined;
     }
-    // 新设备第一次打开复制环境时，先恢复服务端的加密 Cookie 快照，再创建 WebContentsView。
-    // 失败不阻断启动，WhatsApp 会正常显示扫码页供用户重新授权。
+    // 新设备 / 协议号复用：仅当本机该 partition 尚无可用 IndexedDB 时，才拉云端快照。
+    // 本地「从环境包恢复」写入后禁止云端覆盖（曾出现 rmSync 后再校验失败，登录态被清空）。
     if (!cached) {
-      const snapshotRestored = await restorePartitionSnapshot(env.partition, rawPayload);
-      // 快照中已包含完整 Cookie；仅在快照恢复失败时才降级到 Cookie 单独接口，
-      // 避免用较旧的 login-state 数据覆盖快照中更新的 Cookie。
-      if (!snapshotRestored) {
-        await restoreWhatsAppLoginState(env.partition, rawPayload);
+      const localIdbBytes = partitionIndexedDbBytes(env.partition);
+      if (localIdbBytes < 1024) {
+        const snapshotRestored = await restorePartitionSnapshot(env.partition, rawPayload);
+        if (!snapshotRestored) {
+          await restoreWhatsAppLoginState(env.partition, rawPayload);
+        }
+      } else {
+        diagLog("wa_skip_cloud_partition_restore_local_indexeddb", {
+          environment_hash: env.environmentHash,
+          idb_bytes: localIdbBytes,
+          no_chat_text_logged: true
+        });
       }
     }
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
@@ -3793,6 +3945,132 @@ function registerIpc(): void {
     return { ok, error: ok ? undefined : lastPartitionSnapshotError || "snapshot_upload_failed" };
   });
 
+  /** 手动导出本机 partition 到用户所选路径（对齐 example sessions:export）。 */
+  ipcMain.handle("hx:wa:export-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const env = normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId
+      ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
+      : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    return exportPartitionSnapshotLocal(actualPartition, {
+      accountEnvId: accountEnvId || env.accountEnvId,
+      environmentHash: runningEntry?.environmentHash ?? env.environmentHash,
+      fingerprint:
+        raw.fingerprint && typeof raw.fingerprint === "object"
+          ? (raw.fingerprint as Record<string, unknown>)
+          : null,
+      proxy: raw.proxy && typeof raw.proxy === "object" ? (raw.proxy as Record<string, unknown>) : null,
+      sessionName: typeof raw.session_name === "string" ? raw.session_name.trim() : undefined
+    });
+  });
+
+  /** 选环境包并解析指纹/代理（不写入 partition；用于新增会话「从环境包恢复」）。 */
+  ipcMain.handle("hx:wa:pick-env-bundle", async () => {
+    if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
+    const pick = await dialog.showOpenDialog(win, {
+      title: "选择环境包（含指纹 + Partition）",
+      filters: [
+        { name: "会话环境包", extensions: ["waenv", "tgz", "tar", "gz"] },
+        { name: "所有文件", extensions: ["*"] }
+      ],
+      properties: ["openFile"]
+    });
+    if (pick.canceled || !pick.filePaths[0]) return { ok: true, canceled: true };
+    const sourceFile = pick.filePaths[0];
+    try {
+      const peeked = await peekEnvBundleArchive(sourceFile);
+      return {
+        ok: true,
+        path: sourceFile,
+        format: peeked.format,
+        has_fingerprint: Boolean(peeked.fingerprint && Object.keys(peeked.fingerprint).length > 0),
+        fingerprint: peeked.fingerprint,
+        proxy: peeked.proxy
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "peek_failed";
+      const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+      return { ok: false, error: reason || "peek_failed" };
+    }
+  });
+
+  /** 手动从本地环境包/partition 快照导入到当前会话（对齐 example sessions:create-from-import）。 */
+  ipcMain.handle("hx:wa:import-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const env = normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
+
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId
+      ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
+      : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    const environmentHash = runningEntry?.environmentHash ?? env.environmentHash;
+
+    const sourcePath =
+      typeof raw.source_path === "string" && raw.source_path.trim() ? raw.source_path.trim() : "";
+    let sourceFile = sourcePath;
+    if (!sourceFile) {
+      const pick = await dialog.showOpenDialog(win, {
+        title: "选择环境包 / Partition 快照",
+        filters: [
+          { name: "会话环境包", extensions: ["waenv", "tgz", "tar", "gz"] },
+          { name: "所有文件", extensions: ["*"] }
+        ],
+        properties: ["openFile"]
+      });
+      if (pick.canceled || !pick.filePaths[0]) return { ok: true, canceled: true };
+      sourceFile = pick.filePaths[0];
+    }
+    if (!fs.existsSync(sourceFile)) return { ok: false, error: "snapshot_file_missing" };
+
+    partitionSnapshotReport("importing");
+
+    // 导入前销毁视图，避免活 Session 占用目录（与 example 导出前关页同理）。
+    const entry =
+      (environmentHash ? cachedWaViews.get(environmentHash) : undefined) ||
+      [...cachedWaViews.values()].find((e) => e.partition === actualPartition);
+    if (entry) {
+      const wasCurrent = currentWaEnvironmentHash === entry.environmentHash;
+      destroyCachedWaView(entry);
+      if (wasCurrent) {
+        setCurrentWaView(null);
+        sendStatus("disabled");
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 400));
+    }
+
+    try {
+      const imported = await importPartitionFromArchive(actualPartition, sourceFile);
+      partitionSnapshotReport("imported", imported.format);
+      diagLog("wa_partition_imported", {
+        partition: imported.partition,
+        format: imported.format,
+        idb_bytes: imported.idb_bytes,
+        no_chat_text_logged: true
+      });
+      return {
+        ok: true,
+        format: imported.format,
+        path: sourceFile,
+        partition: imported.partition,
+        idb_bytes: imported.idb_bytes,
+        has_fingerprint: Boolean(imported.fingerprint),
+        fingerprint: imported.fingerprint,
+        proxy: imported.proxy
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "import_failed";
+      const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+      partitionSnapshotReport("import_failed", reason);
+      return { ok: false, error: reason || "import_failed" };
+    }
+  });
+
   ipcMain.handle("hx:wa:archive-trace-start", async (_e, payload: unknown) => {
     if (!WA_ENABLED || !waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_view_not_ready" };
     const config = normalizeArchiveTraceConfig(payload);
@@ -3911,21 +4189,21 @@ function registerIpc(): void {
     return { cleared: true };
   });
 
-  /** 删除会话时同时清空并移除对应的持久化 Chromium partition。 */
+  /** 删除会话时清理本机 Chromium partition（对齐 example sessions:delete）。 */
   ipcMain.handle("hx:wa:delete-partition-storage", async (_e, payload: unknown) => {
-    const raw = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const env = normalizeEnvironmentPayload(raw);
     if (!env) return { deleted: false, error: "invalid_environment" };
-    // 若有快照上传正在进行，先等待其完成（最多 10 秒），再清空 Session 数据和磁盘目录，
-    // 避免 clearStorageData / fs.rmSync 与 tar.c 并发读写同一文件导致数据损坏。
+
+    // 快照上传中先等一会，避免与 tar/复制并发损坏目录。
     if (inflightPartitionUpload) {
       await Promise.race([
         inflightPartitionUpload,
         new Promise<void>((resolve) => setTimeout(resolve, 10_000))
       ]);
     }
-    // 优先按 account_env_id 找到 WebView 实际运行的 partition。
-    // 首次创建会话无协议号时 partition 基于 account_env_id，不能用 protocol_account_id 重算。
+
+    // 优先用当前 WebView 实际 partition；无协议号时可能只按 account_env_id 建过目录。
     const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
     const runningEntry = accountEnvId
       ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
@@ -3933,6 +4211,7 @@ function registerIpc(): void {
     const actualPartition = runningEntry?.partition ?? env.partition;
     const actualHash = runningEntry?.environmentHash ?? env.environmentHash;
 
+    // 先销毁视图，再清 Session / 删盘（与 example 一致）。
     const entry = runningEntry ?? cachedWaViews.get(actualHash);
     if (entry) {
       destroyCachedWaView(entry);
@@ -3941,13 +4220,43 @@ function registerIpc(): void {
         sendStatus("disabled");
       }
     }
+
+    // 同时清理「按 envId」与「按协议号」两种可能目录，避免历史切换协议号后残留。
+    const partitionsToPurge = new Set<string>([actualPartition]);
+    if (accountEnvId) {
+      const byEnvOnly = normalizeEnvironmentPayload({
+        tenant_id: raw.tenant_id,
+        user_id: raw.user_id,
+        account_env_id: accountEnvId
+      });
+      if (byEnvOnly?.partition) partitionsToPurge.add(byEnvOnly.partition);
+    }
+    const protocolCode =
+      typeof raw.protocol_account_id === "string" ? raw.protocol_account_id.trim() : "";
+    if (protocolCode) {
+      const byProtocol = normalizeEnvironmentPayload({
+        tenant_id: raw.tenant_id,
+        user_id: raw.user_id,
+        account_env_id: accountEnvId || "default",
+        protocol_account_id: protocolCode
+      });
+      if (byProtocol?.partition) partitionsToPurge.add(byProtocol.partition);
+    }
+
     try {
-      const ses = session.fromPartition(actualPartition);
-      await ses.clearStorageData();
-      await ses.clearCache();
-      const storage = partitionStoragePath(actualPartition);
-      if (storage && fs.existsSync(storage)) fs.rmSync(storage, { recursive: true, force: true });
-      return { deleted: true };
+      let anyRemoved = false;
+      for (const partition of partitionsToPurge) {
+        const result = await purgePartitionStorage(partition);
+        if (result.removed || result.cleared) anyRemoved = true;
+        diagLog("wa_partition_purged", {
+          partition_hash: partition.replace(/^persist:hx-whatsapp-/, "").slice(0, 24),
+          cleared: result.cleared,
+          removed: result.removed,
+          no_chat_text_logged: true
+        });
+      }
+      // 目录本就不存在也视为删除成功（idempotent），与 example force rm 一致。
+      return { deleted: true, purged: partitionsToPurge.size, cleaned: anyRemoved };
     } catch (error) {
       return { deleted: false, error: error instanceof Error ? error.name : "partition_cleanup_failed" };
     }
@@ -5201,6 +5510,51 @@ function createWindow(): void {
     win.once("ready-to-show", () => win?.show());
   }
 
+  // 壳层 React 调试：菜单已隐藏；WA 抢焦点时 before-input 收不到键，故配合全局快捷键。
+  // 强制 detach 独立窗口，避免 dock 进主窗口被 WA 盖住；不隐藏 WA。
+  let reopeningShellDevToolsDetach = false;
+  win.webContents.on("devtools-closed", () => {
+    if (!reopeningShellDevToolsDetach) return;
+    reopeningShellDevToolsDetach = false;
+    try {
+      win?.webContents.openDevTools({ mode: "detach" });
+    } catch {
+      /* ignore */
+    }
+  });
+  const openShellDevTools = (opts?: { requireAppFocus?: boolean }) => {
+    if (!win || win.isDestroyed()) return;
+    if (opts?.requireAppFocus) {
+      const focused = BrowserWindow.getFocusedWindow();
+      if (!win.isFocused() && focused !== win && focused?.getParentWindow() !== win) return;
+    }
+    const wc = win.webContents;
+    try {
+      if (wc.isDevToolsOpened()) {
+        // 已打开（可能是 dock 到底部）时先关再以 detach 打开。
+        reopeningShellDevToolsDetach = true;
+        wc.closeDevTools();
+        return;
+      }
+      wc.openDevTools({ mode: "detach" });
+    } catch {
+      /* ignore */
+    }
+  };
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    const key = String(input.key || "").toLowerCase();
+    const hit =
+      key === "f12" ||
+      (key === "i" && input.alt && (input.meta || input.control)) ||
+      (key === "i" && input.control && input.shift);
+    if (!hit) return;
+    event.preventDefault();
+    openShellDevTools({ requireAppFocus: true });
+  });
+  // 供 app.whenReady 里的全局快捷键复用（焦点在 WA 视图时 before-input 收不到）。
+  openShellDevToolsFn = () => openShellDevTools();
+
   // macOS 关窗未必 quit；关主窗口时也立刻上报离线
   win.on("close", () => {
     if (presenceHeartbeatConfig) {
@@ -5737,13 +6091,32 @@ void app.whenReady().then(() => {
   });
   registerIpc();
   createWindow();
+  // 开发调试：即使焦点在 WA 视图上，也能打开壳层 React DevTools（detach，不隐藏 WA）。
+  try {
+    const triggerShellDevTools = () => {
+      if (!win || win.isDestroyed()) return;
+      if (openShellDevToolsFn) openShellDevToolsFn();
+      else win.webContents.openDevTools({ mode: "detach" });
+    };
+    globalShortcut.register("CommandOrControl+Alt+I", triggerShellDevTools);
+    globalShortcut.register("F12", triggerShellDevTools);
+  } catch {
+    /* ignore shortcut registration failures */
+  }
   scheduleDevCrashReportTest();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
-app.on("will-quit", () => crashReportQueue.markCleanExit());
+app.on("will-quit", () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    /* ignore */
+  }
+  crashReportQueue.markCleanExit();
+});
 
 let presenceOfflineFlushOnQuitStarted = false;
 app.on("before-quit", (e) => {

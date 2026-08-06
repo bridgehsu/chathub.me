@@ -1,13 +1,26 @@
 #!/usr/bin/env node
 const { spawn } = require("node:child_process");
+const path = require("node:path");
 
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const packageDir = path.join(__dirname, "..");
 const viteUrl = "http://127.0.0.1:5175/";
 let viteProcess = null;
 let electronProcess = null;
 
 function run(args, env) {
-  return spawn(pnpm, args, { cwd: process.cwd(), env: { ...process.env, ...env }, stdio: "inherit" });
+  return spawn(pnpm, args, { cwd: packageDir, env: { ...process.env, ...env }, stdio: "inherit" });
+}
+
+function runOnce(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = run(args, env);
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${args.join(" ")} failed (exit ${code})`));
+    });
+  });
 }
 
 async function viteReady() {
@@ -41,16 +54,20 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 }
 
 async function main() {
+  // preload / main 改动不会被 Vite HMR；每次启动先编译，避免 window.hx.wa.* 缺方法。
+  console.log("[desktop-dev] 编译 Electron 主进程/preload…");
+  await runOnce(["run", "build:main"]);
+
   if (await viteReady()) {
     console.log(`[desktop-dev] 复用 Vite：${viteUrl}`);
   } else {
     console.log("[desktop-dev] 启动 Vite…");
-    viteProcess = run(["--filter", "@hx/desktop", "run", "dev"]);
+    viteProcess = run(["run", "dev"]);
     await waitForVite();
   }
 
   console.log("[desktop-dev] 启动 Electron…");
-  electronProcess = run(["--filter", "@hx/desktop", "run", "start"], {
+  electronProcess = run(["run", "start"], {
     HX_ENV: "development",
     ELECTRON_IS_DEV: "true",
     VITE_DEV_SERVER_URL: viteUrl.replace(/\/$/, "")

@@ -1,6 +1,13 @@
 import type { PrismaClient, SessionEnvGroup, AccountEnv } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import {
+  findActiveSourceEnv,
+  hashProtocolCode,
+  readRegistryConfig,
+  resolveRegistryForUser,
+  upsertProtocolRegistry
+} from "./protocol-registry.js";
 
 const DEFAULT_GROUP_NAME = "默认分组";
 
@@ -103,7 +110,7 @@ function envDto(e: AccountEnv): EnvironmentDto {
 }
 
 function protocolCodeHash(code: string): string {
-  return createHash("sha256").update(code).digest("hex");
+  return hashProtocolCode(code);
 }
 
 async function resolveProtocolClone(
@@ -118,22 +125,66 @@ async function resolveProtocolClone(
   if (!protocol) return { ok: true, protocol };
   const code = String(protocol.protocol_code || "").trim().toLowerCase();
   if (!/^[a-f0-9]{32}$/.test(code)) return { ok: false, error: "protocol_code_not_found" };
-  // 源环境创建时只登记随机复制码；复制目标才查询源环境并继承其配置。
+  // 源环境创建时只登记随机复制码；复制目标查独立 registry（源会话可已删除）。
   if (!protocol.enabled) {
     return { ok: true, protocol: { enabled: false, protocol_code: code }, codeHash: protocolCodeHash(code) };
   }
-  const source = await prisma.accountEnv.findFirst({ where: { tenantId, protocolCodeHash: protocolCodeHash(code) } });
-  if (!source) return { ok: false, error: "protocol_code_not_found" };
-  if (source.ownerUserId !== userId && source.assignedUserId !== userId) return { ok: false, error: "protocol_source_forbidden" };
-  let metadata: { fingerprint?: FingerprintConfig; proxy?: ProxyConfig } = {};
-  if (source.metadataEncrypted) {
-    try { metadata = decryptJson<typeof metadata>(source.metadataEncrypted); } catch { /* source remains cloneable without optional config */ }
+
+  const registry = await resolveRegistryForUser(prisma, tenantId, userId, code);
+  if (!registry) {
+    // 兼容：仅有旧 AccountEnv 索引、尚未回填 registry 时再查一次存活源。
+    const source = await findActiveSourceEnv(prisma, tenantId, code);
+    if (!source) return { ok: false, error: "protocol_code_not_found" };
+    if (source.ownerUserId !== userId && source.assignedUserId !== userId) {
+      return { ok: false, error: "protocol_source_forbidden" };
+    }
+    let metadata: { fingerprint?: FingerprintConfig; proxy?: ProxyConfig } = {};
+    if (source.metadataEncrypted) {
+      try {
+        metadata = decryptJson<typeof metadata>(source.metadataEncrypted);
+      } catch {
+        /* source remains cloneable without optional config */
+      }
+    }
+    return {
+      ok: true,
+      protocol: { enabled: true, protocol_code: code, source_env_id: source.id },
+      fingerprint: metadata.fingerprint,
+      proxy: metadata.proxy
+    };
   }
+
+  if (registry.ownerUserId !== userId) return { ok: false, error: "protocol_source_forbidden" };
+
+  const fromRegistry = readRegistryConfig(registry);
+  let fingerprint = fromRegistry.fingerprint;
+  let proxy = fromRegistry.proxy;
+  let sourceEnvId: string | undefined;
+
+  if (!fingerprint || !proxy) {
+    const source = await findActiveSourceEnv(prisma, tenantId, code);
+    if (source?.metadataEncrypted) {
+      try {
+        const metadata = decryptJson<{ fingerprint?: FingerprintConfig; proxy?: ProxyConfig }>(
+          source.metadataEncrypted
+        );
+        fingerprint = fingerprint ?? metadata.fingerprint;
+        proxy = proxy ?? metadata.proxy;
+        sourceEnvId = source.id;
+      } catch {
+        /* optional */
+      }
+    }
+  } else {
+    const source = await findActiveSourceEnv(prisma, tenantId, code);
+    sourceEnvId = source?.id;
+  }
+
   return {
     ok: true,
-    protocol: { enabled: true, protocol_code: code, source_env_id: source.id },
-    fingerprint: metadata.fingerprint,
-    proxy: metadata.proxy
+    protocol: { enabled: true, protocol_code: code, ...(sourceEnvId ? { source_env_id: sourceEnvId } : {}) },
+    fingerprint,
+    proxy
   };
 }
 
@@ -344,9 +395,10 @@ export async function deleteEnvironment(
   const existing = await assertAccessibleEnv(prisma, tenantId, userId, envId);
   // 幂等：本地-only / 已删 / 不存在 → 视为成功，避免桌面端清本地后被 404 干扰
   if (!existing || existing.status === "deleted") return "ok";
+  // 释放 AccountEnv 上的协议号唯一索引；ProtocolEnvRegistry 与云端镜像保留。
   await prisma.accountEnv.update({
     where: { id: existing.id },
-    data: { status: "deleted" }
+    data: { status: "deleted", protocolCodeHash: null }
   });
   return "ok";
 }
@@ -433,6 +485,17 @@ export async function createEnvironment(
         : {})
     }
   });
+
+  // 源环境（enabled:false）：登记独立协议号，镜像查找不再依赖本行是否存活。
+  if (protocol && protocol.enabled === false && protocol.protocol_code) {
+    await upsertProtocolRegistry(prisma, {
+      tenantId,
+      userId,
+      code: protocol.protocol_code,
+      config: { fingerprint, proxy }
+    });
+  }
+
   return { ok: true, env: envDto(row) };
 }
 
@@ -472,12 +535,33 @@ export async function patchEnvironment(
       : undefined;
 
   // 若 patch 携带了新的协议号（enabled:false 作为源环境），同步更新 protocolCodeHash 索引字段，
-  // 否则后续按协议号上传/下载快照时会因 hash 不匹配而 404。
+  // 并 upsert 独立 registry。
   let newProtocolCodeHash: string | undefined;
   if (input.protocol !== undefined) {
     const code = String(input.protocol.protocol_code || "").trim().toLowerCase();
     if (/^[a-f0-9]{32}$/.test(code)) {
       newProtocolCodeHash = protocolCodeHash(code);
+      if (input.protocol.enabled === false) {
+        let fp = input.fingerprint;
+        let px = input.proxy;
+        if ((!fp || !px) && existing.metadataEncrypted) {
+          try {
+            const meta = decryptJson<{ fingerprint?: FingerprintConfig; proxy?: ProxyConfig }>(
+              existing.metadataEncrypted
+            );
+            fp = fp ?? meta.fingerprint;
+            px = px ?? meta.proxy;
+          } catch {
+            /* optional */
+          }
+        }
+        await upsertProtocolRegistry(prisma, {
+          tenantId,
+          userId,
+          code,
+          config: { fingerprint: fp, proxy: px }
+        });
+      }
     }
   }
 

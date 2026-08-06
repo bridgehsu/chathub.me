@@ -35,7 +35,9 @@ type WaEnvironment = {
   api_base_url?: string;
   /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
   protocol_account_id?: string;
-  fingerprint?: { enabled: boolean; os: string; user_agent: string; bluetooth: string; webrtc: string; [key: string]: string | boolean };
+  /** 显式绑定本机 partition 名（不含 persist: 前缀亦可）；优先于 protocol_account_id。 */
+  partition_persist_key?: string;
+  fingerprint?: Record<string, unknown>;
   proxy?: {
     enabled: boolean;
     type?: string;
@@ -44,6 +46,8 @@ type WaEnvironment = {
     username?: string;
     password?: string;
   };
+  session_name?: string;
+  source_path?: string;
 };
 
 const wa = {
@@ -70,6 +74,10 @@ const wa = {
   getActiveConversation: () => ipcRenderer.invoke("hx:wa:get-active-conversation"),
   syncLoginState: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-login-state", env),
   syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-partition-snapshot", env),
+  exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:export-partition-snapshot", env),
+  pickEnvBundle: () => ipcRenderer.invoke("hx:wa:pick-env-bundle"),
+  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string }) =>
+    ipcRenderer.invoke("hx:wa:import-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
   runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),
   bubble: {

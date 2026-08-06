@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
@@ -14,7 +15,9 @@ import { SessionPanel } from "./panels/SessionPanel";
 import { AiAssistantPanel } from "./panels/AiAssistantPanel";
 import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
-import { createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
+import { createFingerprintConfig, createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
+import { createProxyConfig } from "./modals/tabs/ProxyTab";
+import { createProtocolConfig } from "./modals/tabs/ProtocolLoginTab";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
@@ -65,7 +68,7 @@ import {
   clearFingerprintDirty,
   syncSessionEnvironmentsFromServer
 } from "./sessionEnvironments";
-import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, savePartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
@@ -131,7 +134,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
+  const [partitionPersistKeys, setPartitionPersistKeys] = useState(() => loadPartitionPersistKeys(user));
   const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
+  const [restoreFromBundleBusy, setRestoreFromBundleBusy] = useState(false);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [fingerprintInfoEnvId, setFingerprintInfoEnvId] = useState<string | null>(null);
   const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
@@ -256,6 +261,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const selectedFingerprint = fingerprintConfigs[selectedAccountEnvId];
   const selectedProxy = proxyConfigs[selectedAccountEnvId];
   const selectedProtocol = protocolConfigs[selectedAccountEnvId];
+  const selectedPartitionPersistKey = partitionPersistKeys[selectedAccountEnvId];
 
   // 切换平台栏时：选中该平台下第一个环境
   useEffect(() => {
@@ -270,6 +276,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     setFingerprintConfigs(loadFingerprintConfigs(user));
     setProxyConfigs(loadProxyConfigs(user));
     setProtocolConfigs(loadProtocolConfigs(user));
+    setPartitionPersistKeys(loadPartitionPersistKeys(user));
   };
 
   const resetSessionConfigUi = () => {
@@ -308,6 +315,161 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       resetSessionConfigUi();
     } catch (error) {
       window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
+    }
+  };
+
+  /** 等 React 布局 + 原生层可见性切换完成（避免恢复后中间空白）。 */
+  const waitForShellPaint = async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+  };
+
+  /** 新增会话 · 协议号登录 Tab：从本地环境包恢复（对齐 example「从环境包恢复」）。 */
+  const restoreSessionFromEnvBundle = async (groupId?: string) => {
+    const wa = window.hx?.wa;
+    if (!wa?.pickEnvBundle || !wa?.importPartitionSnapshot) {
+      window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
+      return;
+    }
+    setRestoreFromBundleBusy(true);
+    try {
+      const picked = await wa.pickEnvBundle();
+      if (!picked?.ok) {
+        const error = picked && "error" in picked ? picked.error : "pick_failed";
+        window.alert(`从环境包恢复失败：${error}`);
+        return;
+      }
+      if ("canceled" in picked && picked.canceled) return;
+
+      const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+      const targetGroupId =
+        (groupId && envGroups.some((g) => g.id === groupId) ? groupId : null) || fallbackGroupId;
+
+      // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
+      const rawFp =
+        picked.fingerprint && typeof picked.fingerprint === "object"
+          ? (picked.fingerprint as ReturnType<typeof createFingerprintConfig>)
+          : null;
+      const fingerprint: ReturnType<typeof createFingerprintConfig> =
+        rawFp && typeof rawFp.os === "string"
+          ? {
+              ...createFingerprintConfig(),
+              ...rawFp,
+              snapshot: rawFp.snapshot ?? createFingerprintSnapshot()
+            }
+          : createFingerprintConfig();
+
+      const rawProxy =
+        picked.proxy && typeof picked.proxy === "object"
+          ? (picked.proxy as ReturnType<typeof createProxyConfig>)
+          : null;
+      const proxy =
+        rawProxy && typeof rawProxy.enabled === "boolean"
+          ? { ...createProxyConfig(), ...rawProxy }
+          : createProxyConfig();
+      // 恢复会话不走协议号复用哈希；partition 绑定到 account_env_id（example 风格）。
+      const protocol = createProtocolConfig();
+
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId: targetGroupId,
+        fingerprint,
+        proxy,
+        protocol,
+        platform: activePlatform
+      });
+      setSessionEnvs(result.nextEnvs);
+      setFingerprintConfigs(result.fingerprintConfigs);
+      setProxyConfigs(result.proxyConfigs);
+      setProtocolConfigs(result.protocolConfigs);
+
+      // 关键：不传 protocol_account_id，partition = hash(tenant|user|accountEnvId)。
+      const imported = await wa.importPartitionSnapshot({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        account_env_id: result.nextEnv.id,
+        source_path: picked.path
+      });
+      if (!imported?.ok) {
+        const error = imported && "error" in imported ? imported.error : "import_failed";
+        window.alert(`会话已创建，但登录分区导入失败：${error}`);
+        return;
+      }
+      if ("canceled" in imported && imported.canceled) return;
+
+      const idbBytes =
+        imported && "idb_bytes" in imported && typeof imported.idb_bytes === "number"
+          ? imported.idb_bytes
+          : null;
+      if (idbBytes !== null && idbBytes < 1024) {
+        window.alert(
+          `登录分区导入异常（IndexedDB ${idbBytes} bytes）。请确认导出前已登录成功，并重新导出后再试。`
+        );
+        return;
+      }
+
+      const persistName =
+        "partition" in imported && typeof imported.partition === "string"
+          ? imported.partition.replace(/^persist:/, "")
+          : "";
+      if (!persistName) {
+        window.alert("导入成功但未返回 partition，请重启桌面端后重试");
+        return;
+      }
+      savePartitionPersistKey(user, result.nextEnv.id, persistName);
+
+      // 关键：先关弹窗并选中会话，再 openEnvironment。
+      // 若在 sessionConfigOpen 时 open，主进程会把视图 detach/0 尺寸；再叠加 alert 阻塞布局 → 中间空白。
+      flushSync(() => {
+        setPartitionPersistKeys(loadPartitionPersistKeys(user));
+        ws.setSelectedEnvId(result.nextEnv.id);
+        resetSessionConfigUi();
+        setRestoreFromBundleBusy(false);
+      });
+      await waitForShellPaint();
+      wa.setVisible(true);
+
+      // IndexedDB 刚写入后稍等，再挂 WebContentsView（避免偶发读到半截 LevelDB）。
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+
+      const token = apiClient.tokens.getAccess() || undefined;
+      const opened = await wa.openEnvironment({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: result.nextEnv.id,
+        partition_persist_key: persistName,
+        access_token: token,
+        fingerprint: result.fingerprintConfigs[result.nextEnv.id] || fingerprint,
+        proxy: result.proxyConfigs[result.nextEnv.id] || proxy
+      });
+      wa.setVisible(true);
+      await waitForShellPaint();
+
+      // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时，WA 读不到登录态；
+      // 与手动点「重新加载」等价：在可见且有 bounds 后再 load 一次。
+      if (opened && (!(typeof opened === "object" && "opened" in opened) || opened.opened)) {
+        wa.reload();
+        await waitForShellPaint();
+      }
+
+      const okMsg =
+        idbBytes !== null
+          ? `已从环境包恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
+          : "已从环境包恢复。";
+      if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
+        window.alert(`${okMsg}\n但 WhatsApp 视图打开失败，请点侧栏该会话或「重新加载」。`);
+      } else {
+        // 延后 alert，避免再次挡住 bounds 同步 / 自动 reload
+        window.setTimeout(() => window.alert(okMsg), 0);
+      }
+    } catch (error) {
+      window.alert(fingerprintSaveFailureMessage(error, "环境包恢复未完成"));
+    } finally {
+      setRestoreFromBundleBusy(false);
     }
   };
 
@@ -1586,6 +1748,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 fingerprint={selectedFingerprint}
                 proxy={selectedProxy}
                 protocol={selectedProtocol}
+                partitionPersistKey={selectedPartitionPersistKey}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
@@ -1599,6 +1762,23 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                   void patchSessionEnvironment(selectedAccountEnvId, { fingerprint: next }).catch(() =>
                     markFingerprintDirty(user, selectedAccountEnvId)
                   );
+                }}
+                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
+                  if (nextFp && typeof nextFp.enabled === "boolean") {
+                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
+                  }
+                  if (nextProxy && typeof nextProxy.enabled === "boolean") {
+                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
+                  }
+                  refreshLocalConfigs();
+                  const patch: { fingerprint?: typeof nextFp; proxy?: typeof nextProxy } = {};
+                  if (nextFp && typeof nextFp.enabled === "boolean") patch.fingerprint = nextFp;
+                  if (nextProxy && typeof nextProxy.enabled === "boolean") patch.proxy = nextProxy;
+                  if (Object.keys(patch).length > 0) {
+                    void patchSessionEnvironment(selectedAccountEnvId, patch).catch(() =>
+                      markFingerprintDirty(user, selectedAccountEnvId)
+                    );
+                  }
                 }}
               />
             )}
@@ -1678,6 +1858,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
         onLaunch={launchNewSession}
         onSaveEdit={saveExistingFingerprint}
+        onRestoreFromBundle={restoreSessionFromEnvBundle}
+        restoreBusy={restoreFromBundleBusy}
         onTestProxy={async (proxy) => {
           const wa = window.hx?.wa;
           if (!wa?.testProxy) return { ok: false, error: "test_unavailable" };
@@ -1745,7 +1927,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             当前分组有{deleteConfirm.sessionCount}个会话,删除后不可恢复,确认删除吗?
           </div>
         ) : deleteConfirm?.kind === "env" ? (
-          <div>当前会话删除后不可恢复,确认删除吗?</div>
+          <div>
+            删除后本机登录分区会清理，且列表中不可恢复。若已同步环境快照，仍可用该会话协议号在其他设备新建并启用「协议号登录」拉取云端镜像。
+          </div>
         ) : null}
         {deleteError ? (
           <div className="hx-page-sub" style={{ marginTop: 12, color: "var(--hx-danger, #f87171)" }}>

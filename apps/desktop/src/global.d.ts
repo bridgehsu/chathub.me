@@ -24,6 +24,8 @@ interface HxWaBridge {
     api_base_url?: string;
     /** 会话环境复制码：主进程将基于此码计算 partition，使复制环境共享本机登录态。 */
     protocol_account_id?: string;
+    /** 显式绑定本机 partition（环境包恢复用，优先于 protocol）。 */
+    partition_persist_key?: string;
     fingerprint?: object;
     proxy?: object;
   }): Promise<{
@@ -44,6 +46,58 @@ interface HxWaBridge {
   syncPartitionSnapshot(env: {
     tenant_id: string; user_id: string; account_env_id?: string; access_token?: string; api_base_url?: string; protocol_account_id?: string;
   }): Promise<{ ok: boolean; error?: string }>;
+  /** 手动导出环境包：meta + fingerprint + partition（对齐 example）。 */
+  exportPartitionSnapshot(env: {
+    tenant_id: string;
+    user_id: string;
+    account_env_id?: string;
+    protocol_account_id?: string;
+    fingerprint?: object;
+    proxy?: object;
+    session_name?: string;
+  }): Promise<
+    | { ok: true; canceled?: false; path: string; bytes: number }
+    | { ok: true; canceled: true }
+    | { ok: false; error: string }
+  >;
+  /** 选择环境包并读取指纹/代理（不写入 partition；新增会话「从环境包恢复」）。 */
+  pickEnvBundle(): Promise<
+    | {
+        ok: true;
+        canceled?: false;
+        path: string;
+        format: "partition-only" | "env-bundle";
+        has_fingerprint: boolean;
+        fingerprint?: Record<string, unknown> | null;
+        proxy?: Record<string, unknown> | null;
+      }
+    | { ok: true; canceled: true }
+    | { ok: false; error: string }
+  >;
+  /** 从本地环境包 / partition 快照导入到当前会话（对齐 example 导入）。 */
+  importPartitionSnapshot(env: {
+    tenant_id: string;
+    user_id: string;
+    account_env_id?: string;
+    protocol_account_id?: string;
+    partition_persist_key?: string;
+    /** 已选文件路径时跳过二次选文件对话框 */
+    source_path?: string;
+  }): Promise<
+    | {
+        ok: true;
+        canceled?: false;
+        format: "partition-only" | "env-bundle";
+        path: string;
+        partition?: string;
+        idb_bytes?: number;
+        has_fingerprint: boolean;
+        fingerprint?: Record<string, unknown> | null;
+        proxy?: Record<string, unknown> | null;
+      }
+    | { ok: true; canceled: true }
+    | { ok: false; error: string }
+  >;
   onPartitionSnapshotStatus(cb: (value: { state: string }) => void): () => void;
   rebuildEnvironment(env: {
     tenant_id: string;

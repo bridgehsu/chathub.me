@@ -81,6 +81,12 @@ export const SNAPSHOT_STATE_LABEL: Record<string, string> = {
   uploading: "环境快照上传中",
   synced: "环境快照已同步",
   upload_failed: "环境快照上传失败",
+  exporting: "正在导出环境…",
+  exported: "环境已导出",
+  export_failed: "环境导出失败",
+  importing: "正在导入环境…",
+  imported: "环境已导入",
+  import_failed: "环境导入失败",
   downloading: "环境快照下载中",
   restoring: "正在恢复环境",
   restored: "环境已恢复",
@@ -117,10 +123,34 @@ export const proxyDigestKey = (proxy?: ProxyConfig) =>
     ? [proxy.enabled ? "1" : "0", proxy.type || "", proxy.host || "", proxy.port || "", proxy.username || ""].join("|")
     : "";
 
+/** 打开/导入/导出共用：有绑定 key 时不用协议号哈希。 */
+export const waPartitionFields = (persistKey: string, protocolKey: string) =>
+  persistKey
+    ? { partition_persist_key: persistKey }
+    : { protocol_account_id: protocolKey || undefined };
+
+/** 多拍 bounds：返回清理函数。 */
+export const scheduleBoundsRetries = (
+  sync: () => void,
+  delaysMs: number[],
+  shouldRun: () => boolean = () => true
+): (() => void) => {
+  const timers = delaysMs.map((ms) =>
+    window.setTimeout(() => {
+      if (shouldRun()) sync();
+    }, ms)
+  );
+  return () => {
+    for (const t of timers) window.clearTimeout(t);
+  };
+};
+
+export const confirmAction = (message: string): boolean => window.confirm(message);
+
 export const snapshotBadgeTone = (state: string | null): "danger" | "success" | "info" =>
   state?.includes("failed")
     ? "danger"
-    : state === "synced" || state === "restored"
+    : state === "synced" || state === "restored" || state === "exported" || state === "imported"
       ? "success"
       : "info";
 

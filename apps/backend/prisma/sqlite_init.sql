@@ -79,6 +79,20 @@ CREATE TABLE "account_envs" (
 );
 
 -- CreateTable
+CREATE TABLE "protocol_env_registries" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "protocol_code_hash" TEXT NOT NULL,
+    "owner_user_id" TEXT NOT NULL,
+    "snapshot_encrypted" TEXT,
+    "login_state_encrypted" TEXT,
+    "config_encrypted" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "protocol_env_registries_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "protocol_accounts" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -944,6 +958,12 @@ CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
 
 -- CreateIndex
 CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "protocol_env_registries_protocol_code_hash_key" ON "protocol_env_registries"("protocol_code_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_protocol_env_registry_owner" ON "protocol_env_registries"("tenant_id", "owner_user_id");
 
 -- CreateIndex
 CREATE INDEX "ix_protocol_account_tenant_status" ON "protocol_accounts"("tenant_id", "status");

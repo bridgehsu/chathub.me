@@ -30,6 +30,7 @@ model Tenant {
   translationUsage    TranslationUsage[]
   translationQuotaAlerts TranslationQuotaAlert[]
   protocolAccounts ProtocolAccount[]
+  protocolEnvRegistries ProtocolEnvRegistry[]
 
   @@map("tenants")
 }
@@ -131,6 +132,25 @@ model AccountEnv {
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
   @@map("account_envs")
+}
+
+// 协议号 → 分区镜像 / login-state 的独立登记处。
+// 与 AccountEnv 解耦：删除源会话不删除本表，跨设备仍可按协议号拉取。
+model ProtocolEnvRegistry {
+  id                   String   @id @default(cuid())
+  tenantId             String   @map("tenant_id")
+  protocolCodeHash     String   @unique @map("protocol_code_hash")
+  ownerUserId          String   @map("owner_user_id")
+  snapshotEncrypted    String?  @map("snapshot_encrypted") // AES: { storage_key, size_bytes, sha256, platform, created_at }
+  loginStateEncrypted  String?  @map("login_state_encrypted") // AES: { cookies, updated_at }
+  configEncrypted      String?  @map("config_encrypted") // AES: { fingerprint?, proxy? } for clone after source deleted
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, ownerUserId], map: "ix_protocol_env_registry_owner")
+  @@map("protocol_env_registries")
 }
 
 // 企业自有 WhatsApp 号码完成首次授权后生成的协议会话档案。

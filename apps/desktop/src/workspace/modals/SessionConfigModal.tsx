@@ -24,6 +24,9 @@ export interface SessionConfigModalProps {
   onLaunch: (payload: SessionLaunchPayload) => void;
   onSaveEdit?: (payload: SessionLaunchPayload) => void;
   onTestProxy?: (proxy: ProxyConfig) => Promise<{ ok: boolean; ms?: number; error?: string }>;
+  /** 新建：从本地环境包恢复（对齐 example「从环境包恢复」） */
+  onRestoreFromBundle?: (groupId?: string) => void | Promise<void>;
+  restoreBusy?: boolean;
 }
 
 function defaultGroupId(groups: Group[]): string {
@@ -40,7 +43,9 @@ export function SessionConfigModal({
   initialProtocol = null,
   onLaunch,
   onSaveEdit,
-  onTestProxy
+  onTestProxy,
+  onRestoreFromBundle,
+  restoreBusy = false
 }: SessionConfigModalProps) {
   const [tab, setTab] = useState("fingerprint");
   const [fingerprint, setFingerprint] = useState<FingerprintConfig>(createFingerprintConfig);
@@ -124,7 +129,18 @@ export function SessionConfigModal({
         <div style={{ paddingTop: "var(--hx-space-3)" }}>
           {tab === "fingerprint" && <FingerprintTab value={fingerprint} onChange={setFingerprint} />}
           {tab === "proxy" && <ProxyTab value={proxy} onChange={setProxy} onTest={onTestProxy} />}
-          {tab === "protocol" && <ProtocolLoginTab value={protocol} onChange={setProtocol} />}
+          {tab === "protocol" && (
+            <ProtocolLoginTab
+              value={protocol}
+              onChange={setProtocol}
+              restoreBusy={restoreBusy}
+              onRestoreFromBundle={
+                !isEdit && onRestoreFromBundle
+                  ? () => void onRestoreFromBundle(groupId || defaultGroupId(groups) || undefined)
+                  : undefined
+              }
+            />
+          )}
         </div>
       </Tabs>
     </Modal>
