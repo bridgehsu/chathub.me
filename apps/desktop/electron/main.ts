@@ -8,6 +8,7 @@ import { READONLY_DIAGNOSTIC_SCRIPT, DIAGNOSTIC_VERSION } from "./diagnostic";
 import {
   importPartitionFromArchive,
   packEnvBundle,
+  partitionIndexedDbBytes,
   partitionStoragePath,
   peekEnvBundleArchive,
   purgePartitionStorage
@@ -2001,6 +2002,78 @@ function partitionSnapshotReport(state: string, reason?: string): void {
 }
 
 /**
+ * 本地 IndexedDB 不足时，按 partition_persist_key 从远端拉 .waenv.tgz 并导入。
+ * 供 open-environment 跨设备恢复登录态（分区仍只认 persist key，不靠协议号选盘）。
+ */
+async function restorePartitionSnapshotRemote(
+  partition: string,
+  raw: Record<string, unknown>
+): Promise<boolean> {
+  const partitionKey =
+    typeof raw.partition_persist_key === "string"
+      ? raw.partition_persist_key.trim().replace(/^persist:/, "")
+      : "";
+  const token =
+    typeof raw.access_token === "string"
+      ? raw.access_token.trim()
+      : (mainProcessAccessToken || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(partitionKey) || !token) {
+    partitionSnapshotReport("restore_failed", "invalid_restore_request");
+    return false;
+  }
+  if (!partitionStoragePath(partition)) {
+    partitionSnapshotReport("restore_failed", "partition_path_unavailable");
+    return false;
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-partition-restore-"));
+  const file = path.join(tmpRoot, "snapshot.waenv.tgz");
+  try {
+    partitionSnapshotReport("downloading");
+    const res = await fetch(
+      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}`,
+      { headers: { authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) {
+      partitionSnapshotReport("restore_failed", `download_http_${res.status}`);
+      return false;
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.length < 64) {
+      partitionSnapshotReport("restore_failed", "snapshot_empty");
+      return false;
+    }
+    partitionSnapshotReport("restoring");
+    fs.writeFileSync(file, bytes);
+    const imported = await importPartitionFromArchive(partition, file);
+    if (imported.idb_bytes < 1024) {
+      partitionSnapshotReport("restore_failed", `indexeddb_too_small_${imported.idb_bytes}`);
+      return false;
+    }
+    partitionSnapshotReport("restored", `idb_${imported.idb_bytes}`);
+    diagLog("wa_partition_remote_restored", {
+      idb_bytes: imported.idb_bytes,
+      format: imported.format,
+      no_chat_text_logged: true
+    });
+    return true;
+  } catch (error) {
+    const reason =
+      error instanceof Error && error.message
+        ? `restore_exception_${error.message.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80)}`
+        : `restore_exception_${error instanceof Error ? error.name : "unknown"}`;
+    partitionSnapshotReport("restore_failed", reason);
+    return false;
+  } finally {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
  * 将当前环境以与本地导出完全相同的 .waenv.tgz 格式上传。
  * 以 partition_persist_key 作为远端文件键；不查询协议号。
  */
@@ -2031,8 +2104,9 @@ async function uploadPartitionSnapshotRemote(
     });
     const bytes = fs.readFileSync(file);
     const form = new FormData();
-    form.append("platform", process.platform);
+    // 文件字段必须排在前面：部分 Fastify multipart 版本在 req.file() 场景下不会回溯前置普通字段。
     form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.waenv.tgz");
+    form.append("platform", process.platform);
     const res = await fetch(
       `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}`,
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
@@ -3601,6 +3675,7 @@ function registerIpc(): void {
     hideAllTelegramViews();
     const env = normalizeEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment" };
+    const rawPayload = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const nextDigest = fingerprintConfigDigest(env.fingerprint);
     const nextProxyDigest = createHash("sha256")
       .update(envProxyToRaw(env.proxy) || "off")
@@ -3617,6 +3692,25 @@ function registerIpc(): void {
       destroyCachedWaView(cached);
       if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
       cached = undefined;
+    }
+    // 本机 partition 尚无可用 IndexedDB 时，按 persist key 拉远端快照（协议号/跨设备恢复）。
+    // 本地环境包刚导入后 idb 已足够，不会走远端覆盖。
+    if (!cached) {
+      const localIdbBytes = partitionIndexedDbBytes(env.partition);
+      if (localIdbBytes < 1024) {
+        const restored = await restorePartitionSnapshotRemote(env.partition, rawPayload);
+        diagLog(restored ? "wa_open_remote_partition_restored" : "wa_open_remote_partition_miss", {
+          environment_hash: env.environmentHash,
+          idb_bytes: partitionIndexedDbBytes(env.partition),
+          no_chat_text_logged: true
+        });
+      } else {
+        diagLog("wa_skip_cloud_partition_restore_local_indexeddb", {
+          environment_hash: env.environmentHash,
+          idb_bytes: localIdbBytes,
+          no_chat_text_logged: true
+        });
+      }
     }
     // 进入环境即播种归档配置：会话就绪后主进程自动注入，不依赖用户点「刷新」
     const seedArchiveFromOpen = (): void => {

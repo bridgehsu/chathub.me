@@ -164,7 +164,12 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     try {
       const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
       const file = await req.file();
-      if (!partitionKey.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+      if (!partitionKey.success) {
+        return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
+      }
+      if (!file || file.fieldname !== "snapshot") {
+        return reply.status(400).send({ ok: false, error: "snapshot_file_missing", reqId: req.id });
+      }
       const u = req.user!;
       stage = "snapshot_read";
       const chunks: Buffer[] = [];

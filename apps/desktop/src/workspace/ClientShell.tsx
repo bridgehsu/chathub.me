@@ -396,13 +396,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         protocol,
         platform: activePlatform
       });
-      setSessionEnvs(result.nextEnvs);
-      setFingerprintConfigs(result.fingerprintConfigs);
-      setProxyConfigs(result.proxyConfigs);
-      setProtocolConfigs(result.protocolConfigs);
-      setPartitionPersistKeys(result.partitionPersistKeys);
 
       // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
+      // 注意：此时尚不 setSelectedEnvId，防止 WhatsAppHost 在导入完成前 open 空分区。
       const imported = await wa.importPartitionSnapshot({
         tenant_id: user.tenant_id,
         user_id: user.user_id,
@@ -430,10 +426,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       const persistName = result.partitionPersistKey;
 
-      // 关键：先关弹窗并选中会话，再 openEnvironment。
-      // 若在 sessionConfigOpen 时 open，主进程会把视图 detach/0 尺寸；再叠加 alert 阻塞布局 → 中间空白。
+      // 一次 flush：envs + persist key + 选中，避免选中时 sessionEnvs 尚未包含新会话而落到旧环境。
       flushSync(() => {
-        setPartitionPersistKeys(loadPartitionPersistKeys(user));
+        setSessionEnvs(result.nextEnvs);
+        setFingerprintConfigs(result.fingerprintConfigs);
+        setProxyConfigs(result.proxyConfigs);
+        setProtocolConfigs(result.protocolConfigs);
+        setPartitionPersistKeys(result.partitionPersistKeys);
         ws.setSelectedEnvId(result.nextEnv.id);
         resetSessionConfigUi();
         setRestoreFromBundleBusy(false);
@@ -442,7 +441,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       wa.setVisible(true);
 
       // IndexedDB 刚写入后稍等，再挂 WebContentsView（避免偶发读到半截 LevelDB）。
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
 
       const token = apiClient.tokens.getAccess() || undefined;
       const opened = await wa.openEnvironment({
@@ -461,6 +460,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时，WA 读不到登录态；
       // 与手动点「重新加载」等价：在可见且有 bounds 后再 load 一次。
       if (opened && (!(typeof opened === "object" && "opened" in opened) || opened.opened)) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
         wa.reload();
         await waitForShellPaint();
       }
