@@ -7,7 +7,6 @@ import { writeAudit } from "../audit/write.js";
 import {
   CUSTOMER_PROFILE_PLATFORMS,
   conversationRefOf,
-  decryptConversationId,
   emptyProfileFields,
   encryptConversationId,
   encryptPeerName,

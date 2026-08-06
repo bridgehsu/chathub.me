@@ -54,7 +54,12 @@ echo "Syncing source to ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}"
 sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${BACKEND_DIR}'"
 
 echo "Building local image ${IMAGE_NAME}"
-docker build -t "${IMAGE_NAME}" -f "${ROOT_DIR}/apps/backend/Dockerfile" "${ROOT_DIR}"
+# BuildKit 里默认解析不了 host.docker.internal；若 Docker Desktop 代理指向它，需要注入 host-gateway。
+docker build \
+  --add-host=host.docker.internal:host-gateway \
+  -t "${IMAGE_NAME}" \
+  -f "${ROOT_DIR}/apps/backend/Dockerfile" \
+  "${ROOT_DIR}"
 
 echo "Transferring image to remote"
 docker save "${IMAGE_NAME}" | sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "docker load"
