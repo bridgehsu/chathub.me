@@ -4,7 +4,7 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { getObjectStream, uploadObject } from "../media/minio.js";
+import { getObjectStream, publicUrl, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -116,7 +116,8 @@ const loginStateBody = z.object({
   cookies: z.array(z.record(z.unknown())).max(256)
 }).strict();
 const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
-const partitionSnapshotKeyParam = z.string().trim().min(1).max(96).regex(/^[a-zA-Z0-9_-]+$/);
+// 仅保存 Electron 分区名中的原始 32 位随机码，不保存 hx-whatsapp- 等前缀。
+const partitionSnapshotKeyParam = z.string().trim().regex(/^[a-fA-F0-9]{32}$/);
 
 function partitionSnapshotObjectKey(tenantId: string, partitionKey: string): string {
   const keyHash = createHash("sha256").update(partitionKey).digest("hex");
@@ -191,9 +192,22 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
         req.log.error({ reqId: req.id, size_bytes: size, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "storage_error" }, "partition_snapshot_storage_upload_failed");
         return reply.status(503).send({ ok: false, error: "snapshot_storage_unavailable", reqId: req.id });
       }
+      stage = "mapping_save";
+      const fileUrl = publicUrl(key);
+      try {
+        await prisma.partitionSnapshotFile.upsert({
+          where: { partitionRandomKey: partitionKey.data },
+          create: { partitionRandomKey: partitionKey.data, fileUrl },
+          update: { fileUrl }
+        });
+      } catch (error) {
+        const err = error as { name?: unknown; message?: unknown };
+        req.log.error({ reqId: req.id, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "mapping_error" }, "partition_snapshot_mapping_save_failed");
+        return reply.status(500).send({ ok: false, error: "snapshot_mapping_save_failed", reqId: req.id });
+      }
       return reply.status(201).send({
         ok: true,
-        data: { partition_key: partitionKey.data, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), created_at: new Date().toISOString() }
+        data: { partition_key: partitionKey.data, file_url: fileUrl, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), created_at: new Date().toISOString() }
       });
     } catch (error) {
       const err = error as { name?: unknown; message?: unknown };

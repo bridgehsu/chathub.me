@@ -2011,13 +2011,16 @@ async function restorePartitionSnapshotRemote(
 ): Promise<boolean> {
   const partitionKey =
     typeof raw.partition_persist_key === "string"
-      ? raw.partition_persist_key.trim().replace(/^persist:/, "")
+      ? raw.partition_persist_key
+          .trim()
+          .replace(/^persist:/, "")
+          .replace(/^hx-(?:whatsapp|telegram)-/, "")
       : "";
   const token =
     typeof raw.access_token === "string"
       ? raw.access_token.trim()
       : (mainProcessAccessToken || "").trim();
-  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(partitionKey) || !token) {
+  if (!/^[a-fA-F0-9]{32}$/.test(partitionKey) || !token) {
     partitionSnapshotReport("restore_failed", "invalid_restore_request");
     return false;
   }
@@ -2083,10 +2086,13 @@ async function uploadPartitionSnapshotRemote(
 ): Promise<{ ok: boolean; error?: string }> {
   partitionSnapshotReport("uploading");
   const partitionKey = typeof raw.partition_persist_key === "string"
-    ? raw.partition_persist_key.trim().replace(/^persist:/, "")
+    ? raw.partition_persist_key
+        .trim()
+        .replace(/^persist:/, "")
+        .replace(/^hx-(?:whatsapp|telegram)-/, "")
     : "";
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
-  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(partitionKey)) return { ok: false, error: "invalid_partition_key" };
+  if (!/^[a-fA-F0-9]{32}$/.test(partitionKey)) return { ok: false, error: "invalid_partition_key" };
   if (!token) return { ok: false, error: "missing_access_token" };
 
   let tmpRoot: string | null = null;

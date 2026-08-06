@@ -964,6 +964,16 @@ model MediaFile {
   @@map("media_files")
 }
 
+// Electron partition 环境包索引：分区 32 位随机码 → MinIO 文件地址。
+// 不关联协议号；重复上传同一随机码时更新 fileUrl。
+model PartitionSnapshotFile {
+  id                 String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  partitionRandomKey String @unique @map("partition_random_key") @db.VarChar(32)
+  fileUrl            String @map("file_url") @db.VarChar(2048)
+
+  @@map("partition_snapshot_files")
+}
+
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──
 model TtsApiKey {
   id              String   @id @default(cuid())
