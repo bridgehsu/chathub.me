@@ -99,6 +99,13 @@ type CachedTgView = {
   cleanup?: () => void;
   /** 销毁后置 true，所有原生访问点必须先检查 */
   dead?: boolean;
+  /**
+   * 此 view 是否已成功加载过一次有效 TG URL（did-finish-load + isTelegramDocumentUrl）。
+   * false = 新建 view 尚未完成首次加载，openTelegramEnvironment 不立即 setVisible，
+   * 让 React 占位符（"正在加载 Telegram Web…"）可见，避免首次加载期间显示黑色背景。
+   * did-finish-load 成功后置 true，并由 restoreTelegramNativeView 露出视图。
+   */
+  hasLoadedOnce?: boolean;
 };
 
 /** 气泡保持；顶/底 inset；bubbles 仅 max-width（防虚拟列表丢气泡） */
@@ -698,12 +705,15 @@ async function createTelegramView(
         return;
       }
       entry.lastLoadError = null;
+      // 首次成功加载后标记：openTelegramEnvironment 对新 view 不立即 setVisible，
+      // 由此处的 restoreTelegramNativeView 完成首次露出，避免加载期显示黑色背景。
+      entry.hasLoadedOnce = true;
       sendCurrentStatus("loaded");
       void applyTgWideLayout(wc);
       void wc
         .executeJavaScript(buildTelegramThemeInjection(getPreferredWebTheme()), true)
         .catch(() => undefined);
-      // 主题切换触发的 reload：页面好了立刻按期望可见性恢复原生层，避免壳层白底露出来
+      // 主题切换触发的 reload，以及首次加载完成：按期望可见性恢复原生层。
       if (currentTgEnvironmentHash === environmentHash) {
         restoreTelegramNativeView("tg_did_finish_load");
       }
@@ -824,7 +834,12 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
       safeTgViewSetBounds(entry.view, wantBounds);
       lastGoodTgBounds = { ...wantBounds };
     }
-    safeTgViewSetVisible(entry.view, true);
+    // 已成功加载过的 view（会话切换/主题重建）立即露出；
+    // 首次加载中的新 view（恢复协议号/首次打开）保持隐藏，等 did-finish-load →
+    // restoreTelegramNativeView 露出，期间 React 占位符"正在加载 Telegram Web…"可见。
+    if (entry.hasLoadedOnce) {
+      safeTgViewSetVisible(entry.view, true);
+    }
   } catch {
     /* ignore */
   }
@@ -907,6 +922,9 @@ function showCurrentTelegramView(): { ok: boolean } {
     const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
     if (entry) attachCachedTgView(entry);
     if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+    // 新建 view 尚未完成首次加载：保持隐藏，等 did-finish-load → restoreTelegramNativeView 露出。
+    // 注意：此处 return 在 pendingTgBounds = null 之前，bounds 保留给后续 show 使用。
+    if (entry && !entry.hasLoadedOnce) return { ok: false };
     const bounds = pendingTgBounds || lastGoodTgBounds;
     pendingTgBounds = null;
     if (bounds) {
