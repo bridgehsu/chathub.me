@@ -276,17 +276,27 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
     const htmlNight = !!(document.documentElement && document.documentElement.classList.contains("night"));
     if (htmlNight !== dark) themeChanged = true;
   } catch (e) {}
-  // 仅在主题实际变化时 reload；避免每次注入都 shouldReload=true 把 WebUI 刷成白屏
+  // 主题通过 DOM class + themeController + localStorage 即时生效，禁止 location.reload：
+  // reload 会让 WebContentsView 整页卸载变白，且 TG 大页面 reload 易 render-process-gone 直接销毁视图。
   try {
-    var token = "hx_tg_theme_v2:" + hxMode;
-    var last = sessionStorage.getItem("hx_tg_theme_v2");
-    if (themeChanged && last !== token) {
-      sessionStorage.setItem("hx_tg_theme_v2", token);
-      setTimeout(function(){ try { location.reload(); } catch (eR) {} }, 180);
-    } else {
-      sessionStorage.setItem("hx_tg_theme_v2", token);
-    }
-  } catch (eReload) {}
-  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: themeChanged };
+    sessionStorage.setItem("hx_tg_theme_v2", "hx_tg_theme_v2:" + hxMode);
+  } catch (eS) {}
+  // 兜底：若 200ms 后 DOM class 仍不对，再补一次 class 强制（仍不 reload）
+  setTimeout(function() {
+    try {
+      var html2 = document.documentElement;
+      if (!html2) return;
+      var nowNight = html2.classList.contains("night");
+      if (nowNight !== dark) {
+        html2.classList.toggle("night", dark);
+        html2.classList.toggle("day", !dark);
+        html2.classList.toggle("dark", dark);
+        if (!dark) html2.classList.remove("dark");
+        html2.style.colorScheme = hxMode;
+        html2.dataset.theme = mode;
+      }
+    } catch (e2) {}
+  }, 400);
+  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: false };
 })()`;
 }

@@ -567,7 +567,20 @@ async function createTelegramView(
     }
     cachedTgViews.set(environmentHash, entry);
     win.contentView.addChildView(view);
-    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    // 初始 bounds 用缓存的有效区域（重建场景），避免 0x0 白屏窗口期；
+    // 没有缓存则用主窗口内容区兜底，随后渲染层 syncNativeBounds 会精确校准。
+    const initialBounds =
+      lastGoodTgBounds && lastGoodTgBounds.width >= 32 && lastGoodTgBounds.height >= 32
+        ? { ...lastGoodTgBounds }
+        : (() => {
+            try {
+              const [w, h] = win.getContentSize();
+              return { x: 0, y: 0, width: Math.max(0, w), height: Math.max(0, h) };
+            } catch {
+              return { x: 0, y: 0, width: 0, height: 0 };
+            }
+          })();
+    view.setBounds(initialBounds);
     view.setVisible(false);
     try {
       view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
@@ -598,6 +611,12 @@ async function createTelegramView(
 
     wc.on("did-start-loading", () => {
       entry.lastLoadError = null;
+      // 导航期间 Chromium 会把视图刷成默认白色；重设底色，避免 reload 时白屏闪烁
+      try {
+        view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
+      } catch {
+        /* ignore */
+      }
       sendCurrentStatus("loading");
     });
     let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
