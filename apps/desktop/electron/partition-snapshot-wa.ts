@@ -7,6 +7,7 @@ import {
   importPartitionFromArchiveCore,
   packEnvBundleCore,
   packPartitionSnapshotCore,
+  assertWhatsAppIndexedDbPresent,
   type ImportPartitionResult,
   type PackEnvBundleOpts,
   type PackPartitionResult
@@ -23,7 +24,8 @@ export async function packWaPartitionSnapshot(
 ): Promise<PackPartitionResult> {
   return packPartitionSnapshotCore(partition, {
     flush: opts?.flush,
-    mustFailOnCopyError: waMustFailOnCopyError
+    mustFailOnCopyError: waMustFailOnCopyError,
+    afterCopyAssert: assertWhatsAppIndexedDbPresent
   });
 }
 
@@ -31,7 +33,7 @@ export async function packWaEnvBundle(
   partition: string,
   destFile: string,
   opts: PackEnvBundleOpts
-): Promise<{ bytes: number; partitionBytes: number }> {
+): Promise<{ bytes: number; partitionBytes: number; idbBytes: number }> {
   return packEnvBundleCore(partition, destFile, opts, (p) => packWaPartitionSnapshot(p, { flush: false }));
 }
 
@@ -39,7 +41,7 @@ export async function importWaPartitionFromArchive(
   partition: string,
   sourceFile: string
 ): Promise<ImportPartitionResult> {
-  return importPartitionFromArchiveCore(partition, sourceFile);
+  return importPartitionFromArchiveCore(partition, sourceFile, assertWhatsAppIndexedDbPresent);
 }
 
 export type { ImportPartitionResult, PackEnvBundleOpts, PackPartitionResult };

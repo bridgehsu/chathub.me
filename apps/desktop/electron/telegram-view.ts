@@ -17,6 +17,7 @@ import {
 } from "./wa-fingerprint-policy.js";
 import { TG_WIDE_LAYOUT_CSS, TG_WIDE_LAYOUT_JS } from "./tg-wide-layout";
 import { TG_UI_PROBE_JS } from "./tg-adapter";
+import { partitionTelegramLocalAuthReady } from "./partition-snapshot-tg.js";
 import {
   buildTgApplyTranslationResultsInjection,
   buildTgCollectTranslationTargetsInjection,
@@ -732,6 +733,16 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
   if (entry && entry.view.webContents.isDestroyed()) {
     destroyCachedTgView(entry);
     entry = null;
+  }
+  const nextDigest = fingerprintConfigDigest(env.fingerprint);
+  if (entry && entry.fingerprintDigest !== nextDigest) {
+    // open 路径：本机已有 TG auth_key 时默认保留；故意改指纹走重建 API。
+    if (partitionTelegramLocalAuthReady(env.partition)) {
+      entry.accountEnvId = env.accountEnvId;
+    } else {
+      destroyTelegramViewsForImport({ environmentHash: env.environmentHash });
+      entry = null;
+    }
   }
   if (!entry) {
     entry = await createTelegramView(

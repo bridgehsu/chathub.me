@@ -364,31 +364,50 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     const isTelegram = activePlatform === "telegram";
     const importer = isTelegram ? tg?.importPartitionSnapshot : wa?.importPartitionSnapshot;
     const opener = isTelegram ? tg : wa;
-    if (!importer || (!remotePartitionKey && !wa?.pickEnvBundle)) {
+    const pickBundle = isTelegram ? tg?.pickEnvBundle : wa?.pickEnvBundle;
+    const downloadBundle = isTelegram ? tg?.downloadEnvBundle : wa?.downloadEnvBundle;
+    if (!importer || (!remotePartitionKey && !pickBundle) || (remotePartitionKey && !downloadBundle)) {
       window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
       return;
     }
     setRestoreFromBundleBusy(true);
     try {
-      const picked = remotePartitionKey ? null : await wa!.pickEnvBundle!();
-      if (picked && !picked.ok) {
-        const error = "error" in picked ? picked.error : "pick_failed";
-        window.alert(`从环境包恢复失败：${error}`);
+      // 协议号：先下载+peek，得到与「手动选文件」同形的 picked，后续指纹/导入/打开走同一套。
+      const tokenForDownload = apiClient.tokens.getAccess() || undefined;
+      const picked = remotePartitionKey
+        ? await downloadBundle!({
+            remote_partition_random_key: remotePartitionKey,
+            access_token: tokenForDownload,
+            api_base_url: archiveApiBaseUrl()
+          })
+        : await pickBundle!();
+      if (!picked?.ok) {
+        const error = picked && "error" in picked ? picked.error : "pick_failed";
+        const hint =
+          error === "remote_snapshot_not_found"
+            ? "\n请先在源设备对该会话点「查看协议号」完成云端同步后再试。"
+            : error === "missing_access_token"
+              ? "\n登录态失效，请重新登录后再试。"
+              : "";
+        window.alert(`从环境包恢复失败：${error}${hint}`);
         return;
       }
-      if (picked && "canceled" in picked && picked.canceled) return;
+      if ("canceled" in picked && picked.canceled) return;
+      if (!("path" in picked) || !picked.path) {
+        window.alert("从环境包恢复失败：环境包路径无效");
+        return;
+      }
 
       const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
       const targetGroupId =
         (groupId && envGroups.some((g) => g.id === groupId) ? groupId : null) || fallbackGroupId;
 
-      // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
-      // 协议号远端恢复：先占位指纹，导入后再用包内指纹覆盖（空 {} 不算有效指纹）。
+      // 对齐手动导入：包内指纹原样优先；用 createFingerprintConfig 仅补缺省字段，snapshot 以包内为准。
       const isUsableFingerprint = (fp: unknown): fp is FingerprintConfig =>
         !!fp && typeof fp === "object" && typeof (fp as FingerprintConfig).os === "string";
 
       const rawFp =
-        picked?.fingerprint && typeof picked.fingerprint === "object"
+        picked.fingerprint && typeof picked.fingerprint === "object"
           ? (picked.fingerprint as unknown as FingerprintConfig)
           : null;
       const fingerprint: FingerprintConfig = isUsableFingerprint(rawFp)
@@ -400,18 +419,15 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         : createFingerprintConfig();
 
       const rawProxy =
-        picked?.proxy && typeof picked.proxy === "object"
-          ? (picked.proxy as unknown as ProxyConfig)
-          : null;
+        picked.proxy && typeof picked.proxy === "object" ? (picked.proxy as unknown as ProxyConfig) : null;
       const proxy: ProxyConfig =
         rawProxy && typeof rawProxy.enabled === "boolean"
           ? { ...createProxyConfig(), ...rawProxy }
           : createProxyConfig();
-      // 协议号登录：本机 partition 必须绑定同一 32 位码（= partition_random_key）。
-      // enabled 仅影响本机命名；后端已不再用 protocol registry 强制克隆。
-      const protocol = remotePartitionKey
-        ? { enabled: true, protocol_code: remotePartitionKey }
-        : createProtocolConfig();
+      // 与手动导入相同：始终用新随机 partition。
+      // protocol_code 只用于从云端查找快照，不作为本机 partition 命名依据。
+      // 若复用旧 partition（hx-whatsapp-AAAA），Chromium Session 仍持有 LevelDB 锁，导入必败。
+      const protocol = createProtocolConfig();
 
       const result = await launchSession({
         user,
@@ -423,8 +439,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         platform: activePlatform
       });
 
-      // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
-      // 注意：此时尚不 setSelectedEnvId，防止 Host 在导入完成前 open 空分区。
+      let openFingerprint = fingerprint;
+      let openProxy = proxy;
+
+      // 与手动导入相同：只传 source_path，不再走 remote_partition_random_key 分支。
       const tokenForImport = apiClient.tokens.getAccess() || undefined;
       const imported = await importer({
         tenant_id: user.tenant_id,
@@ -433,54 +451,59 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         partition_persist_key: result.partitionPersistKey,
         access_token: tokenForImport,
         api_base_url: archiveApiBaseUrl(),
-        ...(remotePartitionKey
-          ? { remote_partition_random_key: remotePartitionKey }
-          : { source_path: picked!.path }),
+        fingerprint: openFingerprint,
+        proxy: openProxy,
+        source_path: picked.path,
         platform: isTelegram ? "tg" : "wa"
       });
       if (!imported?.ok) {
         const error = imported && "error" in imported ? imported.error : "import_failed";
-        const hint =
-          error === "remote_snapshot_not_found"
-            ? "\n请先在源设备对该会话点「查看协议号」完成云端同步后再试。"
-            : error === "missing_access_token"
-              ? "\n登录态失效，请重新登录后再试。"
-              : "";
-        window.alert(`会话已创建，但登录分区导入失败：${error}${hint}`);
+        window.alert(`会话已创建，但登录分区导入失败：${error}`);
         return;
       }
       if ("canceled" in imported && imported.canceled) return;
 
+      const skippedLocal = "skipped" in imported && imported.skipped === true;
       const idbBytes =
         imported && "idb_bytes" in imported && typeof imported.idb_bytes === "number"
           ? imported.idb_bytes
           : null;
-      if (idbBytes !== null && idbBytes < 1024) {
+      if (!skippedLocal && idbBytes !== null && idbBytes < 1024) {
         window.alert(
           `登录分区导入异常（IndexedDB ${idbBytes} bytes）。请确认导出前已登录成功，并重新导出后再试。`
         );
         return;
       }
 
-      const importedFingerprint = isUsableFingerprint(imported.fingerprint)
+      // 与手动导入相同：导入结果指纹/代理写回（包内优先）。
+      const bundleFp = isUsableFingerprint(imported.fingerprint)
+        ? ({ ...(imported.fingerprint as unknown as FingerprintConfig) } as FingerprintConfig)
+        : null;
+      const importedFingerprint = bundleFp
         ? ({
             ...createFingerprintConfig(),
-            ...(imported.fingerprint as unknown as FingerprintConfig),
-            snapshot:
-              (imported.fingerprint as unknown as FingerprintConfig).snapshot ?? createFingerprintSnapshot()
+            ...bundleFp,
+            snapshot: bundleFp.snapshot ?? createFingerprintSnapshot()
           } as FingerprintConfig)
-        : fingerprint;
+        : openFingerprint;
       const importedProxy =
         imported.proxy && typeof imported.proxy === "object"
           ? ({ ...createProxyConfig(), ...(imported.proxy as unknown as ProxyConfig) } as ProxyConfig)
-          : proxy;
-      const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: importedFingerprint };
-      const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: importedProxy };
-      saveFingerprintConfig(user, result.nextEnv.id, importedFingerprint);
-      saveProxyConfig(user, result.nextEnv.id, importedProxy);
+          : openProxy;
+      openFingerprint = importedFingerprint;
+      openProxy = importedProxy;
+      if (!isUsableFingerprint(openFingerprint)) {
+        window.alert(
+          "环境包缺少可用指纹配置。请回到源会话确认指纹已保存后重新导出/上传，再试恢复。"
+        );
+        return;
+      }
+      const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: openFingerprint };
+      const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: openProxy };
+      saveFingerprintConfig(user, result.nextEnv.id, openFingerprint);
+      saveProxyConfig(user, result.nextEnv.id, openProxy);
       const persistName = result.partitionPersistKey;
 
-      // 一次 flush：envs + persist key + 选中，避免选中时 sessionEnvs 尚未包含新会话而落到旧环境。
       flushSync(() => {
         setSessionEnvs(result.nextEnvs);
         setFingerprintConfigs(nextFingerprintConfigs);
@@ -494,7 +517,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       await waitForShellPaint();
       opener?.setVisible?.(true);
 
-      // IndexedDB / Local Storage 刚写入后稍等，再挂 WebContentsView。
       await new Promise<void>((resolve) => window.setTimeout(resolve, isTelegram ? 2000 : 500));
 
       const token = apiClient.tokens.getAccess() || undefined;
@@ -505,15 +527,17 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         account_env_id: result.nextEnv.id,
         partition_persist_key: persistName,
         access_token: token,
-        fingerprint: nextFingerprintConfigs[result.nextEnv.id] || fingerprint,
-        proxy: nextProxyConfigs[result.nextEnv.id] || proxy
+        api_base_url: archiveApiBaseUrl(),
+        fingerprint: openFingerprint,
+        proxy: openProxy
       });
       opener?.setVisible?.(true);
       await waitForShellPaint();
 
-      // WA：恢复后硬刷一次有助于读到登录态。TG：硬刷易与 Host 生命周期抢跑，且可能触发空态写回，跳过。
+      // 与手动导入相同：WA 恢复后硬刷一次。
       if (
         !isTelegram &&
+        !skippedLocal &&
         opened &&
         (!(typeof opened === "object" && "opened" in opened) || opened.opened)
       ) {
@@ -530,7 +554,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
         window.alert(`${okMsg}\n但 ${platformLabel} 视图打开失败，请点侧栏该会话或「重新加载」。`);
       } else {
-        // 延后 alert，避免再次挡住 bounds 同步 / 自动 reload
         window.setTimeout(() => window.alert(okMsg), 0);
       }
     } catch (error) {
@@ -1836,17 +1859,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
-                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
-                  if (!selectedAccountEnvId) return;
-                  if (nextFp) {
-                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
-                    setFingerprintConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextFp }));
-                  }
-                  if (nextProxy) {
-                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
-                    setProxyConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextProxy }));
-                  }
-                }}
               />
             ) : (
               <WhatsAppHost
@@ -1873,23 +1885,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                   void patchSessionEnvironment(selectedAccountEnvId, { fingerprint: next }).catch(() =>
                     markFingerprintDirty(user, selectedAccountEnvId)
                   );
-                }}
-                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
-                  if (nextFp && typeof nextFp.enabled === "boolean") {
-                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
-                  }
-                  if (nextProxy && typeof nextProxy.enabled === "boolean") {
-                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
-                  }
-                  refreshLocalConfigs();
-                  const patch: { fingerprint?: typeof nextFp; proxy?: typeof nextProxy } = {};
-                  if (nextFp && typeof nextFp.enabled === "boolean") patch.fingerprint = nextFp;
-                  if (nextProxy && typeof nextProxy.enabled === "boolean") patch.proxy = nextProxy;
-                  if (Object.keys(patch).length > 0) {
-                    void patchSessionEnvironment(selectedAccountEnvId, patch).catch(() =>
-                      markFingerprintDirty(user, selectedAccountEnvId)
-                    );
-                  }
                 }}
               />
             )}

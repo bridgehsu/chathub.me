@@ -9,11 +9,11 @@ export interface TgTopBarProps {
   expanded: boolean;
   tgReady: boolean;
   protocolSyncing?: boolean;
-  importBusy?: boolean;
+  exportBusy?: boolean;
   onExitExpand?: () => void;
   onReload: () => void;
   onViewProtocol: () => void;
-  onImportBundle: () => void;
+  onExportBundle: () => void;
 }
 
 export const TgTopBar = ({
@@ -23,11 +23,11 @@ export const TgTopBar = ({
   expanded,
   tgReady,
   protocolSyncing = false,
-  importBusy = false,
+  exportBusy = false,
   onExitExpand,
   onReload,
   onViewProtocol,
-  onImportBundle
+  onExportBundle
 }: TgTopBarProps) => (
   <div className="hx-wa__bar">
     <Badge tone={STATE_TONE[status.state] || "neutral"}>{STATE_LABEL[status.state] || status.state}</Badge>
@@ -39,11 +39,11 @@ export const TgTopBar = ({
     </Button>
     <Button
       variant="ghost"
-      disabled={!tgReady || importBusy || protocolSyncing}
-      title="用本机环境包覆盖当前 Telegram 会话登录态"
-      onClick={onImportBundle}
+      disabled={!tgReady || exportBusy || protocolSyncing}
+      title="导出当前 Telegram 会话环境包（指纹 + Partition）到本机"
+      onClick={onExportBundle}
     >
-      {importBusy ? "导入中…" : "导入环境包"}
+      {exportBusy ? "导出中…" : "导出环境包"}
     </Button>
     <div className="hx-wa__meta">
       Telegram · {status.urlHost || "web.telegram.org"}

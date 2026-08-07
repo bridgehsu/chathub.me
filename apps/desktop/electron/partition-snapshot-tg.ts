@@ -9,6 +9,7 @@ import {
   importPartitionFromArchiveCore,
   packEnvBundleCore,
   packPartitionSnapshotCore,
+  partitionStoragePath,
   type ImportPartitionResult,
   type PackEnvBundleOpts,
   type PackPartitionResult
@@ -42,6 +43,20 @@ function telegramLocalStorageHasAuthKey(localStorageDir: string): boolean {
     return false;
   };
   return walk(localStorageDir);
+}
+
+/** 本机 TG partition 是否已有可用登录态（以 Local Storage auth_key 为准，不只看 IndexedDB）。 */
+export function partitionTelegramLocalAuthReady(partition: string): boolean {
+  const storage = partitionStoragePath(partition);
+  if (!storage) return false;
+  const localStorageDir = path.join(storage, "Local Storage");
+  if (!fs.existsSync(localStorageDir)) return false;
+  try {
+    if (fs.readdirSync(localStorageDir).length === 0) return false;
+  } catch {
+    return false;
+  }
+  return telegramLocalStorageHasAuthKey(localStorageDir);
 }
 
 function assertTelegramPackedAuth(tmpCopy: string): void {
@@ -90,7 +105,7 @@ export async function packTgEnvBundle(
   partition: string,
   destFile: string,
   opts: PackEnvBundleOpts
-): Promise<{ bytes: number; partitionBytes: number }> {
+): Promise<{ bytes: number; partitionBytes: number; idbBytes: number }> {
   return packEnvBundleCore(partition, destFile, opts, (p) => packTgPartitionSnapshot(p, { flush: false }));
 }
 

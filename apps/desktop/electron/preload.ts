@@ -52,6 +52,8 @@ type WaEnvironment = {
   remote_partition_random_key?: string;
   /** 本机 IndexedDB 已足够时跳过远端导入（系统登录批量恢复）。 */
   skip_if_local_ready?: boolean;
+  /** 协议号同机恢复：保留已登录 WebContents，勿因 fingerprint digest 漂移重建。 */
+  preserve_logged_in_partition?: boolean;
   /** 环境包平台：wa | tg（写入 partition_snapshot_files.platform）。 */
   platform?: "wa" | "tg" | "whatsapp" | "telegram";
 };
@@ -83,6 +85,8 @@ const wa = {
   listCachedEnvironments: () => ipcRenderer.invoke("hx:wa:list-cached-environments"),
   exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:export-partition-snapshot", env),
   pickEnvBundle: () => ipcRenderer.invoke("hx:wa:pick-env-bundle"),
+  downloadEnvBundle: (input: { remote_partition_random_key: string; access_token?: string; api_base_url?: string }) =>
+    ipcRenderer.invoke("hx:wa:download-env-bundle", input),
   importPartitionSnapshot: (env: WaEnvironment & { source_path?: string; remote_partition_random_key?: string; skip_if_local_ready?: boolean }) =>
     ipcRenderer.invoke("hx:wa:import-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
@@ -244,7 +248,11 @@ const tg = {
   syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:sync-partition-snapshot", env),
   listCachedEnvironments: () => ipcRenderer.invoke("hx:tg:list-cached-environments"),
   exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:export-partition-snapshot", env),
-  importPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:import-partition-snapshot", env),
+  pickEnvBundle: () => ipcRenderer.invoke("hx:tg:pick-env-bundle"),
+  downloadEnvBundle: (input: { remote_partition_random_key: string; access_token?: string; api_base_url?: string }) =>
+    ipcRenderer.invoke("hx:tg:download-env-bundle", input),
+  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string; remote_partition_random_key?: string; skip_if_local_ready?: boolean }) =>
+    ipcRenderer.invoke("hx:tg:import-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (s: { state: string; reason?: string }) => void) => {
     const handler = (_e: unknown, s: { state: string; reason?: string }) => cb(s || { state: "unknown" });
     ipcRenderer.on("hx:tg:partition-snapshot-status", handler);

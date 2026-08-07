@@ -12,10 +12,10 @@ export interface WaTopBarProps {
   waReady: boolean;
   /** 正在上传云端快照并准备展示协议号 */
   protocolSyncing?: boolean;
-  importBusy?: boolean;
+  exportBusy?: boolean;
   onViewProtocol: () => void;
-  /** 用本地环境包覆盖当前会话（与「查看协议号」拆分） */
-  onImportBundle: () => void;
+  /** 导出当前会话环境包（指纹 + Partition）到本机 */
+  onExportBundle: () => void;
   onReload: () => void;
   onProbe: () => void;
   onToggleDiag: () => void;
@@ -31,9 +31,9 @@ export const WaTopBar = ({
   showDiag,
   waReady,
   protocolSyncing = false,
-  importBusy = false,
+  exportBusy = false,
   onViewProtocol,
-  onImportBundle,
+  onExportBundle,
   onReload,
   onProbe,
   onToggleDiag,
@@ -51,11 +51,11 @@ export const WaTopBar = ({
       </Button>
       <Button
         variant="ghost"
-        disabled={!waReady || importBusy || protocolSyncing}
-        title="用本机 .waenv 环境包覆盖当前会话登录态"
-        onClick={onImportBundle}
+        disabled={!waReady || exportBusy || protocolSyncing}
+        title="导出当前会话环境包（指纹 + Partition）到本机"
+        onClick={onExportBundle}
       >
-        {importBusy ? "导入中…" : "导入环境包"}
+        {exportBusy ? "导出中…" : "导出环境包"}
       </Button>
       {fpRuntime ? (
         <>

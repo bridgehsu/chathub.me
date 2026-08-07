@@ -128,6 +128,30 @@ export function assertPackedIndexedDb(tmpCopy: string): void {
   }
 }
 
+/** 打包/导入后返回 IndexedDB 字节数，便于和整包体积区分（整包常含 Local Storage 等）。 */
+export function measurePartitionIndexedDbBytesFromStorage(storage: string): number {
+  const indexedDb = path.join(storage, "IndexedDB");
+  if (!fs.existsSync(indexedDb)) return 0;
+  return measureIndexedDbBytes(indexedDb);
+}
+
+/** WA：目录名需含 whatsapp，避免空壳 IndexedDB 被当成已登录。 */
+export function assertWhatsAppIndexedDbPresent(storageOrTmpCopy: string): void {
+  const indexedDb = path.join(storageOrTmpCopy, "IndexedDB");
+  if (!fs.existsSync(indexedDb)) throw new Error("indexeddb_missing_login_required");
+  let found = false;
+  for (const name of fs.readdirSync(indexedDb)) {
+    if (/whatsapp/i.test(name)) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) throw new Error("whatsapp_indexeddb_missing");
+  const bytes = measureIndexedDbBytes(indexedDb);
+  // 本机实测：已扫码会话 IDB 常在数百 KB～数 MB；纯空壳往往更小。
+  if (bytes < 64 * 1024) throw new Error(`whatsapp_indexeddb_too_small_${bytes}`);
+}
+
 export async function packPartitionSnapshotCore(
   partition: string,
   opts: {
@@ -183,7 +207,7 @@ export async function packEnvBundleCore(
   destFile: string,
   opts: PackEnvBundleOpts,
   packPartition: (partition: string) => Promise<PackPartitionResult>
-): Promise<{ bytes: number; partitionBytes: number }> {
+): Promise<{ bytes: number; partitionBytes: number; idbBytes: number }> {
   const packed = await packPartition(partition);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-env-bundle-"));
   const staging = path.join(tmpRoot, "bundle");
@@ -192,6 +216,7 @@ export async function packEnvBundleCore(
 
   try {
     await tar.x({ file: packed.file, cwd: partitionDir, strict: true });
+    const idbBytes = measurePartitionIndexedDbBytesFromStorage(partitionDir);
 
     const meta: EnvBundleMeta = {
       version: 1,
@@ -216,7 +241,7 @@ export async function packEnvBundleCore(
 
     const bytes = fs.statSync(destFile).size;
     if (bytes < 1024) throw new Error("archive_too_small");
-    return { bytes, partitionBytes: packed.bytes };
+    return { bytes, partitionBytes: packed.bytes, idbBytes };
   } finally {
     try {
       fs.rmSync(packed.tmpRoot, { recursive: true, force: true });

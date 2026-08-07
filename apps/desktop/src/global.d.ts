@@ -47,6 +47,11 @@ type HxWaEnvironment = {
   remote_partition_random_key?: string;
   /** 本机 IndexedDB 已足够时跳过远端导入。 */
   skip_if_local_ready?: boolean;
+  /**
+   * 协议号同机恢复：本地同号分区已有登录态时，即使 fingerprint digest 与缓存视图不一致，
+   * 也不销毁重建 WebContents（避免 WA/TG 判新设备扫码）。
+   */
+  preserve_logged_in_partition?: boolean;
   /** 环境包平台：wa | tg（写入 partition_snapshot_files.platform）。 */
   platform?: "wa" | "tg" | "whatsapp" | "telegram";
 };
@@ -232,6 +237,13 @@ interface HxWaBridge {
 
   /** 选择环境包并读取指纹/代理（不写入 partition；新增会话「从环境包恢复」）。 */
   pickEnvBundle(): Promise<HxPickEnvBundleResult>;
+
+  /** 按协议号下载云端环境包并 peek（与 pickEnvBundle 同形，再走 source_path 导入）。 */
+  downloadEnvBundle(input: {
+    remote_partition_random_key: string;
+    access_token?: string;
+    api_base_url?: string;
+  }): Promise<HxPickEnvBundleResult>;
 
   /** 从本地环境包 / partition 快照导入到当前会话。 */
   importPartitionSnapshot(env: HxWaEnvironment): Promise<HxImportPartitionResult>;
@@ -545,6 +557,12 @@ declare global {
       | { ok: true; path?: string; canceled?: boolean }
       | { ok: false; error: string }
     >;
+    pickEnvBundle?(): Promise<HxPickEnvBundleResult>;
+    downloadEnvBundle?(input: {
+      remote_partition_random_key: string;
+      access_token?: string;
+      api_base_url?: string;
+    }): Promise<HxPickEnvBundleResult>;
     importPartitionSnapshot?(env: HxWaEnvironment): Promise<
       | {
           ok: true;
