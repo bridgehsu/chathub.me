@@ -113,7 +113,9 @@ export async function importTgPartitionFromArchive(
   partition: string,
   sourceFile: string
 ): Promise<ImportPartitionResult> {
-  return importPartitionFromArchiveCore(partition, sourceFile, assertTelegramImportedAuth);
+  // TG 登录态在 Local Storage（auth_key），IDB 可能很小；跳过 IDB 强制检查，
+  // 由 assertTelegramImportedAuth 验证 auth_key 是否存在。
+  return importPartitionFromArchiveCore(partition, sourceFile, assertTelegramImportedAuth, { skipIdbCheck: true });
 }
 
 export type { ImportPartitionResult, PackEnvBundleOpts, PackPartitionResult };
