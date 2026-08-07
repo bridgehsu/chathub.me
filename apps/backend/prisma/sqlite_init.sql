@@ -69,6 +69,7 @@ CREATE TABLE "account_envs" (
     "assigned_user_id" TEXT,
     "status" TEXT NOT NULL DEFAULT 'active',
     "protocol_code_hash" TEXT,
+    "partition_random_key" TEXT,
     "metadata_encrypted" TEXT,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
@@ -759,7 +760,10 @@ CREATE TABLE "media_files" (
 CREATE TABLE "partition_snapshot_files" (
     "id" TEXT NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
     "partition_random_key" TEXT NOT NULL,
-    "file_url" TEXT NOT NULL
+    "file_url" TEXT NOT NULL,
+    "platform" TEXT NOT NULL DEFAULT 'wa',
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
 );
 
 -- CreateTable
@@ -965,6 +969,12 @@ CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
 
 -- CreateIndex
 CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
+
+-- CreateIndex
+CREATE INDEX "ix_account_envs_partition_random_key" ON "account_envs"("partition_random_key");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_account_envs_tenant_partition_random_key" ON "account_envs"("tenant_id", "partition_random_key");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "protocol_env_registries_protocol_code_hash_key" ON "protocol_env_registries"("protocol_code_hash");
@@ -1211,6 +1221,12 @@ CREATE INDEX "ix_media_tenant_created" ON "media_files"("tenant_id", "created_at
 
 -- CreateIndex
 CREATE UNIQUE INDEX "partition_snapshot_files_partition_random_key_key" ON "partition_snapshot_files"("partition_random_key");
+
+-- CreateIndex
+CREATE INDEX "ix_partition_snapshot_files_platform" ON "partition_snapshot_files"("platform");
+
+-- CreateIndex
+CREATE INDEX "ix_partition_snapshot_files_updated_at" ON "partition_snapshot_files"("updated_at");
 
 -- CreateIndex
 CREATE INDEX "ix_tts_api_key_tenant_enabled" ON "tts_api_keys"("tenant_id", "enabled");

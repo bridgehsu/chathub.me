@@ -30,7 +30,7 @@ export function buildWaActiveConversationInjection(): string {
     if (!conversationId) return { ok: false, reason: "no_active_chat" };
     const attrs = chat && (chat.attributes || chat.__x_attributes) || {};
     const title = String(chat.formattedTitle || chat.name || attrs.subject || chat.contact?.name || chat.contact?.pushname || "").trim();
-    const isGroup = !!(chat && (chat.isGroup || chat.__x_isGroup));
+    const isGroup = !!(chat && (chat.isGroup || chat.__x_isGroup)) || /@g\.us$/i.test(conversationId) || /@newsletter$/i.test(conversationId);
     return { ok: true, conversation_id: conversationId, peer_name: title || null, chat_type: isGroup ? "group" : "direct" };
   })()`;
 }
