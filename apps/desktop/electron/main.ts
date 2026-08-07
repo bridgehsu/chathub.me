@@ -515,14 +515,18 @@ function stopTakeoverWatch(reason?: string): void {
       /* ignore */
     }
   }
-  for (const wc of listTelegramWebContents()) {
-    try {
-      if (!wc.isDestroyed()) {
-        void wc.executeJavaScript(buildTgTakeoverMaskClearInjection(), true).catch(() => undefined);
+  try {
+    for (const wc of listTelegramWebContents()) {
+      try {
+        if (!wc.isDestroyed()) {
+          void wc.executeJavaScript(buildTgTakeoverMaskClearInjection(), true).catch(() => undefined);
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
+  } catch {
+    /* ignore — TG 销毁窗口 */
   }
   publishTakeoverState();
   if (reason) diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
@@ -548,13 +552,29 @@ async function applyTgTakeoverMaskToWc(wc: WebContents | null | undefined): Prom
 
 async function applyTakeoverMaskNow(): Promise<void> {
   // 所有已打开环境都注入/刷新，避免切环境或后台视图漏遮罩
-  const views = [...cachedWaViews.values()];
-  const waJobs =
-    views.length === 0 && waView
-      ? [applyTakeoverMaskToWc(waView.webContents)]
-      : views.map((entry) => applyTakeoverMaskToWc(entry.view.webContents));
-  const tgJobs = listTelegramWebContents().map((wc) => applyTgTakeoverMaskToWc(wc));
-  await Promise.all([...waJobs, ...tgJobs]);
+  try {
+    const views = [...cachedWaViews.values()];
+    const waJobs =
+      views.length === 0 && waView
+        ? [applyTakeoverMaskToWc(waView.webContents)]
+        : views.map((entry) => {
+            try {
+              return applyTakeoverMaskToWc(entry.view.webContents);
+            } catch {
+              return Promise.resolve();
+            }
+          });
+    let tgContents: WebContents[] = [];
+    try {
+      tgContents = listTelegramWebContents();
+    } catch {
+      tgContents = [];
+    }
+    const tgJobs = tgContents.map((wc) => applyTgTakeoverMaskToWc(wc));
+    await Promise.all([...waJobs, ...tgJobs]);
+  } catch {
+    /* takeover 定时器绝不能因 TG 销毁窗口把主进程打崩 */
+  }
 }
 
 function parseMaskTargetsFromState(data: Record<string, unknown> | null): TakeoverMaskTarget[] {
@@ -3264,14 +3284,22 @@ function registerIpc(): void {
         )
         .catch(() => undefined);
     }
-    for (const wc of listTelegramWebContents()) {
-      if (wc.isDestroyed()) continue;
-      void wc
-        .executeJavaScript(
-          `try{sessionStorage.removeItem("hx_tg_theme_v2");sessionStorage.removeItem("hx_theme_applied");}catch(e){};true`,
-          true
-        )
-        .catch(() => undefined);
+    try {
+      for (const wc of listTelegramWebContents()) {
+        try {
+          if (wc.isDestroyed()) continue;
+          void wc
+            .executeJavaScript(
+              `try{sessionStorage.removeItem("hx_tg_theme_v2");sessionStorage.removeItem("hx_theme_applied");}catch(e){};true`,
+              true
+            )
+            .catch(() => undefined);
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
     }
     const result = await applyPreferredThemeToAllHosts(theme);
     diagLog("ui_theme_set", { theme: result.theme, no_chat_text_logged: true });

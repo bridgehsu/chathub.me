@@ -802,6 +802,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     if (!waMode || overlayOpen || !hasSelectedSession) return;
     if (activePlatform === "telegram") {
       window.hx?.tg?.setVisible?.(true);
+      // 仅 setVisible 不够：若主进程 lastGoodBounds 丢失，需等 Host syncNativeBounds；这里再补一刀延迟
+      window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 80);
+      window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 320);
     } else {
       window.hx?.wa?.setVisible?.(true);
     }

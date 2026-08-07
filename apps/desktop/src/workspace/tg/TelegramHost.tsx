@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser } from "../../api/types";
 import { apiClient } from "../../api/apiClient";
@@ -118,15 +118,41 @@ export const TelegramHost = ({
     const open = tg?.openEnvironment;
     const token = apiClient.tokens.getAccess() || undefined;
     const payload = getOpenEnvPayload(token);
-    if (ensure) {
-      void ensure(payload).catch(() => {
-        void open?.(payload).catch(() => undefined);
-      });
-    } else if (open) {
-      void open(payload).catch(() => undefined);
-    }
-    tg?.setVisible?.(true);
-  }, [tg, getOpenEnvPayload]);
+    const p = ensure
+      ? ensure(payload).catch(() => open?.(payload).catch(() => undefined))
+      : open?.(payload).catch(() => undefined);
+    void Promise.resolve(p).then(() => {
+      tg?.setVisible?.(true);
+      resetBoundsCache();
+      syncNativeBounds(true);
+      window.setTimeout(() => {
+        tg?.setVisible?.(true);
+        syncNativeBounds(true);
+      }, 200);
+      window.setTimeout(() => {
+        tg?.setVisible?.(true);
+        syncNativeBounds(true);
+      }, 800);
+    });
+  }, [tg, getOpenEnvPayload, resetBoundsCache, syncNativeBounds]);
+
+  // 主题切换后：强制重新露出并校准 bounds（提升到顶层，避免 toolsOpen 变化时丢失监听）
+  useLayoutEffect(() => {
+    if (!tg || !viewVisible) return;
+    const onTheme = () => {
+      tg.setVisible(true);
+      resetBoundsCache();
+      syncNativeBounds(true);
+      window.setTimeout(() => {
+        if (viewVisible) syncNativeBounds(true);
+      }, 250);
+      window.setTimeout(() => {
+        if (viewVisible) syncNativeBounds(true);
+      }, 1000);
+    };
+    window.addEventListener("hx-ui-theme-changed", onTheme);
+    return () => window.removeEventListener("hx-ui-theme-changed", onTheme);
+  }, [tg, viewVisible, syncNativeBounds, resetBoundsCache]);
 
   useTgOpenLifecycle({
     tg: envId ? tg : undefined,
@@ -166,18 +192,26 @@ export const TelegramHost = ({
   useEffect(() => {
     if (!tg || !envId || !persistKey || !viewVisible) return;
     const tick = () => {
+      // 用户正在重新加载/重建时不插一杠，避免「正在重新加载…」被 ensure 覆盖成“未启用”
+      if (archiveHint?.message?.includes("正在重新加载")) return;
       void tg.getStatus().then((s) => {
         if (!s || typeof s !== "object") return;
         const st = (s as { state?: string }).state;
         if (st === "crashed" || st === "disabled") {
           ensureNativeView();
+          return;
+        }
+        // 状态看似正常也可能停在 -10000（主题/抽屉竞态）：强制露出 + 重校 bounds
+        if (st === "loaded" || st === "loading" || st === "error") {
+          tg.setVisible(true);
+          syncNativeBounds(true);
         }
       });
     };
     tick();
     const timer = window.setInterval(tick, 4000);
     return () => window.clearInterval(timer);
-  }, [tg, envId, persistKey, viewVisible, ensureNativeView]);
+  }, [tg, envId, persistKey, viewVisible, ensureNativeView, syncNativeBounds, archiveHint?.message]);
 
   // 主题切换等导致 guest crash 后：自动 openEnvironment 重建（纯 reload 无效）
   useEffect(() => {
@@ -187,6 +221,7 @@ export const TelegramHost = ({
     const timer = window.setTimeout(() => {
       void (async () => {
         if (cancelled) return;
+        setStatus((s) => ({ ...s, state: "loading" }));
         setArchiveHint({ message: "Telegram 视图异常，正在自动重建…" });
         const token = apiClient.tokens.getAccess() || undefined;
         const opened = await tg.openEnvironment(getOpenEnvPayload(token));
@@ -201,6 +236,7 @@ export const TelegramHost = ({
           setArchiveHint(null);
           void safety.refreshSafety();
         } else {
+          setStatus((s) => ({ ...s, state: "error", errorDesc: opened?.error || "open_failed" }));
           setArchiveHint({
             message: `自动重建失败：${opened?.error || "open_failed"}。请点「重新加载」。`
           });
@@ -342,24 +378,43 @@ export const TelegramHost = ({
     if (!tg) return;
     void (async () => {
       setToolsOpen(false);
+      setStatus((s) => ({ ...s, state: "loading" }));
       setArchiveHint({ message: "正在重新加载 Telegram…" });
       tg.setVisible(true);
       resetBoundsCache();
       syncNativeBounds(true);
+
+      // 先取状态：若已 crashed / disabled，直接 ensure 重建，不再走 reload
+      const cur = await tg.getStatus().catch(() => null);
+      const curState = cur && typeof cur === "object" ? (cur as { state?: string }).state : undefined;
+      if (curState === "crashed" || curState === "disabled") {
+        ensureNativeView();
+        window.setTimeout(() => void tg.getStatus().then(setStatus), 600);
+        return;
+      }
+
       let out = await tg.reload();
-      // 视图已被销毁（主题切换 / render-process-gone）：必须 openEnvironment 重建
+      // 视图已被销毁（主题切换 / render-process-gone）：必须重建
       if (!out?.ok) {
         const token = apiClient.tokens.getAccess() || undefined;
-        const opened = await tg.openEnvironment(getOpenEnvPayload(token));
-        if (opened?.opened) {
+        const ensureFn = tg.ensure;
+        const opened = ensureFn
+          ? await ensureFn(getOpenEnvPayload(token)).catch(() => undefined)
+          : await tg.openEnvironment(getOpenEnvPayload(token));
+        const ok = ensureFn
+          ? Boolean((opened as { ok?: boolean } | undefined)?.ok)
+          : Boolean((opened as { opened?: boolean } | undefined)?.opened);
+        if (ok) {
           out = { ok: true };
           resetBoundsCache();
           tg.setVisible(true);
           syncNativeBounds(true);
           setArchiveHint(null);
         } else {
+          const err = (opened as { error?: string } | undefined)?.error || "open_failed";
+          setStatus((s) => ({ ...s, state: "error", errorDesc: err }));
           setArchiveHint({
-            message: `Telegram 视图已失效，重建失败：${opened?.error || "open_failed"}。请切换会话后再试。`
+            message: `Telegram 视图已失效，重建失败：${err}。请切换会话后再试。`
           });
         }
       }

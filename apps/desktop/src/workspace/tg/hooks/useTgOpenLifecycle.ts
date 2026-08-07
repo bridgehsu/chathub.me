@@ -154,6 +154,7 @@ export function useTgOpenLifecycle(opts: {
       if (!cancelled) setStatus(s);
     });
 
+    // 注意：不要在 useTgOpenLifecycle 里再注册一次 onStatus，否则双重 setStatus 会闪烁
     const poll = window.setInterval(() => {
       if (cancelled || !tg.archiveTrace) return;
       void tg.archiveTrace.status().then(async (s) => {

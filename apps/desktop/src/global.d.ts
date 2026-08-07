@@ -112,6 +112,11 @@ type HxWaStatus = {
   fingerprint_runtime?: FingerprintRuntimeStatus | null;
 };
 
+type HxTgStatus = HxWaStatus & {
+  /** true=已登录（有聊天列表），false=未登录（二维码/登录页） */
+  session_ready?: boolean;
+};
+
 type HxFingerprintProbeResult = {
   ok: boolean;
   probed_at?: string;

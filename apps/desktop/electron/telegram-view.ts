@@ -88,12 +88,16 @@ type CachedTgView = {
   fingerprintRuntime: FingerprintRuntime | null;
   proxyConfigured: boolean;
   detachedFromHierarchy?: boolean;
+  /** 最近一次探测到的登录态（用于状态展示/诊断） */
+  sessionReady?: boolean;
   /** 布局策略版本；变更时硬刷以清掉 insertCSS 残留 */
   layoutEpoch?: string;
   /** 最近一次 insertCSS 的 key，便于替换而不是叠加 */
   layoutCssKey?: string;
   /** close() 前清理 loginWatch 等定时器，避免回调触达正在销毁的 WebContents */
   cleanup?: () => void;
+  /** 销毁后置 true，所有原生访问点必须先检查 */
+  dead?: boolean;
 };
 
 /** 气泡保持；顶/底 inset；bubbles 仅 max-width（防虚拟列表丢气泡） */
@@ -109,6 +113,8 @@ export type TgViewStatus = {
   state: string;
   urlHost: string;
   title: string;
+  /** true=已登录（有聊天列表），false=未登录（二维码/登录页） */
+  session_ready?: boolean;
   errorCode?: number;
   errorDesc?: string;
   proxyConfigured?: boolean;
@@ -175,7 +181,11 @@ let statusListener: ((status: TgViewStatus) => void) | null = null;
 function isTelegramDocumentUrl(url: string): boolean {
   try {
     const u = new URL(url);
-    return u.protocol === "https:" && /(^|\.)telegram\.org$/i.test(u.hostname);
+    // 兼容 web.telegram.org/k/ 和 /a/（Telegram 内部会硬跳）
+    return (
+      u.protocol === "https:" &&
+      /(^|\.)(telegram\.org|web\.telegram\.org)$/i.test(u.hostname)
+    );
   } catch {
     return false;
   }
@@ -191,7 +201,7 @@ function setCurrentTgView(entry: CachedTgView | null): void {
 function isCurrentTgViewLive(): boolean {
   if (!tgView || !currentTgEnvironmentHash) return false;
   const entry = cachedTgViews.get(currentTgEnvironmentHash);
-  if (!entry || entry.view !== tgView) return false;
+  if (!entry || entry.dead || entry.view !== tgView) return false;
   try {
     return !entry.view.webContents.isDestroyed();
   } catch {
@@ -199,7 +209,28 @@ function isCurrentTgViewLive(): boolean {
   }
 }
 
-function safeTgViewSetVisible(view: WebContentsView, visible: boolean): void {
+/** 安全探测 entry 是否仍可碰 webContents（销毁中访问会抛 / 原生崩溃）。 */
+function isTgEntryLive(entry: CachedTgView | null | undefined): boolean {
+  if (!entry || entry.dead || !entry.view) return false;
+  try {
+    return !entry.view.webContents.isDestroyed();
+  } catch {
+    return false;
+  }
+}
+
+/** 取存活 WebContents；失败返回 null（绝不抛）。 */
+function safeTgEntryWebContents(entry: CachedTgView | null | undefined): WebContents | null {
+  if (!isTgEntryLive(entry)) return null;
+  try {
+    return entry!.view.webContents;
+  } catch {
+    return null;
+  }
+}
+
+function safeTgViewSetVisible(view: WebContentsView | null | undefined, visible: boolean): void {
+  if (!view) return;
   try {
     if (view.webContents.isDestroyed()) return;
     view.setVisible(visible);
@@ -240,6 +271,7 @@ function hideCachedTgView(entry: CachedTgView): void {
  */
 function destroyCachedTgView(entry: CachedTgView, opts?: { crashed?: boolean }): void {
   tgBoundsEpoch += 1;
+  entry.dead = true; // 标记死亡：所有后续 isTgEntryLive / safeTgEntryWebContents 直接 false
   if (cachedTgViews.get(entry.environmentHash) === entry) {
     cachedTgViews.delete(entry.environmentHash);
   }
@@ -263,8 +295,8 @@ function destroyCachedTgView(entry: CachedTgView, opts?: { crashed?: boolean }):
   }
   entry.detachedFromHierarchy = true;
   try {
-    const wc = entry.view.webContents;
-    if (!wc.isDestroyed()) {
+    const wc = safeTgEntryWebContents(entry);
+    if (wc) {
       if (!opts?.crashed) wc.stop();
       wc.close({ waitForBeforeUnload: false });
     }
@@ -293,12 +325,12 @@ function resolveTgViewState(entry: CachedTgView, wc: WebContents): string {
   return "loaded";
 }
 
-function buildStatus(entry: CachedTgView | null): TgViewStatus {
-  if (!entry || entry.view.webContents.isDestroyed()) {
+function buildStatus(entry: CachedTgView | null, sessionReady?: boolean): TgViewStatus {
+  const wc = safeTgEntryWebContents(entry);
+  if (!wc) {
     return { state: "disabled", urlHost: "", title: "", platform: "telegram" };
   }
-  const wc = entry.view.webContents;
-  const state = resolveTgViewState(entry, wc);
+  const state = resolveTgViewState(entry!, wc);
   let urlHost = "";
   try {
     urlHost = new URL(wc.getURL() || telegramPlugin.url).host;
@@ -309,10 +341,11 @@ function buildStatus(entry: CachedTgView | null): TgViewStatus {
     state,
     urlHost,
     title: wc.getTitle() || "",
-    errorCode: entry.lastLoadError?.code,
-    errorDesc: entry.lastLoadError?.desc,
-    proxyConfigured: entry.proxyConfigured,
-    fingerprint_runtime: entry.fingerprintRuntime,
+    session_ready: sessionReady ?? entry?.sessionReady,
+    errorCode: entry?.lastLoadError?.code,
+    errorDesc: entry?.lastLoadError?.desc,
+    proxyConfigured: entry?.proxyConfigured,
+    fingerprint_runtime: entry?.fingerprintRuntime,
     platform: "telegram"
   };
 }
@@ -656,19 +689,23 @@ async function createTelegramView(
       }
       void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
         const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
-        depsRef?.diagLog("tg_ui_probe", {
-          loginLikely: Boolean(p.loginLikely),
-          sessionReady: Boolean(p.sessionReady),
-          hasChatlist: Boolean(p.hasChatlist),
-          hasBubbles: Boolean(p.hasBubbles),
-          hasQr: Boolean(p.hasQr),
-          no_chat_text_logged: true
-        });
+        entry.sessionReady = Boolean(p.sessionReady);
+    entry.sessionReady = Boolean(p.sessionReady);
+    depsRef?.diagLog("tg_ui_probe", {
+      loginLikely: Boolean(p.loginLikely),
+      sessionReady: Boolean(p.sessionReady),
+      hasChatlist: Boolean(p.hasChatlist),
+      hasBubbles: Boolean(p.hasBubbles),
+      hasQr: Boolean(p.hasQr),
+      no_chat_text_logged: true
+    });
         if (p.sessionReady && currentTgEnvironmentHash === environmentHash) {
           await enablePostLoginSafetyIfNeeded("did_finish_load");
         } else {
           scheduleLoginWatch();
         }
+        // 登录页也要刷新状态（扫码页正常显示）
+        if (currentTgEnvironmentHash === environmentHash) sendCurrentStatus("loaded");
       }).catch(() => {
         scheduleLoginWatch();
       });
@@ -729,7 +766,7 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
 
   let entry = cachedTgViews.get(env.environmentHash) ?? null;
   // 已销毁的旧视图必须重建（render-process-gone 后 cache 仍可能有残留）
-  if (entry && entry.view.webContents.isDestroyed()) {
+  if (entry && !isTgEntryLive(entry)) {
     destroyCachedTgView(entry);
     entry = null;
   }
@@ -762,19 +799,26 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
     /* ignore */
   }
   try {
-    if (!entry.view.webContents.isDestroyed()) {
+    const wc = safeTgEntryWebContents(entry);
+    if (wc) {
       // 布局策略变更时硬刷，清掉历次 insertCSS（宽屏残留会导致无顶栏/无气泡）
       if (entry.layoutEpoch !== TG_LAYOUT_EPOCH) {
         entry.layoutEpoch = TG_LAYOUT_EPOCH;
-        void entry.view.webContents.loadURL(telegramPlugin.url);
+        void wc.loadURL(telegramPlugin.url);
       } else {
-        void applyTgWideLayout(entry.view.webContents);
+        void applyTgWideLayout(wc);
       }
     }
   } catch {
     /* ignore */
   }
-  sendTgStatus(resolveTgViewState(entry, entry.view.webContents));
+  const statusWc = safeTgEntryWebContents(entry);
+  if (statusWc) {
+    sendTgStatus(resolveTgViewState(entry, statusWc));
+  } else {
+    // 视图创建后立刻又销毁：明确 crashed，让渲染层走自动重建
+    sendTgStatus("crashed");
+  }
   return { ok: true };
 }
 
@@ -822,10 +866,10 @@ function showCurrentTelegramView(): { ok: boolean } {
   if (!isCurrentTgViewLive()) {
     if (currentTgEnvironmentHash) {
       const entry = cachedTgViews.get(currentTgEnvironmentHash);
-      if (entry && !entry.view.webContents.isDestroyed()) setCurrentTgView(entry);
+      if (isTgEntryLive(entry)) setCurrentTgView(entry!);
     } else if (cachedTgViews.size === 1) {
       const only = [...cachedTgViews.values()][0];
-      if (only && !only.view.webContents.isDestroyed()) setCurrentTgView(only);
+      if (isTgEntryLive(only)) setCurrentTgView(only!);
     }
   }
   if (!isCurrentTgViewLive() || !tgView) return { ok: false };
@@ -891,21 +935,23 @@ export async function ensureTelegramView(payload: unknown): Promise<{ ok: boolea
   const env = normalizeTelegramEnvironmentPayload(payload);
   if (!env) return { ok: false, error: "invalid_environment" };
   const cached = cachedTgViews.get(env.environmentHash);
-  if (!cached || cached.view.webContents.isDestroyed()) {
+  if (!isTgEntryLive(cached)) {
+    if (cached) destroyCachedTgView(cached);
     return openTelegramEnvironment(payload);
   }
   // 已有存活视图：attach + 恢复 bounds + setVisible
-  attachCachedTgView(cached);
-  setCurrentTgView(cached);
+  attachCachedTgView(cached!);
+  setCurrentTgView(cached!);
   tgViewDesiredVisible = true;
   const bounds = pendingTgBounds || lastGoodTgBounds;
   pendingTgBounds = null;
   if (bounds) {
-    safeTgViewSetBounds(cached.view, bounds);
+    safeTgViewSetBounds(cached!.view, bounds);
     lastGoodTgBounds = { ...bounds };
   }
-  safeTgViewSetVisible(cached.view, true);
-  sendTgStatus(resolveTgViewState(cached, cached.view.webContents));
+  safeTgViewSetVisible(cached!.view, true);
+  const wc = safeTgEntryWebContents(cached);
+  if (wc) sendTgStatus(resolveTgViewState(cached!, wc));
   return { ok: true };
 }
 
@@ -945,11 +991,11 @@ export function getTelegramStatus(): TgViewStatus {
 
 export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: boolean } {
   const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) ?? null : null;
-  const view = entry?.view ?? tgView;
-  if (!view || view.webContents.isDestroyed()) {
+  const wc = safeTgEntryWebContents(entry);
+  const view = wc ? (entry?.view ?? tgView) : null;
+  if (!view || !wc) {
     // 视图已销毁（常见：主题切换触发 render-process-gone）——需 openEnvironment 重建，单靠 loadURL 无效
     depsRef?.diagLog("tg_reload_skip", { reason: "no_view", needs_reopen: true, no_chat_text_logged: true });
-    sendTgStatus("disabled");
     return { ok: false, error: "tg_view_not_ready", needs_reopen: true };
   }
   try {
@@ -968,7 +1014,7 @@ export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: 
     }
     safeTgViewSetVisible(view, true);
     // 与 WA 一致：blank/chrome-error 上 soft reload 常无效，强制回到 TG 入口
-    void view.webContents.loadURL(telegramPlugin.url);
+    void wc.loadURL(telegramPlugin.url);
     depsRef?.diagLog("tg_reload", { hard: true, no_chat_text_logged: true });
     sendTgStatus("loading");
     return { ok: true };
@@ -1029,9 +1075,10 @@ async function applyTgWideLayout(wc: WebContents): Promise<void> {
 }
 
 async function execTg(js: string): Promise<unknown> {
-  if (!tgView || tgView.webContents.isDestroyed()) return { error: "tg_not_ready" };
+  const wc = safeTgEntryWebContents(currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null);
+  if (!wc) return { error: "tg_not_ready" };
   try {
-    return await tgView.webContents.executeJavaScript(js, true);
+    return await wc.executeJavaScript(js, true);
   } catch (e) {
     return { error: String(e) };
   }
@@ -1064,17 +1111,31 @@ export function getCurrentTgAccountEnvId(): string | null {
 }
 
 export function getActiveTelegramWebContents(): WebContents | null {
-  if (!tgView || tgView.webContents.isDestroyed()) return null;
-  return tgView.webContents;
+  return safeTgEntryWebContents(currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null);
 }
 
 export function listTelegramWebContents(): WebContents[] {
   const out: WebContents[] = [];
-  for (const entry of cachedTgViews.values()) {
-    if (!entry.view.webContents.isDestroyed()) out.push(entry.view.webContents);
+  const dead: string[] = [];
+  for (const [hash, entry] of cachedTgViews) {
+    const wc = safeTgEntryWebContents(entry);
+    if (wc) out.push(wc);
+    else dead.push(hash);
   }
-  if (out.length === 0 && tgView && !tgView.webContents.isDestroyed()) {
-    out.push(tgView.webContents);
+  // 定时 takeover mask 可能撞上 destroy 窗口：顺手清掉已死条目，避免反复踩雷
+  for (const hash of dead) {
+    const entry = cachedTgViews.get(hash);
+    if (entry) {
+      try {
+        destroyCachedTgView(entry, { crashed: true });
+      } catch {
+        cachedTgViews.delete(hash);
+      }
+    }
+  }
+  if (out.length === 0) {
+    const wc = safeTgEntryWebContents(currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null);
+    if (wc) out.push(wc);
   }
   return out;
 }

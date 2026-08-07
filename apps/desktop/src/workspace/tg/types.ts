@@ -2,6 +2,8 @@ export type TgStatus = {
   state: string;
   urlHost: string;
   title: string;
+  /** true=已登录（有聊天列表），false=未登录（二维码/登录页） */
+  session_ready?: boolean;
   errorCode?: number;
   errorDesc?: string;
   proxyConfigured?: boolean;
