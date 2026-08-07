@@ -122,6 +122,23 @@ export const newPartitionPersistName = (
   return `${prefix}${randomHex32()}`;
 };
 
+/** 从 persist 名取出明文 32 位随机码（协议号）。 */
+export const partitionRandomKeyFromPersistName = (persistName: string): string | null => {
+  const raw = persistName.replace(/^persist:/, "").trim().toLowerCase();
+  const stripped = raw.replace(/^hx-(?:whatsapp|telegram)-/, "");
+  return /^[a-f0-9]{32}$/.test(stripped) ? stripped : null;
+};
+
+/** 由 32 位码拼本机 partition 名。 */
+export const persistNameFromPartitionRandomKey = (
+  key: string,
+  platform: "whatsapp" | "telegram" = "whatsapp"
+): string => {
+  const normalized = key.trim().toLowerCase();
+  const prefix = platform === "telegram" ? "hx-telegram-" : "hx-whatsapp-";
+  return `${prefix}${normalized}`;
+};
+
 export const createLocalEnv = (
   user: AuthUser,
   existing: SessionEnv[],
@@ -160,8 +177,9 @@ export const createEnv = async ({
   fingerprint,
   proxy,
   protocol,
-  platform = "whatsapp"
-}: LaunchInput): Promise<CreateEnvResult> => {
+  platform = "whatsapp",
+  partitionRandomKey
+}: LaunchInput & { partitionRandomKey?: string | null }): Promise<CreateEnvResult> => {
   const draft = createLocalEnv(user, sessionEnvs, defaultGroupId, platform);
   const offline: CreateEnvResult = {
     env: { ...draft, proxyOn: proxy.enabled === true },
@@ -177,7 +195,8 @@ export const createEnv = async ({
       platform,
       fingerprint,
       proxy,
-      protocol
+      protocol,
+      ...(partitionRandomKey ? { partition_random_key: partitionRandomKey } : {})
     });
     return {
       env: fromDto(dto, user, draft, dto.proxy ?? proxy),
@@ -310,10 +329,11 @@ export const persist = (
 /** 创建指纹会话环境并写入本机缓存（分配 partition id；不打开 WebUI）。 */
 export const launchSession = async (input: LaunchInput): Promise<LaunchResult> => {
   const { user, sessionEnvs, protocol, platform = "whatsapp" } = input;
-  const created = await createEnv(input);
+  const partitionPersistKey = newPartitionPersistName(platform, protocol);
+  const partitionRandomKey = partitionRandomKeyFromPersistName(partitionPersistKey);
+  const created = await createEnv({ ...input, partitionRandomKey });
   const nextEnv = withFp(created.env, created.fingerprint, created.proxy);
   const nextEnvs = appendEnv(sessionEnvs, nextEnv);
-  const partitionPersistKey = newPartitionPersistName(platform, protocol);
   savePartitionPersistKey(user, nextEnv.id, partitionPersistKey);
   return {
     nextEnv,

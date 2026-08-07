@@ -8,6 +8,7 @@ const objectStore = new Map<string, Buffer>();
 
 vi.mock("../src/media/minio.js", () => ({
   buildObjectKey: (tenantId: string, type: string, filename: string) => `${tenantId}/${type}/${filename}`,
+  publicUrl: (key: string) => `http://minio.test/${key}`,
   uploadObject: async (key: string, input: Buffer | Readable) => {
     const buf = Buffer.isBuffer(input) ? input : Buffer.from("stream");
     objectStore.set(key, buf);
@@ -324,19 +325,15 @@ describe("session-env groups & environments", () => {
     });
     expect(source.statusCode).toBe(201);
 
-    const { hashProtocolCode, saveRegistrySnapshot } = await import("../src/session-env/protocol-registry.js");
+    const { hashProtocolCode } = await import("../src/session-env/protocol-registry.js");
     const hash = hashProtocolCode(code);
     const registry = await prisma.protocolEnvRegistry.findUnique({ where: { protocolCodeHash: hash } });
     expect(registry).toBeTruthy();
-    const storageKey = `test/${hash}.tgz`;
     const bytes = Buffer.from("fake-partition-tgz");
-    objectStore.set(storageKey, bytes);
-    await saveRegistrySnapshot(prisma, registry!.id, {
-      storage_key: storageKey,
-      size_bytes: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      platform: "desktop",
-      created_at: new Date().toISOString()
+    const objectKey = `partition-snapshots/${registry!.tenantId}/${createHash("sha256").update(code).digest("hex")}.waenv.tgz`;
+    objectStore.set(objectKey, bytes);
+    await prisma.partitionSnapshotFile.create({
+      data: { partitionRandomKey: code, fileUrl: `http://minio.test/${objectKey}` }
     });
 
     const del = await app.inject({
@@ -356,7 +353,6 @@ describe("session-env groups & environments", () => {
       headers: auth()
     });
     expect(getSnap.statusCode).toBe(200);
-    expect(getSnap.headers["x-hx-snapshot-sha256"]).toBe(createHash("sha256").update(bytes).digest("hex"));
     expect(getSnap.rawPayload).toEqual(bytes);
 
     const clone = await app.inject({

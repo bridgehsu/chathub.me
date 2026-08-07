@@ -4,8 +4,7 @@
  */
 import { session, WebContentsView, type BrowserWindow, type Session, type WebContents } from "electron";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
-import { telegramPlugin, isPlatformEnabled, partitionFor } from "./platforms";
+import { telegramPlugin, isPlatformEnabled } from "./platforms";
 import {
   applySessionPermissionPolicy,
   applySessionPortScanProtection,
@@ -161,10 +160,6 @@ let currentTgEnvironmentHash: string | null = null;
 let currentTgAccountEnvId: string | null = null;
 let statusListener: ((status: TgViewStatus) => void) | null = null;
 
-function stableEnvironmentHash(parts: string[]): string {
-  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 24);
-}
-
 function isTelegramDocumentUrl(url: string): boolean {
   try {
     const u = new URL(url);
@@ -267,6 +262,10 @@ export function isTelegramEnabled(): boolean {
   return isPlatformEnabled(telegramPlugin);
 }
 
+/**
+ * Partition 仅认本机绑定名 `partition_persist_key`（hx-telegram-<32hex>）。
+ * 与 WA 对齐：不再用 tenant|user|env 哈希推导分区。
+ */
 export function normalizeTelegramEnvironmentPayload(payload: unknown): {
   partition: string;
   environmentHash: string;
@@ -281,8 +280,21 @@ export function normalizeTelegramEnvironmentPayload(payload: unknown): {
   const accountEnvId =
     typeof p.account_env_id === "string" && p.account_env_id.trim() ? p.account_env_id.trim() : "default";
   if (!tenantId || !userId) return null;
-  // 与 WA 区分：hash 含 platform，避免同 env id 撞分区语义
-  const environmentHash = stableEnvironmentHash([tenantId, userId, accountEnvId, "telegram"]);
+
+  const persistKeyRaw =
+    typeof p.partition_persist_key === "string" ? p.partition_persist_key.trim() : "";
+  if (!persistKeyRaw) return null;
+  const name = persistKeyRaw.startsWith("persist:")
+    ? persistKeyRaw.slice("persist:".length)
+    : persistKeyRaw;
+  if (!name) return null;
+
+  const environmentHash = name.startsWith("hx-telegram-")
+    ? name.slice("hx-telegram-".length)
+    : name.startsWith("hx-whatsapp-")
+      ? name.slice("hx-whatsapp-".length)
+      : name;
+
   const proxyRaw = p.proxy && typeof p.proxy === "object" ? (p.proxy as Record<string, unknown>) : null;
   const proxy: TgEnvProxyConfig | undefined = proxyRaw
     ? {
@@ -295,12 +307,73 @@ export function normalizeTelegramEnvironmentPayload(payload: unknown): {
     }
     : undefined;
   return {
-    partition: partitionFor(telegramPlugin, environmentHash),
-    environmentHash,
+    partition: `persist:${name}`,
+    environmentHash: environmentHash || name,
     accountEnvId,
     fingerprint: p.fingerprint && typeof p.fingerprint === "object" ? (p.fingerprint as Record<string, unknown>) : undefined,
     proxy
   };
+}
+
+/** 仍存活的 TG WebContentsView（定时上传用）。 */
+export function listCachedTelegramEnvironments(): Array<{
+  account_env_id: string;
+  partition: string;
+  environment_hash: string;
+}> {
+  return [...cachedTgViews.values()]
+    .filter((e) => e.view && !e.view.webContents.isDestroyed())
+    .map((e) => ({
+      account_env_id: e.accountEnvId,
+      partition: e.partition.replace(/^persist:/, ""),
+      environment_hash: e.environmentHash
+    }));
+}
+
+export function findCachedTelegramByAccountEnvId(accountEnvId: string): CachedTgView | undefined {
+  const id = accountEnvId.trim();
+  if (!id) return undefined;
+  return [...cachedTgViews.values()].find((e) => e.accountEnvId === id);
+}
+
+export function getCachedTelegramByEnvironmentHash(environmentHash: string): CachedTgView | undefined {
+  return cachedTgViews.get(environmentHash);
+}
+
+/** 导入前销毁占用同 partition 的 TG 视图。 */
+export function destroyTelegramViewsForImport(opts: {
+  environmentHash?: string;
+  partition?: string;
+  accountEnvId?: string;
+}): boolean {
+  let destroyed = false;
+  const partition = opts.partition?.startsWith("persist:")
+    ? opts.partition
+    : opts.partition
+      ? `persist:${opts.partition}`
+      : undefined;
+  for (const [hash, entry] of [...cachedTgViews.entries()]) {
+    const match =
+      (opts.environmentHash && hash === opts.environmentHash) ||
+      (partition && entry.partition === partition) ||
+      (opts.accountEnvId && entry.accountEnvId === opts.accountEnvId);
+    if (!match) continue;
+    try {
+      if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      const win = depsRef?.getMainWindow();
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
+    } catch {
+      /* ignore */
+    }
+    cachedTgViews.delete(hash);
+    if (currentTgEnvironmentHash === hash) setCurrentTgView(null);
+    destroyed = true;
+  }
+  return destroyed;
 }
 
 async function createTelegramView(

@@ -20,6 +20,8 @@ export interface SessionEnvironmentDto {
   platform: string;
   status: string;
   owner_user_id: string | null;
+  /** Electron partition 明文 32 位随机码（协议号） */
+  partition_random_key?: string | null;
   created_at: string;
   updated_at: string;
   fingerprint?: FingerprintConfig;
@@ -116,6 +118,7 @@ export type CreateSessionEnvironmentInput = {
   fingerprint?: FingerprintConfig;
   proxy?: ProxyConfig;
   protocol?: ProtocolConfig;
+  partition_random_key?: string | null;
 };
 
 export type PatchSessionEnvironmentInput = {
@@ -124,6 +127,7 @@ export type PatchSessionEnvironmentInput = {
   fingerprint?: FingerprintConfig;
   proxy?: ProxyConfig;
   protocol?: ProtocolConfig;
+  partition_random_key?: string | null;
 };
 
 export const fetchProtocolAccountOptions = (client: ApiClient = apiClient) =>

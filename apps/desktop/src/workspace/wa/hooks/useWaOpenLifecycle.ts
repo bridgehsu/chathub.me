@@ -1,6 +1,7 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AuthUser } from "../../../api/types";
 import { apiClient } from "../../../api/apiClient";
+import { patchSessionEnvironment } from "../../../api/sessionEnvApi";
 import { applyArchiveStartResult, archiveApiBaseUrl, scheduleBoundsRetries } from "../helpers";
 import type { ArchiveTraceHint, ArchiveTraceStartResult, ArchiveTraceStatus, WaStatus } from "../types";
 
@@ -114,6 +115,30 @@ export function useWaOpenLifecycle(opts: {
       }
       setStatus(await wa.getStatus());
       await startArchive("archive_trace_start");
+
+      // WebUI 打开成功：写入 account_envs.partition_random_key，并立即上传一次快照。
+      const randomKey = persistKey
+        .replace(/^persist:/, "")
+        .replace(/^hx-(?:whatsapp|telegram)-/, "")
+        .trim()
+        .toLowerCase();
+      if (/^[a-f0-9]{32}$/.test(randomKey) && accountEnvId) {
+        void patchSessionEnvironment(accountEnvId, { partition_random_key: randomKey }).catch(() => undefined);
+        const token = apiClient.tokens.getAccess() || accessTokenForOpen;
+        if (wa.syncPartitionSnapshot && token) {
+          void wa
+            .syncPartitionSnapshot({
+              tenant_id: user.tenant_id,
+              user_id: user.user_id,
+              account_env_id: accountEnvId,
+              partition_persist_key: persistKey.replace(/^persist:/, ""),
+              access_token: token,
+              api_base_url: archiveApiBaseUrl(),
+              platform: "wa"
+            })
+            .catch(() => undefined);
+        }
+      }
     });
 
     const poll = window.setInterval(() => {

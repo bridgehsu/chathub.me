@@ -28,7 +28,7 @@ export interface ApiClientOptions {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   /** 是否附带 access token。登录/刷新等无需鉴权时传 false。默认 true。 */
   auth?: boolean;
@@ -74,6 +74,9 @@ export class ApiClient {
   }
   post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "POST", body });
+  }
+  put<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
+    return this.request<T>(path, { ...opts, method: "PUT", body });
   }
   patch<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "PATCH", body });

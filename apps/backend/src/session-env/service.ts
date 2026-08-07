@@ -25,6 +25,8 @@ export type EnvironmentDto = {
   platform: string;
   status: string;
   owner_user_id: string | null;
+  /** Electron partition 明文 32 位随机码（协议号）；对齐 partition_snapshot_files */
+  partition_random_key: string | null;
   created_at: string;
   updated_at: string;
   fingerprint?: FingerprintConfig;
@@ -101,12 +103,22 @@ function envDto(e: AccountEnv): EnvironmentDto {
     platform: e.platform,
     status: e.status,
     owner_user_id: e.ownerUserId,
+    partition_random_key: e.partitionRandomKey ?? null,
     created_at: e.createdAt.toISOString(),
     updated_at: e.updatedAt.toISOString(),
     ...(fingerprint ? { fingerprint } : {}),
     ...(proxy ? { proxy } : {}),
     ...(protocol ? { protocol } : {})
   };
+}
+
+function normalizePartitionRandomKey(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const key = String(value).trim().toLowerCase();
+  if (!key) return null;
+  if (!/^[a-f0-9]{32}$/.test(key)) return undefined;
+  return key;
 }
 
 function protocolCodeHash(code: string): string {
@@ -398,7 +410,7 @@ export async function deleteEnvironment(
   // 释放 AccountEnv 上的协议号唯一索引；ProtocolEnvRegistry 与云端镜像保留。
   await prisma.accountEnv.update({
     where: { id: existing.id },
-    data: { status: "deleted", protocolCodeHash: null }
+    data: { status: "deleted", protocolCodeHash: null, partitionRandomKey: null }
   });
   return "ok";
 }
@@ -441,8 +453,21 @@ export async function createEnvironment(
     fingerprint?: FingerprintConfig;
     proxy?: ProxyConfig;
     protocol?: ProtocolConfig;
+    partition_random_key?: string | null;
   }
-): Promise<{ ok: true; env: EnvironmentDto } | { ok: false; error: "group_not_found" | "id_conflict" | "protocol_code_not_found" | "protocol_source_forbidden" }> {
+): Promise<
+  | { ok: true; env: EnvironmentDto }
+  | {
+      ok: false;
+      error:
+        | "group_not_found"
+        | "id_conflict"
+        | "protocol_code_not_found"
+        | "protocol_source_forbidden"
+        | "invalid_partition_random_key"
+        | "partition_random_key_conflict";
+    }
+> {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
   let groupId = input.group_id ?? defaultGroup.id;
   const group = await assertOwnedGroup(prisma, tenantId, userId, groupId);
@@ -462,6 +487,23 @@ export async function createEnvironment(
   const proxy = clone.proxy ?? input.proxy;
   const protocol = clone.protocol ?? input.protocol;
 
+  let partitionRandomKey = normalizePartitionRandomKey(input.partition_random_key);
+  if (input.partition_random_key !== undefined && partitionRandomKey === undefined) {
+    return { ok: false, error: "invalid_partition_random_key" };
+  }
+  // 协议号登录：协议码即 partition 32 位码
+  if (partitionRandomKey == null && protocol?.protocol_code) {
+    const fromProtocol = normalizePartitionRandomKey(protocol.protocol_code);
+    if (fromProtocol) partitionRandomKey = fromProtocol;
+  }
+  if (partitionRandomKey) {
+    const keyClash = await prisma.accountEnv.findFirst({
+      where: { tenantId, partitionRandomKey, status: "active", ...(input.id ? { id: { not: input.id } } : {}) },
+      select: { id: true }
+    });
+    if (keyClash) return { ok: false, error: "partition_random_key_conflict" };
+  }
+
   const hasMeta = fingerprint || proxy || protocol;
   const row = await prisma.accountEnv.create({
     data: {
@@ -474,6 +516,7 @@ export async function createEnvironment(
       assignedUserId: userId,
       status: "active",
       ...(clone.codeHash ? { protocolCodeHash: clone.codeHash } : {}),
+      ...(partitionRandomKey ? { partitionRandomKey } : {}),
       ...(hasMeta
         ? {
             metadataEncrypted: metadataMerge(null, {
@@ -510,10 +553,11 @@ export async function patchEnvironment(
     fingerprint?: FingerprintConfig;
     proxy?: ProxyConfig;
     protocol?: ProtocolConfig;
+    partition_random_key?: string | null;
   }
 ): Promise<
   | { ok: true; env: EnvironmentDto }
-  | { ok: false; error: "not_found" | "group_not_found" }
+  | { ok: false; error: "not_found" | "group_not_found" | "invalid_partition_random_key" | "partition_random_key_conflict" }
 > {
   const existing = await assertAccessibleEnv(prisma, tenantId, userId, envId);
   if (!existing) return { ok: false, error: "not_found" };
@@ -565,13 +609,34 @@ export async function patchEnvironment(
     }
   }
 
+  let partitionRandomKey: string | null | undefined;
+  if (input.partition_random_key !== undefined) {
+    partitionRandomKey = normalizePartitionRandomKey(input.partition_random_key);
+    if (partitionRandomKey === undefined) return { ok: false, error: "invalid_partition_random_key" };
+  } else if (newProtocolCodeHash && input.protocol?.protocol_code) {
+    partitionRandomKey = normalizePartitionRandomKey(input.protocol.protocol_code) ?? undefined;
+  }
+  if (partitionRandomKey) {
+    const keyClash = await prisma.accountEnv.findFirst({
+      where: {
+        tenantId,
+        partitionRandomKey,
+        status: "active",
+        id: { not: existing.id }
+      },
+      select: { id: true }
+    });
+    if (keyClash) return { ok: false, error: "partition_random_key_conflict" };
+  }
+
   const updated = await prisma.accountEnv.update({
     where: { id: existing.id },
     data: {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.group_id !== undefined ? { groupId } : {}),
       ...(metaPatch !== undefined ? { metadataEncrypted: metaPatch } : {}),
-      ...(newProtocolCodeHash !== undefined ? { protocolCodeHash: newProtocolCodeHash } : {})
+      ...(newProtocolCodeHash !== undefined ? { protocolCodeHash: newProtocolCodeHash } : {}),
+      ...(partitionRandomKey !== undefined ? { partitionRandomKey } : {})
     }
   });
   return { ok: true, env: envDto(updated) };

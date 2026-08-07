@@ -76,6 +76,11 @@ import {
   reloadTelegram,
   closeTelegramEnvironment,
   hideAllTelegramViews,
+  normalizeTelegramEnvironmentPayload,
+  listCachedTelegramEnvironments,
+  findCachedTelegramByAccountEnvId,
+  getCachedTelegramByEnvironmentHash,
+  destroyTelegramViewsForImport,
   tgCollectVisible,
   tgApplyResults,
   tgRestoreTranslation,
@@ -1999,6 +2004,7 @@ async function uploadWhatsAppLoginState(partition: string, raw: Record<string, u
 
 function partitionSnapshotReport(state: string, reason?: string): void {
   win?.webContents.send("hx:wa:partition-snapshot-status", { state, reason });
+  win?.webContents.send("hx:tg:partition-snapshot-status", { state, reason });
 }
 
 /**
@@ -2085,15 +2091,23 @@ async function uploadPartitionSnapshotRemote(
   raw: Record<string, unknown>
 ): Promise<{ ok: boolean; error?: string }> {
   partitionSnapshotReport("uploading");
-  const partitionKey = typeof raw.partition_persist_key === "string"
-    ? raw.partition_persist_key
-        .trim()
-        .replace(/^persist:/, "")
-        .replace(/^hx-(?:whatsapp|telegram)-/, "")
-    : "";
+  const persistRaw =
+    typeof raw.partition_persist_key === "string"
+      ? raw.partition_persist_key.trim().replace(/^persist:/, "")
+      : partition.replace(/^persist:/, "");
+  const partitionKey = persistRaw.replace(/^hx-(?:whatsapp|telegram)-/, "");
   const token = typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
   if (!/^[a-fA-F0-9]{32}$/.test(partitionKey)) return { ok: false, error: "invalid_partition_key" };
   if (!token) return { ok: false, error: "missing_access_token" };
+
+  // 快照平台：显式 platform=wa|tg，否则按 partition 前缀推断。
+  const platformRaw = typeof raw.platform === "string" ? raw.platform.trim().toLowerCase() : "";
+  const platform: "wa" | "tg" =
+    platformRaw === "tg" || platformRaw === "telegram" || /^hx-telegram-/.test(persistRaw)
+      ? "tg"
+      : platformRaw === "wa" || platformRaw === "whatsapp" || /^hx-whatsapp-/.test(persistRaw)
+        ? "wa"
+        : "wa";
 
   let tmpRoot: string | null = null;
   try {
@@ -2112,7 +2126,7 @@ async function uploadPartitionSnapshotRemote(
     const form = new FormData();
     // 文件字段必须排在前面：部分 Fastify multipart 版本在 req.file() 场景下不会回溯前置普通字段。
     form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.waenv.tgz");
-    form.append("platform", process.platform);
+    form.append("platform", platform);
     const res = await fetch(
       `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}`,
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
@@ -3072,6 +3086,27 @@ function registerIpc(): void {
         /* ignore */
       }
     }
+    const env = normalizeTelegramEnvironmentPayload(payload);
+    if (!env) return { opened: false, error: "invalid_environment", platform: "telegram" as const };
+    const rawPayload = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    // 本机 partition 尚无可用 IndexedDB 时，按 persist key 拉远端快照（协议号/跨设备恢复）。
+    if (!getCachedTelegramByEnvironmentHash(env.environmentHash)) {
+      const localIdbBytes = partitionIndexedDbBytes(env.partition);
+      if (localIdbBytes < 1024) {
+        const restored = await restorePartitionSnapshotRemote(env.partition, rawPayload);
+        diagLog(restored ? "tg_open_remote_partition_restored" : "tg_open_remote_partition_miss", {
+          environment_hash: env.environmentHash,
+          idb_bytes: partitionIndexedDbBytes(env.partition),
+          no_chat_text_logged: true
+        });
+      } else {
+        diagLog("tg_skip_cloud_partition_restore_local_indexeddb", {
+          environment_hash: env.environmentHash,
+          idb_bytes: localIdbBytes,
+          no_chat_text_logged: true
+        });
+      }
+    }
     const result = await openTelegramEnvironment(payload);
     return {
       opened: result.ok,
@@ -3079,6 +3114,152 @@ function registerIpc(): void {
       platform: "telegram" as const
     };
   });
+
+  ipcMain.handle("hx:tg:sync-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const env = normalizeTelegramEnvironmentPayload(raw) || normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    const runningEntry = findCachedTelegramByAccountEnvId(env.accountEnvId);
+    if (!runningEntry) return { ok: false, error: "tg_environment_not_running" };
+    return uploadPartitionSnapshotRemote(runningEntry.partition, { ...raw, platform: "tg" });
+  });
+
+  ipcMain.handle("hx:tg:list-cached-environments", async () => {
+    return { ok: true, environments: listCachedTelegramEnvironments() };
+  });
+
+  ipcMain.handle("hx:tg:export-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const env = normalizeTelegramEnvironmentPayload(raw) || normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId ? findCachedTelegramByAccountEnvId(accountEnvId) : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    return exportPartitionSnapshotLocal(actualPartition, {
+      accountEnvId: accountEnvId || env.accountEnvId,
+      environmentHash: runningEntry?.environmentHash ?? env.environmentHash,
+      fingerprint:
+        raw.fingerprint && typeof raw.fingerprint === "object"
+          ? (raw.fingerprint as Record<string, unknown>)
+          : null,
+      proxy: raw.proxy && typeof raw.proxy === "object" ? (raw.proxy as Record<string, unknown>) : null,
+      sessionName: typeof raw.session_name === "string" ? raw.session_name.trim() : undefined
+    });
+  });
+
+  /** 导入环境包到 TG partition（复用 WA 下载/解包逻辑，销毁 TG 视图）。 */
+  ipcMain.handle("hx:tg:import-partition-snapshot", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    // 强制走 telegram normalize；若缺 persist key 再退回通用解析。
+    const env = normalizeTelegramEnvironmentPayload(raw) || normalizeEnvironmentPayload(raw);
+    if (!env) return { ok: false, error: "invalid_environment" };
+    if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
+
+    const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+    const runningEntry = accountEnvId ? findCachedTelegramByAccountEnvId(accountEnvId) : undefined;
+    const actualPartition = runningEntry?.partition ?? env.partition;
+    const environmentHash = runningEntry?.environmentHash ?? env.environmentHash;
+
+    if (raw.skip_if_local_ready === true) {
+      const localIdbBytes = partitionIndexedDbBytes(actualPartition);
+      if (localIdbBytes >= 1024) {
+        return { ok: true, skipped: true, idb_bytes: localIdbBytes, partition: actualPartition };
+      }
+    }
+
+    const sourcePath =
+      typeof raw.source_path === "string" && raw.source_path.trim() ? raw.source_path.trim() : "";
+    let sourceFile = sourcePath;
+    let remoteTmpRoot: string | null = null;
+    const remotePartitionKey =
+      typeof raw.remote_partition_random_key === "string"
+        ? raw.remote_partition_random_key.trim().toLowerCase()
+        : "";
+    if (!sourceFile && remotePartitionKey) {
+      if (!/^[a-f0-9]{32}$/.test(remotePartitionKey)) {
+        return { ok: false, error: "invalid_partition_random_key" };
+      }
+      const token =
+        typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+      if (!token) return { ok: false, error: "missing_access_token" };
+      partitionSnapshotReport("downloading");
+      try {
+        const response = await fetch(
+          `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(remotePartitionKey)}`,
+          { headers: { authorization: `Bearer ${token}` } }
+        );
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: response.status === 404 ? "remote_snapshot_not_found" : `download_http_${response.status}`
+          };
+        }
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length === 0) return { ok: false, error: "remote_snapshot_empty" };
+        remoteTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-import-"));
+        sourceFile = path.join(remoteTmpRoot, "snapshot.waenv.tgz");
+        fs.writeFileSync(sourceFile, bytes);
+      } catch (error) {
+        return { ok: false, error: `remote_download_${error instanceof Error ? error.name : "failed"}` };
+      }
+    }
+    if (!sourceFile) {
+      const pick = await dialog.showOpenDialog(win, {
+        title: "选择 Telegram 环境包 / Partition 快照",
+        filters: [
+          { name: "会话环境包", extensions: ["waenv", "tgz", "tar", "gz"] },
+          { name: "所有文件", extensions: ["*"] }
+        ],
+        properties: ["openFile"]
+      });
+      if (pick.canceled || !pick.filePaths[0]) return { ok: true, canceled: true };
+      sourceFile = pick.filePaths[0];
+    }
+    if (!fs.existsSync(sourceFile)) return { ok: false, error: "snapshot_file_missing" };
+
+    partitionSnapshotReport("importing");
+    destroyTelegramViewsForImport({
+      environmentHash,
+      partition: actualPartition,
+      accountEnvId: accountEnvId || undefined
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 400));
+
+    try {
+      const imported = await importPartitionFromArchive(actualPartition, sourceFile);
+      partitionSnapshotReport("imported", imported.format);
+      diagLog("tg_partition_imported", {
+        partition: imported.partition,
+        format: imported.format,
+        idb_bytes: imported.idb_bytes,
+        no_chat_text_logged: true
+      });
+      return {
+        ok: true,
+        format: imported.format,
+        path: sourceFile,
+        partition: imported.partition,
+        idb_bytes: imported.idb_bytes,
+        has_fingerprint: Boolean(imported.fingerprint),
+        fingerprint: imported.fingerprint,
+        proxy: imported.proxy
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "import_failed";
+      const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+      partitionSnapshotReport("import_failed", reason);
+      return { ok: false, error: reason || "import_failed" };
+    } finally {
+      if (remoteTmpRoot) {
+        try {
+          fs.rmSync(remoteTmpRoot, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  });
+
   ipcMain.on("hx:tg:set-bounds", (_e, r: unknown) => {
     const b = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
     setTelegramBounds({
@@ -3929,6 +4110,19 @@ function registerIpc(): void {
     if (!runningEntry) return { ok: false, error: "wa_environment_not_running" };
     return uploadPartitionSnapshotRemote(runningEntry.partition, raw);
   });
+
+  /** 仍存活的 WA WebContentsView（定时上传用；已销毁的不在列表）。 */
+  ipcMain.handle("hx:wa:list-cached-environments", async () => {
+    const environments = [...cachedWaViews.values()]
+      .filter((e) => e.view && !e.view.webContents.isDestroyed())
+      .map((e) => ({
+        account_env_id: e.accountEnvId,
+        partition: e.partition.replace(/^persist:/, ""),
+        environment_hash: e.environmentHash
+      }));
+    return { ok: true, environments };
+  });
+
   /** 手动导出本机 partition 到用户所选路径（对齐 example sessions:export）。 */
   ipcMain.handle("hx:wa:export-partition-snapshot", async (_e, payload: unknown) => {
     const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -3994,6 +4188,13 @@ function registerIpc(): void {
       : undefined;
     const actualPartition = runningEntry?.partition ?? env.partition;
     const environmentHash = runningEntry?.environmentHash ?? env.environmentHash;
+
+    if (raw.skip_if_local_ready === true) {
+      const localIdbBytes = partitionIndexedDbBytes(actualPartition);
+      if (localIdbBytes >= 1024) {
+        return { ok: true, skipped: true, idb_bytes: localIdbBytes, partition: actualPartition };
+      }
+    }
 
     const sourcePath =
       typeof raw.source_path === "string" && raw.source_path.trim() ? raw.source_path.trim() : "";

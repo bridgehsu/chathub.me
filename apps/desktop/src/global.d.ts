@@ -45,6 +45,10 @@ type HxWaEnvironment = {
   source_path?: string;
   /** 从后端按该 32 位分区随机码下载环境包后导入。 */
   remote_partition_random_key?: string;
+  /** 本机 IndexedDB 已足够时跳过远端导入。 */
+  skip_if_local_ready?: boolean;
+  /** 环境包平台：wa | tg（写入 partition_snapshot_files.platform）。 */
+  platform?: "wa" | "tg" | "whatsapp" | "telegram";
 };
 
 type HxCanceledOk = { ok: true; canceled: true };
@@ -72,11 +76,12 @@ type HxImportPartitionResult =
   | {
       ok: true;
       canceled?: false;
-      format: HxEnvBundleFormat;
-      path: string;
+      skipped?: boolean;
+      format?: HxEnvBundleFormat;
+      path?: string;
       partition?: string;
       idb_bytes?: number;
-      has_fingerprint: boolean;
+      has_fingerprint?: boolean;
       fingerprint?: Record<string, unknown> | null;
       proxy?: Record<string, unknown> | null;
     }
@@ -215,6 +220,12 @@ interface HxWaBridge {
   syncLoginState(env: HxWaEnvironment): Promise<{ ok: boolean; error?: string }>;
 
   syncPartitionSnapshot(env: HxWaEnvironment): Promise<{ ok: boolean; error?: string }>;
+
+  /** 仍缓存且未销毁的 WA 视图列表（定时上传）。 */
+  listCachedEnvironments(): Promise<{
+    ok: boolean;
+    environments?: Array<{ account_env_id: string; partition: string; environment_hash: string }>;
+  }>;
 
   /** 手动导出环境包：meta + fingerprint + partition（对齐 example）。 */
   exportPartitionSnapshot(env: HxWaEnvironment): Promise<HxExportPartitionResult>;
@@ -523,6 +534,30 @@ declare global {
       reason?: string;
     }>;
     enabled(): Promise<{ enabled?: boolean }>;
+    syncPartitionSnapshot?(env: HxWaEnvironment): Promise<{ ok: boolean; error?: string }>;
+    listCachedEnvironments?(): Promise<{
+      ok?: boolean;
+      environments?: Array<{ account_env_id: string; partition: string; environment_hash: string }>;
+    }>;
+    exportPartitionSnapshot?(env: HxWaEnvironment): Promise<
+      | { ok: true; path?: string; canceled?: boolean }
+      | { ok: false; error: string }
+    >;
+    importPartitionSnapshot?(env: HxWaEnvironment): Promise<
+      | {
+          ok: true;
+          canceled?: boolean;
+          skipped?: boolean;
+          idb_bytes?: number;
+          format?: HxEnvBundleFormat;
+          path?: string;
+          partition?: string;
+          fingerprint?: Record<string, unknown>;
+          proxy?: Record<string, unknown>;
+        }
+      | { ok: false; error: string }
+    >;
+    onPartitionSnapshotStatus?(cb: (s: { state: string; reason?: string }) => void): HxUnsubscribe;
     onStatus(
       cb: (s: {
         state: string;

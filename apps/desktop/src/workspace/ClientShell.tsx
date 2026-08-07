@@ -6,7 +6,7 @@ import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./wa";
-import { TelegramHost } from "./TelegramHost";
+import { TelegramHost } from "./tg";
 import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
@@ -66,7 +66,8 @@ import {
   saveFingerprintConfig,
   markFingerprintDirty,
   clearFingerprintDirty,
-  syncSessionEnvironmentsFromServer
+  syncSessionEnvironmentsFromServer,
+  restoreRemotePartitionsAfterLogin
 } from "./sessionEnvironments";
 import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
@@ -217,13 +218,85 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       setFingerprintConfigs(loadFingerprintConfigs(user));
       setProxyConfigs(loadProxyConfigs(user));
       setProtocolConfigs(loadProtocolConfigs(user));
+      setPartitionPersistKeys(loadPartitionPersistKeys(user));
       if (!synced.envs.some((e) => e.id === ws.selectedEnvId)) {
         ws.setSelectedEnvId(synced.envs[0]?.id ?? "");
       }
+      // HX 系统登录后：按 partition_random_key 批量恢复本机 partition（本地已有数据则跳过）
+      await restoreRemotePartitionsAfterLogin(user, synced.envs);
+      if (!cancelled) setPartitionPersistKeys(loadPartitionPersistKeys(user));
     })();
     return () => {
       cancelled = true;
     };
+  }, [user.tenant_id, user.user_id, backendOnline]);
+
+  // 所有仍缓存的 WA / TG 视图：每 5 分钟上传 partition 快照；退出 ClientShell（登出）即停止。
+  useEffect(() => {
+    if (!backendOnline) return;
+    const wa = window.hx?.wa;
+    const tg = window.hx?.tg;
+    const tick = async () => {
+      const token = apiClient.tokens.getAccess() || "";
+      if (!token) return;
+      const keys = loadPartitionPersistKeys(user);
+      const fps = loadFingerprintConfigs(user);
+      const proxies = loadProxyConfigs(user);
+
+      const syncListed = async (
+        listed: { ok?: boolean; environments?: Array<{ account_env_id?: string; partition?: string }> } | undefined,
+        sync:
+          | ((env: {
+              tenant_id: string;
+              user_id: string;
+              account_env_id?: string;
+              partition_persist_key?: string;
+              access_token?: string;
+              fingerprint?: FingerprintConfig;
+              proxy?: ProxyConfig;
+              session_name?: string;
+              platform?: "wa" | "tg";
+            }) => Promise<{ ok?: boolean; error?: string }>)
+          | undefined,
+        platform: "wa" | "tg"
+      ) => {
+        if (!sync || !listed?.ok || !Array.isArray(listed.environments)) return;
+        for (const row of listed.environments) {
+          const envId = String(row.account_env_id || "").trim();
+          if (!envId) continue;
+          const persist =
+            (keys[envId] || "").replace(/^persist:/, "").trim() ||
+            String(row.partition || "")
+              .replace(/^persist:/, "")
+              .trim();
+          if (!persist) continue;
+          try {
+            await sync({
+              tenant_id: user.tenant_id,
+              user_id: user.user_id,
+              account_env_id: envId,
+              partition_persist_key: persist,
+              access_token: token,
+              fingerprint: fps[envId],
+              proxy: proxies[envId],
+              session_name: envId,
+              platform
+            });
+          } catch {
+            /* 单条失败继续 */
+          }
+        }
+      };
+
+      if (wa?.syncPartitionSnapshot && wa.listCachedEnvironments) {
+        await syncListed(await wa.listCachedEnvironments(), wa.syncPartitionSnapshot, "wa");
+      }
+      if (tg?.syncPartitionSnapshot && tg.listCachedEnvironments) {
+        await syncListed(await tg.listCachedEnvironments(), tg.syncPartitionSnapshot, "tg");
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
   }, [user.tenant_id, user.user_id, backendOnline]);
 
   // 常连 realtime：接管状态变更立刻刷新遮罩（不依赖 5s 轮询）
@@ -349,13 +422,17 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   /** 新增会话：从本地环境包或分区随机码对应的远端环境包恢复。 */
   const restoreSessionFromEnvBundle = async (groupId?: string, remotePartitionKey?: string) => {
     const wa = window.hx?.wa;
-    if (!wa?.importPartitionSnapshot || (!remotePartitionKey && !wa.pickEnvBundle)) {
+    const tg = window.hx?.tg;
+    const isTelegram = activePlatform === "telegram";
+    const importer = isTelegram ? tg?.importPartitionSnapshot : wa?.importPartitionSnapshot;
+    const opener = isTelegram ? tg : wa;
+    if (!importer || (!remotePartitionKey && !wa?.pickEnvBundle)) {
       window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
       return;
     }
     setRestoreFromBundleBusy(true);
     try {
-      const picked = remotePartitionKey ? null : await wa.pickEnvBundle!();
+      const picked = remotePartitionKey ? null : await wa!.pickEnvBundle!();
       if (picked && !picked.ok) {
         const error = "error" in picked ? picked.error : "pick_failed";
         window.alert(`从环境包恢复失败：${error}`);
@@ -389,8 +466,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         rawProxy && typeof rawProxy.enabled === "boolean"
           ? { ...createProxyConfig(), ...rawProxy }
           : createProxyConfig();
-      // 恢复会话不走协议号复用哈希；partition 绑定到 account_env_id（example 风格）。
-      const protocol = createProtocolConfig();
+      // 协议号登录：本机 partition 必须绑定同一 32 位码；本地环境包恢复则分配新码。
+      const protocol = remotePartitionKey
+        ? { enabled: true, protocol_code: remotePartitionKey }
+        : createProtocolConfig();
 
       const result = await launchSession({
         user,
@@ -403,15 +482,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       });
 
       // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
-      // 注意：此时尚不 setSelectedEnvId，防止 WhatsAppHost 在导入完成前 open 空分区。
-      const imported = await wa.importPartitionSnapshot({
+      // 注意：此时尚不 setSelectedEnvId，防止 Host 在导入完成前 open 空分区。
+      const imported = await importer({
         tenant_id: user.tenant_id,
         user_id: user.user_id,
         account_env_id: result.nextEnv.id,
         partition_persist_key: result.partitionPersistKey,
         ...(remotePartitionKey
           ? { remote_partition_random_key: remotePartitionKey }
-          : { source_path: picked!.path })
+          : { source_path: picked!.path }),
+        platform: isTelegram ? "tg" : "wa"
       });
       if (!imported?.ok) {
         const error = imported && "error" in imported ? imported.error : "import_failed";
@@ -433,11 +513,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       const importedFingerprint =
         imported.fingerprint && typeof imported.fingerprint === "object"
-          ? ({ ...createFingerprintConfig(), ...(imported.fingerprint as FingerprintConfig), snapshot: (imported.fingerprint as FingerprintConfig).snapshot ?? createFingerprintSnapshot() } as FingerprintConfig)
+          ? ({
+              ...createFingerprintConfig(),
+              ...(imported.fingerprint as unknown as FingerprintConfig),
+              snapshot:
+                (imported.fingerprint as unknown as FingerprintConfig).snapshot ?? createFingerprintSnapshot()
+            } as FingerprintConfig)
           : fingerprint;
       const importedProxy =
         imported.proxy && typeof imported.proxy === "object"
-          ? ({ ...createProxyConfig(), ...(imported.proxy as ProxyConfig) } as ProxyConfig)
+          ? ({ ...createProxyConfig(), ...(imported.proxy as unknown as ProxyConfig) } as ProxyConfig)
           : proxy;
       const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: importedFingerprint };
       const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: importedProxy };
@@ -457,13 +542,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         setRestoreFromBundleBusy(false);
       });
       await waitForShellPaint();
-      wa.setVisible(true);
+      opener?.setVisible?.(true);
 
       // IndexedDB 刚写入后稍等，再挂 WebContentsView（避免偶发读到半截 LevelDB）。
       await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
 
       const token = apiClient.tokens.getAccess() || undefined;
-      const opened = await wa.openEnvironment({
+      const opened = await opener!.openEnvironment({
         tenant_id: user.tenant_id,
         user_id: user.user_id,
         role: user.role,
@@ -473,23 +558,23 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         fingerprint: nextFingerprintConfigs[result.nextEnv.id] || fingerprint,
         proxy: nextProxyConfigs[result.nextEnv.id] || proxy
       });
-      wa.setVisible(true);
+      opener?.setVisible?.(true);
       await waitForShellPaint();
 
-      // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时，WA 读不到登录态；
-      // 与手动点「重新加载」等价：在可见且有 bounds 后再 load 一次。
+      // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时；与手动点「重新加载」等价。
       if (opened && (!(typeof opened === "object" && "opened" in opened) || opened.opened)) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
-        wa.reload();
+        void opener?.reload?.();
         await waitForShellPaint();
       }
 
+      const platformLabel = isTelegram ? "Telegram" : "WhatsApp";
       const okMsg =
         idbBytes !== null
           ? `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
           : `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复。`;
       if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
-        window.alert(`${okMsg}\n但 WhatsApp 视图打开失败，请点侧栏该会话或「重新加载」。`);
+        window.alert(`${okMsg}\n但 ${platformLabel} 视图打开失败，请点侧栏该会话或「重新加载」。`);
       } else {
         // 延后 alert，避免再次挡住 bounds 同步 / 自动 reload
         window.setTimeout(() => window.alert(okMsg), 0);
@@ -1761,9 +1846,22 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 accountEnvId={selectedAccountEnvId}
                 fingerprint={selectedFingerprint}
                 proxy={selectedProxy}
+                protocol={selectedProtocol}
+                partitionPersistKey={selectedPartitionPersistKey}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
+                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
+                  if (!selectedAccountEnvId) return;
+                  if (nextFp) {
+                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
+                    setFingerprintConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextFp }));
+                  }
+                  if (nextProxy) {
+                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
+                    setProxyConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextProxy }));
+                  }
+                }}
               />
             ) : (
               <WhatsAppHost

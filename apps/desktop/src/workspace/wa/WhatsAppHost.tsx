@@ -194,7 +194,8 @@ export const WhatsAppHost = ({
       ...partitionFields,
       fingerprint: fingerprint || undefined,
       proxy: proxy || undefined,
-      session_name: accountEnvId
+      session_name: accountEnvId,
+      platform: "wa" as const
     }),
     [user.tenant_id, user.user_id, accountEnvId, partitionFields, fingerprint, proxy]
   );

@@ -756,6 +756,13 @@ CREATE TABLE "media_files" (
 );
 
 -- CreateTable
+CREATE TABLE "partition_snapshot_files" (
+    "id" TEXT NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    "partition_random_key" TEXT NOT NULL,
+    "file_url" TEXT NOT NULL
+);
+
+-- CreateTable
 CREATE TABLE "tts_api_keys" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -1201,6 +1208,9 @@ CREATE INDEX "ix_media_tenant_type_status" ON "media_files"("tenant_id", "type",
 
 -- CreateIndex
 CREATE INDEX "ix_media_tenant_created" ON "media_files"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "partition_snapshot_files_partition_random_key_key" ON "partition_snapshot_files"("partition_random_key");
 
 -- CreateIndex
 CREATE INDEX "ix_tts_api_key_tenant_enabled" ON "tts_api_keys"("tenant_id", "enabled");

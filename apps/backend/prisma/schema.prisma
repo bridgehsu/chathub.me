@@ -106,18 +106,20 @@ model SessionEnvGroup {
 }
 
 model AccountEnv {
-  id                String   @id @default(cuid())
-  tenantId          String   @map("tenant_id")
-  platform          String   @default("whatsapp")
-  name              String
-  groupId           String?  @map("group_id")
-  ownerUserId       String?  @map("owner_user_id")
-  assignedUserId    String?  @map("assigned_user_id")
-  status            String   @default("active")
-  protocolCodeHash  String?  @unique @map("protocol_code_hash")
-  metadataEncrypted String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
-  createdAt         DateTime @default(now()) @map("created_at")
-  updatedAt         DateTime @updatedAt @map("updated_at")
+  id                  String   @id @default(cuid())
+  tenantId            String   @map("tenant_id")
+  platform            String   @default("whatsapp")
+  name                String
+  groupId             String?  @map("group_id")
+  ownerUserId         String?  @map("owner_user_id")
+  assignedUserId      String?  @map("assigned_user_id")
+  status              String   @default("active")
+  protocolCodeHash    String?  @unique @map("protocol_code_hash")
+  /// Electron partition 明文 32 位随机码；对齐 partition_snapshot_files.partition_random_key
+  partitionRandomKey  String?  @map("partition_random_key") @db.VarChar(32)
+  metadataEncrypted   String?  @map("metadata_encrypted") // AES-256-GCM (proxy/fingerprint etc.)
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
 
   tenant   Tenant           @relation(fields: [tenantId], references: [id])
   group    SessionEnvGroup? @relation(fields: [groupId], references: [id])
@@ -128,6 +130,8 @@ model AccountEnv {
   @@index([groupId], map: "ix_env_group")
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
+  @@index([partitionRandomKey], map: "ix_account_envs_partition_random_key")
+  @@unique([tenantId, partitionRandomKey], map: "uq_account_envs_tenant_partition_random_key")
   @@map("account_envs")
 }
 
@@ -965,12 +969,17 @@ model MediaFile {
 }
 
 // Electron partition 环境包索引：分区 32 位随机码 → MinIO 文件地址。
-// 不关联协议号；重复上传同一随机码时更新 fileUrl。
+// 唯一键仍为 partition_random_key；platform 取值 wa | tg。
 model PartitionSnapshotFile {
-  id                 String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  partitionRandomKey String @unique @map("partition_random_key") @db.VarChar(32)
-  fileUrl            String @map("file_url") @db.VarChar(2048)
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  partitionRandomKey String   @unique @map("partition_random_key") @db.VarChar(32)
+  fileUrl            String   @map("file_url") @db.VarChar(2048)
+  platform           String   @default("wa") @map("platform") @db.VarChar(32)
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
 
+  @@index([platform], map: "ix_partition_snapshot_files_platform")
+  @@index([updatedAt], map: "ix_partition_snapshot_files_updated_at")
   @@map("partition_snapshot_files")
 }
 

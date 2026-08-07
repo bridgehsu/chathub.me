@@ -4,7 +4,7 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { publicUrl, uploadObject } from "../media/minio.js";
+import { getObjectStream, publicUrl, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -90,7 +90,8 @@ const createEnvBody = z
     platform: z.enum(["whatsapp", "telegram"]).optional(),
     fingerprint: fingerprintSchema.optional(),
     proxy: proxySchema.optional(),
-    protocol: protocolSchema.optional()
+    protocol: protocolSchema.optional(),
+    partition_random_key: z.string().regex(/^[a-fA-F0-9]{32}$/).nullable().optional()
   })
   .strict();
 const patchEnvBody = z
@@ -99,7 +100,8 @@ const patchEnvBody = z
     group_id: z.string().trim().min(1).max(128).optional(),
     fingerprint: fingerprintSchema.optional(),
     proxy: proxySchema.optional(),
-    protocol: protocolSchema.optional()
+    protocol: protocolSchema.optional(),
+    partition_random_key: z.string().regex(/^[a-fA-F0-9]{32}$/).nullable().optional()
   })
   .strict()
   .refine(
@@ -108,7 +110,8 @@ const patchEnvBody = z
       v.group_id !== undefined ||
       v.fingerprint !== undefined ||
       v.proxy !== undefined ||
-      v.protocol !== undefined,
+      v.protocol !== undefined ||
+      v.partition_random_key !== undefined,
     { message: "name_or_group_id_required" }
   );
 
@@ -118,10 +121,23 @@ const loginStateBody = z.object({
 const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
 // 仅保存 Electron 分区名中的原始 32 位随机码，不保存 hx-whatsapp- 等前缀。
 const partitionSnapshotKeyParam = z.string().trim().regex(/^[a-fA-F0-9]{32}$/);
+const partitionSnapshotPlatformParam = z.enum(["wa", "tg"]);
 
 function partitionSnapshotObjectKey(tenantId: string, partitionKey: string): string {
   const keyHash = createHash("sha256").update(partitionKey).digest("hex");
   return `partition-snapshots/${tenantId}/${keyHash}.waenv.tgz`;
+}
+
+function readMultipartFieldText(
+  fields: Record<string, unknown> | undefined,
+  name: string
+): string | undefined {
+  if (!fields || !(name in fields)) return undefined;
+  const raw = fields[name];
+  const part = Array.isArray(raw) ? raw[0] : raw;
+  if (!part || typeof part !== "object") return undefined;
+  const value = (part as { value?: unknown }).value;
+  return typeof value === "string" ? value.trim() : undefined;
 }
 
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
@@ -171,6 +187,12 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       if (!file || file.fieldname !== "snapshot") {
         return reply.status(400).send({ ok: false, error: "snapshot_file_missing", reqId: req.id });
       }
+      const platformRaw = readMultipartFieldText(file.fields as Record<string, unknown> | undefined, "platform");
+      const platformParsed = partitionSnapshotPlatformParam.safeParse((platformRaw || "wa").toLowerCase());
+      if (!platformParsed.success) {
+        return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });
+      }
+      const platform = platformParsed.data;
       const u = req.user!;
       stage = "snapshot_read";
       const chunks: Buffer[] = [];
@@ -194,11 +216,22 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       }
       stage = "mapping_save";
       const fileUrl = publicUrl(key);
+      const now = new Date();
       try {
         await prisma.partitionSnapshotFile.upsert({
           where: { partitionRandomKey: partitionKey.data },
-          create: { partitionRandomKey: partitionKey.data, fileUrl },
-          update: { fileUrl }
+          create: {
+            partitionRandomKey: partitionKey.data,
+            fileUrl,
+            platform,
+            createdAt: now,
+            updatedAt: now
+          },
+          update: {
+            fileUrl,
+            platform,
+            updatedAt: now
+          }
         });
       } catch (error) {
         const err = error as { name?: unknown; message?: unknown };
@@ -207,7 +240,15 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       }
       return reply.status(201).send({
         ok: true,
-        data: { partition_key: partitionKey.data, file_url: fileUrl, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), created_at: new Date().toISOString() }
+        data: {
+          partition_key: partitionKey.data,
+          platform,
+          file_url: fileUrl,
+          size_bytes: size,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          created_at: now.toISOString(),
+          updated_at: now.toISOString()
+        }
       });
     } catch (error) {
       const err = error as { name?: unknown; message?: unknown };
@@ -227,7 +268,9 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
   app.get("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
     const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
     if (!partitionKey.success) return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
+    const u = req.user!;
     try {
+      // 映射表确认该 32-hex 已上传过；对象仍按 tenant+key 取，不走 publicUrl（私有 bucket 会 403）。
       const mapping = await prisma.partitionSnapshotFile.findUnique({
         where: { partitionRandomKey: partitionKey.data },
         select: { fileUrl: true }
@@ -235,9 +278,10 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       if (!mapping?.fileUrl) {
         return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
       }
-      return reply.redirect(mapping.fileUrl);
+      const stream = await getObjectStream(partitionSnapshotObjectKey(u.tenant_id, partitionKey.data));
+      return reply.header("content-type", "application/gzip").send(stream);
     } catch (error) {
-      req.log.warn({ reqId: req.id, error_name: error instanceof Error ? error.name : "Error" }, "partition_snapshot_mapping_lookup_failed");
+      req.log.warn({ reqId: req.id, error_name: error instanceof Error ? error.name : "Error" }, "partition_snapshot_download_failed");
       return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
     }
   });
@@ -286,7 +330,14 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await createEnvironment(prisma, u.tenant_id, u.sub, parsed.data);
     if (!result.ok) {
-      const status = result.error === "id_conflict" ? 409 : result.error === "protocol_source_forbidden" ? 403 : 404;
+      const status =
+        result.error === "id_conflict" || result.error === "partition_random_key_conflict"
+          ? 409
+          : result.error === "protocol_source_forbidden"
+            ? 403
+            : result.error === "invalid_partition_random_key"
+              ? 400
+              : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {
@@ -318,7 +369,12 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await patchEnvironment(prisma, u.tenant_id, u.sub, id.data, parsed.data);
     if (!result.ok) {
-      const status = result.error === "not_found" ? 404 : 404;
+      const status =
+        result.error === "partition_random_key_conflict"
+          ? 409
+          : result.error === "invalid_partition_random_key"
+            ? 400
+            : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {

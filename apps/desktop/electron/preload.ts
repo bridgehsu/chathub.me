@@ -50,6 +50,10 @@ type WaEnvironment = {
   source_path?: string;
   /** 远端环境包的分区 32 位随机码；主进程下载后按普通环境包导入。 */
   remote_partition_random_key?: string;
+  /** 本机 IndexedDB 已足够时跳过远端导入（系统登录批量恢复）。 */
+  skip_if_local_ready?: boolean;
+  /** 环境包平台：wa | tg（写入 partition_snapshot_files.platform）。 */
+  platform?: "wa" | "tg" | "whatsapp" | "telegram";
 };
 
 const wa = {
@@ -76,9 +80,10 @@ const wa = {
   getActiveConversation: () => ipcRenderer.invoke("hx:wa:get-active-conversation"),
   syncLoginState: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-login-state", env),
   syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:sync-partition-snapshot", env),
+  listCachedEnvironments: () => ipcRenderer.invoke("hx:wa:list-cached-environments"),
   exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:wa:export-partition-snapshot", env),
   pickEnvBundle: () => ipcRenderer.invoke("hx:wa:pick-env-bundle"),
-  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string; remote_partition_random_key?: string }) =>
+  importPartitionSnapshot: (env: WaEnvironment & { source_path?: string; remote_partition_random_key?: string; skip_if_local_ready?: boolean }) =>
     ipcRenderer.invoke("hx:wa:import-partition-snapshot", env),
   onPartitionSnapshotStatus: (cb: (v: { state: string }) => void) => { const h = (_: unknown, v: { state: string }) => cb(v); ipcRenderer.on("hx:wa:partition-snapshot-status", h); return () => ipcRenderer.removeListener("hx:wa:partition-snapshot-status", h); },
   runDiagnostic: () => ipcRenderer.invoke("hx:wa:run-diagnostic"),
@@ -234,6 +239,15 @@ const tg = {
   getStatus: () => ipcRenderer.invoke("hx:tg:get-status"),
   getActiveConversation: () => ipcRenderer.invoke("hx:tg:get-active-conversation"),
   enabled: () => ipcRenderer.invoke("hx:tg:enabled"),
+  syncPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:sync-partition-snapshot", env),
+  listCachedEnvironments: () => ipcRenderer.invoke("hx:tg:list-cached-environments"),
+  exportPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:export-partition-snapshot", env),
+  importPartitionSnapshot: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:import-partition-snapshot", env),
+  onPartitionSnapshotStatus: (cb: (s: { state: string; reason?: string }) => void) => {
+    const handler = (_e: unknown, s: { state: string; reason?: string }) => cb(s || { state: "unknown" });
+    ipcRenderer.on("hx:tg:partition-snapshot-status", handler);
+    return () => ipcRenderer.removeListener("hx:tg:partition-snapshot-status", handler);
+  },
   onStatus: (cb: (s: WaStatus & { platform?: string }) => void) => {
     const handler = (_e: unknown, s: WaStatus & { platform?: string }) => cb(s);
     ipcRenderer.on("hx:tg:status", handler);
