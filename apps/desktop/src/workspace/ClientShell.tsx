@@ -468,7 +468,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         imported && "idb_bytes" in imported && typeof imported.idb_bytes === "number"
           ? imported.idb_bytes
           : null;
-      if (!skippedLocal && idbBytes !== null && idbBytes < 1024) {
+      // TG 登录态存在 Local Storage（auth_key），IDB 可能合法地很小，不能用 IDB 大小判断导入是否成功。
+      if (!isTelegram && !skippedLocal && idbBytes !== null && idbBytes < 1024) {
         window.alert(
           `登录分区导入异常（IndexedDB ${idbBytes} bytes）。请确认导出前已登录成功，并重新导出后再试。`
         );

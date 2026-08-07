@@ -259,7 +259,8 @@ export async function packEnvBundleCore(
 export async function importPartitionFromArchiveCore(
   partition: string,
   sourceFile: string,
-  afterImportAssert?: (storage: string) => void
+  afterImportAssert?: (storage: string) => void,
+  opts?: { skipIdbCheck?: boolean }
 ): Promise<ImportPartitionResult> {
   const storage = partitionStoragePath(partition);
   if (!storage) throw new Error("partition_path_unavailable");
@@ -285,12 +286,12 @@ export async function importPartitionFromArchiveCore(
     }
 
     const indexedDb = path.join(storage, "IndexedDB");
-    if (!fs.existsSync(indexedDb)) {
-      throw new Error("snapshot_missing_indexeddb");
-    }
-    const idbBytes = measureIndexedDbBytes(indexedDb);
-    if (idbBytes < 1024) {
-      throw new Error(`indexeddb_too_small_after_import_${idbBytes}`);
+    const idbBytes = fs.existsSync(indexedDb) ? measureIndexedDbBytes(indexedDb) : 0;
+    // TG 登录态存在 Local Storage（auth_key），IDB 可能很小；skipIdbCheck=true 时跳过，
+    // 由 afterImportAssert 负责验证登录态（assertTelegramImportedAuth）。
+    if (!opts?.skipIdbCheck) {
+      if (!fs.existsSync(indexedDb)) throw new Error("snapshot_missing_indexeddb");
+      if (idbBytes < 1024) throw new Error(`indexeddb_too_small_after_import_${idbBytes}`);
     }
     afterImportAssert?.(storage);
 
