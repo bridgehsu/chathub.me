@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPartitionEntrySkippable } from "../partition-snapshot";
+import { isPartitionEntrySkippable } from "../partition-snapshot-core";
 
 describe("isPartitionEntrySkippable", () => {
   it("skips Chromium cache dirs and lock files", () => {

@@ -1,73 +1,100 @@
-import { Button, Alert, Modal } from "@hx/ui";
-import type { ProtocolConfig } from "../../api/sessionEnvApi";
+import { useEffect, useState } from "react";
+import { Alert, Button, Modal } from "@hx/ui";
+
+export type ProtocolModalPhase = "uploading" | "success" | "error";
 
 export interface WaProtocolModalProps {
   open: boolean;
-  protocol?: ProtocolConfig;
-  importBusy?: boolean;
+  phase: ProtocolModalPhase;
+  /** 本会话 32 位协议号（partition_random_key） */
+  protocolCode: string;
+  error?: string | null;
   onClose: () => void;
-  onCopy: () => void;
-  /** 从本地环境包 / partition 快照导入到当前会话（对齐 example）。 */
-  onImport: () => void;
+  onRetry: () => void;
 }
 
 export const WaProtocolModal = ({
   open,
-  protocol,
-  importBusy = false,
+  phase,
+  protocolCode,
+  error = null,
   onClose,
-  onCopy,
-  onImport
-}: WaProtocolModalProps) => (
-  <Modal
-    open={open}
-    title="协议号与环境包"
-    onClose={onClose}
-    footer={
-      <>
-        <Button variant="secondary" disabled={importBusy} onClick={onImport}>
-          {importBusy ? "导入中…" : "导入环境包"}
-        </Button>
-        <Button variant="primary" onClick={onClose}>
-          关闭
-        </Button>
-      </>
+  onRetry
+}: WaProtocolModalProps) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) setCopied(false);
+  }, [open, protocolCode]);
+
+  const copy = async () => {
+    if (!protocolCode) return;
+    try {
+      await navigator.clipboard.writeText(protocolCode);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      window.alert("复制失败，请手动选中协议号复制");
     }
-  >
-    <Alert tone="info">
-      将下方 32 位协议号复制到新建会话的「协议号登录」Tab，可跨设备拉取云端镜像。也可导入本地环境包（与
-      example 相同：meta + fingerprint + partition；顶栏「导出环境」即为此格式）。
-    </Alert>
-    <div
-      style={{
-        marginTop: "var(--hx-space-3)",
-        display: "flex",
-        flexDirection: "column",
-        gap: "var(--hx-space-2)"
-      }}
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="协议号"
+      hideCloseButton
+      onClose={phase === "uploading" ? () => undefined : onClose}
+      footer={
+        phase === "uploading" ? null : phase === "error" ? (
+          <>
+            <Button variant="primary" onClick={onRetry}>
+              重试同步
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              关闭
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="primary" disabled={!protocolCode} onClick={() => void copy()}>
+              {copied ? "已复制" : "复制"}
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              关闭
+            </Button>
+          </>
+        )
+      }
     >
-      <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>本会话协议号</span>
-      <div style={{ display: "flex", gap: "var(--hx-space-2)", alignItems: "center" }}>
-        <code
-          style={{
-            flex: 1,
-            padding: "var(--hx-space-2)",
-            background: "rgba(255,255,255,0.08)",
-            borderRadius: 4,
-            fontSize: "var(--hx-fs-12)",
-            wordBreak: "break-all",
-            color: "inherit"
-          }}
-        >
-          {protocol?.protocol_code || "暂不可用：请重新创建该环境"}
-        </code>
-        <Button variant="secondary" disabled={!protocol?.protocol_code} onClick={onCopy}>
-          复制
-        </Button>
-      </div>
-      <p style={{ margin: 0, fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-        导入会覆盖本机当前会话的登录分区，导入前请确认已备份（可用顶栏「导出环境」）。
-      </p>
-    </div>
-  </Modal>
-);
+      {phase === "uploading" ? (
+        <div className="hx-protocol-modal">
+          <Alert tone="info">正在同步云端快照…</Alert>
+          <p className="hx-protocol-modal__text">同步成功后可复制协议号，在其他设备用「协议号登录」恢复。</p>
+        </div>
+      ) : null}
+
+      {phase === "success" ? (
+        <div className="hx-protocol-modal">
+          <Alert tone="success">云端已同步，可复制协议号给其他设备使用。</Alert>
+          <div className="hx-protocol-modal__field">
+            <span className="hx-protocol-modal__label">本会话协议号</span>
+            <code className="hx-protocol-modal__code">{protocolCode || "暂无协议号"}</code>
+          </div>
+          <p className="hx-protocol-modal__text">
+            用法：新增会话 → 开启「协议号登录」→ 粘贴上述协议号。本地文件恢复请用新增会话里的「从环境包恢复」。
+          </p>
+        </div>
+      ) : null}
+
+      {phase === "error" ? (
+        <div className="hx-protocol-modal">
+          <Alert tone="danger">云端同步失败，协议号暂不可用于跨设备恢复。</Alert>
+          <div className="hx-protocol-modal__field">
+            <span className="hx-protocol-modal__label">失败原因</span>
+            <pre className="hx-protocol-modal__error">{error || "unknown_error"}</pre>
+          </div>
+        </div>
+      ) : null}
+    </Modal>
+  );
+};

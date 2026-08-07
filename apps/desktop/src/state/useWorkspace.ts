@@ -40,8 +40,9 @@ export interface WorkspaceInit {
 
 export function useWorkspace(init: WorkspaceInit = {}): WorkspaceState {
   const [selectedPlatform, setSelectedPlatform] = useState<Platform>("whatsapp");
-  const [selectedEnvId, setSelectedEnvId] = useState("env1");
-  const [selectedConversationId, setSelectedConversationId] = useState("c1");
+  /** 首次进入无会话时为空；有会话后由 ClientShell 选中真实 env id，避免默认打开 WhatsApp。 */
+  const [selectedEnvId, setSelectedEnvId] = useState("");
+  const [selectedConversationId, setSelectedConversationId] = useState("");
   const [activePanel, setActivePanel] = useState<ToolPanel | null>(init.activePanel ?? null);
   const [sessionConfigOpen, setSessionConfigOpen] = useState(init.sessionConfigOpen ?? false);
   const [translateConfirmOpen, setTranslateConfirmOpen] = useState(init.translateConfirmOpen ?? false);

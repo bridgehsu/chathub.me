@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser } from "../../api/types";
 import { apiClient } from "../../api/apiClient";
+import { resolveBackendPartitionRandomKey } from "../../api/sessionEnvApi";
 import type { FingerprintConfig, ProxyConfig, ProtocolConfig } from "../../api/sessionEnvApi";
 import type { ArchiveTraceHint, ArchiveTraceStatus, TgStatus } from "./types";
 import {
@@ -14,11 +15,9 @@ import {
 import { TgTopBar } from "./TgTopBar";
 import { TgToolsPanel } from "./TgToolsPanel";
 import { TgProtocolModal } from "./TgProtocolModal";
+import type { ProtocolModalPhase } from "../wa/WaProtocolModal";
 import { useTgNativeView, useTgOpenLifecycle, useTgSafetyTools } from "./hooks";
-import { partitionRandomKeyFromPersistName } from "../launchSession";
-
-/** 调试开关：true 导出本地环境包；false 上传当前 partition 到远端快照。 */
-const EXPORT_PARTITION_TO_LOCAL = false;
+import { persistNameFromPartitionRandomKey } from "../launchSession";
 
 export interface TelegramHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉时置 false）。 */
@@ -52,7 +51,7 @@ export const TelegramHost = ({
   accountEnvId,
   fingerprint,
   proxy,
-  protocol,
+  protocol: _protocol,
   partitionPersistKey,
   backendOnline,
   onOpenTts,
@@ -65,8 +64,10 @@ export const TelegramHost = ({
   const [archiveHint, setArchiveHint] = useState<ArchiveTraceHint | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [showProtocolModal, setShowProtocolModal] = useState(false);
+  const [protocolModalPhase, setProtocolModalPhase] = useState<ProtocolModalPhase>("uploading");
+  const [backendProtocolCode, setBackendProtocolCode] = useState("");
   const [importBusy, setImportBusy] = useState(false);
-  const [partitionSnapshotState, setPartitionSnapshotState] = useState<string | null>(null);
+  const [, setPartitionSnapshotState] = useState<string | null>(null);
   const [partitionSnapshotError, setPartitionSnapshotError] = useState<string | null>(null);
 
   const tg = typeof window !== "undefined" ? window.hx?.tg : undefined;
@@ -76,14 +77,9 @@ export const TelegramHost = ({
   const fingerprintKey = fingerprintDigestKey(fingerprint);
   const proxyKey = proxyDigestKey(proxy);
   const persistKey = (partitionPersistKey || "").replace(/^persist:/, "").trim();
-  const protocolCodeFromPersist = partitionRandomKeyFromPersistName(persistKey) || "";
-  const protocolKey = protocolCodeFromPersist || protocol?.protocol_code || "";
-  const displayProtocol: ProtocolConfig = {
-    enabled: protocol?.enabled === true || Boolean(protocolCodeFromPersist),
-    protocol_code: protocolKey
-  };
-  const envId = (accountEnvId || "").trim() || "default";
+  const envId = (accountEnvId || "").trim();
   const partitionFields = useMemo(() => tgPartitionFields(persistKey), [persistKey]);
+  const protocolSyncing = showProtocolModal && protocolModalPhase === "uploading";
 
   const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useTgNativeView({
     tg,
@@ -117,7 +113,7 @@ export const TelegramHost = ({
   );
 
   useTgOpenLifecycle({
-    tg,
+    tg: envId ? tg : undefined,
     user,
     accountEnvId,
     envId,
@@ -164,45 +160,44 @@ export const TelegramHost = ({
     [user.tenant_id, user.user_id, accountEnvId, partitionFields, fingerprint, proxy]
   );
 
-  const uploadPartitionSnapshot = useCallback(async () => {
-    if (!tg?.syncPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
-    const result = await tg.syncPartitionSnapshot({
-      ...snapshotPayload,
-      access_token: apiClient.tokens.getAccess() || undefined,
-      api_base_url: archiveApiBaseUrl()
-    });
-    if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
-    setPartitionSnapshotState("synced");
-    window.alert("Telegram 环境快照已上传到远端");
-  }, [tg, snapshotPayload]);
-
-  const exportPartitionSnapshotLocal = useCallback(async () => {
-    if (!tg?.exportPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
-    const result = await tg.exportPartitionSnapshot(snapshotPayload);
-    if (!result?.ok) throw new Error("error" in result ? result.error : "export_failed");
-    if ("canceled" in result && result.canceled) {
-      setPartitionSnapshotState(null);
+  /** 查看协议号：以后端 partition_random_key 为准上传并展示。 */
+  const viewProtocolCode = useCallback(async () => {
+    if (!tg?.syncPartitionSnapshot) {
+      setShowProtocolModal(true);
+      setProtocolModalPhase("error");
+      setPartitionSnapshotError("desktop_bridge_unavailable");
       return;
     }
-    setPartitionSnapshotState("exported");
-    const savedPath = "path" in result ? result.path : "";
-    if (savedPath) window.alert(`Telegram 环境包已导出（含指纹配置）到：\n${savedPath}`);
-    await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
-  }, [tg, snapshotPayload, getOpenEnvPayload]);
-
-  const exportPartitionSnapshotNow = useCallback(async () => {
-    setPartitionSnapshotState("exporting");
+    setShowProtocolModal(true);
+    setProtocolModalPhase("uploading");
+    setPartitionSnapshotState("uploading");
     setPartitionSnapshotError(null);
+    setBackendProtocolCode("");
     try {
-      await (EXPORT_PARTITION_TO_LOCAL ? exportPartitionSnapshotLocal() : uploadPartitionSnapshot());
+      const backendKey = await resolveBackendPartitionRandomKey(accountEnvId, persistKey);
+      setBackendProtocolCode(backendKey);
+      const result = await tg.syncPartitionSnapshot({
+        ...snapshotPayload,
+        partition_persist_key: persistNameFromPartitionRandomKey(backendKey, "telegram"),
+        access_token: apiClient.tokens.getAccess() || undefined,
+        api_base_url: archiveApiBaseUrl()
+      });
+      if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
+      setPartitionSnapshotState("synced");
+      setProtocolModalPhase("success");
     } catch (error) {
       const reason = error instanceof Error ? error.message : "ipc_exception";
-      const uploading = !EXPORT_PARTITION_TO_LOCAL;
-      setPartitionSnapshotState(uploading ? "upload_failed" : "export_failed");
+      setPartitionSnapshotState("upload_failed");
       setPartitionSnapshotError(reason);
-      window.alert(`${uploading ? "Telegram 环境快照上传" : "Telegram 环境导出"}失败：${reason}`);
+      setProtocolModalPhase("error");
+    } finally {
+      try {
+        await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+      } catch {
+        /* reopen best-effort */
+      }
     }
-  }, [exportPartitionSnapshotLocal, uploadPartitionSnapshot]);
+  }, [tg, accountEnvId, persistKey, snapshotPayload, getOpenEnvPayload]);
 
   const importPartitionSnapshotNow = useCallback(async () => {
     if (!tg?.importPartitionSnapshot) {
@@ -295,11 +290,6 @@ export const TelegramHost = ({
     })();
   };
 
-  const copyProtocolCode = () => {
-    if (!protocolKey) return;
-    void navigator.clipboard.writeText(protocolKey).then(() => window.alert("协议号已复制到剪贴板"));
-  };
-
   if (!tg) {
     return (
       <div className="hx-wa hx-wa--empty">
@@ -317,15 +307,13 @@ export const TelegramHost = ({
             archiveTrace={archiveTrace}
             backendOnline={backendOnline}
             expanded={expanded}
-            protocol={displayProtocol}
-            protocolKey={protocolKey}
-            partitionSnapshotState={partitionSnapshotState}
-            partitionSnapshotError={partitionSnapshotError}
             tgReady={Boolean(tg)}
+            protocolSyncing={protocolSyncing}
+            importBusy={importBusy}
             onExitExpand={onExitExpand}
             onReload={reloadTg}
-            onExportSnapshot={() => void exportPartitionSnapshotNow()}
-            onOpenProtocol={() => setShowProtocolModal(true)}
+            onViewProtocol={() => void viewProtocolCode()}
+            onImportBundle={() => void importPartitionSnapshotNow()}
           />
           {status.state === "error" ? (
             <Alert tone="danger">
@@ -366,15 +354,13 @@ export const TelegramHost = ({
           archiveTrace={archiveTrace}
           backendOnline={backendOnline}
           expanded={expanded}
-          protocol={displayProtocol}
-          protocolKey={protocolKey}
-          partitionSnapshotState={partitionSnapshotState}
-          partitionSnapshotError={partitionSnapshotError}
           tgReady={Boolean(tg)}
+          protocolSyncing={protocolSyncing}
+          importBusy={importBusy}
           onExitExpand={onExitExpand}
           onReload={reloadTg}
-          onExportSnapshot={() => void exportPartitionSnapshotNow()}
-          onOpenProtocol={() => setShowProtocolModal(true)}
+          onViewProtocol={() => void viewProtocolCode()}
+          onImportBundle={() => void importPartitionSnapshotNow()}
         />
       )}
 
@@ -388,11 +374,11 @@ export const TelegramHost = ({
 
       <TgProtocolModal
         open={showProtocolModal}
-        protocol={displayProtocol}
-        importBusy={importBusy}
+        phase={protocolModalPhase}
+        protocolCode={backendProtocolCode}
+        error={partitionSnapshotError}
         onClose={() => setShowProtocolModal(false)}
-        onCopy={copyProtocolCode}
-        onImport={() => void importPartitionSnapshotNow()}
+        onRetry={() => void viewProtocolCode()}
       />
     </div>
   );

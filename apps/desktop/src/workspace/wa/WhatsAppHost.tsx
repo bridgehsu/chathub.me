@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../../api/types";
 import { apiClient } from "../../api/apiClient";
+import { resolveBackendPartitionRandomKey } from "../../api/sessionEnvApi";
 import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig, ProtocolConfig } from "../../api/sessionEnvApi";
 import type { ArchiveTraceHint, ArchiveTraceStatus, FingerprintProbe, WaStatus } from "./types";
 import {
@@ -18,11 +19,9 @@ import { WaExpandEdge } from "./WaExpandEdge";
 import { WaTopBar } from "./WaTopBar";
 import { WaToolsPanel } from "./WaToolsPanel";
 import { WaFingerprintProbeModal } from "./WaFingerprintProbeModal";
-import { WaProtocolModal } from "./WaProtocolModal";
+import { WaProtocolModal, type ProtocolModalPhase } from "./WaProtocolModal";
 import { useWaNativeView, useWaOpenLifecycle, useWaSafetyTools, useWaFingerprintCapture } from "./hooks";
-
-/** 调试开关：true 导出本地环境包；false 上传当前 partition 到远端快照。 */
-const EXPORT_PARTITION_TO_LOCAL = false;
+import { persistNameFromPartitionRandomKey } from "../launchSession";
 
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
@@ -58,7 +57,7 @@ export const WhatsAppHost = ({
   accountEnvId,
   fingerprint,
   proxy,
-  protocol,
+  protocol: _protocol,
   partitionPersistKey,
   backendOnline,
   onOpenTts,
@@ -82,8 +81,10 @@ export const WhatsAppHost = ({
   const [probeLoading, setProbeLoading] = useState(false);
   const [probe, setProbe] = useState<FingerprintProbe | null>(null);
   const [showProtocolModal, setShowProtocolModal] = useState(false);
+  const [protocolModalPhase, setProtocolModalPhase] = useState<ProtocolModalPhase>("uploading");
+  const [backendProtocolCode, setBackendProtocolCode] = useState("");
   const [importBusy, setImportBusy] = useState(false);
-  const [partitionSnapshotState, setPartitionSnapshotState] = useState<string | null>(null);
+  const [, setPartitionSnapshotState] = useState<string | null>(null);
   const [partitionSnapshotError, setPartitionSnapshotError] = useState<string | null>(null);
 
   const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
@@ -92,10 +93,10 @@ export const WhatsAppHost = ({
 
   const fingerprintKey = fingerprintDigestKey(fingerprint);
   const proxyKey = proxyDigestKey(proxy);
-  const protocolKey = protocol?.protocol_code || "";
   const persistKey = (partitionPersistKey || "").replace(/^persist:/, "").trim();
-  const envId = (accountEnvId || "").trim() || "default";
+  const envId = (accountEnvId || "").trim();
   const partitionFields = useMemo(() => waPartitionFields(persistKey), [persistKey]);
+  const protocolSyncing = showProtocolModal && protocolModalPhase === "uploading";
 
   const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useWaNativeView({
     wa,
@@ -124,7 +125,7 @@ export const WhatsAppHost = ({
   );
 
   useWaOpenLifecycle({
-    wa,
+    wa: envId ? wa : undefined,
     user,
     accountEnvId,
     envId,
@@ -200,46 +201,46 @@ export const WhatsAppHost = ({
     [user.tenant_id, user.user_id, accountEnvId, partitionFields, fingerprint, proxy]
   );
 
-  const uploadPartitionSnapshot = useCallback(async () => {
-    if (!wa?.syncPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
-    const result = await wa.syncPartitionSnapshot({
-      ...snapshotPayload,
-      access_token: apiClient.tokens.getAccess() || undefined,
-      api_base_url: archiveApiBaseUrl()
-    });
-    if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
-    setPartitionSnapshotState("synced");
-    window.alert("环境快照已上传到远端");
-  }, [wa, snapshotPayload]);
-
-  const exportPartitionSnapshotLocal = useCallback(async () => {
-    if (!wa?.exportPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
-    const result = await wa.exportPartitionSnapshot(snapshotPayload);
-    if (!result?.ok) throw new Error("error" in result ? result.error : "export_failed");
-    if ("canceled" in result && result.canceled) {
-      setPartitionSnapshotState(null);
+  /** 查看协议号：以后端 partition_random_key 为准上传并展示。 */
+  const viewProtocolCode = useCallback(async () => {
+    if (!wa?.syncPartitionSnapshot) {
+      setShowProtocolModal(true);
+      setProtocolModalPhase("error");
+      setPartitionSnapshotError("desktop_bridge_unavailable");
       return;
     }
-    setPartitionSnapshotState("exported");
-    const savedPath = "path" in result ? result.path : "";
-    if (savedPath) window.alert(`环境包已导出（含指纹配置）到：\n${savedPath}`);
-    await wa.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
-  }, [wa, snapshotPayload, getOpenEnvPayload]);
-
-  /** 本地导出或远端上传的单一入口，由代码调试开关决定。 */
-  const exportPartitionSnapshotNow = useCallback(async () => {
-    setPartitionSnapshotState("exporting");
+    setShowProtocolModal(true);
+    setProtocolModalPhase("uploading");
+    setPartitionSnapshotState("uploading");
     setPartitionSnapshotError(null);
+    setBackendProtocolCode("");
     try {
-      await (EXPORT_PARTITION_TO_LOCAL ? exportPartitionSnapshotLocal() : uploadPartitionSnapshot());
+      const backendKey = await resolveBackendPartitionRandomKey(accountEnvId, persistKey);
+      setBackendProtocolCode(backendKey);
+      const result = await wa.syncPartitionSnapshot({
+        ...snapshotPayload,
+        // 云端对象键必须用后端 partition_random_key，与展示/协议号登录一致。
+        partition_persist_key: persistNameFromPartitionRandomKey(backendKey, "whatsapp"),
+        access_token: apiClient.tokens.getAccess() || undefined,
+        api_base_url: archiveApiBaseUrl()
+      });
+      if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
+      setPartitionSnapshotState("synced");
+      setProtocolModalPhase("success");
     } catch (error) {
       const reason = error instanceof Error ? error.message : "ipc_exception";
-      const uploading = !EXPORT_PARTITION_TO_LOCAL;
-      setPartitionSnapshotState(uploading ? "upload_failed" : "export_failed");
+      setPartitionSnapshotState("upload_failed");
       setPartitionSnapshotError(reason);
-      window.alert(`${uploading ? "环境快照上传" : "环境导出"}失败：${reason}`);
+      setProtocolModalPhase("error");
+    } finally {
+      // 上传前会关 WA 视图以保证 IndexedDB 完整，无论成败都重新打开。
+      try {
+        await wa.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+      } catch {
+        /* reopen best-effort */
+      }
     }
-  }, [exportPartitionSnapshotLocal, uploadPartitionSnapshot]);
+  }, [wa, accountEnvId, persistKey, snapshotPayload, getOpenEnvPayload]);
 
   const importPartitionSnapshotNow = useCallback(async () => {
     if (!wa?.importPartitionSnapshot) {
@@ -354,11 +355,6 @@ export const WhatsAppHost = ({
     window.setTimeout(() => void wa.getStatus().then(setStatus), 400);
   };
 
-  const copyProtocolCode = () => {
-    if (!protocol?.protocol_code) return;
-    void navigator.clipboard.writeText(protocol.protocol_code).then(() => window.alert("协议号已复制到剪贴板"));
-  };
-
   const probeReady = Boolean(wa) && !probeLoading && status.state !== "disabled" && status.state !== "error";
 
   return (
@@ -376,16 +372,14 @@ export const WhatsAppHost = ({
           <WaTopBar
             status={status}
             role={role}
-            protocol={protocol}
-            protocolKey={protocolKey}
-            partitionSnapshotState={partitionSnapshotState}
-            partitionSnapshotError={partitionSnapshotError}
             probeLoading={probeLoading}
             probeReady={probeReady}
             showDiag={showDiag}
             waReady={Boolean(wa)}
-            onExportSnapshot={() => void exportPartitionSnapshotNow()}
-            onOpenProtocol={() => setShowProtocolModal(true)}
+            protocolSyncing={protocolSyncing}
+            importBusy={importBusy}
+            onViewProtocol={() => void viewProtocolCode()}
+            onImportBundle={() => void importPartitionSnapshotNow()}
             onReload={reloadWa}
             onProbe={() => void runFingerprintProbe()}
             onToggleDiag={() => (showDiag ? setShowDiag(false) : void runDiagnostic())}
@@ -452,11 +446,11 @@ export const WhatsAppHost = ({
       />
       <WaProtocolModal
         open={showProtocolModal}
-        protocol={protocol}
-        importBusy={importBusy}
+        phase={protocolModalPhase}
+        protocolCode={backendProtocolCode}
+        error={partitionSnapshotError}
         onClose={() => setShowProtocolModal(false)}
-        onCopy={copyProtocolCode}
-        onImport={() => void importPartitionSnapshotNow()}
+        onRetry={() => void viewProtocolCode()}
       />
     </div>
   );

@@ -72,10 +72,17 @@ const proxySchema = z
   })
   .strict();
 
+const protocolCodeSchema = z
+  .string()
+  .trim()
+  // 桌面端默认关闭协议号登录时会带 protocol_code:""；空串按未传处理。
+  .transform((value) => (value === "" ? undefined : value))
+  .pipe(z.string().regex(/^[a-fA-F0-9]{32}$/).optional());
+
 const protocolSchema = z
   .object({
     enabled: z.boolean(),
-    protocol_code: z.string().regex(/^[a-fA-F0-9]{32}$/).optional(),
+    protocol_code: protocolCodeSchema.optional(),
     source_env_id: z.string().max(128).optional()
   })
   .strict();
@@ -187,12 +194,21 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
       if (!file || file.fieldname !== "snapshot") {
         return reply.status(400).send({ ok: false, error: "snapshot_file_missing", reqId: req.id });
       }
-      const platformRaw = readMultipartFieldText(file.fields as Record<string, unknown> | undefined, "platform");
-      const platformParsed = partitionSnapshotPlatformParam.safeParse((platformRaw || "wa").toLowerCase());
+      const platformFromFields = readMultipartFieldText(file.fields as Record<string, unknown> | undefined, "platform");
+      const platformFromQuery =
+        typeof (req.query as { platform?: unknown } | undefined)?.platform === "string"
+          ? String((req.query as { platform?: string }).platform).trim().toLowerCase()
+          : "";
+      const platformParsed = partitionSnapshotPlatformParam.safeParse(
+        (platformFromFields || platformFromQuery || "wa").toLowerCase()
+      );
       if (!platformParsed.success) {
         return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });
       }
       const platform = platformParsed.data;
+      if (!platformFromFields && !platformFromQuery) {
+        req.log.warn({ reqId: req.id, partition_key: partitionKey.data }, "partition_snapshot_platform_defaulted_to_wa");
+      }
       const u = req.user!;
       stage = "snapshot_read";
       const chunks: Buffer[] = [];
@@ -335,7 +351,7 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const result = await createEnvironment(prisma, u.tenant_id, u.sub, parsed.data);
     if (!result.ok) {
       const status =
-        result.error === "id_conflict" || result.error === "partition_random_key_conflict"
+        result.error === "id_conflict"
           ? 409
           : result.error === "protocol_source_forbidden"
             ? 403
@@ -373,12 +389,7 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await patchEnvironment(prisma, u.tenant_id, u.sub, id.data, parsed.data);
     if (!result.ok) {
-      const status =
-        result.error === "partition_random_key_conflict"
-          ? 409
-          : result.error === "invalid_partition_random_key"
-            ? 400
-            : 404;
+      const status = result.error === "invalid_partition_random_key" ? 400 : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {

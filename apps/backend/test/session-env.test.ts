@@ -282,6 +282,41 @@ describe("session-env groups & environments", () => {
     expect(del2.json().data.deleted).toBe(true);
   });
 
+  it("accepts create with protocol enabled:false and no code (normal new session)", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/session-env/environments",
+      headers: auth(),
+      payload: {
+        id: "env-plain-no-protocol-001",
+        name: "普通新会话",
+        platform: "whatsapp",
+        protocol: { enabled: false },
+        partition_random_key: "11223344556677889900aabbccddeeff"
+      }
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.partition_random_key).toBe("11223344556677889900aabbccddeeff");
+  });
+
+  it("accepts create with empty protocol_code (desktop default off)", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/session-env/environments",
+      headers: auth(),
+      payload: {
+        id: "env-empty-protocol-001",
+        name: "空协议号环境",
+        platform: "telegram",
+        protocol: { enabled: false, protocol_code: "" },
+        partition_random_key: "abcdef0123456789abcdef0123456789"
+      }
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.id).toBe("env-empty-protocol-001");
+    expect(created.json().data.partition_random_key).toBe("abcdef0123456789abcdef0123456789");
+  });
+
   it("clones a source environment by its 32-character protocol code", async () => {
     const code = "0123456789abcdef0123456789abcdef";
     const fingerprint = {
@@ -374,8 +409,10 @@ describe("session-env groups & environments", () => {
     });
     expect(clone.statusCode).toBe(201);
     expect(clone.json().data.fingerprint.user_agent).toBe("registry-ua");
+    expect(clone.json().data.partition_random_key).toBe(code);
 
-    const missing = await app.inject({
+    // 新模型：无 registry 也可按 partition_random_key 建会话（指纹由环境包恢复）。
+    const byKeyOnly = await app.inject({
       method: "POST", url: "/session-env/environments", headers: auth(),
       payload: {
         id: "env-protocol-missing",
@@ -383,8 +420,8 @@ describe("session-env groups & environments", () => {
         protocol: { enabled: true, protocol_code: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
       }
     });
-    expect(missing.statusCode).toBe(404);
-    expect(missing.json().error).toBe("protocol_code_not_found");
+    expect(byKeyOnly.statusCode).toBe(201);
+    expect(byKeyOnly.json().data.partition_random_key).toBe("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
     const missingSnap = await app.inject({
       method: "GET",

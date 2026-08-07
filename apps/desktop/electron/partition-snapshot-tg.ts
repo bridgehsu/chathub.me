@@ -1,0 +1,104 @@
+/**
+ * Telegram partition 打包 / 恢复。
+ * 规则：IndexedDB + Local Storage（account1 / dc*_auth_key）；Cookies / Network 复制失败也硬中断。
+ * 与 WA 文件完全隔离，改这里不得影响 WhatsApp。
+ */
+import fs from "fs";
+import path from "path";
+import {
+  importPartitionFromArchiveCore,
+  packEnvBundleCore,
+  packPartitionSnapshotCore,
+  type ImportPartitionResult,
+  type PackEnvBundleOpts,
+  type PackPartitionResult
+} from "./partition-snapshot-core.js";
+
+/** TG Web 登录关键：Local Storage 中需能扫到 auth_key。 */
+function telegramLocalStorageHasAuthKey(localStorageDir: string): boolean {
+  const needle = Buffer.from("auth_key");
+  const walk = (dir: string): boolean => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (walk(full)) return true;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (/\.(log|ldb|sst)$/i.test(entry.name) || entry.name === "CURRENT" || /^MANIFEST/i.test(entry.name)) {
+        try {
+          if (fs.readFileSync(full).includes(needle)) return true;
+        } catch {
+          /* ignore locked/unreadable */
+        }
+      }
+    }
+    return false;
+  };
+  return walk(localStorageDir);
+}
+
+function assertTelegramPackedAuth(tmpCopy: string): void {
+  const localStorageDir = path.join(tmpCopy, "Local Storage");
+  if (!fs.existsSync(localStorageDir) || fs.readdirSync(localStorageDir).length === 0) {
+    throw new Error("telegram_local_storage_missing");
+  }
+  if (!telegramLocalStorageHasAuthKey(localStorageDir)) {
+    throw new Error("telegram_auth_key_missing_in_pack");
+  }
+}
+
+function assertTelegramImportedAuth(storage: string): void {
+  const localStorageDir = path.join(storage, "Local Storage");
+  if (!fs.existsSync(localStorageDir) || fs.readdirSync(localStorageDir).length === 0) {
+    throw new Error("telegram_local_storage_missing_after_import");
+  }
+  if (!telegramLocalStorageHasAuthKey(localStorageDir)) {
+    throw new Error("telegram_auth_key_missing_after_import");
+  }
+}
+
+/** TG：IndexedDB + Local Storage / Session Storage / Cookies / Network 失败均中断。 */
+function tgMustFailOnCopyError(relNorm: string): boolean {
+  return (
+    /^IndexedDB(\/|$)/i.test(relNorm) ||
+    /^Local Storage(\/|$)/i.test(relNorm) ||
+    /^Session Storage(\/|$)/i.test(relNorm) ||
+    /^Cookies$/i.test(relNorm) ||
+    /^Network(\/|$)/i.test(relNorm)
+  );
+}
+
+export async function packTgPartitionSnapshot(
+  partition: string,
+  opts?: { flush?: boolean }
+): Promise<PackPartitionResult> {
+  return packPartitionSnapshotCore(partition, {
+    flush: opts?.flush,
+    mustFailOnCopyError: tgMustFailOnCopyError,
+    afterCopyAssert: assertTelegramPackedAuth
+  });
+}
+
+export async function packTgEnvBundle(
+  partition: string,
+  destFile: string,
+  opts: PackEnvBundleOpts
+): Promise<{ bytes: number; partitionBytes: number }> {
+  return packEnvBundleCore(partition, destFile, opts, (p) => packTgPartitionSnapshot(p, { flush: false }));
+}
+
+export async function importTgPartitionFromArchive(
+  partition: string,
+  sourceFile: string
+): Promise<ImportPartitionResult> {
+  return importPartitionFromArchiveCore(partition, sourceFile, assertTelegramImportedAuth);
+}
+
+export type { ImportPartitionResult, PackEnvBundleOpts, PackPartitionResult };

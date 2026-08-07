@@ -363,6 +363,8 @@ export async function restoreRemotePartitionsAfterLogin(
   const tg = window.hx?.tg;
   if (!wa?.importPartitionSnapshot && !tg?.importPartitionSnapshot) return;
   const token = (await import("../api/apiClient.js")).apiClient.tokens.getAccess() || "";
+  const { resolveElectronApiBaseUrl } = await import("../api/resolveApiBaseUrl.js");
+  const apiBaseUrl = resolveElectronApiBaseUrl();
   const keys = loadPartitionPersistKeys(user);
   for (const env of envs) {
     const persist = (keys[env.id] || "").replace(/^persist:/, "").trim();
@@ -380,6 +382,7 @@ export async function restoreRemotePartitionsAfterLogin(
         remote_partition_random_key: randomKey,
         skip_if_local_ready: true,
         access_token: token || undefined,
+        api_base_url: apiBaseUrl,
         platform: isTelegram ? "tg" : "wa"
       });
     } catch {

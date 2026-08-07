@@ -1,29 +1,21 @@
 import { Button, Badge } from "@hx/ui";
 import type { Role } from "../../api/types";
-import type { ProtocolConfig } from "../../api/sessionEnvApi";
 import type { FingerprintRuntimeStatus, WaStatus } from "./types";
-import {
-  STATE_LABEL,
-  STATE_TONE,
-  SNAPSHOT_STATE_LABEL,
-  WEBRTC_LABEL,
-  formatAppliedAt,
-  snapshotBadgeTone
-} from "./helpers";
+import { STATE_LABEL, STATE_TONE, WEBRTC_LABEL, formatAppliedAt } from "./helpers";
 
 export interface WaTopBarProps {
   status: WaStatus;
   role: Role;
-  protocol?: ProtocolConfig;
-  protocolKey: string;
-  partitionSnapshotState: string | null;
-  partitionSnapshotError: string | null;
   probeLoading: boolean;
   probeReady: boolean;
   showDiag: boolean;
   waReady: boolean;
-  onExportSnapshot: () => void;
-  onOpenProtocol: () => void;
+  /** 正在上传云端快照并准备展示协议号 */
+  protocolSyncing?: boolean;
+  importBusy?: boolean;
+  onViewProtocol: () => void;
+  /** 用本地环境包覆盖当前会话（与「查看协议号」拆分） */
+  onImportBundle: () => void;
   onReload: () => void;
   onProbe: () => void;
   onToggleDiag: () => void;
@@ -34,16 +26,14 @@ export interface WaTopBarProps {
 export const WaTopBar = ({
   status,
   role,
-  protocol,
-  protocolKey,
-  partitionSnapshotState,
-  partitionSnapshotError,
   probeLoading,
   probeReady,
   showDiag,
   waReady,
-  onExportSnapshot,
-  onOpenProtocol,
+  protocolSyncing = false,
+  importBusy = false,
+  onViewProtocol,
+  onImportBundle,
   onReload,
   onProbe,
   onToggleDiag,
@@ -56,34 +46,17 @@ export const WaTopBar = ({
     <div className="hx-wa__bar">
       <Badge tone={STATE_TONE[status.state] ?? "neutral"}>{STATE_LABEL[status.state] ?? status.state}</Badge>
       <Badge tone={role === "Admin" ? "success" : role === "Manager" ? "info" : "neutral"}>{role}</Badge>
-      <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}>
-        <Badge tone={snapshotBadgeTone(partitionSnapshotState)}>
-          {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "可导出本机登录分区"}
-        </Badge>
-        <Button variant="ghost" disabled={!waReady} onClick={onExportSnapshot}>
-          导出环境
-        </Button>
-        {partitionSnapshotState?.includes("failed") && partitionSnapshotError ? (
-          <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>
-            {partitionSnapshotError}
-          </span>
-        ) : null}
-      </span>
-      {protocolKey ? (
-        <span
-          className="hx-wa__protocol-button"
-          role="button"
-          tabIndex={0}
-          title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
-          style={{ cursor: "pointer" }}
-          onClick={onOpenProtocol}
-          onKeyDown={(e) => e.key === "Enter" && onOpenProtocol()}
-        >
-          <Badge tone={protocol?.enabled ? "success" : "info"}>
-            {protocol?.enabled ? "协议号 复用" : "协议号"}
-          </Badge>
-        </span>
-      ) : null}
+      <Button variant="secondary" disabled={!waReady || protocolSyncing} onClick={onViewProtocol}>
+        {protocolSyncing ? "同步中…" : "查看协议号"}
+      </Button>
+      <Button
+        variant="ghost"
+        disabled={!waReady || importBusy || protocolSyncing}
+        title="用本机 .waenv 环境包覆盖当前会话登录态"
+        onClick={onImportBundle}
+      >
+        {importBusy ? "导入中…" : "导入环境包"}
+      </Button>
       {fpRuntime ? (
         <>
           <Badge tone={fpRuntime.enabled ? "success" : "neutral"}>

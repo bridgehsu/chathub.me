@@ -974,7 +974,7 @@ CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
 CREATE INDEX "ix_account_envs_partition_random_key" ON "account_envs"("partition_random_key");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "uq_account_envs_tenant_partition_random_key" ON "account_envs"("tenant_id", "partition_random_key");
+CREATE INDEX "ix_account_envs_tenant_partition_random_key" ON "account_envs"("tenant_id", "partition_random_key");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "protocol_env_registries_protocol_code_hash_key" ON "protocol_env_registries"("protocol_code_hash");

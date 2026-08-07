@@ -1223,6 +1223,50 @@ html[data-theme="light"] .hx-theme-pop {
 }
 .hx-wa__meta { color: var(--hx-text-muted); font-size: var(--hx-fs-12); display: flex; gap: var(--hx-space-2); min-width: 0; }
 .hx-wa__protocol-button .hx-badge { min-width: 88px; justify-content: center; }
+
+/* 查看协议号弹窗：与壳层 Modal / Alert 一致，少装饰 */
+.hx-protocol-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hx-space-3);
+}
+.hx-protocol-modal__text {
+  margin: 0;
+  color: var(--hx-text-secondary);
+  font-size: var(--hx-fs-13);
+  line-height: 1.55;
+}
+.hx-protocol-modal__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hx-space-2);
+}
+.hx-protocol-modal__label {
+  color: var(--hx-text-muted);
+  font-size: var(--hx-fs-12);
+}
+.hx-protocol-modal__code,
+.hx-protocol-modal__error {
+  margin: 0;
+  padding: var(--hx-space-3);
+  border-radius: var(--hx-radius-md);
+  border: 1px solid var(--hx-border-subtle);
+  background: var(--hx-bg-space-900);
+  font-family: var(--hx-font-num);
+  font-size: var(--hx-fs-13);
+  line-height: 1.5;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.hx-protocol-modal__code {
+  display: block;
+  color: var(--hx-text-primary);
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+.hx-protocol-modal__error {
+  color: var(--hx-text-secondary);
+}
 .hx-wa__meta b { color: var(--hx-text-secondary); font-weight: var(--hx-fw-regular); }
 .hx-wa__spacer { flex: 1; }
 .hx-wa__region {
