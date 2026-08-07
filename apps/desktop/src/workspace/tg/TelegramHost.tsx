@@ -349,7 +349,6 @@ export const TelegramHost = ({
             redaction={safety.redaction}
             canAdminUnlock={safety.canAdminUnlock}
             onRefreshArchive={() => void safety.refreshArchiveTrace()}
-            onEnableRedaction={() => void safety.enableRedaction()}
             onEnableGuard={() => void safety.enableGuard()}
             onDisableGuard={() => void safety.disableGuard()}
             onRefreshGuardPolicies={() => void safety.refreshGuardPolicies()}

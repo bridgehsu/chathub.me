@@ -15,7 +15,8 @@ export function useTgSafetyTools(opts: {
   const { tg, userRole, toolsOpen, setArchiveTrace } = opts;
   const [guard, setGuard] = useState<GuardStatus | null>(null);
   const [dlp, setDlp] = useState<DlpStatus | null>(null);
-  const [redaction, setRedaction] = useState<RedactionStatus | null>(null);
+  // 登录后主进程自动开启脱敏；无独立 status IPC
+  const [redaction] = useState<RedactionStatus | null>(null);
   const [archiveRefreshing, setArchiveRefreshing] = useState(false);
 
   const refreshSafety = useCallback(async () => {
@@ -49,12 +50,6 @@ export function useTgSafetyTools(opts: {
       setArchiveRefreshing(false);
     }
   }, [tg, setArchiveTrace]);
-
-  const enableRedaction = async () => {
-    if (!tg?.redaction?.enable) return;
-    const r = await tg.redaction.enable();
-    if (r && typeof r === "object") setRedaction(r as RedactionStatus);
-  };
 
   const enableGuard = async () => {
     if (!tg?.sendGuard?.enable) return;
@@ -123,7 +118,6 @@ export function useTgSafetyTools(opts: {
     archiveRefreshing,
     refreshSafety,
     refreshArchiveTrace,
-    enableRedaction,
     enableGuard,
     disableGuard,
     refreshGuardPolicies,

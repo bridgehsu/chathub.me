@@ -115,7 +115,8 @@ export function TelegramHost({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [guard, setGuard] = useState<GuardStatus | null>(null);
   const [dlp, setDlp] = useState<DlpStatus | null>(null);
-  const [redaction, setRedaction] = useState<RedactionStatus | null>(null);
+  // 登录后主进程自动开启脱敏；无独立 status IPC，仅展示静态状态
+  const [redaction] = useState<RedactionStatus | null>(null);
   const tg = window.hx?.tg;
 
   const syncNativeBounds = useCallback(
@@ -163,14 +164,12 @@ export function TelegramHost({
   const refreshSafety = useCallback(async () => {
     if (!tg) return;
     try {
-      const [g, d, r] = await Promise.all([
+      const [g, d] = await Promise.all([
         tg.sendGuard?.status?.() ?? Promise.resolve(null),
-        tg.recentDlp?.status?.() ?? Promise.resolve(null),
-        tg.redaction?.status?.() ?? Promise.resolve(null)
+        tg.recentDlp?.status?.() ?? Promise.resolve(null)
       ]);
       if (g && typeof g === "object") setGuard(g as GuardStatus);
       if (d && typeof d === "object") setDlp(d as DlpStatus);
-      if (r && typeof r === "object") setRedaction(r as RedactionStatus);
     } catch {
       /* ignore */
     }
