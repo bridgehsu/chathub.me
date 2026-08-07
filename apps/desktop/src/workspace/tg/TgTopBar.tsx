@@ -41,10 +41,10 @@ export const TgTopBar = ({
     </Badge>
     <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}>
       <Badge tone={snapshotBadgeTone(partitionSnapshotState)}>
-        {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "可导出本机登录分区"}
+        {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "可上传云端快照（协议号恢复用）"}
       </Badge>
       <Button variant="ghost" disabled={!tgReady} onClick={onExportSnapshot}>
-        导出环境
+        上传快照
       </Button>
       {partitionSnapshotState?.includes("failed") && partitionSnapshotError ? (
         <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>

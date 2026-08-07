@@ -2087,7 +2087,7 @@ async function restorePartitionSnapshotRemote(
   }
 }
 
-/** WA 远端上传：仅 flush，不关视图（恢复加 TG 前的稳定行为）；打包走 WA 规则，不碰 TG。 */
+/** WA 远端上传：与本地导出一致——flush 后关视图再打包，避免活 LevelDB 拷不完整。 */
 async function uploadWaPartitionSnapshotRemote(
   partition: string,
   raw: Record<string, unknown>
@@ -2105,7 +2105,6 @@ async function uploadWaPartitionSnapshotRemote(
   const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
   let tmpRoot: string | null = null;
   try {
-    // 与本地导出一致：优先活视图 session flush；绝不销毁 WA 视图。
     const waRunning =
       (accountEnvId
         ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
@@ -2119,11 +2118,20 @@ async function uploadWaPartitionSnapshotRemote(
     } catch {
       /* ignore */
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 400));
+    // 与 exportWaPartitionSnapshotLocal 对齐：关视图后再拷 IndexedDB，否则云端包常缺登录态。
+    if (waRunning) {
+      const wasCurrent = currentWaEnvironmentHash === waRunning.environmentHash;
+      destroyCachedWaView(waRunning);
+      if (wasCurrent) {
+        setCurrentWaView(null);
+        sendStatus("disabled");
+      }
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 500));
 
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-bundle-"));
     const file = path.join(tmpRoot, "snapshot.waenv.tgz");
-    await packWaEnvBundle(partition, file, {
+    const packed = await packWaEnvBundle(partition, file, {
       fingerprint:
         raw.fingerprint && typeof raw.fingerprint === "object"
           ? (raw.fingerprint as Record<string, unknown>)
@@ -2133,16 +2141,27 @@ async function uploadWaPartitionSnapshotRemote(
       accountEnvId: accountEnvId || undefined
     });
     const bytes = fs.readFileSync(file);
+    // Blob 需用 Uint8Array；直接塞 Node Buffer 在部分 Electron/fetch 下会发坏包。
     const form = new FormData();
     // platform 必须排在文件字段之前：@fastify/multipart 的 req.file().fields 只收集文件之前的普通字段。
     form.append("platform", "wa");
-    form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.waenv.tgz");
+    form.append(
+      "snapshot",
+      new Blob([new Uint8Array(bytes)], { type: "application/gzip" }),
+      "snapshot.waenv.tgz"
+    );
     const res = await fetch(
       `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}?platform=wa`,
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
     );
     if (res.ok) {
-      partitionSnapshotReport("synced", "remote_upload_ok");
+      partitionSnapshotReport("synced", `remote_upload_ok_bytes_${packed.bytes}`);
+      diagLog("wa_partition_remote_uploaded", {
+        partition_key: partitionKey,
+        bytes: packed.bytes,
+        partition_bytes: packed.partitionBytes,
+        no_chat_text_logged: true
+      });
       return { ok: true };
     }
     let reason = `http_${res.status}`;
@@ -2225,7 +2244,11 @@ async function uploadTgPartitionSnapshotRemote(
     const bytes = fs.readFileSync(file);
     const form = new FormData();
     form.append("platform", "tg");
-    form.append("snapshot", new Blob([bytes], { type: "application/gzip" }), "snapshot.waenv.tgz");
+    form.append(
+      "snapshot",
+      new Blob([new Uint8Array(bytes)], { type: "application/gzip" }),
+      "snapshot.waenv.tgz"
+    );
     const res = await fetch(
       `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(partitionKey)}?platform=tg`,
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }

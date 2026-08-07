@@ -21,8 +21,8 @@ import { WaFingerprintProbeModal } from "./WaFingerprintProbeModal";
 import { WaProtocolModal } from "./WaProtocolModal";
 import { useWaNativeView, useWaOpenLifecycle, useWaSafetyTools, useWaFingerprintCapture } from "./hooks";
 
-/** 调试开关：true 导出本地环境包；false 上传当前 partition 到远端快照。 */
-const EXPORT_PARTITION_TO_LOCAL = true;
+/** 调试开关：true 仅导出本地环境包；false 上传到远端（协议号恢复依赖云端快照）。 */
+const EXPORT_PARTITION_TO_LOCAL = false;
 
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
@@ -209,8 +209,10 @@ export const WhatsAppHost = ({
     });
     if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
     setPartitionSnapshotState("synced");
+    // 上传前会关 WA 视图以保证 IndexedDB 完整，此处重新打开以恢复界面。
+    await wa.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
     window.alert("环境快照已上传到远端");
-  }, [wa, snapshotPayload]);
+  }, [wa, snapshotPayload, getOpenEnvPayload]);
 
   const exportPartitionSnapshotLocal = useCallback(async () => {
     if (!wa?.exportPartitionSnapshot) throw new Error("desktop_bridge_unavailable");

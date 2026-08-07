@@ -1,34 +1,34 @@
-import { Textarea, Alert, Button } from "@hx/ui";
+import { Textarea, Alert, Button, Switch } from "@hx/ui";
 import type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 
 export type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 
-function createProtocolCode(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export const createProtocolConfig = (): ProtocolConfig => ({
   enabled: false,
-  protocol_code: createProtocolCode()
+  protocol_code: ""
 });
 
+export const isValidProtocolCode = (code: string | undefined | null): boolean =>
+  /^[a-f0-9]{32}$/.test((code || "").trim().toLowerCase());
+
 /**
- * 协议号登录：输入另一个已登录会话的协议号，新会话将直接复用该登录态，无需重新扫码。
+ * 协议号登录：默认关闭；开启后必须填写 32 位协议号，新会话将复用该登录态。
  * 也可「从环境包恢复」（对齐 example：本地 .waenv.tgz = 指纹 + Partition）。
  */
 export function ProtocolLoginTab({
   value,
   onChange,
   restoreBusy = false,
-  onRestoreFromBundle
+  onRestoreFromBundle,
+  error
 }: {
   value: ProtocolConfig;
   onChange: (value: ProtocolConfig) => void;
   /** 新建会话时：从本地环境包一键恢复 */
   restoreBusy?: boolean;
   onRestoreFromBundle?: () => void;
+  /** 提交校验失败时的提示 */
+  error?: string | null;
 }) {
   return (
     <div className="hx-modal-scroll">
@@ -49,26 +49,52 @@ export function ProtocolLoginTab({
           </Button>
         </div>
       ) : null}
-      <Alert tone="info">
-        粘贴已有会话的 32 位协议号即可使用协议号登录；清空输入框则按普通新会话创建。
-      </Alert>
-      <div className="hx-form-grid hx-form-grid--full" style={{ marginTop: "var(--hx-space-3)" }}>
-        <Textarea
-          label="协议号"
-          value={value.protocol_code || ""}
-          placeholder="粘贴 32 位协议号"
-          maxLength={32}
-          rows={3}
-          onChange={(e) => {
-            const protocolCode = e.currentTarget.value.trim().toLowerCase();
+
+      <div className="hx-panel-row" style={{ marginBottom: "var(--hx-space-3)" }}>
+        <span>协议号登录</span>
+        <Switch
+          checked={value.enabled === true}
+          label="协议号登录"
+          onChange={(enabled) =>
             onChange({
               ...value,
-              protocol_code: protocolCode || undefined,
-              enabled: /^[a-f0-9]{32}$/.test(protocolCode)
-            });
-          }}
+              enabled,
+              // 关闭时清空，避免误带入旧码；开启时保持空，由用户粘贴
+              protocol_code: enabled ? value.protocol_code || "" : ""
+            })
+          }
         />
       </div>
+
+      {!value.enabled ? (
+        <Alert tone="info">协议号登录已关闭。直接启动将创建普通新会话（自动分配新协议号）。</Alert>
+      ) : (
+        <>
+          <Alert tone="info">已开启协议号登录：请粘贴已有会话的 32 位协议号，提交时必填。</Alert>
+          <div className="hx-form-grid hx-form-grid--full" style={{ marginTop: "var(--hx-space-3)" }}>
+            <Textarea
+              label="协议号"
+              value={value.protocol_code || ""}
+              placeholder="粘贴 32 位协议号"
+              maxLength={32}
+              rows={3}
+              onChange={(e) => {
+                const protocolCode = e.currentTarget.value.trim().toLowerCase();
+                onChange({
+                  ...value,
+                  enabled: true,
+                  protocol_code: protocolCode
+                });
+              }}
+            />
+          </div>
+          {error ? (
+            <div style={{ marginTop: "var(--hx-space-3)" }}>
+              <Alert tone="danger">{error}</Alert>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

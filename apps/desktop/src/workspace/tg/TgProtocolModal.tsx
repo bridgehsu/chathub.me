@@ -35,8 +35,8 @@ export const TgProtocolModal = ({
     }
   >
     <Alert tone="info">
-      将下方 32 位协议号复制到新建 Telegram 会话的「协议号登录」Tab，可跨设备拉取云端镜像。也可导入本地环境包（meta +
-      fingerprint + partition；顶栏「导出环境」即为此格式）。
+      将下方 32 位协议号复制到新建 Telegram 会话的「协议号登录」Tab，可跨设备拉取云端镜像。
+      协议号恢复依赖顶栏「上传快照」写入云端；本地环境包只能本机文件导入，不能给协议号用。
     </Alert>
     <div
       style={{
@@ -66,7 +66,7 @@ export const TgProtocolModal = ({
         </Button>
       </div>
       <p style={{ margin: 0, fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-        导入会覆盖本机当前 Telegram 会话的登录分区，导入前请确认已备份（可用顶栏「导出环境」）。
+        导入会覆盖本机当前 Telegram 会话的登录分区，导入前请确认已备份（可用顶栏「上传快照」同步云端）。
       </p>
     </div>
   </Modal>

@@ -3,7 +3,7 @@ import { Modal, Tabs, Button, Select } from "@hx/ui";
 import type { Group } from "@hx/shared-types";
 import { FingerprintTab, createFingerprintConfig, type FingerprintConfig } from "./tabs/FingerprintTab";
 import { ProxyTab, createProxyConfig, type ProxyConfig } from "./tabs/ProxyTab";
-import { ProtocolLoginTab, createProtocolConfig, type ProtocolConfig } from "./tabs/ProtocolLoginTab";
+import { ProtocolLoginTab, createProtocolConfig, isValidProtocolCode, type ProtocolConfig } from "./tabs/ProtocolLoginTab";
 
 export type SessionLaunchPayload = {
   fingerprint: FingerprintConfig;
@@ -52,6 +52,7 @@ export function SessionConfigModal({
   const [proxy, setProxy] = useState<ProxyConfig>(createProxyConfig);
   const [protocol, setProtocol] = useState<ProtocolConfig>(createProtocolConfig);
   const [groupId, setGroupId] = useState("");
+  const [protocolError, setProtocolError] = useState<string | null>(null);
   const isEdit = mode === "edit";
 
   const groupOptions = useMemo(
@@ -65,6 +66,7 @@ export function SessionConfigModal({
     setFingerprint(isEdit && initialFingerprint ? initialFingerprint : createFingerprintConfig());
     setProxy(isEdit && initialProxy ? initialProxy : createProxyConfig());
     setProtocol(isEdit && initialProtocol ? initialProtocol : createProtocolConfig());
+    setProtocolError(null);
     setGroupId(defaultGroupId(groups));
   }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol, groups]);
 
@@ -74,6 +76,30 @@ export function SessionConfigModal({
     protocol,
     groupId: groupId || defaultGroupId(groups) || undefined
   });
+
+  const validateAndLaunch = () => {
+    if (protocol.enabled) {
+      if (!isValidProtocolCode(protocol.protocol_code)) {
+        setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
+        setTab("protocol");
+        return;
+      }
+    }
+    setProtocolError(null);
+    onLaunch(payload());
+  };
+
+  const validateAndSaveEdit = () => {
+    if (protocol.enabled) {
+      if (!isValidProtocolCode(protocol.protocol_code)) {
+        setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
+        setTab("protocol");
+        return;
+      }
+    }
+    setProtocolError(null);
+    onSaveEdit?.(payload());
+  };
 
   return (
     <Modal
@@ -88,6 +114,7 @@ export function SessionConfigModal({
               setFingerprint(createFingerprintConfig());
               setProxy(createProxyConfig());
               setProtocol(createProtocolConfig());
+              setProtocolError(null);
             }}
           >
             生成新指纹
@@ -96,11 +123,11 @@ export function SessionConfigModal({
             取消
           </Button>
           {isEdit ? (
-            <Button variant="primary" onClick={() => onSaveEdit?.(payload())}>
+            <Button variant="primary" onClick={validateAndSaveEdit}>
               保存并重建环境
             </Button>
           ) : (
-            <Button variant="primary" onClick={() => onLaunch(payload())}>
+            <Button variant="primary" onClick={validateAndLaunch}>
               直接启动
             </Button>
           )}
@@ -132,8 +159,12 @@ export function SessionConfigModal({
           {tab === "protocol" && (
             <ProtocolLoginTab
               value={protocol}
-              onChange={setProtocol}
+              onChange={(next) => {
+                setProtocol(next);
+                if (protocolError) setProtocolError(null);
+              }}
               restoreBusy={restoreBusy}
+              error={protocolError}
               onRestoreFromBundle={
                 !isEdit && onRestoreFromBundle
                   ? () => void onRestoreFromBundle(groupId || defaultGroupId(groups) || undefined)
