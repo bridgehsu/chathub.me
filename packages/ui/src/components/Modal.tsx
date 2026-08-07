@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type CSSProperties, type ReactNode } from "react";
 
 export interface ModalProps {
   open: boolean;
@@ -6,9 +6,11 @@ export interface ModalProps {
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
+  /** Applied to the dialog panel (e.g. taller export modals). */
+  style?: CSSProperties;
 }
 
-export function Modal({ open, title, onClose, footer, children }: ModalProps) {
+export function Modal({ open, title, onClose, footer, children, style }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -25,6 +27,7 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
         className="hx-modal"
         role="dialog"
         aria-modal="true"
+        style={style}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="hx-modal__header">

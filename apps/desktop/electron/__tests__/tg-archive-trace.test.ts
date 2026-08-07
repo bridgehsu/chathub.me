@@ -5,8 +5,9 @@ import { join } from "node:path";
 describe("tg-archive-trace injection", () => {
   const src = readFileSync(join(__dirname, "../tg-archive-trace.ts"), "utf8");
 
-  it("uses v16 injection that does not invent tg:active chat ids", () => {
-    expect(src).toContain("tg-archive-v16");
+  it("uses v17 injection that does not invent tg:active chat ids", () => {
+    expect(src).toContain("tg-archive-v17");
+    expect(src).not.toContain("tg-archive-v16");
     expect(src).not.toContain('chatId = "tg:active"');
     expect(src).toContain("禁止 tg:active");
     expect(src).toContain("findBubbles");
@@ -36,9 +37,18 @@ describe("tg-archive-trace injection", () => {
     expect(src).toContain('typeof state.scanNow === "function"');
   });
 
-  it("hot-upgrades older page injections that are not v16", () => {
-    expect(src).toContain('ver !== "tg-archive-v16"');
+  it("hot-upgrades older page injections that are not v17", () => {
+    expect(src).toContain('ver !== "tg-archive-v17"');
     expect(src).toContain("window.__hxTgArchiveTrace = null");
+  });
+
+  it("resolves TG group member count and creator without treating creator flag as user id", () => {
+    expect(src).toContain("chatLookupIds");
+    expect(src).toContain("getChatFull");
+    expect(src).toContain("pFlags?.creator === true");
+    expect(src).toContain("isParticipantOwner");
+    // 旧逻辑把 chat.creator 布尔当成 user id
+    expect(src).not.toContain("const ownerId = chat.creator || chat.admin_rights?.creator");
   });
 
   it("resolves peer nickname from DOM and appUsersManager/appChatsManager", () => {

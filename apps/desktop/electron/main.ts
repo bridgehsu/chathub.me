@@ -5613,7 +5613,12 @@ void app.whenReady().then(() => {
   });
   process.on("unhandledRejection", (reason) => {
     const error = reason instanceof Error ? reason : undefined;
-    recordCrashReport({ type: "main_rejection", process: "main", error_name: error?.name || "UnhandledRejection", stack: error?.stack });
+    recordCrashReport({
+      type: "main_rejection",
+      process: "main",
+      error_name: error?.name || (reason == null ? "UnhandledRejection" : typeof reason),
+      stack: error?.stack
+    });
   });
   app.on("child-process-gone", (_event, details) => {
     recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });

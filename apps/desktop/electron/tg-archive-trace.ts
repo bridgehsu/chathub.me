@@ -85,12 +85,12 @@ const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
   // v16：每次选文件生成 captureId，确保 input/FileReader/Blob 多钩子只归档一次
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v16") {
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v17") {
     try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
     return {
       installed: true,
       reused: true,
-      version: "tg-archive-v16",
+      version: "tg-archive-v17",
       queue_size: w.__hxTgArchiveTrace.queue.length,
       last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
       last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
@@ -100,7 +100,7 @@ const TRACE_INJECTION = String.raw`
   }
   try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v16",
+    version: "tg-archive-v17",
     queue: [],
     seen: {},
     groupSnapshots: {},
@@ -386,58 +386,165 @@ const TRACE_INJECTION = String.raw`
     const n = Number(s);
     return Number.isFinite(n) ? n : s;
   };
-  const collectGroupInfo = (chatId) => {
+  /** TG peer → appChatsManager 查询 id（群 peer 为负；Store 常用正数 chatId / 频道 id） */
+  const chatLookupIds = (peerKey) => {
+    const ids = [];
+    if (peerKey == null) return ids;
+    const n = Number(peerKey);
+    if (!Number.isFinite(n)) return ids;
+    ids.push(n);
+    const abs = Math.abs(n);
+    if (abs !== n) ids.push(abs);
+    const s = String(n);
+    if (s.startsWith("-100") && s.length > 4) {
+      const ch = Number(s.slice(4));
+      if (Number.isFinite(ch) && ch > 0) ids.push(ch);
+    }
+    return ids.filter((v, i, arr) => arr.indexOf(v) === i);
+  };
+  const resolveChatModel = (peerKey) => {
+    for (const id of chatLookupIds(peerKey)) {
+      try {
+        const chat =
+          w.appChatsManager?.getChat?.(id)
+          || w.appChatsManager?.chats?.get?.(id)
+          || null;
+        if (chat) return { chat, chatId: id };
+      } catch (e) {}
+    }
+    return { chat: null, chatId: peerKey };
+  };
+  const userDisplay = (uid) => {
+    if (uid == null) return { displayName: "", username: "", phone: "" };
+    try {
+      const u = w.appUsersManager?.getUser?.(uid);
+      return {
+        displayName: ((u?.first_name || "") + " " + (u?.last_name || "")).trim(),
+        username: u?.username || "",
+        phone: u?.phone || ""
+      };
+    } catch (e) {
+      return { displayName: "", username: "", phone: "" };
+    }
+  };
+  const participantUid = (p) => {
+    if (p == null) return null;
+    const uid = p.user_id ?? p.userId ?? p.peerId ?? p.peer_id ?? p.id;
+    if (uid == null || typeof uid === "object") return null;
+    return uid;
+  };
+  const isParticipantOwner = (p) => {
+    if (!p) return false;
+    const t = String(p._ || p.className || p.type || p.role || "").toLowerCase();
+    if (t.includes("creator") || t.includes("owner")) return true;
+    if (p.pFlags?.creator === true || p.isCreator === true || p.role === "creator" || p.role === "owner") return true;
+    return false;
+  };
+  const isParticipantAdmin = (p) => {
+    if (!p) return false;
+    if (isParticipantOwner(p)) return true;
+    if (p.pFlags?.admin === true || p.admin_rights || p.isAdmin === true || p.role === "admin") return true;
+    const t = String(p._ || p.className || "").toLowerCase();
+    return t.includes("admin");
+  };
+  const awaitMaybe = async (value) => {
+    if (value && typeof value.then === "function") {
+      try { return await value; } catch (e) { return null; }
+    }
+    return value;
+  };
+  const collectGroupInfo = async (chatId) => {
     const title = peerName();
     const peerKey = normalizePeerNum(chatId);
     let memberCount = 0;
     let creator = "";
     let creatorName = "";
     const members = [];
+    const seenUid = {};
+    const pushMember = (uid, p) => {
+      if (uid == null || seenUid[String(uid)]) return;
+      seenUid[String(uid)] = true;
+      const u = userDisplay(uid);
+      const owner = isParticipantOwner(p);
+      const admin = isParticipantAdmin(p);
+      if (owner && !creator) {
+        creator = "tg:" + String(uid);
+        creatorName = u.displayName || u.username || "";
+      }
+      members.push({
+        account: "tg:" + String(uid),
+        displayName: u.displayName || u.username || undefined,
+        phone: u.phone || undefined,
+        role: owner ? "owner" : admin ? "admin" : "member",
+        isAdmin: admin || owner
+      });
+    };
     try {
-      const chat =
-        (peerKey != null && w.appChatsManager?.getChat?.(peerKey))
-        || (peerKey != null && w.appChatsManager?.chats?.get?.(peerKey))
-        || null;
+      const resolved = resolveChatModel(peerKey);
+      const chat = resolved.chat;
+      const storeChatId = resolved.chatId;
       if (chat) {
         memberCount =
-          Number(chat.participants_count || chat.participantsCount || chat.pFlags?.participants_count || 0) || 0;
-        const ownerId = chat.creator || chat.admin_rights?.creator || chat.pFlags?.creator;
-        if (ownerId) {
-          creator = "tg:" + String(ownerId);
+          Number(
+            chat.participants_count
+            || chat.participantsCount
+            || chat.participants?.count
+            || chat.count
+            || 0
+          ) || 0;
+        // chat.creator / pFlags.creator 在 MTProto 里是「我是创建者」布尔标志，不是 user id
+        if (chat.pFlags?.creator === true || chat.creator === true) {
           try {
-            const u = w.appUsersManager?.getUser?.(ownerId);
-            creatorName = ((u?.first_name || "") + " " + (u?.last_name || "")).trim() || u?.username || "";
+            const self = w.appUsersManager?.getSelf?.() || w.appImManager?.apiManager?.userAuth;
+            const selfId = self?.id || self?.userId || self?.user_id;
+            if (selfId != null) {
+              creator = "tg:" + String(selfId);
+              const u = userDisplay(selfId);
+              creatorName = u.displayName || u.username || "";
+            }
           } catch (e) {}
         }
-        const parts =
-          chat.participants?.participants
+        let full = null;
+        try {
+          if (typeof w.appProfileManager?.getChatFull === "function") {
+            full = await awaitMaybe(w.appProfileManager.getChatFull(storeChatId));
+          } else if (typeof w.appProfileManager?.getFullChat === "function") {
+            full = await awaitMaybe(w.appProfileManager.getFullChat(storeChatId));
+          } else if (typeof w.appChatsManager?.getChatFull === "function") {
+            full = await awaitMaybe(w.appChatsManager.getChatFull(storeChatId));
+          }
+        } catch (e) {}
+        if (full) {
+          memberCount =
+            Number(
+              full.participants_count
+              || full.participantsCount
+              || full.participants?.count
+              || full.about?.participants_count
+              || memberCount
+            ) || memberCount;
+        }
+        let parts =
+          full?.participants?.participants
+          || full?.participants
+          || chat.participants?.participants
           || chat.participants
-          || (typeof w.appProfileManager?.getParticipants === "function"
-            ? w.appProfileManager.getParticipants(peerKey)
-            : null);
-        const arr = Array.isArray(parts) ? parts : (parts?.participants || []);
+          || null;
+        if (!parts || (typeof parts.then === "function")) {
+          parts = await awaitMaybe(parts);
+        }
+        if ((!parts || (!Array.isArray(parts) && !Array.isArray(parts?.participants))) && typeof w.appProfileManager?.getParticipants === "function") {
+          try {
+            parts = await awaitMaybe(
+              w.appProfileManager.getParticipants(storeChatId)
+              || w.appProfileManager.getParticipants(peerKey)
+            );
+          } catch (e) {}
+        }
+        const arr = Array.isArray(parts) ? parts : (Array.isArray(parts?.participants) ? parts.participants : []);
         if (Array.isArray(arr)) {
           for (const p of arr.slice(0, 500)) {
-            const uid = p?.user_id || p?.userId || p?.peerId || p?.id;
-            if (uid == null) continue;
-            let displayName = "";
-            let username = "";
-            let phone = "";
-            try {
-              const u = w.appUsersManager?.getUser?.(uid);
-              displayName = ((u?.first_name || "") + " " + (u?.last_name || "")).trim();
-              username = u?.username || "";
-              phone = u?.phone || "";
-            } catch (e) {}
-            const isAdmin = !!(p?.pFlags?.admin || p?.admin_rights || p?.isAdmin || p?.role === "admin");
-            const isOwner = !!(p?.pFlags?.creator || p?.role === "creator" || p?.role === "owner");
-            members.push({
-              account: "tg:" + String(uid),
-              displayName: displayName || username || undefined,
-              phone: phone || undefined,
-              role: isOwner ? "owner" : isAdmin ? "admin" : "member",
-              isAdmin: isAdmin || isOwner
-            });
+            pushMember(participantUid(p), p);
           }
         }
       }
@@ -448,41 +555,51 @@ const TRACE_INJECTION = String.raw`
       try {
         const sub =
           document.querySelector(".chat-info .person-subtitle, .sidebar-header .peer-subtitle, .chat .person-status")
-          || document.querySelector(".person-subtitle");
-        const m = (sub?.textContent || "").match(/(\d[\d\s,]{0,12})\s*(members|subscribers|成员|位成员)/i);
+          || document.querySelector(".person-subtitle")
+          || document.querySelector("#column-center .peer-subtitle, #column-center .person-subtitle");
+        const m = (sub?.textContent || "").match(/(\d[\d\s,]{0,12})\s*(members|subscribers|成员|位成员|subscribers)/i);
         if (m) memberCount = Number(String(m[1]).replace(/[\s,]/g, "")) || 0;
       } catch (e) {}
+    }
+    if (!creator) {
+      const owner = members.find((m) => m.role === "owner");
+      if (owner) {
+        creator = owner.account;
+        creatorName = owner.displayName || "";
+      }
     }
     return { title, memberCount, creator, creatorName, members };
   };
   const emitActiveGroup = (chatId) => {
     if (!chatId || !isGroupChat(chatId)) return;
     const groupId = normalizePeer(chatId);
-    const info = collectGroupInfo(groupId);
-    const memberSig = (info.members || [])
-      .map((m) => String(m.account || ""))
-      .filter(Boolean)
-      .sort()
-      .join(",");
-    const key = [info.title || "", info.memberCount || 0, memberSig].join("|");
-    if (state.groupSnapshots[groupId] === key) return;
-    const prev = state.groupSnapshots[groupId];
-    state.groupSnapshots[groupId] = key;
-    state.queue.push({
-      kind: "group",
-      event: prev ? "updated" : "created",
-      group: {
-        groupId,
-        title: info.title || undefined,
-        creator: info.creator || undefined,
-        creatorName: info.creatorName || undefined,
-        memberCount: info.memberCount || undefined,
-        members: info.members,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      }
-    });
-    if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
+    void (async () => {
+      const info = await collectGroupInfo(groupId);
+      const memberSig = (info.members || [])
+        .map((m) => String(m.account || ""))
+        .filter(Boolean)
+        .sort()
+        .join(",");
+      const key = [info.title || "", info.memberCount || 0, info.creator || "", memberSig].join("|");
+      if (state.groupSnapshots[groupId] === key) return;
+      const prev = state.groupSnapshots[groupId];
+      state.groupSnapshots[groupId] = key;
+      state.queue.push({
+        kind: "group",
+        event: prev ? "updated" : "created",
+        group: {
+          groupId,
+          title: info.title || undefined,
+          creator: info.creator || undefined,
+          creatorName: info.creatorName || undefined,
+          memberCount: info.memberCount || undefined,
+          members: info.members,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      });
+      if (state.queue.length > 400) state.queue.splice(0, state.queue.length - 400);
+    })();
   };
   const looksLikeVideoBubble = (bubble) => {
     if (
@@ -1120,7 +1237,7 @@ const TRACE_INJECTION = String.raw`
   return {
     installed: true,
     reused: false,
-    version: "tg-archive-v16",
+    version: "tg-archive-v17",
     queue_size: state.queue.length,
     last_scan_peer: state.last_scan_peer,
     last_scan_bubble_count: state.last_scan_bubble_count,
@@ -2172,7 +2289,7 @@ export class TelegramArchiveTrace {
             `window.__hxTgArchiveTrace?.version || null`,
             true
           )) as string | null;
-          if (ver !== "tg-archive-v16") {
+          if (ver !== "tg-archive-v17") {
             await this.wc.executeJavaScript(
               `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
               true

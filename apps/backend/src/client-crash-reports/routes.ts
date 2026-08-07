@@ -70,6 +70,24 @@ export async function clientCrashReportRoutes(app: FastifyInstance): Promise<voi
       ...(q.type ? { type: q.type } : {}), ...(q.platform ? { platform: q.platform } : {}), ...(q.process ? { process: q.process } : {}), ...(q.app_version ? { appVersion: q.app_version } : {})
     };
     const [total, rows] = await Promise.all([prisma.clientCrashReport.count({ where }), prisma.clientCrashReport.findMany({ where, orderBy: { occurredAt: "desc" }, skip: (q.page - 1) * q.page_size, take: q.page_size })]);
-    return reply.send({ ok: true, data: rows.map((row) => ({ id: row.id, occurred_at: row.occurredAt.toISOString(), received_at: row.receivedAt.toISOString(), user_id: row.userId, type: row.type, process: row.process, error_name: row.errorName, reason: row.reason, exit_code: row.exitCode, app_version: row.appVersion, platform: row.platform, electron_version: row.electronVersion })), pagination: { page: q.page, page_size: q.page_size, returned: rows.length, filtered_total: total } });
+    return reply.send({
+      ok: true,
+      data: rows.map((row) => ({
+        id: row.id,
+        occurred_at: row.occurredAt.toISOString(),
+        received_at: row.receivedAt.toISOString(),
+        user_id: row.userId,
+        type: row.type,
+        process: row.process,
+        error_name: row.errorName,
+        reason: row.reason,
+        stack: row.stack,
+        exit_code: row.exitCode,
+        app_version: row.appVersion,
+        platform: row.platform,
+        electron_version: row.electronVersion
+      })),
+      pagination: { page: q.page, page_size: q.page_size, returned: rows.length, filtered_total: total }
+    });
   });
 }

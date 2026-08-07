@@ -441,16 +441,6 @@ export function TelegramHost({
             <div className="hx-wa__bar" style={{ borderTop: "none" }}>
               <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>可见脱敏（电话/邮箱）</span>
               <Badge tone="success">登录后自动开启</Badge>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  void tg.redaction?.enable?.().then((r) => {
-                    if (r && typeof r === "object") setRedaction(r as RedactionStatus);
-                  });
-                }}
-              >
-                重新启用
-              </Button>
               <div className="hx-wa__spacer" />
               {typeof redaction?.redacted_nodes === "number" ? (
                 <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>

@@ -284,6 +284,7 @@ export function GroupMemberExportDialog({
       open={open}
       onClose={onClose}
       title={isIm ? "导出 IM 群成员" : isTg ? "导出 Telegram 群成员" : "导出 WhatsApp 群成员"}
+      style={{ height: "50vh", width: "min(720px, calc(100vw - 32px))" }}
       footer={
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end", flexWrap: "wrap" }}>
           <Button type="button" variant="ghost" onClick={onClose}>
@@ -303,6 +304,8 @@ export function GroupMemberExportDialog({
           width: "100%",
           maxWidth: "100%",
           minWidth: 0,
+          flex: "1 1 auto",
+          minHeight: 0,
           boxSizing: "border-box"
         }}
       >
@@ -332,7 +335,7 @@ export function GroupMemberExportDialog({
                 </span>
               ) : null}
             </div>
-            <div style={{ maxHeight: "min(360px, 45vh)", overflow: "auto", width: "100%", minWidth: 0 }}>
+            <div style={{ flex: "1 1 auto", minHeight: 0, overflow: "auto", width: "100%", minWidth: 0 }}>
               <Table columns={cols} rows={members} rowKey={(r) => `${r.account || ""}|${r.joined_at || ""}|${r.display_name || ""}`} />
             </div>
           </>

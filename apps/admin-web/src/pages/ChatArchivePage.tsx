@@ -787,8 +787,8 @@ function SessionsPanel({
               </button>
             ))}
           </div>
-        )}
-      </AsyncView>
+          )}
+        </AsyncView>
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
         <Button variant="ghost" onClick={onClose}>
           关闭
