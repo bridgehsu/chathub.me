@@ -11,6 +11,12 @@ describe("isPartitionEntrySkippable", () => {
     expect(isPartitionEntrySkippable("foo.tmp")).toBe(true);
   });
 
+  it("keeps Service Worker and login-related dirs (needed for restore)", () => {
+    expect(isPartitionEntrySkippable("Service Worker/ScriptCache/foo")).toBe(false);
+    expect(isPartitionEntrySkippable("blob_storage/")).toBe(false);
+    expect(isPartitionEntrySkippable("File System/")).toBe(false);
+  });
+
   it("keeps IndexedDB login-state files (aligned with example/partition.cjs)", () => {
     expect(isPartitionEntrySkippable("IndexedDB")).toBe(false);
     expect(isPartitionEntrySkippable("MANIFEST-000001")).toBe(false);

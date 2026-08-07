@@ -353,7 +353,7 @@ function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: Sess
 
 /**
  * HX 系统登录后：按 account_envs.partition_random_key 拉取远端环境包恢复本机 partition。
- * 本地 IndexedDB 已足够时跳过（skip_if_local_ready）。按 platform 选 hx-whatsapp-/hx-telegram- 前缀。
+ * skip_if_local_ready：WA 看 IndexedDB；TG 看 Local Storage auth_key。按 platform 选 importer。
  */
 export async function restoreRemotePartitionsAfterLogin(
   user: AuthUser,

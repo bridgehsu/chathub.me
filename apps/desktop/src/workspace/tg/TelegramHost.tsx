@@ -35,8 +35,6 @@ export interface TelegramHostProps {
   backendOnline: boolean;
   onOpenTts: () => void;
   onOpenVoiceSample?: () => void;
-  /** 从环境包导入指纹/代理后写回会话配置。 */
-  onImportEnvConfig?: (cfg: { fingerprint?: FingerprintConfig; proxy?: ProxyConfig }) => void;
 }
 
 /**
@@ -55,8 +53,7 @@ export const TelegramHost = ({
   partitionPersistKey,
   backendOnline,
   onOpenTts,
-  onOpenVoiceSample,
-  onImportEnvConfig
+  onOpenVoiceSample
 }: TelegramHostProps) => {
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<TgStatus>({ state: "loading", urlHost: "", title: "" });
@@ -66,7 +63,7 @@ export const TelegramHost = ({
   const [showProtocolModal, setShowProtocolModal] = useState(false);
   const [protocolModalPhase, setProtocolModalPhase] = useState<ProtocolModalPhase>("uploading");
   const [backendProtocolCode, setBackendProtocolCode] = useState("");
-  const [importBusy, setImportBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
   const [, setPartitionSnapshotState] = useState<string | null>(null);
   const [partitionSnapshotError, setPartitionSnapshotError] = useState<string | null>(null);
 
@@ -293,7 +290,11 @@ export const TelegramHost = ({
     } catch (error) {
       const reason = error instanceof Error ? error.message : "ipc_exception";
       setPartitionSnapshotState("upload_failed");
-      setPartitionSnapshotError(reason);
+      setPartitionSnapshotError(
+        reason === "fingerprint_required"
+          ? "当前会话缺少指纹配置，无法上传协议包。请先确认指纹已保存后再试。"
+          : reason
+      );
       setProtocolModalPhase("error");
     } finally {
       try {
@@ -304,75 +305,51 @@ export const TelegramHost = ({
     }
   }, [tg, accountEnvId, persistKey, snapshotPayload, getOpenEnvPayload]);
 
-  const importPartitionSnapshotNow = useCallback(async () => {
-    if (!tg?.importPartitionSnapshot) {
-      window.alert("环境导入失败：桌面桥不可用");
+  const exportPartitionSnapshotNow = useCallback(async () => {
+    if (!tg?.exportPartitionSnapshot) {
+      window.alert("Telegram 环境导出失败：桌面桥不可用");
       return;
     }
-    setImportBusy(true);
-    setPartitionSnapshotState("importing");
+    setExportBusy(true);
+    setPartitionSnapshotState("exporting");
     setPartitionSnapshotError(null);
     try {
-      const result = await tg.importPartitionSnapshot({
-        tenant_id: user.tenant_id,
-        user_id: user.user_id,
-        account_env_id: accountEnvId,
-        ...partitionFields
+      const result = await tg.exportPartitionSnapshot({
+        ...snapshotPayload
       });
       if (!result?.ok) {
-        const error = result && "error" in result ? result.error : "import_failed";
-        setPartitionSnapshotState("import_failed");
+        const error = result && "error" in result ? result.error : "export_failed";
+        setPartitionSnapshotState("export_failed");
         setPartitionSnapshotError(error);
-        window.alert(`Telegram 环境导入失败：${error}`);
+        window.alert(`Telegram 环境导出失败：${error}`);
         return;
       }
       if ("canceled" in result && result.canceled) {
         setPartitionSnapshotState(null);
         return;
       }
-      setPartitionSnapshotState("imported");
-      setShowProtocolModal(false);
-      const format = "format" in result ? result.format : "partition-only";
-      const importedFp =
-        "fingerprint" in result && result.fingerprint && typeof result.fingerprint === "object"
-          ? (result.fingerprint as unknown as FingerprintConfig)
-          : undefined;
-      const importedProxy =
-        "proxy" in result && result.proxy && typeof result.proxy === "object"
-          ? (result.proxy as unknown as ProxyConfig)
-          : undefined;
-      if (importedFp || importedProxy) {
-        onImportEnvConfig?.({ fingerprint: importedFp, proxy: importedProxy });
-      }
+      setPartitionSnapshotState("exported");
+      const path = "path" in result ? result.path : "";
+      const bytes = "bytes" in result && typeof result.bytes === "number" ? result.bytes : null;
       window.alert(
-        format === "env-bundle" && (importedFp || importedProxy)
-          ? "已导入 Telegram 环境包（指纹/代理已写入当前会话，登录分区已覆盖）。"
-          : "已导入 Telegram 登录分区。"
+        path
+          ? `已导出 Telegram 环境包${bytes !== null ? `（${Math.round(bytes / 1024)}KB）` : ""}：\n${path}`
+          : "已导出 Telegram 环境包。"
       );
-      const token = apiClient.tokens.getAccess() || undefined;
-      await tg.openEnvironment({
-        ...getOpenEnvPayload(token),
-        fingerprint: importedFp || fingerprint,
-        proxy: importedProxy || proxy
-      });
     } catch {
-      setPartitionSnapshotState("import_failed");
+      setPartitionSnapshotState("export_failed");
       setPartitionSnapshotError("ipc_exception");
-      window.alert("Telegram 环境导入失败：IPC 调用异常");
+      window.alert("Telegram 环境导出失败：IPC 调用异常");
     } finally {
-      setImportBusy(false);
+      // 导出会销毁 TG 视图以保证登录态完整，无论成败都重新打开。
+      try {
+        await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+      } catch {
+        /* reopen best-effort */
+      }
+      setExportBusy(false);
     }
-  }, [
-    tg,
-    user.tenant_id,
-    user.user_id,
-    accountEnvId,
-    partitionFields,
-    fingerprint,
-    proxy,
-    getOpenEnvPayload,
-    onImportEnvConfig
-  ]);
+  }, [tg, snapshotPayload, getOpenEnvPayload]);
 
   const reloadTg = () => {
     if (!tg) return;
@@ -456,11 +433,11 @@ export const TelegramHost = ({
             expanded={expanded}
             tgReady={Boolean(tg)}
             protocolSyncing={protocolSyncing}
-            importBusy={importBusy}
+            exportBusy={exportBusy}
             onExitExpand={onExitExpand}
             onReload={reloadTg}
             onViewProtocol={() => void viewProtocolCode()}
-            onImportBundle={() => void importPartitionSnapshotNow()}
+            onExportBundle={() => void exportPartitionSnapshotNow()}
           />
           {status.state === "error" ? (
             <Alert tone="danger">
@@ -503,11 +480,11 @@ export const TelegramHost = ({
           expanded={expanded}
           tgReady={Boolean(tg)}
           protocolSyncing={protocolSyncing}
-          importBusy={importBusy}
+          exportBusy={exportBusy}
           onExitExpand={onExitExpand}
           onReload={reloadTg}
           onViewProtocol={() => void viewProtocolCode()}
-          onImportBundle={() => void importPartitionSnapshotNow()}
+          onExportBundle={() => void exportPartitionSnapshotNow()}
         />
       )}
 

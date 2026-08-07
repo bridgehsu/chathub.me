@@ -177,10 +177,21 @@ export function useTgOpenLifecycle(opts: {
       void refreshSafetyRef.current();
     }, 8000);
 
+    // 对齐 WA：周期同步 access token，避免长会话后云端上传/恢复缺 token。
+    const syncToken = () => {
+      const token = apiClient.tokens.getAccess();
+      if (token) void window.hx?.auth?.syncAccessToken?.(token, "tg_periodic");
+    };
+    syncToken();
+    const tokenPoll = window.setInterval(syncToken, 20_000);
+    const offStale = window.hx?.auth?.onTokenStale?.(syncToken);
+
     return () => {
       cancelled = true;
       off();
       window.clearInterval(poll);
+      window.clearInterval(tokenPoll);
+      offStale?.();
     };
   }, [
     tg,

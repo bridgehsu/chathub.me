@@ -11,7 +11,7 @@ import {
   peekEnvBundleArchive,
   purgePartitionStorage
 } from "./partition-snapshot-core.js";
-import { importTgPartitionFromArchive, packTgEnvBundle } from "./partition-snapshot-tg.js";
+import { importTgPartitionFromArchive, packTgEnvBundle, partitionTelegramLocalAuthReady } from "./partition-snapshot-tg.js";
 import { importWaPartitionFromArchive, packWaEnvBundle } from "./partition-snapshot-wa.js";
 import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
 import { buildDryRunInjection } from "./wa-adapter";
@@ -2127,6 +2127,67 @@ function partitionSnapshotReport(state: string, reason?: string): void {
 }
 
 /**
+ * 协议号恢复：先下载云端包并 peek（与手动选文件同形），再走 source_path 导入。
+ * 避免「远程导入」与「手动导入」两套指纹/打开分支不一致。
+ */
+async function downloadAndPeekRemoteEnvBundle(raw: Record<string, unknown>): Promise<
+  | {
+      ok: true;
+      path: string;
+      format: "partition-only" | "env-bundle";
+      has_fingerprint: boolean;
+      fingerprint: Record<string, unknown> | null;
+      proxy: Record<string, unknown> | null;
+    }
+  | { ok: false; error: string }
+> {
+  const remotePartitionKey =
+    typeof raw.remote_partition_random_key === "string"
+      ? raw.remote_partition_random_key.trim().toLowerCase()
+      : typeof raw.partition_random_key === "string"
+        ? raw.partition_random_key.trim().toLowerCase()
+        : "";
+  if (!/^[a-f0-9]{32}$/.test(remotePartitionKey)) {
+    return { ok: false, error: "invalid_partition_random_key" };
+  }
+  const token =
+    typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
+  if (!token) return { ok: false, error: "missing_access_token" };
+
+  partitionSnapshotReport("downloading");
+  try {
+    const response = await fetch(
+      `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(remotePartitionKey)}`,
+      { headers: { authorization: `Bearer ${token}` } }
+    );
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: response.status === 404 ? "remote_snapshot_not_found" : `download_http_${response.status}`
+      };
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length === 0) return { ok: false, error: "remote_snapshot_empty" };
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-pick-"));
+    const sourceFile = path.join(tmpRoot, "snapshot.waenv.tgz");
+    fs.writeFileSync(sourceFile, bytes);
+    const peeked = await peekEnvBundleArchive(sourceFile);
+    return {
+      ok: true,
+      path: sourceFile,
+      format: peeked.format,
+      has_fingerprint: Boolean(peeked.fingerprint && Object.keys(peeked.fingerprint).length > 0),
+      fingerprint: peeked.fingerprint,
+      proxy: peeked.proxy
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "download_failed";
+    const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+    return { ok: false, error: reason || "download_failed" };
+  }
+}
+
+/**
  * 本地 IndexedDB 不足时，按 partition_persist_key 从远端拉 .waenv.tgz 并导入。
  * WA / TG 校验分叉，禁止混用。
  */
@@ -2221,6 +2282,14 @@ async function uploadWaPartitionSnapshotRemote(
   if (!token) return { ok: false, error: "missing_access_token" };
 
   const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+  const fingerprint =
+    raw.fingerprint && typeof raw.fingerprint === "object"
+      ? (raw.fingerprint as Record<string, unknown>)
+      : null;
+  if (!fingerprint || typeof fingerprint.os !== "string" || !String(fingerprint.os).trim()) {
+    partitionSnapshotReport("upload_failed", "fingerprint_required");
+    return { ok: false, error: "fingerprint_required" };
+  }
   let tmpRoot: string | null = null;
   try {
     const waRunning =
@@ -2237,6 +2306,7 @@ async function uploadWaPartitionSnapshotRemote(
       /* ignore */
     }
     // 与 exportWaPartitionSnapshotLocal 对齐：关视图后再拷 IndexedDB，否则云端包常缺登录态。
+    // WA LevelDB 释放慢于 TG 预期；云端恢复失败常见原因是此处等太短导致打包不完整。
     if (waRunning) {
       const wasCurrent = currentWaEnvironmentHash === waRunning.environmentHash;
       destroyCachedWaView(waRunning);
@@ -2245,19 +2315,24 @@ async function uploadWaPartitionSnapshotRemote(
         sendStatus("disabled");
       }
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 500));
+    await new Promise<void>((resolve) => setTimeout(resolve, 2000));
 
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-bundle-"));
     const file = path.join(tmpRoot, "snapshot.waenv.tgz");
     const packed = await packWaEnvBundle(partition, file, {
-      fingerprint:
-        raw.fingerprint && typeof raw.fingerprint === "object"
-          ? (raw.fingerprint as Record<string, unknown>)
-          : null,
+      fingerprint,
       proxy: raw.proxy && typeof raw.proxy === "object" ? (raw.proxy as Record<string, unknown>) : null,
       sessionName: typeof raw.session_name === "string" ? raw.session_name.trim() : undefined,
       accountEnvId: accountEnvId || undefined
     });
+    if (packed.partitionBytes < 1024) {
+      partitionSnapshotReport("upload_failed", `partition_too_small_${packed.partitionBytes}`);
+      return { ok: false, error: `partition_too_small_${packed.partitionBytes}` };
+    }
+    if (packed.idbBytes < 64 * 1024) {
+      partitionSnapshotReport("upload_failed", `idb_too_small_${packed.idbBytes}`);
+      return { ok: false, error: `idb_too_small_${packed.idbBytes}` };
+    }
     const bytes = fs.readFileSync(file);
     // Blob 需用 Uint8Array；直接塞 Node Buffer 在部分 Electron/fetch 下会发坏包。
     const form = new FormData();
@@ -2278,6 +2353,7 @@ async function uploadWaPartitionSnapshotRemote(
         partition_key: partitionKey,
         bytes: packed.bytes,
         partition_bytes: packed.partitionBytes,
+        idb_bytes: packed.idbBytes,
         no_chat_text_logged: true
       });
       return { ok: true };
@@ -2322,6 +2398,14 @@ async function uploadTgPartitionSnapshotRemote(
   if (!token) return { ok: false, error: "missing_access_token" };
 
   const accountEnvId = typeof raw.account_env_id === "string" ? raw.account_env_id.trim() : "";
+  const fingerprint =
+    raw.fingerprint && typeof raw.fingerprint === "object"
+      ? (raw.fingerprint as Record<string, unknown>)
+      : null;
+  if (!fingerprint || typeof fingerprint.os !== "string" || !String(fingerprint.os).trim()) {
+    partitionSnapshotReport("upload_failed", "fingerprint_required");
+    return { ok: false, error: "fingerprint_required" };
+  }
   const quiesce = raw.quiesce_views !== false;
   let tmpRoot: string | null = null;
   try {
@@ -2350,15 +2434,20 @@ async function uploadTgPartitionSnapshotRemote(
 
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hx-remote-env-bundle-"));
     const file = path.join(tmpRoot, "snapshot.waenv.tgz");
-    await packTgEnvBundle(partition, file, {
-      fingerprint:
-        raw.fingerprint && typeof raw.fingerprint === "object"
-          ? (raw.fingerprint as Record<string, unknown>)
-          : null,
+    const packed = await packTgEnvBundle(partition, file, {
+      fingerprint,
       proxy: raw.proxy && typeof raw.proxy === "object" ? (raw.proxy as Record<string, unknown>) : null,
       sessionName: typeof raw.session_name === "string" ? raw.session_name.trim() : undefined,
       accountEnvId: accountEnvId || undefined
     });
+    if (packed.partitionBytes < 1024) {
+      partitionSnapshotReport("upload_failed", `partition_too_small_${packed.partitionBytes}`);
+      return { ok: false, error: `partition_too_small_${packed.partitionBytes}` };
+    }
+    if (packed.idbBytes < 64 * 1024) {
+      partitionSnapshotReport("upload_failed", `idb_too_small_${packed.idbBytes}`);
+      return { ok: false, error: `idb_too_small_${packed.idbBytes}` };
+    }
     const bytes = fs.readFileSync(file);
     const form = new FormData();
     form.append("platform", "tg");
@@ -2372,7 +2461,7 @@ async function uploadTgPartitionSnapshotRemote(
       { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form }
     );
     if (res.ok) {
-      partitionSnapshotReport("synced", "remote_upload_ok");
+      partitionSnapshotReport("synced", `remote_upload_ok_idb_${packed.idbBytes}`);
       return { ok: true };
     }
     let reason = `http_${res.status}`;
@@ -2471,7 +2560,7 @@ async function exportWaPartitionSnapshotLocal(
         sendStatus("disabled");
       }
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 500));
+    await new Promise<void>((resolve) => setTimeout(resolve, 2000));
     const packed = await packWaEnvBundle(partition, dest, {
       fingerprint: opts.fingerprint ?? null,
       proxy: opts.proxy ?? null,
@@ -3451,18 +3540,21 @@ function registerIpc(): void {
     const env = normalizeTelegramEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment", platform: "telegram" as const };
     const rawPayload = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-    // 本机 partition 尚无可用 IndexedDB 时，按 persist key 拉远端快照（协议号/跨设备恢复）。
+    // 本机尚无 TG 登录态（Local Storage auth_key）时，按 persist key 拉远端快照。
+    // 仅看 IndexedDB 会误判「已就绪」而跳过恢复。不改 WA 的 IDB 判定。
     if (!getCachedTelegramByEnvironmentHash(env.environmentHash)) {
       const localIdbBytes = partitionIndexedDbBytes(env.partition);
-      if (localIdbBytes < 1024) {
+      const authReady = partitionTelegramLocalAuthReady(env.partition);
+      if (!authReady) {
         const restored = await restorePartitionSnapshotRemote(env.partition, rawPayload, "tg");
         diagLog(restored ? "tg_open_remote_partition_restored" : "tg_open_remote_partition_miss", {
           environment_hash: env.environmentHash,
           idb_bytes: partitionIndexedDbBytes(env.partition),
+          auth_ready: partitionTelegramLocalAuthReady(env.partition),
           no_chat_text_logged: true
         });
       } else {
-        diagLog("tg_skip_cloud_partition_restore_local_indexeddb", {
+        diagLog("tg_skip_cloud_partition_restore_local_auth", {
           environment_hash: env.environmentHash,
           idb_bytes: localIdbBytes,
           no_chat_text_logged: true
@@ -3492,27 +3584,8 @@ function registerIpc(): void {
     if (!env) return { ok: false, error: "invalid_environment" };
     const runningEntry = findCachedTelegramByAccountEnvId(env.accountEnvId);
     if (!runningEntry) return { ok: false, error: "tg_environment_not_running" };
-    const quiesce = raw.quiesce_views !== false;
-    const result = await uploadTgPartitionSnapshotRemote(runningEntry.partition, { ...raw, platform: "tg" });
-    // 关视图打包后必须重开，否则界面空白且后续 5 分钟同步会丢运行态。
-    if (quiesce) {
-      try {
-        await openTelegramEnvironment({
-          tenant_id: raw.tenant_id,
-          user_id: raw.user_id,
-          role: raw.role,
-          account_env_id: env.accountEnvId,
-          partition_persist_key: runningEntry.partition.replace(/^persist:/, ""),
-          access_token: raw.access_token,
-          api_base_url: raw.api_base_url,
-          fingerprint: raw.fingerprint ?? env.fingerprint,
-          proxy: raw.proxy ?? env.proxy
-        });
-      } catch {
-        /* reopen best-effort */
-      }
-    }
-    return result;
+    // 对齐 WA：此处只上传；关视图后的重开由 TelegramHost.finally 负责，避免 main+Host 双开。
+    return uploadTgPartitionSnapshotRemote(runningEntry.partition, { ...raw, platform: "tg" });
   });
 
   ipcMain.handle("hx:tg:list-cached-environments", async () => {
@@ -3538,6 +3611,42 @@ function registerIpc(): void {
     });
   });
 
+  /** TG：选环境包并解析指纹/代理（不写入 partition；对齐 WA pick，独立 IPC，不共用 WA handler）。 */
+  ipcMain.handle("hx:tg:pick-env-bundle", async () => {
+    if (!win || win.isDestroyed()) return { ok: false, error: "main_window_unavailable" };
+    const pick = await dialog.showOpenDialog(win, {
+      title: "选择 Telegram 环境包（含指纹 + Partition）",
+      filters: [
+        { name: "会话环境包", extensions: ["waenv", "tgz", "tar", "gz"] },
+        { name: "所有文件", extensions: ["*"] }
+      ],
+      properties: ["openFile"]
+    });
+    if (pick.canceled || !pick.filePaths[0]) return { ok: true, canceled: true };
+    const sourceFile = pick.filePaths[0];
+    try {
+      const peeked = await peekEnvBundleArchive(sourceFile);
+      return {
+        ok: true,
+        path: sourceFile,
+        format: peeked.format,
+        has_fingerprint: Boolean(peeked.fingerprint && Object.keys(peeked.fingerprint).length > 0),
+        fingerprint: peeked.fingerprint,
+        proxy: peeked.proxy
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "peek_failed";
+      const reason = detail.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 120);
+      return { ok: false, error: reason || "peek_failed" };
+    }
+  });
+
+  /** TG：按协议号下载云端包并 peek（与 pick 同形，供协议号恢复走手动导入路径）。 */
+  ipcMain.handle("hx:tg:download-env-bundle", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    return downloadAndPeekRemoteEnvBundle(raw);
+  });
+
   /** 导入环境包到 TG partition（复用 WA 下载/解包逻辑，销毁 TG 视图）。 */
   ipcMain.handle("hx:tg:import-partition-snapshot", async (_e, payload: unknown) => {
     const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -3552,9 +3661,17 @@ function registerIpc(): void {
     const environmentHash = runningEntry?.environmentHash ?? env.environmentHash;
 
     if (raw.skip_if_local_ready === true) {
-      const localIdbBytes = partitionIndexedDbBytes(actualPartition);
-      if (localIdbBytes >= 1024) {
-        return { ok: true, skipped: true, idb_bytes: localIdbBytes, partition: actualPartition };
+      // TG：以 Local Storage auth_key 为准；仅 IDB 足够仍可能未登录。不改 WA 的 IDB 判定。
+      if (partitionTelegramLocalAuthReady(actualPartition)) {
+        const localIdbBytes = partitionIndexedDbBytes(actualPartition);
+        return {
+          ok: true,
+          skipped: true,
+          idb_bytes: localIdbBytes,
+          partition: actualPartition,
+          fingerprint: raw.fingerprint && typeof raw.fingerprint === "object" ? raw.fingerprint : undefined,
+          proxy: raw.proxy && typeof raw.proxy === "object" ? raw.proxy : undefined
+        };
       }
     }
 
@@ -4304,15 +4421,33 @@ function registerIpc(): void {
       .slice(0, 12);
     let cached = cachedWaViews.get(env.environmentHash);
     if (cached && cached.fingerprintDigest !== nextDigest) {
-      diagLog("wa_environment_fingerprint_changed_rebuild", {
-        environment_hash: env.environmentHash,
-        prev_digest: cached.fingerprintDigest,
-        next_digest: nextDigest,
-        no_chat_text_logged: true
-      });
-      destroyCachedWaView(cached);
-      if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
-      cached = undefined;
+      // open 路径：本机同号分区已有 IndexedDB 时默认保留视图。
+      // 故意改指纹走 hx:wa:rebuild-environment；若此处因 snapshot/后端 round-trip 漂移拆视图，
+      // WA 会把已登录分区当成新设备（协议号同机恢复 + Host 二次 open 均会踩中）。
+      const localReady = partitionIndexedDbBytes(env.partition) >= 1024;
+      if (localReady) {
+        diagLog("wa_environment_fingerprint_mismatch_preserved", {
+          environment_hash: env.environmentHash,
+          prev_digest: cached.fingerprintDigest,
+          next_digest: nextDigest,
+          account_env_id: env.accountEnvId,
+          preserve_flag: rawPayload.preserve_logged_in_partition === true,
+          no_chat_text_logged: true
+        });
+        cached.accountEnvId = env.accountEnvId;
+      } else {
+        diagLog("wa_environment_fingerprint_changed_rebuild", {
+          environment_hash: env.environmentHash,
+          prev_digest: cached.fingerprintDigest,
+          next_digest: nextDigest,
+          no_chat_text_logged: true
+        });
+        destroyCachedWaView(cached);
+        if (currentWaEnvironmentHash === env.environmentHash) setCurrentWaView(null);
+        cached = undefined;
+      }
+    } else if (cached) {
+      cached.accountEnvId = env.accountEnvId;
     }
     // 本机 partition 尚无可用 IndexedDB 时，按 persist key 拉远端快照（协议号/跨设备恢复）。
     // 本地环境包刚导入后 idb 已足够，不会走远端覆盖。
@@ -4609,6 +4744,12 @@ function registerIpc(): void {
     }
   });
 
+  /** WA：按协议号下载云端包并 peek（与 pick 同形，供协议号恢复走手动导入路径）。 */
+  ipcMain.handle("hx:wa:download-env-bundle", async (_e, payload: unknown) => {
+    const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    return downloadAndPeekRemoteEnvBundle(raw);
+  });
+
   /** 手动从本地环境包/partition 快照导入到当前会话（对齐 example sessions:create-from-import）。 */
   ipcMain.handle("hx:wa:import-partition-snapshot", async (_e, payload: unknown) => {
     const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -4626,7 +4767,20 @@ function registerIpc(): void {
     if (raw.skip_if_local_ready === true) {
       const localIdbBytes = partitionIndexedDbBytes(actualPartition);
       if (localIdbBytes >= 1024) {
-        return { ok: true, skipped: true, idb_bytes: localIdbBytes, partition: actualPartition };
+        diagLog("wa_partition_import_skipped_local_ready", {
+          partition: actualPartition,
+          idb_bytes: localIdbBytes,
+          no_chat_text_logged: true
+        });
+        return {
+          ok: true,
+          skipped: true,
+          idb_bytes: localIdbBytes,
+          partition: actualPartition,
+          // 透传渲染层已种子的指纹，避免 skip 后丢失源配置。
+          fingerprint: raw.fingerprint && typeof raw.fingerprint === "object" ? raw.fingerprint : undefined,
+          proxy: raw.proxy && typeof raw.proxy === "object" ? raw.proxy : undefined
+        };
       }
     }
 
@@ -4646,6 +4800,11 @@ function registerIpc(): void {
         typeof raw.access_token === "string" ? raw.access_token.trim() : (mainProcessAccessToken || "").trim();
       if (!token) return { ok: false, error: "missing_access_token" };
       partitionSnapshotReport("downloading");
+      diagLog("wa_partition_remote_download_start", {
+        partition_key: remotePartitionKey,
+        api_base: loginStateApiBase(raw).replace(/\/+$/, ""),
+        no_chat_text_logged: true
+      });
       try {
         const response = await fetch(
           `${loginStateApiBase(raw)}/session-env/partition-snapshots/${encodeURIComponent(remotePartitionKey)}`,

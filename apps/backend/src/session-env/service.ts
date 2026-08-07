@@ -515,8 +515,17 @@ export async function createEnvironment(
 
   const clone = await resolveProtocolClone(prisma, tenantId, userId, input.protocol);
   if (!clone.ok) return clone;
-  const fingerprint = clone.fingerprint ?? input.fingerprint;
-  const proxy = clone.proxy ?? input.proxy;
+  // 桌面端协议号恢复会先带种子指纹；有可用 os 时优先用客户端，避免 registry 旧快照覆盖包内指纹。
+  const inputFp = input.fingerprint;
+  const fingerprint =
+    inputFp && typeof inputFp === "object" && typeof inputFp.os === "string" && inputFp.os.trim()
+      ? inputFp
+      : clone.fingerprint ?? input.fingerprint;
+  const inputPx = input.proxy;
+  const proxy =
+    inputPx && typeof inputPx === "object" && typeof inputPx.enabled === "boolean"
+      ? inputPx
+      : clone.proxy ?? input.proxy;
   const protocol = clone.protocol ?? input.protocol;
 
   let partitionRandomKey = normalizePartitionRandomKey(input.partition_random_key);
