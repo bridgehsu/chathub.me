@@ -357,10 +357,10 @@ function TxtFilePreview({ src }: { src: string }) {
 function MediaDetail({ media }: { media: BodyMedia }) {
   if (media.kind === "text") return <div style={{ whiteSpace: "pre-wrap" }}>{media.text}</div>;
   if (media.kind === "image") {
-    return <img src={media.src} alt={media.label} style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "0 auto" }} />;
+    return <img src={media.src} alt={media.label} style={{ maxWidth: "100%", maxHeight: "calc(50vh - 140px)", display: "block", margin: "0 auto" }} />;
   }
   if (media.kind === "video") {
-    return <video src={media.src} controls style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "0 auto" }} />;
+    return <video src={media.src} controls style={{ maxWidth: "100%", maxHeight: "calc(50vh - 140px)", display: "block", margin: "0 auto" }} />;
   }
   if (media.kind === "audio") {
     return <audio src={media.src} controls style={{ width: "100%" }} />;
@@ -379,9 +379,9 @@ function MediaDetail({ media }: { media: BodyMedia }) {
       </a>
       {canPreview ? null : <div className="hx-page-sub">此文件类型暂不支持在线预览，请下载后查看。</div>}
       {isTxt ? <TxtFilePreview src={media.src} /> : null}
-      {isPdf ? <iframe title={name} src={media.src} style={{ width: "100%", height: "60vh", border: "1px solid var(--hx-border-subtle)" }} /> : null}
+      {isPdf ? <iframe title={name} src={media.src} style={{ width: "100%", height: "calc(50vh - 170px)", border: "1px solid var(--hx-border-subtle)" }} /> : null}
       {/\.(png|jpe?g|gif|webp|bmp)$/i.test(name) || media.mime.startsWith("image/") ? (
-        <img src={media.src} alt={name} style={{ maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "12px auto 0" }} />
+        <img src={media.src} alt={name} style={{ maxWidth: "100%", maxHeight: "calc(50vh - 170px)", display: "block", margin: "12px auto 0" }} />
       ) : null}
     </div>
   );
