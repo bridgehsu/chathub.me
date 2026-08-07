@@ -281,7 +281,9 @@ export const TelegramHost = ({
         ...snapshotPayload,
         partition_persist_key: persistNameFromPartitionRandomKey(backendKey, "telegram"),
         access_token: apiClient.tokens.getAccess() || undefined,
-        api_base_url: archiveApiBaseUrl()
+        api_base_url: archiveApiBaseUrl(),
+        // 查看协议号时不销毁 TG 视图，只 flush 数据后直接打包上传，避免视图重建导致黑屏。
+        quiesce_views: false
       });
       if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
       setPartitionSnapshotState("synced");
@@ -295,18 +297,9 @@ export const TelegramHost = ({
           : reason
       );
       setProtocolModalPhase("error");
-    } finally {
-      // 弹窗仍在展示时就在后台重建视图（预热加载），让用户看协议号的几秒内 TG 完成加载。
-      // openEnvironment 内部会 setVisible(true)，紧跟 setVisible(false) 把它压回后台。
-      // 弹窗关闭后 viewVisible 变 true → useTgNativeView setVisible(true) 露出已加载的页面。
-      try {
-        await tg?.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
-        tg?.setVisible?.(false);
-      } catch {
-        /* best-effort */
-      }
     }
-  }, [tg, accountEnvId, persistKey, snapshotPayload, getOpenEnvPayload]);
+    // quiesce_views: false → 视图从未被销毁，无需重建，弹窗关闭后 viewVisible=true 自然露出。
+  }, [tg, accountEnvId, persistKey, snapshotPayload]);
 
   const exportPartitionSnapshotNow = useCallback(async () => {
     if (!tg?.exportPartitionSnapshot) {
