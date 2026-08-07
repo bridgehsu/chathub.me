@@ -74,12 +74,13 @@ export function useTgNativeView(opts: {
       return;
     }
     lastBoundsRef.current = null;
-    syncNativeBounds(true);
-    const clearRetries = scheduleBoundsRetries(
-      () => syncNativeBounds(true),
-      [50, 200, 800],
-      () => visibleRef.current
-    );
+    // setVisible 后再校 bounds，并多段重试，避免抽屉关闭瞬间 region 尺寸未稳定 / IPC 乱序
+    const sync = () => {
+      if (!visibleRef.current) return;
+      syncNativeBounds(true);
+    };
+    sync();
+    const clearRetries = scheduleBoundsRetries(sync, [50, 200, 500, 800, 1600], () => visibleRef.current);
     const onWinResize = () => syncNativeBounds();
     const ro = new ResizeObserver(() => syncNativeBounds());
     if (regionRef.current) ro.observe(regionRef.current);
@@ -108,6 +109,24 @@ export function useTgNativeView(opts: {
       clearRetries();
     };
   }, [toolsOpen, expanded, tg, nativeViewVisible, syncNativeBounds]);
+
+  // 外壳主题切换后：强制重新露出并校准 bounds（主进程也会 restore，这里双保险）
+  useLayoutEffect(() => {
+    if (!tg || !nativeViewVisible) return;
+    const onTheme = () => {
+      tg.setVisible(true);
+      lastBoundsRef.current = null;
+      syncNativeBounds(true);
+      window.setTimeout(() => {
+        if (visibleRef.current) syncNativeBounds(true);
+      }, 250);
+      window.setTimeout(() => {
+        if (visibleRef.current) syncNativeBounds(true);
+      }, 1000);
+    };
+    window.addEventListener("hx-ui-theme-changed", onTheme);
+    return () => window.removeEventListener("hx-ui-theme-changed", onTheme);
+  }, [tg, nativeViewVisible, syncNativeBounds]);
 
   return { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen };
 }

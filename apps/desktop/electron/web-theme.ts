@@ -206,14 +206,14 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
   const dark = ${dark ? "true" : "false"};
   const mode = dark ? "night" : "day";
   const hxMode = dark ? "dark" : "light";
-  let shouldReload = false;
+  let themeChanged = false;
   let via = "dom";
   try {
     const prev = localStorage.getItem("theme");
     localStorage.setItem("theme", mode);
     localStorage.setItem("tg_force_theme", mode);
     localStorage.setItem("hx_ui_theme", hxMode);
-    if (prev !== mode) shouldReload = true;
+    if (prev !== mode) themeChanged = true;
   } catch (e) {}
   try {
     const html = document.documentElement;
@@ -230,10 +230,10 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
     try {
       const tc = window.themeController;
       if (tc) {
-        if (typeof tc.setTheme === "function") { tc.setTheme(mode); shouldReload = true; via = "themeController"; }
-        else if (typeof tc.switchTheme === "function") { tc.switchTheme(mode); shouldReload = true; via = "themeController"; }
-        else if (typeof tc.setNightTheme === "function") { tc.setNightTheme(dark); shouldReload = true; via = "themeController"; }
-        else if (typeof tc.applyTheme === "function") { tc.applyTheme(mode); shouldReload = true; via = "themeController"; }
+        if (typeof tc.setTheme === "function") { tc.setTheme(mode); via = "themeController"; }
+        else if (typeof tc.switchTheme === "function") { tc.switchTheme(mode); via = "themeController"; }
+        else if (typeof tc.setNightTheme === "function") { tc.setNightTheme(dark); via = "themeController"; }
+        else if (typeof tc.applyTheme === "function") { tc.applyTheme(mode); via = "themeController"; }
       }
     } catch (e) {}
     try {
@@ -242,18 +242,18 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
         const settings = Array.isArray(store) ? store[0] : store;
         const set = Array.isArray(store) ? store[1] : null;
         if (settings && typeof settings === "object") {
-          if (settings.theme !== mode) shouldReload = true;
+          if (settings.theme !== mode) themeChanged = true;
           if ("theme" in settings) settings.theme = mode;
           if ("isNightTheme" in settings) settings.isNightTheme = dark;
         }
         if (typeof set === "function") {
-          try { set({ theme: mode, isNightTheme: dark }); shouldReload = true; via = "useAppSettings"; } catch (e2) {}
+          try { set({ theme: mode, isNightTheme: dark }); via = "useAppSettings"; } catch (e2) {}
         }
       }
     } catch (e) {}
     try {
       if (window.rootScope && window.rootScope.settings) {
-        if (window.rootScope.settings.theme !== mode) shouldReload = true;
+        if (window.rootScope.settings.theme !== mode) themeChanged = true;
         window.rootScope.settings.theme = mode;
       }
     } catch (e) {}
@@ -262,7 +262,6 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
       const asm = managers && managers.appStateManager;
       if (asm && typeof asm.pushToState === "function") {
         asm.pushToState("settings", { theme: mode });
-        shouldReload = true;
         via = "appStateManager";
       }
     } catch (e) {}
@@ -275,18 +274,19 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
   try { setTimeout(applyControllers, 200); } catch (e) {}
   try {
     const htmlNight = !!(document.documentElement && document.documentElement.classList.contains("night"));
-    if (htmlNight !== dark) shouldReload = true;
+    if (htmlNight !== dark) themeChanged = true;
   } catch (e) {}
+  // 仅在主题实际变化时 reload；避免每次注入都 shouldReload=true 把 WebUI 刷成白屏
   try {
     var token = "hx_tg_theme_v2:" + hxMode;
     var last = sessionStorage.getItem("hx_tg_theme_v2");
-    if (shouldReload && last !== token) {
+    if (themeChanged && last !== token) {
       sessionStorage.setItem("hx_tg_theme_v2", token);
       setTimeout(function(){ try { location.reload(); } catch (eR) {} }, 180);
-    } else if (!shouldReload) {
+    } else {
       sessionStorage.setItem("hx_tg_theme_v2", token);
     }
   } catch (eReload) {}
-  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: shouldReload };
+  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: themeChanged };
 })()`;
 }

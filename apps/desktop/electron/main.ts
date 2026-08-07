@@ -107,6 +107,8 @@ import {
   isTelegramEnabled,
   listTelegramWebContents,
   applyTelegramWebTheme,
+  restoreTelegramNativeView,
+  ensureTelegramView,
   getActiveTelegramWebContents,
   getCurrentTgAccountEnvId,
   tgEnsureMediaButtons,
@@ -300,10 +302,8 @@ async function applyPreferredThemeToAllHosts(theme: HxWebTheme): Promise<{ ok: t
     if (!wc || wc.isDestroyed()) continue;
     void applyPrefersColorScheme(wc, theme);
   }
-  for (const wc of listTelegramWebContents()) {
-    if (wc.isDestroyed()) continue;
-    void applyPrefersColorScheme(wc, theme);
-  }
+  // 注意：不要对 TG attach CDP debugger。TG 主题走 buildTelegramThemeInjection，
+  // debugger + location.reload 叠加极易 render-process-gone，销毁 WebContentsView 后变成 tg_view_not_ready。
   applyThemeToAllCachedWaViews(theme);
   applyTelegramWebTheme(theme);
   const bg = webThemeViewBackground(theme);
@@ -3275,15 +3275,21 @@ function registerIpc(): void {
     }
     const result = await applyPreferredThemeToAllHosts(theme);
     diagLog("ui_theme_set", { theme: result.theme, no_chat_text_logged: true });
-    // 再延迟补打一轮（等菜单关闭、视图重新可见后 webpack 更稳）
+    // 主题切换后立刻把 TG 挂回可见区（reload 前先保住 bounds）
+    restoreTelegramNativeView("ui_theme_set");
+    // 再延迟补打一轮（等菜单关闭、TG reload 完成后再挂回，避免白屏）
     setTimeout(() => {
       applyThemeToAllCachedWaViews(theme);
       applyTelegramWebTheme(theme);
+      restoreTelegramNativeView("ui_theme_set_400");
     }, 400);
     setTimeout(() => {
       applyThemeToAllCachedWaViews(theme);
       applyTelegramWebTheme(theme);
+      restoreTelegramNativeView("ui_theme_set_1600");
     }, 1600);
+    // TG location.reload 约 180ms；再补一刀确保 WebContentsView 仍盖住聊天区
+    setTimeout(() => restoreTelegramNativeView("ui_theme_set_after_reload"), 900);
     return result;
   });
 
@@ -3441,6 +3447,15 @@ function registerIpc(): void {
       error: result.error,
       platform: "telegram" as const
     };
+  });
+
+  // 回到 TG 会话：视图不存在/已销毁则重建；存在则强制露出（渲染层 setVisible 触发时兜底）
+  ipcMain.handle("hx:tg:ensure", async (_e, payload: unknown) => {
+    try {
+      return await ensureTelegramView(payload);
+    } catch (e) {
+      return { ok: false, error: String(e).slice(0, 120) };
+    }
   });
 
   ipcMain.handle("hx:tg:sync-partition-snapshot", async (_e, payload: unknown) => {

@@ -513,10 +513,12 @@ declare global {
       error?: string;
       platform?: string;
     }>;
+    /** 回到 TG 会话时调用：不存在则重建，存在则强制露出（防白屏） */
+    ensure?(env: HxWaEnvironment): Promise<{ ok?: boolean; error?: string }>;
     closeEnvironment(input?: { account_env_id?: string }): Promise<{ ok?: boolean }>;
     setBounds(r: HxBounds): void;
     setVisible(v: boolean): void;
-    reload(): Promise<{ ok: boolean } | void> | void;
+    reload(): Promise<{ ok?: boolean; error?: string; needs_reopen?: boolean } | void> | void;
     getStatus(): Promise<{
       state: string;
       urlHost: string;

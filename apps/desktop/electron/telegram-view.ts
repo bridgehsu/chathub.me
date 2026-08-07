@@ -137,6 +137,8 @@ let tgView: WebContentsView | null = null;
 let tgBoundsEpoch = 0;
 /** 渲染进程最近一次有效区域（hide 会写成 -10000，show 时需恢复） */
 let lastGoodTgBounds: { x: number; y: number; width: number; height: number } | null = null;
+/** 隐藏态收到的正尺寸 bounds（setVisible(true) 前到达时暂存，避免抽屉关闭后白屏） */
+let pendingTgBounds: { x: number; y: number; width: number; height: number } | null = null;
 /** 渲染进程最近一次期望可见性（抽屉/弹层会请求 false） */
 let tgViewDesiredVisible = false;
 /** TTS 发送期间强制露出 TG，避免弹层 setVisible(false) 打断 sendFile */
@@ -404,6 +406,8 @@ export function applyTelegramWebTheme(theme: HxWebTheme = getPreferredWebTheme()
     }
     void wc.executeJavaScript(js, true).catch(() => undefined);
   }
+  // 主题注入可能触发 TG reload；立刻按期望可见性把视图挂回，避免白屏占位。
+  restoreTelegramNativeView("theme_apply");
 }
 
 /** 仍存活的 TG WebContentsView（定时上传用）。 */
@@ -646,6 +650,10 @@ async function createTelegramView(
       void wc
         .executeJavaScript(buildTelegramThemeInjection(getPreferredWebTheme()), true)
         .catch(() => undefined);
+      // 主题切换触发的 reload：页面好了立刻按期望可见性恢复原生层，避免壳层白底露出来
+      if (currentTgEnvironmentHash === environmentHash) {
+        restoreTelegramNativeView("tg_did_finish_load");
+      }
       void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
         const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
         depsRef?.diagLog("tg_ui_probe", {
@@ -672,12 +680,19 @@ async function createTelegramView(
       sendCurrentStatus("error");
     });
     wc.on("render-process-gone", (_e, details) => {
-      depsRef?.diagLog("tg_render_gone", { reason: details.reason });
+      depsRef?.diagLog("tg_render_gone", {
+        reason: details.reason,
+        exit_code: typeof details.exitCode === "number" ? details.exitCode : -1,
+        no_chat_text_logged: true
+      });
       const wasCurrent = currentTgEnvironmentHash === environmentHash || tgView === view;
       const live = cachedTgViews.get(environmentHash);
       if (live && live.view === view) destroyCachedTgView(live, { crashed: true });
       else if (wasCurrent) setCurrentTgView(null);
-      if (wasCurrent) sendTgStatus("crashed");
+      if (wasCurrent) {
+        // 明确告诉渲染层：视图已毁，需 openEnvironment 重建（reload 不够）
+        sendTgStatus("crashed");
+      }
     });
     wc.on("page-title-updated", () => {
       if (currentTgEnvironmentHash !== environmentHash) return;
@@ -713,6 +728,11 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
   }
 
   let entry = cachedTgViews.get(env.environmentHash) ?? null;
+  // 已销毁的旧视图必须重建（render-process-gone 后 cache 仍可能有残留）
+  if (entry && entry.view.webContents.isDestroyed()) {
+    destroyCachedTgView(entry);
+    entry = null;
+  }
   if (!entry) {
     entry = await createTelegramView(
       env.partition,
@@ -728,6 +748,19 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
   setCurrentTgView(entry);
   entry.lastActivatedAt = Date.now();
   entry.accountEnvId = env.accountEnvId;
+  // 打开/重建即视为「当前需要可见」：直接用缓存 bounds 或 pending 恢复，避免还停在 -10000
+  const wantBounds = pendingTgBounds || lastGoodTgBounds;
+  pendingTgBounds = null;
+  tgViewDesiredVisible = true;
+  try {
+    if (wantBounds) {
+      safeTgViewSetBounds(entry.view, wantBounds);
+      lastGoodTgBounds = { ...wantBounds };
+    }
+    safeTgViewSetVisible(entry.view, true);
+  } catch {
+    /* ignore */
+  }
   try {
     if (!entry.view.webContents.isDestroyed()) {
       // 布局策略变更时硬刷，清掉历次 insertCSS（宽屏残留会导致无顶栏/无气泡）
@@ -750,30 +783,62 @@ export function setTelegramBounds(
   opts?: { epoch?: number | null }
 ): { ok: boolean } {
   if (opts?.epoch != null && opts.epoch !== tgBoundsEpoch) return { ok: false };
-  if (!isCurrentTgViewLive() || !tgView) return { ok: false };
-  // 隐藏态忽略正尺寸 bounds，防止销毁/抽屉后迟到同步再次碰原生视图
+  const offscreen =
+    bounds.x <= -1000 || bounds.y <= -1000 || bounds.width < 32 || bounds.height < 32;
+
+  // 隐藏态：正尺寸先记住，等 setVisible(true) 再上屏（避免 IPC 顺序导致 bounds 被丢弃后永远停在 -10000）
   if (!tgViewDesiredVisible && !tgTtsSendForceVisible) {
-    if (bounds.width >= 32 && bounds.height >= 32 && bounds.x > -1000 && bounds.y > -1000) {
+    if (!offscreen) {
+      lastGoodTgBounds = { ...bounds };
+      pendingTgBounds = { ...bounds };
       return { ok: false };
     }
+    // offscreen 复位：仅当仍有存活当前视图时落地
+    if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+    safeTgViewSetBounds(tgView, bounds);
+    return { ok: true };
   }
+
+  if (!isCurrentTgViewLive() || !tgView) {
+    if (!offscreen) {
+      lastGoodTgBounds = { ...bounds };
+      pendingTgBounds = { ...bounds };
+    }
+    return { ok: false };
+  }
+  // 可见态忽略迟到的 offscreen 复位
+  if (offscreen) return { ok: false };
+
   const view = tgView;
   safeTgViewSetBounds(view, bounds);
   if (!isCurrentTgViewLive()) return { ok: false };
-  if (bounds.width >= 32 && bounds.height >= 32 && bounds.x > -5000 && bounds.y > -5000) {
-    lastGoodTgBounds = { ...bounds };
-  }
+  lastGoodTgBounds = { ...bounds };
+  pendingTgBounds = null;
   return { ok: true };
 }
 
 function showCurrentTelegramView(): { ok: boolean } {
+  // 允许从 cache 恢复当前指针（hideAll / 异常路径可能只藏视图未清 desired）
+  if (!isCurrentTgViewLive()) {
+    if (currentTgEnvironmentHash) {
+      const entry = cachedTgViews.get(currentTgEnvironmentHash);
+      if (entry && !entry.view.webContents.isDestroyed()) setCurrentTgView(entry);
+    } else if (cachedTgViews.size === 1) {
+      const only = [...cachedTgViews.values()][0];
+      if (only && !only.view.webContents.isDestroyed()) setCurrentTgView(only);
+    }
+  }
   if (!isCurrentTgViewLive() || !tgView) return { ok: false };
   try {
     const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
     if (entry) attachCachedTgView(entry);
     if (!isCurrentTgViewLive() || !tgView) return { ok: false };
-    // hide 会把 bounds 甩到 -10000；显示时先恢复上次有效区域，避免漂移/空白
-    if (lastGoodTgBounds) safeTgViewSetBounds(tgView, lastGoodTgBounds);
+    const bounds = pendingTgBounds || lastGoodTgBounds;
+    pendingTgBounds = null;
+    if (bounds) {
+      safeTgViewSetBounds(tgView, bounds);
+      lastGoodTgBounds = { ...bounds };
+    }
     if (!isCurrentTgViewLive() || !tgView) return { ok: false };
     safeTgViewSetVisible(tgView, true);
     return { ok: true };
@@ -783,7 +848,6 @@ function showCurrentTelegramView(): { ok: boolean } {
 }
 
 function hideCurrentTelegramView(): { ok: boolean } {
-  tgBoundsEpoch += 1;
   if (!isCurrentTgViewLive() || !tgView) return { ok: false };
   const view = tgView;
   const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
@@ -802,6 +866,46 @@ function hideCurrentTelegramView(): { ok: boolean } {
       }
     }
   }
+  return { ok: true };
+}
+
+/**
+ * 主题切换 / 抽屉关闭 / WebUI reload 后把当前 TG 视图重新挂回可见区域。
+ * 不改变 tgViewDesiredVisible；仅在渲染层期望可见时恢复。
+ */
+export function restoreTelegramNativeView(reason = "restore"): { ok: boolean } {
+  if (!tgViewDesiredVisible && !tgTtsSendForceVisible) return { ok: false };
+  const out = showCurrentTelegramView();
+  depsRef?.diagLog("tg_native_view_restored", {
+    reason,
+    ok: out.ok,
+    has_last_bounds: Boolean(lastGoodTgBounds),
+    has_pending_bounds: Boolean(pendingTgBounds),
+    no_chat_text_logged: true
+  });
+  return out;
+}
+
+/** 回到 TG 会话：视图不存在/已销毁则重建；存在则强制露出（渲染层聚焦/点会话时调用）。 */
+export async function ensureTelegramView(payload: unknown): Promise<{ ok: boolean; error?: string }> {
+  const env = normalizeTelegramEnvironmentPayload(payload);
+  if (!env) return { ok: false, error: "invalid_environment" };
+  const cached = cachedTgViews.get(env.environmentHash);
+  if (!cached || cached.view.webContents.isDestroyed()) {
+    return openTelegramEnvironment(payload);
+  }
+  // 已有存活视图：attach + 恢复 bounds + setVisible
+  attachCachedTgView(cached);
+  setCurrentTgView(cached);
+  tgViewDesiredVisible = true;
+  const bounds = pendingTgBounds || lastGoodTgBounds;
+  pendingTgBounds = null;
+  if (bounds) {
+    safeTgViewSetBounds(cached.view, bounds);
+    lastGoodTgBounds = { ...bounds };
+  }
+  safeTgViewSetVisible(cached.view, true);
+  sendTgStatus(resolveTgViewState(cached, cached.view.webContents));
   return { ok: true };
 }
 
@@ -829,6 +933,7 @@ export function setTelegramVisible(visible: boolean): { ok: boolean } {
 /** 切换到 WA 时调用：隐藏全部 TG 视图 */
 export function hideAllTelegramViews(): void {
   tgBoundsEpoch += 1;
+  tgViewDesiredVisible = false;
   for (const entry of cachedTgViews.values()) hideCachedTgView(entry);
   if (isCurrentTgViewLive() && tgView) safeTgViewSetVisible(tgView, false);
 }
@@ -838,12 +943,14 @@ export function getTelegramStatus(): TgViewStatus {
   return buildStatus(entry);
 }
 
-export function reloadTelegram(): { ok: boolean } {
+export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: boolean } {
   const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) ?? null : null;
   const view = entry?.view ?? tgView;
   if (!view || view.webContents.isDestroyed()) {
-    depsRef?.diagLog("tg_reload_skip", { reason: "no_view", no_chat_text_logged: true });
-    return { ok: false };
+    // 视图已销毁（常见：主题切换触发 render-process-gone）——需 openEnvironment 重建，单靠 loadURL 无效
+    depsRef?.diagLog("tg_reload_skip", { reason: "no_view", needs_reopen: true, no_chat_text_logged: true });
+    sendTgStatus("disabled");
+    return { ok: false, error: "tg_view_not_ready", needs_reopen: true };
   }
   try {
     if (entry) {
@@ -851,7 +958,15 @@ export function reloadTelegram(): { ok: boolean } {
       attachCachedTgView(entry);
       setCurrentTgView(entry);
     }
-    view.setVisible(true);
+    // 重新加载时强制按「期望可见」恢复 bounds，避免停在 hide 的 -10000 白屏
+    tgViewDesiredVisible = true;
+    const bounds = pendingTgBounds || lastGoodTgBounds;
+    pendingTgBounds = null;
+    if (bounds) {
+      safeTgViewSetBounds(view, bounds);
+      lastGoodTgBounds = { ...bounds };
+    }
+    safeTgViewSetVisible(view, true);
     // 与 WA 一致：blank/chrome-error 上 soft reload 常无效，强制回到 TG 入口
     void view.webContents.loadURL(telegramPlugin.url);
     depsRef?.diagLog("tg_reload", { hard: true, no_chat_text_logged: true });
@@ -859,7 +974,7 @@ export function reloadTelegram(): { ok: boolean } {
     return { ok: true };
   } catch (e) {
     depsRef?.diagLog("tg_reload_error", { error: String(e).slice(0, 120), no_chat_text_logged: true });
-    return { ok: false };
+    return { ok: false, error: String(e).slice(0, 120) };
   }
 }
 

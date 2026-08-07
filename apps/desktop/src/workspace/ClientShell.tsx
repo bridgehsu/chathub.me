@@ -797,6 +797,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     }
   }, [waMode, overlayOpen, activePlatform]);
 
+  // 抽屉/弹层关闭后强制露出当前平台原生层（Host active 也会 setVisible，这里防 IPC 竞态漏恢复）
+  useLayoutEffect(() => {
+    if (!waMode || overlayOpen || !hasSelectedSession) return;
+    if (activePlatform === "telegram") {
+      window.hx?.tg?.setVisible?.(true);
+    } else {
+      window.hx?.wa?.setVisible?.(true);
+    }
+  }, [waMode, overlayOpen, activePlatform, hasSelectedSession]);
+
   // 平台互斥：切到 TG 时强制藏 WA（反之亦然），避免残留 WebContentsView 盖住对方
   useLayoutEffect(() => {
     if (!waMode || overlayOpen) return;

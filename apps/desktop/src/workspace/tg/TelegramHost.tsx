@@ -112,6 +112,22 @@ export const TelegramHost = ({
     [user.tenant_id, user.user_id, user.role, envId, partitionFields, fingerprint, proxy]
   );
 
+  /** 回到 TG 会话：强制确保原生视图存在且可见（主题切换/抽屉/崩溃后兜底，防白屏） */
+  const ensureNativeView = useCallback(() => {
+    const ensure = tg?.ensure;
+    const open = tg?.openEnvironment;
+    const token = apiClient.tokens.getAccess() || undefined;
+    const payload = getOpenEnvPayload(token);
+    if (ensure) {
+      void ensure(payload).catch(() => {
+        void open?.(payload).catch(() => undefined);
+      });
+    } else if (open) {
+      void open(payload).catch(() => undefined);
+    }
+    tg?.setVisible?.(true);
+  }, [tg, getOpenEnvPayload]);
+
   useTgOpenLifecycle({
     tg: envId ? tg : undefined,
     user,
@@ -145,6 +161,59 @@ export const TelegramHost = ({
     void tg.getStatus().then(setStatus);
     return tg.onStatus(setStatus);
   }, [tg]);
+
+  // 只要有会话、当前要显示：周期性确认原生视图真的活着且可见（崩溃/主题切换后自动救回）
+  useEffect(() => {
+    if (!tg || !envId || !persistKey || !viewVisible) return;
+    const tick = () => {
+      void tg.getStatus().then((s) => {
+        if (!s || typeof s !== "object") return;
+        const st = (s as { state?: string }).state;
+        if (st === "crashed" || st === "disabled") {
+          ensureNativeView();
+        }
+      });
+    };
+    tick();
+    const timer = window.setInterval(tick, 4000);
+    return () => window.clearInterval(timer);
+  }, [tg, envId, persistKey, viewVisible, ensureNativeView]);
+
+  // 主题切换等导致 guest crash 后：自动 openEnvironment 重建（纯 reload 无效）
+  useEffect(() => {
+    if (!tg || !envId || !persistKey) return;
+    if (status.state !== "crashed") return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        if (cancelled) return;
+        setArchiveHint({ message: "Telegram 视图异常，正在自动重建…" });
+        const token = apiClient.tokens.getAccess() || undefined;
+        const opened = await tg.openEnvironment(getOpenEnvPayload(token));
+        if (cancelled) return;
+        if (opened?.opened) {
+          resetBoundsCache();
+          if (viewVisible) {
+            tg.setVisible(true);
+            syncNativeBounds(true);
+          }
+          setStatus(await tg.getStatus());
+          setArchiveHint(null);
+          void safety.refreshSafety();
+        } else {
+          setArchiveHint({
+            message: `自动重建失败：${opened?.error || "open_failed"}。请点「重新加载」。`
+          });
+        }
+      })();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // 仅在 crashed 时尝试重建
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tg, envId, persistKey, status.state, viewVisible]);
 
   const snapshotPayload = useMemo(
     () => ({
@@ -273,19 +342,42 @@ export const TelegramHost = ({
     if (!tg) return;
     void (async () => {
       setToolsOpen(false);
+      setArchiveHint({ message: "正在重新加载 Telegram…" });
       tg.setVisible(true);
       resetBoundsCache();
       syncNativeBounds(true);
-      const out = await tg.reload();
+      let out = await tg.reload();
+      // 视图已被销毁（主题切换 / render-process-gone）：必须 openEnvironment 重建
+      if (!out?.ok) {
+        const token = apiClient.tokens.getAccess() || undefined;
+        const opened = await tg.openEnvironment(getOpenEnvPayload(token));
+        if (opened?.opened) {
+          out = { ok: true };
+          resetBoundsCache();
+          tg.setVisible(true);
+          syncNativeBounds(true);
+          setArchiveHint(null);
+        } else {
+          setArchiveHint({
+            message: `Telegram 视图已失效，重建失败：${opened?.error || "open_failed"}。请切换会话后再试。`
+          });
+        }
+      }
       void tg.getStatus().then(setStatus);
       window.setTimeout(() => {
         tg.setVisible(true);
         resetBoundsCache();
         syncNativeBounds(true);
         void tg.getStatus().then(setStatus);
+        void safety.refreshSafety();
+        void safety.refreshArchiveTrace();
       }, 400);
       if (out && typeof out === "object" && (out as { ok?: boolean }).ok === false) {
-        setArchiveHint({ message: "重新加载失败：Telegram 视图未就绪，请切换环境后重试" });
+        setArchiveHint({
+          message: "重新加载失败：Telegram 视图未就绪。请切换到其它会话再切回来，或点击重新加载重试。"
+        });
+      } else if (out?.ok) {
+        setArchiveHint(null);
       }
     })();
   };

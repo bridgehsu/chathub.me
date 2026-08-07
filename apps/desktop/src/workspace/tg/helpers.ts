@@ -27,5 +27,11 @@ export const applyTgArchiveStartResult = (
     return;
   }
   const err = String(result?.error || "").trim();
+  if (err.includes("tg_view_not_ready")) {
+    setArchiveHint({
+      message: "Telegram 视图已失效（可能被主题切换打断）。请点「重新加载」重建会话窗口。"
+    });
+    return;
+  }
   setArchiveHint({ message: err || "归档启动失败" });
 };

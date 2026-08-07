@@ -78,7 +78,11 @@ export function ThemeSettings() {
   const choose = (next: HxUiTheme) => {
     setUiTheme(next);
     setTheme(next);
-    void syncNativeHosts(next);
+    void (async () => {
+      await syncNativeHosts(next);
+      // 通知 WA/TG Host 重新校准原生层 bounds（避免主题切换后聊天区白屏）
+      window.dispatchEvent(new CustomEvent("hx-ui-theme-changed", { detail: { theme: next } }));
+    })();
     setOpen(false);
   };
 

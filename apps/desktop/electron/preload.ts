@@ -232,6 +232,8 @@ const presence = {
 /** Telegram Phase 1：登录容器 + 入站翻译（无 Send Guard / 归档） */
 const tg = {
   openEnvironment: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:open-environment", env),
+  /** 回到当前 TG 会话时调用：不存在则重建，存在则强制露出（防白屏） */
+  ensure: (env: WaEnvironment) => ipcRenderer.invoke("hx:tg:ensure", env),
   closeEnvironment: (input?: { account_env_id?: string }) => ipcRenderer.invoke("hx:tg:close-environment", input || {}),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:tg:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:tg:set-visible", v),

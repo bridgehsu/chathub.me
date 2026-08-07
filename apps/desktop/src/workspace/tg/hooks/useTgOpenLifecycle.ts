@@ -95,6 +95,14 @@ export function useTgOpenLifecycle(opts: {
         api_base_url: archiveApiBaseUrl()
       })) as ArchiveTraceStartResult;
       if (!cancelled) applyTgArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
+      // 视图已毁：抬成 crashed，让 Host 自动 openEnvironment 重建
+      if (
+        !cancelled &&
+        !traceResult?.ok &&
+        String(traceResult?.error || "").includes("tg_view_not_ready")
+      ) {
+        setStatus((s) => ({ ...s, state: "crashed" }));
+      }
     };
 
     const accessTokenForOpen = apiClient.tokens.getAccess() || "";
