@@ -79,6 +79,20 @@ CREATE TABLE "account_envs" (
 );
 
 -- CreateTable
+CREATE TABLE "protocol_env_registries" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "protocol_code_hash" TEXT NOT NULL,
+    "owner_user_id" TEXT NOT NULL,
+    "snapshot_encrypted" TEXT,
+    "login_state_encrypted" TEXT,
+    "config_encrypted" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "protocol_env_registries_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "protocol_accounts" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -425,6 +439,36 @@ CREATE TABLE "customers" (
 );
 
 -- CreateTable
+CREATE TABLE "customer_profiles" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "env_id" TEXT NOT NULL,
+    "platform" TEXT NOT NULL,
+    "conversation_ref" TEXT NOT NULL,
+    "conversation_id_enc" TEXT NOT NULL,
+    "peer_name_enc" TEXT,
+    "name" TEXT NOT NULL DEFAULT '',
+    "region" TEXT NOT NULL DEFAULT '',
+    "language" TEXT NOT NULL DEFAULT '',
+    "phone_masked" TEXT NOT NULL DEFAULT '',
+    "email_masked" TEXT NOT NULL DEFAULT '',
+    "summary" TEXT NOT NULL DEFAULT '',
+    "tags_json" TEXT NOT NULL DEFAULT '[]',
+    "recharge_history_placeholder" TEXT NOT NULL DEFAULT '',
+    "source" TEXT NOT NULL DEFAULT '',
+    "risk" TEXT NOT NULL DEFAULT '',
+    "ai_summary" TEXT NOT NULL DEFAULT '',
+    "follow_ups_json" TEXT NOT NULL DEFAULT '[]',
+    "agent_note" TEXT NOT NULL DEFAULT '',
+    "ai_init_status" TEXT NOT NULL DEFAULT 'none',
+    "ai_init_at" DATETIME,
+    "ai_init_payload_enc" TEXT,
+    "updated_by_user_id" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
+);
+
+-- CreateTable
 CREATE TABLE "assignment_state" (
     "tenant_id" TEXT NOT NULL,
     "scope_key" TEXT NOT NULL,
@@ -712,6 +756,13 @@ CREATE TABLE "media_files" (
 );
 
 -- CreateTable
+CREATE TABLE "partition_snapshot_files" (
+    "id" TEXT NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    "partition_random_key" TEXT NOT NULL,
+    "file_url" TEXT NOT NULL
+);
+
+-- CreateTable
 CREATE TABLE "tts_api_keys" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -916,6 +967,12 @@ CREATE INDEX "ix_env_owner" ON "account_envs"("owner_user_id");
 CREATE INDEX "ix_env_assignee" ON "account_envs"("assigned_user_id");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "protocol_env_registries_protocol_code_hash_key" ON "protocol_env_registries"("protocol_code_hash");
+
+-- CreateIndex
+CREATE INDEX "ix_protocol_env_registry_owner" ON "protocol_env_registries"("tenant_id", "owner_user_id");
+
+-- CreateIndex
 CREATE INDEX "ix_protocol_account_tenant_status" ON "protocol_accounts"("tenant_id", "status");
 
 -- CreateIndex
@@ -1036,6 +1093,15 @@ CREATE INDEX "ix_customer_source" ON "customers"("tenant_id", "source");
 CREATE UNIQUE INDEX "uq_customer_ref" ON "customers"("tenant_id", "platform", "external_ref_hash");
 
 -- CreateIndex
+CREATE INDEX "ix_customer_profile_platform" ON "customer_profiles"("tenant_id", "platform");
+
+-- CreateIndex
+CREATE INDEX "ix_customer_profile_env" ON "customer_profiles"("tenant_id", "env_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_customer_profile_conv" ON "customer_profiles"("tenant_id", "env_id", "platform", "conversation_ref");
+
+-- CreateIndex
 CREATE INDEX "ix_release_platform" ON "app_releases"("platform", "status");
 
 -- CreateIndex
@@ -1142,6 +1208,9 @@ CREATE INDEX "ix_media_tenant_type_status" ON "media_files"("tenant_id", "type",
 
 -- CreateIndex
 CREATE INDEX "ix_media_tenant_created" ON "media_files"("tenant_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "partition_snapshot_files_partition_random_key_key" ON "partition_snapshot_files"("partition_random_key");
 
 -- CreateIndex
 CREATE INDEX "ix_tts_api_key_tenant_enabled" ON "tts_api_keys"("tenant_id", "enabled");

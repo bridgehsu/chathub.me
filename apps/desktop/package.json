@@ -43,6 +43,7 @@
     ],
     "asar": true,
     "npmRebuild": false,
+    "afterPack": "./build/afterPack.cjs",
     "win": {
       "target": [
         {
@@ -57,7 +58,12 @@
       "target": [
         "dmg"
       ],
-      "identity": null
+      "category": "public.app-category.business",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "identity": "-"
     },
     "dmg": {
       "title": "HX-Translator-${version}",

@@ -19,6 +19,7 @@ import { TtsSettingsPage } from "../pages/TtsSettingsPage";
 import { ChatArchivePage } from "../pages/ChatArchivePage";
 import { GroupArchivePage } from "../pages/GroupArchivePage";
 import { AssignmentPage } from "../pages/AssignmentPage";
+import { CustomerProfilePage } from "../pages/CustomerProfilePage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
@@ -48,6 +49,7 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "im-chat-archive": "imChatArchive",
   "im-group-archive": "imGroupArchive",
   "assignment": "assignment",
+  "customer-profiles": "customerProfiles",
   "takeover": "takeover",
   "releases": "releases",
   "materials": "mediaFiles",
@@ -118,6 +120,7 @@ export function AdminShell() {
           {nav.active === "im-chat-archive" && caps.imChatArchive && <ChatArchivePage mode="im" />}
           {nav.active === "im-group-archive" && caps.imGroupArchive && <GroupArchivePage mode="im" />}
           {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
+          {nav.active === "customer-profiles" && caps.customerProfiles && <CustomerProfilePage />}
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}
           {nav.active === "releases" && caps.releases && <ReleasesPage />}
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}

@@ -30,6 +30,7 @@ model Tenant {
   translationUsage    TranslationUsage[]
   translationQuotaAlerts TranslationQuotaAlert[]
   protocolAccounts ProtocolAccount[]
+  protocolEnvRegistries ProtocolEnvRegistry[]
 
   @@map("tenants")
 }
@@ -131,6 +132,25 @@ model AccountEnv {
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
   @@map("account_envs")
+}
+
+// 协议号 → 分区镜像 / login-state 的独立登记处。
+// 与 AccountEnv 解耦：删除源会话不删除本表，跨设备仍可按协议号拉取。
+model ProtocolEnvRegistry {
+  id                   String   @id @default(cuid())
+  tenantId             String   @map("tenant_id")
+  protocolCodeHash     String   @unique @map("protocol_code_hash")
+  ownerUserId          String   @map("owner_user_id")
+  snapshotEncrypted    String?  @map("snapshot_encrypted") // AES: { storage_key, size_bytes, sha256, platform, created_at }
+  loginStateEncrypted  String?  @map("login_state_encrypted") // AES: { cookies, updated_at }
+  configEncrypted      String?  @map("config_encrypted") // AES: { fingerprint?, proxy? } for clone after source deleted
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, ownerUserId], map: "ix_protocol_env_registry_owner")
+  @@map("protocol_env_registries")
 }
 
 // 企业自有 WhatsApp 号码完成首次授权后生成的协议会话档案。
@@ -555,6 +575,41 @@ model Customer {
   @@map("customers")
 }
 
+// 客户画像：按租户 + 会话环境 + 平台 + 会话 id 唯一；字段与桌面 ProfilePanel 对齐。
+// AI 接入后：ai_init_status=done → 人工校准 → manual。
+model CustomerProfile {
+  id                         String    @id @default(cuid())
+  tenantId                   String    @map("tenant_id")
+  envId                      String    @map("env_id")
+  platform                   String                                // whatsapp|telegram
+  conversationRef            String    @map("conversation_ref")
+  conversationIdEnc          String    @map("conversation_id_enc")
+  peerNameEnc                String?   @map("peer_name_enc")
+  name                       String    @default("")
+  region                     String    @default("")
+  language                   String    @default("")
+  phoneMasked                String    @default("") @map("phone_masked")
+  emailMasked                String    @default("") @map("email_masked")
+  summary                    String    @default("")
+  tagsJson                   String    @default("[]") @map("tags_json")
+  rechargeHistoryPlaceholder String    @default("") @map("recharge_history_placeholder")
+  source                     String    @default("")
+  risk                       String    @default("")
+  aiSummary                  String    @default("") @map("ai_summary")
+  followUpsJson              String    @default("[]") @map("follow_ups_json")
+  agentNote                  String    @default("") @map("agent_note")
+  aiInitStatus               String    @default("none") @map("ai_init_status") // none|pending|done|manual
+  aiInitAt                   DateTime? @map("ai_init_at")
+  aiInitPayloadEnc           String?   @map("ai_init_payload_enc")
+  updatedByUserId            String?   @map("updated_by_user_id")
+  createdAt                  DateTime  @default(now()) @map("created_at")
+  updatedAt                  DateTime  @updatedAt @map("updated_at")
+  @@unique([tenantId, envId, platform, conversationRef], map: "uq_customer_profile_conv")
+  @@index([tenantId, platform], map: "ix_customer_profile_platform")
+  @@index([tenantId, envId], map: "ix_customer_profile_env")
+  @@map("customer_profiles")
+}
+
 // 顺序分配游标：每个"分配范围"一行（scopeKey = env:<id> / team:<id>，per_platform 再拼 :pf:<platform>）。
 model AssignmentState {
   tenantId  String   @map("tenant_id")
@@ -910,6 +965,16 @@ model MediaFile {
   @@index([tenantId, type, status], map: "ix_media_tenant_type_status")
   @@index([tenantId, createdAt],    map: "ix_media_tenant_created")
   @@map("media_files")
+}
+
+// Electron partition 环境包索引：分区 32 位随机码 → MinIO 文件地址。
+// 不关联协议号；重复上传同一随机码时更新 fileUrl。
+model PartitionSnapshotFile {
+  id                 String @id @default(dbgenerated("gen_random_uuid()"))
+  partitionRandomKey String @unique @map("partition_random_key")
+  fileUrl            String @map("file_url")
+
+  @@map("partition_snapshot_files")
 }
 
 // ── TTS 文字转语音（ElevenLabs 等 Provider）──

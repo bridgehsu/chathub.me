@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
-import { WhatsAppHost } from "./WhatsAppHost";
-import { TelegramHost } from "./TelegramHost";
+import { WhatsAppHost } from "./wa";
+import { TelegramHost } from "./tg";
 import { Drawer, Modal, Button, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
@@ -14,7 +15,9 @@ import { SessionPanel } from "./panels/SessionPanel";
 import { AiAssistantPanel } from "./panels/AiAssistantPanel";
 import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
-import { createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
+import { createFingerprintConfig, createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
+import { createProxyConfig } from "./modals/tabs/ProxyTab";
+import { createProtocolConfig } from "./modals/tabs/ProtocolLoginTab";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
@@ -63,13 +66,14 @@ import {
   saveFingerprintConfig,
   markFingerprintDirty,
   clearFingerprintDirty,
-  syncSessionEnvironmentsFromServer
+  syncSessionEnvironmentsFromServer,
+  restoreRemotePartitionsAfterLogin
 } from "./sessionEnvironments";
-import { launchSession, loadProxyConfigs, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig } from "./launchSession";
-import { defaultTranslationSettings } from "@hx/mock-data";
+import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
-import type { FingerprintSnapshot } from "../api/sessionEnvApi";
+import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig } from "../api/sessionEnvApi";
 import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
@@ -80,15 +84,20 @@ const PANEL_TITLE: Record<ToolPanel, string> = {
   material: "素材库"
 };
 
-function fingerprintSaveFailureMessage(error: unknown, afterSaveAction: string): string {
+const cls = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(" ");
+
+const fingerprintSaveFailureMessage = (error: unknown, afterSaveAction: string): string => {
   const prefix = `指纹环境保存到数据库失败，${afterSaveAction}。`;
-  if (error instanceof ApiError) {
-    const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
-    const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
-    return `${prefix}\n${status}：${error.message}${reason}`;
-  }
-  return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
-}
+  if (!(error instanceof ApiError)) return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
+  const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
+  const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
+  return `${prefix}\n${status}：${error.message}${reason}`;
+};
+
+const newLocalId = (prefix: string) =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? `${prefix}-${crypto.randomUUID()}`
+    : `${prefix}-${Date.now()}`;
 
 export interface ClientShellProps {
   user: AuthUser;
@@ -98,8 +107,8 @@ export interface ClientShellProps {
   onPermissionDenied: (reasonCode: string) => Promise<void>;
 }
 
-/** 客户端四栏主外壳（T2.2 骨架）。五个区域在 T2.3–T2.7 逐步填充。 */
-export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) {
+/** 客户端主外壳：平台栏、会话环境、WA/TG 宿主、工具面板与会话配置。 */
+export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPermissionDenied }: ClientShellProps) => {
   const { currentVersion } = useUpdateGate();
   const open = new URLSearchParams(window.location.search).get("open");
   const ws = useWorkspace({
@@ -126,7 +135,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
+  const [partitionPersistKeys, setPartitionPersistKeys] = useState(() => loadPartitionPersistKeys(user));
   const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
+  const [restoreFromBundleBusy, setRestoreFromBundleBusy] = useState(false);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [fingerprintInfoEnvId, setFingerprintInfoEnvId] = useState<string | null>(null);
   const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
@@ -148,21 +159,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     >()
   );
 
+  const mediaJobId = (messageId: string) => String(messageId || "").trim();
+
   const abortMediaJob = (messageId: string) => {
-    const id = String(messageId || "").trim();
-    if (!id) return;
-    const job = mediaJobsRef.current.get(id);
-    if (!job) return;
+    const id = mediaJobId(messageId);
+    const job = id ? mediaJobsRef.current.get(id) : undefined;
+    if (!id || !job) return;
     job.abort.abort();
-    const taskId = job.taskId;
     mediaJobsRef.current.delete(id);
-    if (taskId) {
-      void cancelSpeechTask(taskId).catch(() => undefined);
-    }
+    if (job.taskId) void cancelSpeechTask(job.taskId).catch(() => undefined);
   };
 
   const beginMediaJob = (messageId: string, kind: "image" | "audio") => {
-    const id = String(messageId || "").trim();
+    const id = mediaJobId(messageId);
     const prev = mediaJobsRef.current.get(id);
     if (prev) {
       prev.abort.abort();
@@ -175,19 +184,19 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   };
 
   const isMediaJobActive = (messageId: string, generation: number) => {
-    const job = mediaJobsRef.current.get(String(messageId || "").trim());
+    const job = mediaJobsRef.current.get(mediaJobId(messageId));
     return Boolean(job && job.generation === generation);
   };
 
   const finishMediaJob = (messageId: string, generation: number) => {
-    const id = String(messageId || "").trim();
+    const id = mediaJobId(messageId);
     const job = mediaJobsRef.current.get(id);
-    if (job && job.generation === generation) mediaJobsRef.current.delete(id);
+    if (job?.generation === generation) mediaJobsRef.current.delete(id);
   };
 
   const bindSpeechTaskId = (messageId: string, generation: number, taskId: string) => {
-    const job = mediaJobsRef.current.get(String(messageId || "").trim());
-    if (job && job.generation === generation) job.taskId = taskId;
+    const job = mediaJobsRef.current.get(mediaJobId(messageId));
+    if (job?.generation === generation) job.taskId = taskId;
   };
   useEffect(() => {
     const next = loadSessionEnvironments(user);
@@ -212,13 +221,85 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       setFingerprintConfigs(loadFingerprintConfigs(user));
       setProxyConfigs(loadProxyConfigs(user));
       setProtocolConfigs(loadProtocolConfigs(user));
+      setPartitionPersistKeys(loadPartitionPersistKeys(user));
       if (!synced.envs.some((e) => e.id === ws.selectedEnvId)) {
         ws.setSelectedEnvId(synced.envs[0]?.id ?? "");
       }
+      // HX 系统登录后：按 partition_random_key 批量恢复本机 partition（本地已有数据则跳过）
+      await restoreRemotePartitionsAfterLogin(user, synced.envs);
+      if (!cancelled) setPartitionPersistKeys(loadPartitionPersistKeys(user));
     })();
     return () => {
       cancelled = true;
     };
+  }, [user.tenant_id, user.user_id, backendOnline]);
+
+  // 所有仍缓存的 WA / TG 视图：每 5 分钟上传 partition 快照；退出 ClientShell（登出）即停止。
+  useEffect(() => {
+    if (!backendOnline) return;
+    const wa = window.hx?.wa;
+    const tg = window.hx?.tg;
+    const tick = async () => {
+      const token = apiClient.tokens.getAccess() || "";
+      if (!token) return;
+      const keys = loadPartitionPersistKeys(user);
+      const fps = loadFingerprintConfigs(user);
+      const proxies = loadProxyConfigs(user);
+
+      const syncListed = async (
+        listed: { ok?: boolean; environments?: Array<{ account_env_id?: string; partition?: string }> } | undefined,
+        sync:
+          | ((env: {
+              tenant_id: string;
+              user_id: string;
+              account_env_id?: string;
+              partition_persist_key?: string;
+              access_token?: string;
+              fingerprint?: FingerprintConfig;
+              proxy?: ProxyConfig;
+              session_name?: string;
+              platform?: "wa" | "tg";
+            }) => Promise<{ ok?: boolean; error?: string }>)
+          | undefined,
+        platform: "wa" | "tg"
+      ) => {
+        if (!sync || !listed?.ok || !Array.isArray(listed.environments)) return;
+        for (const row of listed.environments) {
+          const envId = String(row.account_env_id || "").trim();
+          if (!envId) continue;
+          const persist =
+            (keys[envId] || "").replace(/^persist:/, "").trim() ||
+            String(row.partition || "")
+              .replace(/^persist:/, "")
+              .trim();
+          if (!persist) continue;
+          try {
+            await sync({
+              tenant_id: user.tenant_id,
+              user_id: user.user_id,
+              account_env_id: envId,
+              partition_persist_key: persist,
+              access_token: token,
+              fingerprint: fps[envId],
+              proxy: proxies[envId],
+              session_name: envId,
+              platform
+            });
+          } catch {
+            /* 单条失败继续 */
+          }
+        }
+      };
+
+      if (wa?.syncPartitionSnapshot && wa.listCachedEnvironments) {
+        await syncListed(await wa.listCachedEnvironments(), wa.syncPartitionSnapshot, "wa");
+      }
+      if (tg?.syncPartitionSnapshot && tg.listCachedEnvironments) {
+        await syncListed(await tg.listCachedEnvironments(), tg.syncPartitionSnapshot, "tg");
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
   }, [user.tenant_id, user.user_id, backendOnline]);
 
   // 常连 realtime：接管状态变更立刻刷新遮罩（不依赖 5s 轮询）
@@ -251,7 +332,12 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
   );
   const env = platformEnvs.find((e) => e.id === ws.selectedEnvId) || platformEnvs[0];
+  const selectedAccountEnvId = env?.id || ws.selectedEnvId;
   const envLoggedOut = env?.loginStatus === "logged_out";
+  const selectedFingerprint = fingerprintConfigs[selectedAccountEnvId];
+  const selectedProxy = proxyConfigs[selectedAccountEnvId];
+  const selectedProtocol = protocolConfigs[selectedAccountEnvId];
+  const selectedPartitionPersistKey = partitionPersistKeys[selectedAccountEnvId];
 
   // 切换平台栏时：选中该平台下第一个环境
   useEffect(() => {
@@ -262,35 +348,245 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.setSelectedEnvId(envs[0]?.id ?? "");
   }, [activePlatform, sessionEnvs, ws.selectedEnvId, ws]);
 
-  const launchNewSession = (payload: SessionLaunchPayload) => {
-    void (async () => {
-      try {
-        const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-        const targetGroupId =
-          (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null)
-          || fallbackGroupId;
-        const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
-        const result = await launchSession({
-          user,
-          sessionEnvs,
-          defaultGroupId: targetGroupId,
-          fingerprint,
-          proxy: payload.proxy,
-          protocol: payload.protocol,
-          platform: activePlatform
-        });
-        setSessionEnvs(result.nextEnvs);
-        setFingerprintConfigs(result.fingerprintConfigs);
-        setProxyConfigs(result.proxyConfigs);
-        setProtocolConfigs(result.protocolConfigs);
-        ws.setSelectedEnvId(result.nextEnv.id);
-        setSessionConfigMode("create");
-        setEditingEnvId(null);
-        ws.closeSessionConfig();
-      } catch (error) {
-        window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
+  // 旧会话尚无 partition 绑定时：按历史哈希规则一次性迁移，保留已登录分区。
+  useEffect(() => {
+    if (!selectedAccountEnvId) return;
+    if (partitionPersistKeys[selectedAccountEnvId]) return;
+    let cancelled = false;
+    void migrateLegacyPartitionPersistKey(user, selectedAccountEnvId, activePlatform).then((key) => {
+      if (cancelled || !key) return;
+      setPartitionPersistKeys(loadPartitionPersistKeys(user));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedAccountEnvId, activePlatform, partitionPersistKeys]);
+
+  const refreshLocalConfigs = () => {
+    setFingerprintConfigs(loadFingerprintConfigs(user));
+    setProxyConfigs(loadProxyConfigs(user));
+    setProtocolConfigs(loadProtocolConfigs(user));
+    setPartitionPersistKeys(loadPartitionPersistKeys(user));
+  };
+
+  const resetSessionConfigUi = () => {
+    setSessionConfigMode("create");
+    setEditingEnvId(null);
+    ws.closeSessionConfig();
+  };
+
+  const openNewSession = () => {
+    hideNativeViewForOverlay();
+    setSessionConfigMode("create");
+    setEditingEnvId(null);
+    ws.openSessionConfig();
+  };
+
+  const launchNewSession = async (payload: SessionLaunchPayload) => {
+    const remotePartitionKey = (payload.protocol.protocol_code || "").trim().toLowerCase();
+    if (payload.protocol.enabled && /^[a-f0-9]{32}$/.test(remotePartitionKey)) {
+      await restoreSessionFromEnvBundle(payload.groupId, remotePartitionKey);
+      return;
+    }
+    try {
+      const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+      const targetGroupId =
+        (payload.groupId && envGroups.some((g) => g.id === payload.groupId) ? payload.groupId : null) || fallbackGroupId;
+      const fingerprint = await resolveFingerprintInstance(payload.fingerprint);
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId: targetGroupId,
+        fingerprint,
+        proxy: payload.proxy,
+        protocol: payload.protocol,
+        platform: activePlatform
+      });
+      setSessionEnvs(result.nextEnvs);
+      setFingerprintConfigs(result.fingerprintConfigs);
+      setProxyConfigs(result.proxyConfigs);
+      setProtocolConfigs(result.protocolConfigs);
+      setPartitionPersistKeys(result.partitionPersistKeys);
+      ws.setSelectedEnvId(result.nextEnv.id);
+      resetSessionConfigUi();
+    } catch (error) {
+      window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
+    }
+  };
+
+  /** 等 React 布局 + 原生层可见性切换完成（避免恢复后中间空白）。 */
+  const waitForShellPaint = async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+  };
+
+  /** 新增会话：从本地环境包或分区随机码对应的远端环境包恢复。 */
+  const restoreSessionFromEnvBundle = async (groupId?: string, remotePartitionKey?: string) => {
+    const wa = window.hx?.wa;
+    const tg = window.hx?.tg;
+    const isTelegram = activePlatform === "telegram";
+    const importer = isTelegram ? tg?.importPartitionSnapshot : wa?.importPartitionSnapshot;
+    const opener = isTelegram ? tg : wa;
+    if (!importer || (!remotePartitionKey && !wa?.pickEnvBundle)) {
+      window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
+      return;
+    }
+    setRestoreFromBundleBusy(true);
+    try {
+      const picked = remotePartitionKey ? null : await wa!.pickEnvBundle!();
+      if (picked && !picked.ok) {
+        const error = "error" in picked ? picked.error : "pick_failed";
+        window.alert(`从环境包恢复失败：${error}`);
+        return;
       }
-    })();
+      if (picked && "canceled" in picked && picked.canceled) return;
+
+      const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
+      const targetGroupId =
+        (groupId && envGroups.some((g) => g.id === groupId) ? groupId : null) || fallbackGroupId;
+
+      // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
+      const rawFp =
+        picked?.fingerprint && typeof picked.fingerprint === "object"
+          ? (picked.fingerprint as unknown as FingerprintConfig)
+          : null;
+      const fingerprint: FingerprintConfig =
+        rawFp && typeof rawFp.os === "string"
+          ? {
+              ...createFingerprintConfig(),
+              ...rawFp,
+              snapshot: rawFp.snapshot ?? createFingerprintSnapshot()
+            }
+          : createFingerprintConfig();
+
+      const rawProxy =
+        picked?.proxy && typeof picked.proxy === "object"
+          ? (picked.proxy as unknown as ProxyConfig)
+          : null;
+      const proxy: ProxyConfig =
+        rawProxy && typeof rawProxy.enabled === "boolean"
+          ? { ...createProxyConfig(), ...rawProxy }
+          : createProxyConfig();
+      // 协议号登录：本机 partition 必须绑定同一 32 位码；本地环境包恢复则分配新码。
+      const protocol = remotePartitionKey
+        ? { enabled: true, protocol_code: remotePartitionKey }
+        : createProtocolConfig();
+
+      const result = await launchSession({
+        user,
+        sessionEnvs,
+        defaultGroupId: targetGroupId,
+        fingerprint,
+        proxy,
+        protocol,
+        platform: activePlatform
+      });
+
+      // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
+      // 注意：此时尚不 setSelectedEnvId，防止 Host 在导入完成前 open 空分区。
+      const imported = await importer({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        account_env_id: result.nextEnv.id,
+        partition_persist_key: result.partitionPersistKey,
+        ...(remotePartitionKey
+          ? { remote_partition_random_key: remotePartitionKey }
+          : { source_path: picked!.path }),
+        platform: isTelegram ? "tg" : "wa"
+      });
+      if (!imported?.ok) {
+        const error = imported && "error" in imported ? imported.error : "import_failed";
+        window.alert(`会话已创建，但登录分区导入失败：${error}`);
+        return;
+      }
+      if ("canceled" in imported && imported.canceled) return;
+
+      const idbBytes =
+        imported && "idb_bytes" in imported && typeof imported.idb_bytes === "number"
+          ? imported.idb_bytes
+          : null;
+      if (idbBytes !== null && idbBytes < 1024) {
+        window.alert(
+          `登录分区导入异常（IndexedDB ${idbBytes} bytes）。请确认导出前已登录成功，并重新导出后再试。`
+        );
+        return;
+      }
+
+      const importedFingerprint =
+        imported.fingerprint && typeof imported.fingerprint === "object"
+          ? ({
+              ...createFingerprintConfig(),
+              ...(imported.fingerprint as unknown as FingerprintConfig),
+              snapshot:
+                (imported.fingerprint as unknown as FingerprintConfig).snapshot ?? createFingerprintSnapshot()
+            } as FingerprintConfig)
+          : fingerprint;
+      const importedProxy =
+        imported.proxy && typeof imported.proxy === "object"
+          ? ({ ...createProxyConfig(), ...(imported.proxy as unknown as ProxyConfig) } as ProxyConfig)
+          : proxy;
+      const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: importedFingerprint };
+      const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: importedProxy };
+      saveFingerprintConfig(user, result.nextEnv.id, importedFingerprint);
+      saveProxyConfig(user, result.nextEnv.id, importedProxy);
+      const persistName = result.partitionPersistKey;
+
+      // 一次 flush：envs + persist key + 选中，避免选中时 sessionEnvs 尚未包含新会话而落到旧环境。
+      flushSync(() => {
+        setSessionEnvs(result.nextEnvs);
+        setFingerprintConfigs(nextFingerprintConfigs);
+        setProxyConfigs(nextProxyConfigs);
+        setProtocolConfigs(result.protocolConfigs);
+        setPartitionPersistKeys(result.partitionPersistKeys);
+        ws.setSelectedEnvId(result.nextEnv.id);
+        resetSessionConfigUi();
+        setRestoreFromBundleBusy(false);
+      });
+      await waitForShellPaint();
+      opener?.setVisible?.(true);
+
+      // IndexedDB 刚写入后稍等，再挂 WebContentsView（避免偶发读到半截 LevelDB）。
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+
+      const token = apiClient.tokens.getAccess() || undefined;
+      const opened = await opener!.openEnvironment({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: result.nextEnv.id,
+        partition_persist_key: persistName,
+        access_token: token,
+        fingerprint: nextFingerprintConfigs[result.nextEnv.id] || fingerprint,
+        proxy: nextProxyConfigs[result.nextEnv.id] || proxy
+      });
+      opener?.setVisible?.(true);
+      await waitForShellPaint();
+
+      // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时；与手动点「重新加载」等价。
+      if (opened && (!(typeof opened === "object" && "opened" in opened) || opened.opened)) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+        void opener?.reload?.();
+        await waitForShellPaint();
+      }
+
+      const platformLabel = isTelegram ? "Telegram" : "WhatsApp";
+      const okMsg =
+        idbBytes !== null
+          ? `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
+          : `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复。`;
+      if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
+        window.alert(`${okMsg}\n但 ${platformLabel} 视图打开失败，请点侧栏该会话或「重新加载」。`);
+      } else {
+        // 延后 alert，避免再次挡住 bounds 同步 / 自动 reload
+        window.setTimeout(() => window.alert(okMsg), 0);
+      }
+    } catch (error) {
+      window.alert(fingerprintSaveFailureMessage(error, "环境包恢复未完成"));
+    } finally {
+      setRestoreFromBundleBusy(false);
+    }
   };
 
   const openEditFingerprint = (envId: string) => {
@@ -300,97 +596,88 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.openSessionConfig();
   };
 
-  const viewFingerprintInfo = (envId: string) => {
+  const viewFingerprintInfo = async (envId: string) => {
     hideNativeViewForOverlay();
-    void (async () => {
-      try {
-        const data = await fetchSessionEnvBootstrap();
-        const saved = data.environments.find((environment) => environment.id === envId)?.fingerprint?.snapshot ?? null;
-        setFingerprintInfoSnapshot(saved);
-      } catch {
-        // 离线时仅作为回退读取本地已同步副本；在线展示始终以数据库返回为准。
-        setFingerprintInfoSnapshot(fingerprintConfigs[envId]?.snapshot ?? null);
-      }
-      setFingerprintInfoEnvId(envId);
-    })();
+    try {
+      const data = await fetchSessionEnvBootstrap();
+      setFingerprintInfoSnapshot(data.environments.find((environment) => environment.id === envId)?.fingerprint?.snapshot ?? null);
+    } catch {
+      // 离线时仅作为回退读取本地已同步副本；在线展示始终以数据库返回为准。
+      setFingerprintInfoSnapshot(fingerprintConfigs[envId]?.snapshot ?? null);
+    }
+    setFingerprintInfoEnvId(envId);
   };
 
-  const saveExistingFingerprint = (payload: SessionLaunchPayload) => {
+  const saveExistingFingerprint = async (payload: SessionLaunchPayload) => {
     const envId = editingEnvId;
     if (!envId) return;
     const { fingerprint, proxy, protocol } = payload;
-    void (async () => {
-      // 任何保存都会形成新的固定指纹实例，并在启动前解析具体参数。
-      const nextFingerprint = await resolveFingerprintInstance({ ...fingerprint, snapshot: createFingerprintSnapshot() });
-      saveFingerprintConfig(user, envId, nextFingerprint);
-      saveProxyConfig(user, envId, proxy);
-      saveProtocolConfig(user, envId, protocol);
-      setFingerprintConfigs(loadFingerprintConfigs(user));
-      setProxyConfigs(loadProxyConfigs(user));
-      setProtocolConfigs(loadProtocolConfigs(user));
-      const nextEnvs = sessionEnvs.map((e) =>
-        e.id === envId
-          ? { ...e, fingerprintOn: nextFingerprint.enabled !== false, proxyOn: proxy.enabled === true }
-          : e
-      );
-      setSessionEnvs(nextEnvs);
-      saveLocalSessionEnvironments(user, nextEnvs);
+    // 任何保存都会形成新的固定指纹实例，并在启动前解析具体参数。
+    const nextFingerprint = await resolveFingerprintInstance({ ...fingerprint, snapshot: createFingerprintSnapshot() });
+    saveFingerprintConfig(user, envId, nextFingerprint);
+    saveProxyConfig(user, envId, proxy);
+    saveProtocolConfig(user, envId, protocol);
+    refreshLocalConfigs();
+    const nextEnvs = sessionEnvs.map((e) =>
+      e.id === envId
+        ? { ...e, fingerprintOn: nextFingerprint.enabled !== false, proxyOn: proxy.enabled === true }
+        : e
+    );
+    setSessionEnvs(nextEnvs);
+    saveLocalSessionEnvironments(user, nextEnvs);
 
-      let patchedOnline = false;
-      let saveError: unknown;
-      try {
-        await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
-        clearFingerprintDirty(user, envId);
-        patchedOnline = true;
-      } catch (error) {
-        saveError = error;
-        markFingerprintDirty(user, envId);
-      }
+    let patchedOnline = false;
+    let saveError: unknown;
+    try {
+      await patchSessionEnvironment(envId, { fingerprint: nextFingerprint, proxy, protocol });
+      clearFingerprintDirty(user, envId);
+      patchedOnline = true;
+    } catch (error) {
+      saveError = error;
+      markFingerprintDirty(user, envId);
+    }
 
-      if (!patchedOnline) {
-        window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
-        return;
-      }
+    if (!patchedOnline) {
+      window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
+      return;
+    }
 
-      const wa = window.hx?.wa;
-      if (wa && ws.selectedEnvId === envId) {
-        const rebuilt = await wa.rebuildEnvironment({
-          tenant_id: user.tenant_id,
-          user_id: user.user_id,
-          role: user.role,
-          account_env_id: envId,
-          fingerprint: nextFingerprint,
-          proxy
+    const wa = window.hx?.wa;
+    if (wa && ws.selectedEnvId === envId) {
+      const rebuilt = await wa.rebuildEnvironment({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        role: user.role,
+        account_env_id: envId,
+        fingerprint: nextFingerprint,
+        proxy
+      });
+      if (rebuilt.rebuilt) {
+        await recordDesktopAudit({
+          action_type: "SESSION_ENV_FINGERPRINT_APPLIED",
+          reason_code: "SESSION_ENV_FINGERPRINT_APPLIED",
+          metadata: {
+            ...desktopAuditMetadataForUser(user),
+            account_env_id: envId,
+            status: "applied",
+            enabled: nextFingerprint.enabled !== false,
+            os: nextFingerprint.os,
+            bluetooth: nextFingerprint.bluetooth,
+            webrtc: nextFingerprint.webrtc,
+            proxy_enabled: proxy.enabled === true,
+            protocol_enabled: protocol.enabled === true,
+            ...(rebuilt.fingerprint_runtime?.config_digest
+              ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
+              : {}),
+            ua_len: nextFingerprint.user_agent?.length ?? 0,
+            backend_synced: patchedOnline,
+            no_chat_text_logged: true
+          }
         });
-        if (rebuilt.rebuilt) {
-          await recordDesktopAudit({
-            action_type: "SESSION_ENV_FINGERPRINT_APPLIED",
-            reason_code: "SESSION_ENV_FINGERPRINT_APPLIED",
-            metadata: {
-              ...desktopAuditMetadataForUser(user),
-              account_env_id: envId,
-              status: "applied",
-              enabled: nextFingerprint.enabled !== false,
-              os: nextFingerprint.os,
-              bluetooth: nextFingerprint.bluetooth,
-              webrtc: nextFingerprint.webrtc,
-              proxy_enabled: proxy.enabled === true,
-              protocol_enabled: protocol.enabled === true,
-              ...(rebuilt.fingerprint_runtime?.config_digest
-                ? { config_digest: rebuilt.fingerprint_runtime.config_digest }
-                : {}),
-              ua_len: nextFingerprint.user_agent?.length ?? 0,
-              backend_synced: patchedOnline,
-              no_chat_text_logged: true
-            }
-          });
-        }
       }
+    }
 
-      setSessionConfigMode("create");
-      setEditingEnvId(null);
-      ws.closeSessionConfig();
-    })();
+    resetSessionConfigUi();
   };
 
   const handleNewGroup = () => {
@@ -399,64 +686,52 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     setNewGroupOpen(true);
   };
 
-  const submitNewGroup = () => {
+  const submitNewGroup = async () => {
     const name = newGroupName.trim();
     if (!name) return;
     setNewGroupOpen(false);
-    void (async () => {
-      try {
-        const group = await createGroupRemote(user, name);
-        const next = [...envGroups.filter((g) => g.id !== group.id), group];
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      } catch {
-        const id =
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? `g-local-${crypto.randomUUID()}`
-            : `g-local-${Date.now()}`;
-        const group: Group = { id, name };
-        const next = [...envGroups, group];
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      }
-    })();
+    try {
+      const group = await createGroupRemote(user, name);
+      const next = [...envGroups.filter((g) => g.id !== group.id), group];
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    } catch {
+      const group: Group = { id: newLocalId("g-local"), name };
+      const next = [...envGroups, group];
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    }
   };
 
-  const handleRenameGroup = (groupId: string, name: string) => {
-    void (async () => {
-      try {
-        const group = await renameGroupRemote(user, groupId, name);
-        const next = envGroups.map((g) => (g.id === groupId ? group : g));
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      } catch {
-        const next = envGroups.map((g) => (g.id === groupId ? { ...g, name } : g));
-        setEnvGroups(next);
-        saveCachedGroups(user, next);
-      }
-    })();
+  const handleRenameGroup = async (groupId: string, name: string) => {
+    try {
+      const group = await renameGroupRemote(user, groupId, name);
+      const next = envGroups.map((g) => (g.id === groupId ? group : g));
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    } catch {
+      const next = envGroups.map((g) => (g.id === groupId ? { ...g, name } : g));
+      setEnvGroups(next);
+      saveCachedGroups(user, next);
+    }
   };
 
-  const handleRenameEnv = (envId: string, name: string) => {
+  const handleRenameEnv = async (envId: string, name: string) => {
     const target = sessionEnvs.find((e) => e.id === envId);
     if (!target) return;
-    void (async () => {
-      const updated = await renameEnvironmentRemote(user, target, name);
-      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-    })();
+    const updated = await renameEnvironmentRemote(user, target, name);
+    const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+    setSessionEnvs(next);
+    saveLocalSessionEnvironments(user, next);
   };
 
-  const handleMoveEnv = (envId: string, groupId: string) => {
+  const handleMoveEnv = async (envId: string, groupId: string) => {
     const target = sessionEnvs.find((e) => e.id === envId);
     if (!target) return;
-    void (async () => {
-      const updated = await moveEnvironmentRemote(user, target, groupId);
-      const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
-      setSessionEnvs(next);
-      saveLocalSessionEnvironments(user, next);
-    })();
+    const updated = await moveEnvironmentRemote(user, target, groupId);
+    const next = sessionEnvs.map((e) => (e.id === envId ? updated : e));
+    setSessionEnvs(next);
+    saveLocalSessionEnvironments(user, next);
   };
 
   const requestDeleteGroup = (groupId: string) => {
@@ -486,48 +761,42 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
     setDeleteError(null);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteConfirm || deleteBusy) return;
     setDeleteBusy(true);
     setDeleteError(null);
-    void (async () => {
-      try {
-        if (deleteConfirm.kind === "group") {
-          const result = await deleteGroupRemote(user, deleteConfirm.id);
-          if (!result.ok) {
-            setDeleteError(result.error);
-            return;
-          }
-          const nextGroups = envGroups.filter((g) => g.id !== deleteConfirm.id);
-          const nextEnvs = sessionEnvs.filter((e) => e.groupId !== deleteConfirm.id);
-          setEnvGroups(nextGroups);
-          setSessionEnvs(nextEnvs);
-          setFingerprintConfigs(loadFingerprintConfigs(user));
-          setProxyConfigs(loadProxyConfigs(user));
-          setProtocolConfigs(loadProtocolConfigs(user));
-          if (!nextEnvs.some((e) => e.id === ws.selectedEnvId)) {
-            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
-          }
-        } else {
-          const result = await deleteEnvironmentRemote(user, deleteConfirm.id);
-          if (!result.ok) {
-            setDeleteError(result.error);
-            return;
-          }
-          const nextEnvs = sessionEnvs.filter((e) => e.id !== deleteConfirm.id);
-          setSessionEnvs(nextEnvs);
-          setFingerprintConfigs(loadFingerprintConfigs(user));
-          setProxyConfigs(loadProxyConfigs(user));
-          setProtocolConfigs(loadProtocolConfigs(user));
-          if (ws.selectedEnvId === deleteConfirm.id) {
-            ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
-          }
+    try {
+      if (deleteConfirm.kind === "group") {
+        const result = await deleteGroupRemote(user, deleteConfirm.id);
+        if (!result.ok) {
+          setDeleteError(result.error);
+          return;
         }
-        setDeleteConfirm(null);
-      } finally {
-        setDeleteBusy(false);
+        const nextGroups = envGroups.filter((g) => g.id !== deleteConfirm.id);
+        const nextEnvs = sessionEnvs.filter((e) => e.groupId !== deleteConfirm.id);
+        setEnvGroups(nextGroups);
+        setSessionEnvs(nextEnvs);
+        refreshLocalConfigs();
+        if (!nextEnvs.some((e) => e.id === ws.selectedEnvId)) {
+          ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+        }
+      } else {
+        const result = await deleteEnvironmentRemote(user, deleteConfirm.id);
+        if (!result.ok) {
+          setDeleteError(result.error);
+          return;
+        }
+        const nextEnvs = sessionEnvs.filter((e) => e.id !== deleteConfirm.id);
+        setSessionEnvs(nextEnvs);
+        refreshLocalConfigs();
+        if (ws.selectedEnvId === deleteConfirm.id) {
+          ws.setSelectedEnvId(nextEnvs[0]?.id ?? "");
+        }
       }
-    })();
+      setDeleteConfirm(null);
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const handleToggleGroupCollapsed = (groupId: string) => {
@@ -1518,7 +1787,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
   }, [waMode]);
 
   return (
-    <div className={["hx-root", "hx-starfield", "hx-shell-wrap", waExpanded ? "hx-shell-wrap--wa-expanded" : ""].filter(Boolean).join(" ")}>
+    <div className={cls("hx-root", "hx-starfield", "hx-shell-wrap", waExpanded && "hx-shell-wrap--wa-expanded")}>
       {!waExpanded ? (
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
@@ -1536,14 +1805,12 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       </div>
       ) : null}
       <div
-        className={[
+        className={cls(
           "hx-shell",
-          waMode ? "hx-shell--wa" : "",
-          envSidebarCollapsed ? "hx-shell--env-collapsed" : "",
-          waExpanded ? "hx-shell--wa-expanded" : ""
-        ]
-          .filter(Boolean)
-          .join(" ")}
+          waMode && "hx-shell--wa",
+          envSidebarCollapsed && "hx-shell--env-collapsed",
+          waExpanded && "hx-shell--wa-expanded"
+        )}
       >
         {!waExpanded ? (
         <div className="hx-shell__col" aria-label="平台栏">
@@ -1551,18 +1818,13 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         </div>
         ) : null}
         {!waExpanded ? (
-        <div className={["hx-shell__col", envSidebarCollapsed ? "hx-shell__col--env-rail" : ""].filter(Boolean).join(" ")} aria-label="会话环境栏">
+        <div className={cls("hx-shell__col", envSidebarCollapsed && "hx-shell__col--env-rail")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={platformEnvs}
             groups={envGroups}
-            selectedEnvId={env?.id || ws.selectedEnvId}
+            selectedEnvId={selectedAccountEnvId}
             onSelectEnv={ws.setSelectedEnvId}
-            onNewSession={() => {
-              hideNativeViewForOverlay();
-              setSessionConfigMode("create");
-              setEditingEnvId(null);
-              ws.openSessionConfig();
-            }}
+            onNewSession={openNewSession}
             onNewGroup={handleNewGroup}
             onRenameGroup={handleRenameGroup}
             onRenameEnv={handleRenameEnv}
@@ -1584,12 +1846,25 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
               <TelegramHost
                 active={!overlayOpen}
                 user={user}
-                accountEnvId={env?.id || ws.selectedEnvId}
-                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
-                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
+                accountEnvId={selectedAccountEnvId}
+                fingerprint={selectedFingerprint}
+                proxy={selectedProxy}
+                protocol={selectedProtocol}
+                partitionPersistKey={selectedPartitionPersistKey}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
+                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
+                  if (!selectedAccountEnvId) return;
+                  if (nextFp) {
+                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
+                    setFingerprintConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextFp }));
+                  }
+                  if (nextProxy) {
+                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
+                    setProxyConfigs((prev) => ({ ...prev, [selectedAccountEnvId]: nextProxy }));
+                  }
+                }}
               />
             ) : (
               <WhatsAppHost
@@ -1598,22 +1873,41 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
                 onExitExpand={exitWaExpand}
                 role={user.role}
                 user={user}
-                accountEnvId={env?.id || ws.selectedEnvId}
-                fingerprint={fingerprintConfigs[env?.id || ws.selectedEnvId]}
-                proxy={proxyConfigs[env?.id || ws.selectedEnvId]}
-                protocol={protocolConfigs[env?.id || ws.selectedEnvId]}
+                accountEnvId={selectedAccountEnvId}
+                fingerprint={selectedFingerprint}
+                proxy={selectedProxy}
+                protocol={selectedProtocol}
+                partitionPersistKey={selectedPartitionPersistKey}
                 backendOnline={backendOnline}
                 onOpenTts={ws.openTtsGenerate}
                 onOpenVoiceSample={ws.openTtsVoiceSample}
                 onPermissionDenied={onPermissionDenied}
                 onFingerprintSnapshot={(snapshot) => {
-                  const envId = env?.id || ws.selectedEnvId;
-                  const current = fingerprintConfigs[envId];
+                  const current = fingerprintConfigs[selectedAccountEnvId];
                   if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
                   const next = { ...current, snapshot };
-                  saveFingerprintConfig(user, envId, next);
-                  setFingerprintConfigs(loadFingerprintConfigs(user));
-                  void patchSessionEnvironment(envId, { fingerprint: next }).catch(() => markFingerprintDirty(user, envId));
+                  saveFingerprintConfig(user, selectedAccountEnvId, next);
+                  refreshLocalConfigs();
+                  void patchSessionEnvironment(selectedAccountEnvId, { fingerprint: next }).catch(() =>
+                    markFingerprintDirty(user, selectedAccountEnvId)
+                  );
+                }}
+                onImportEnvConfig={({ fingerprint: nextFp, proxy: nextProxy }) => {
+                  if (nextFp && typeof nextFp.enabled === "boolean") {
+                    saveFingerprintConfig(user, selectedAccountEnvId, nextFp);
+                  }
+                  if (nextProxy && typeof nextProxy.enabled === "boolean") {
+                    saveProxyConfig(user, selectedAccountEnvId, nextProxy);
+                  }
+                  refreshLocalConfigs();
+                  const patch: { fingerprint?: typeof nextFp; proxy?: typeof nextProxy } = {};
+                  if (nextFp && typeof nextFp.enabled === "boolean") patch.fingerprint = nextFp;
+                  if (nextProxy && typeof nextProxy.enabled === "boolean") patch.proxy = nextProxy;
+                  if (Object.keys(patch).length > 0) {
+                    void patchSessionEnvironment(selectedAccountEnvId, patch).catch(() =>
+                      markFingerprintDirty(user, selectedAccountEnvId)
+                    );
+                  }
                 }}
               />
             )}
@@ -1659,7 +1953,15 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         {ws.activePanel === "translation" && (
           <TranslationPanel accountEnvId={ws.selectedEnvId} platform={activePlatform} />
         )}
-        {ws.activePanel === "profile" && <ProfilePanel conversationId={ws.selectedConversationId} />}
+        {ws.activePanel === "profile" && (
+          <ProfilePanel
+            accountEnvId={ws.selectedEnvId}
+            platform={activePlatform}
+            conversationId={ws.selectedConversationId}
+            peerName={conversationItems.find((c) => c.id === ws.selectedConversationId)?.peerName}
+            waMode={waMode}
+          />
+        )}
         {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
         {ws.activePanel === "material" && (
@@ -1677,11 +1979,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <SessionConfigModal
         open={ws.sessionConfigOpen}
-        onClose={() => {
-          setSessionConfigMode("create");
-          setEditingEnvId(null);
-          ws.closeSessionConfig();
-        }}
+        onClose={resetSessionConfigUi}
         mode={sessionConfigMode}
         groups={envGroups}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
@@ -1689,6 +1987,8 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
         onLaunch={launchNewSession}
         onSaveEdit={saveExistingFingerprint}
+        onRestoreFromBundle={restoreSessionFromEnvBundle}
+        restoreBusy={restoreFromBundleBusy}
         onTestProxy={async (proxy) => {
           const wa = window.hx?.wa;
           if (!wa?.testProxy) return { ok: false, error: "test_unavailable" };
@@ -1698,7 +1998,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <Modal
         open={fingerprintInfoEnvId !== null}
-        title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((env) => env.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
+        title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((item) => item.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
         onClose={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}
         footer={<Button variant="primary" onClick={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}>关闭</Button>}
       >
@@ -1718,7 +2018,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             <Button variant="ghost" onClick={() => setNewGroupOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" disabled={!newGroupName.trim()} onClick={submitNewGroup}>
+            <Button variant="primary" disabled={!newGroupName.trim()} onClick={() => void submitNewGroup()}>
               创建
             </Button>
           </>
@@ -1731,7 +2031,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
           autoFocus
           onChange={(e) => setNewGroupName(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && newGroupName.trim()) submitNewGroup();
+            if (e.key === "Enter" && newGroupName.trim()) void submitNewGroup();
           }}
         />
       </Modal>
@@ -1745,7 +2045,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             <Button variant="ghost" disabled={deleteBusy} onClick={closeDeleteConfirm}>
               取消
             </Button>
-            <Button variant="primary" disabled={deleteBusy} onClick={confirmDelete}>
+            <Button variant="primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>
               {deleteBusy ? "删除中…" : "确认删除"}
             </Button>
           </>
@@ -1756,7 +2056,9 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
             当前分组有{deleteConfirm.sessionCount}个会话,删除后不可恢复,确认删除吗?
           </div>
         ) : deleteConfirm?.kind === "env" ? (
-          <div>当前会话删除后不可恢复,确认删除吗?</div>
+          <div>
+            删除后本机登录分区会清理，且列表中不可恢复。若已同步环境快照，仍可用该会话协议号在其他设备新建并启用「协议号登录」拉取云端镜像。
+          </div>
         ) : null}
         {deleteError ? (
           <div className="hx-page-sub" style={{ marginTop: 12, color: "var(--hx-danger, #f87171)" }}>
@@ -1768,7 +2070,7 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       <TranslateConfirmModal
         open={Boolean(outboundPreview) || ws.translateConfirmOpen}
         original={outboundPreview?.original ?? ws.composer}
-        accountEnvId={env?.id || ws.selectedEnvId}
+        accountEnvId={selectedAccountEnvId}
         platform={activePlatform}
         onCancel={() => {
           setOutboundSending(false);
@@ -1808,4 +2110,4 @@ export function ClientShell({ user, backendOnline, auditStatus, onLogout, onPerm
       />
     </div>
   );
-}
+};

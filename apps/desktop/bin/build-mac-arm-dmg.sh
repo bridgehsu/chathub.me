@@ -9,7 +9,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 export CSC_IDENTITY_AUTO_DISCOVERY=false
 
-echo "==> 开始构建 M 系列 DMG（arm64）..."
+echo "==> 开始构建 M 系列 DMG（arm64，ad-hoc 签名）..."
 bash "${SCRIPT_DIR}/build.sh" mac-arm-dmg
 
 VERSION="$(node -p "require('${PROJECT_DIR}/package.json').version")"
@@ -28,3 +28,17 @@ else
   echo "    未找到 DMG 文件，请检查 release/ 目录"
   ls -lah "${RELEASE_DIR}" || true
 fi
+
+APP="${RELEASE_DIR}/mac-arm64/HX Translator.app"
+if [[ -d "${APP}" ]]; then
+  echo ""
+  echo "==> 签名信息:"
+  codesign -dv --verbose=2 "${APP}" 2>&1 | head -20 || true
+fi
+
+echo ""
+echo "注意：从网站/企微下载后 macOS 会打 quarantine，仍可能提示「已损坏」。"
+echo "内网临时处理（目标机器执行）:"
+echo "  xattr -cr \"/Applications/HX Translator.app\""
+echo "  或: bash bin/fix-mac-quarantine.sh"
+echo "长期方案：Apple Developer ID 签名 + notarize 公证后再上架下载。"

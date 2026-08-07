@@ -12,7 +12,7 @@ import {
   renameSessionEnvGroup
 } from "../api/sessionEnvApi";
 import { ApiError } from "../api/errors";
-import { saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { loadPartitionPersistKeys, loadProtocolConfigs, saveProxyConfig, saveProtocolConfig, savePartitionPersistKey, persistNameFromPartitionRandomKey, partitionRandomKeyFromPersistName } from "./launchSession";
 
 const KEY_PREFIX = "hx_desktop_session_envs";
 const GROUPS_KEY_PREFIX = "hx_desktop_session_groups";
@@ -340,10 +340,52 @@ function fromBootstrap(data: SessionEnvBootstrap, user: AuthUser, previous: Sess
     if (e.fingerprint) saveFingerprintConfig(user, e.id, e.fingerprint);
     if (e.proxy) saveProxyConfig(user, e.id, e.proxy);
     if (e.protocol) saveProtocolConfig(user, e.id, e.protocol);
+    const key = (e.partition_random_key || "").trim().toLowerCase();
+    if (/^[a-f0-9]{32}$/.test(key)) {
+      const platform = e.platform === "telegram" ? "telegram" : "whatsapp";
+      savePartitionPersistKey(user, e.id, persistNameFromPartitionRandomKey(key, platform));
+    }
     return envFromDto(e, user, prevMap.get(e.id) ?? null);
   });
   const remapped = remapEnvsToDedupedGroups(envs, groups, rawGroups);
   return { groups, envs: mergeLoginState(remapped, previous) };
+}
+
+/**
+ * HX 系统登录后：按 account_envs.partition_random_key 拉取远端环境包恢复本机 partition。
+ * 本地 IndexedDB 已足够时跳过（skip_if_local_ready）。按 platform 选 hx-whatsapp-/hx-telegram- 前缀。
+ */
+export async function restoreRemotePartitionsAfterLogin(
+  user: AuthUser,
+  envs: SessionEnv[]
+): Promise<void> {
+  const wa = window.hx?.wa;
+  const tg = window.hx?.tg;
+  if (!wa?.importPartitionSnapshot && !tg?.importPartitionSnapshot) return;
+  const token = (await import("../api/apiClient.js")).apiClient.tokens.getAccess() || "";
+  const keys = loadPartitionPersistKeys(user);
+  for (const env of envs) {
+    const persist = (keys[env.id] || "").replace(/^persist:/, "").trim();
+    const randomKey = partitionRandomKeyFromPersistName(persist);
+    if (!randomKey) continue;
+    const isTelegram = env.platform === "telegram";
+    const importer = isTelegram ? tg?.importPartitionSnapshot : wa?.importPartitionSnapshot;
+    if (!importer) continue;
+    try {
+      await importer({
+        tenant_id: user.tenant_id,
+        user_id: user.user_id,
+        account_env_id: env.id,
+        partition_persist_key: persist,
+        remote_partition_random_key: randomKey,
+        skip_if_local_ready: true,
+        access_token: token || undefined,
+        platform: isTelegram ? "tg" : "wa"
+      });
+    } catch {
+      /* 单条失败不阻断其余会话 */
+    }
+  }
 }
 
 /**
@@ -495,10 +537,22 @@ export async function deleteEnvironmentRemote(
   user: AuthUser,
   envId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const protocol = loadProtocolConfigs(user)[envId];
+  const persistKey = loadPartitionPersistKeys(user)[envId];
+  const partitionResult = await window.hx?.wa?.deletePartitionStorage({
+    tenant_id: user.tenant_id,
+    user_id: user.user_id,
+    account_env_id: envId,
+    partition_persist_key: persistKey,
+    protocol_account_id: protocol?.protocol_code
+  });
+  if (!partitionResult?.deleted) {
+    return { ok: false, error: `本机登录数据清理失败：${partitionResult?.error || "desktop_bridge_unavailable"}` };
+  }
   try {
     await deleteSessionEnvironment(envId);
   } catch {
-    // 旧后端无路由 / 仅本地会话 / 网络异常：仍清本地，不阻断删除
+    return { ok: false, error: "后端会话删除失败；本机 partition 已清理" };
   }
   const remaining = loadSessionEnvironments(user).filter((e) => e.id !== envId);
   saveLocalSessionEnvironments(user, remaining);

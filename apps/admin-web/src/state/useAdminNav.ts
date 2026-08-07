@@ -20,6 +20,7 @@ const PATH_BY_NAV_KEY: Record<string, string> = {
   "im-chat-archive": "/im-chat-archive",
   "im-group-archive": "/im-group-archive",
   assignment: "/assignment",
+  "customer-profiles": "/customer-profiles",
   takeover: "/takeover",
   releases: "/releases",
   "ws-protocol": "/protocol-accounts",

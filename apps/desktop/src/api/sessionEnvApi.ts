@@ -4,6 +4,8 @@
 import { apiClient } from "./apiClient.js";
 import type { ApiClient } from "./apiClient.js";
 
+const enc = (id: string) => encodeURIComponent(id);
+
 export interface SessionEnvGroupDto {
   id: string;
   name: string;
@@ -18,6 +20,8 @@ export interface SessionEnvironmentDto {
   platform: string;
   status: string;
   owner_user_id: string | null;
+  /** Electron partition 明文 32 位随机码（协议号） */
+  partition_random_key?: string | null;
   created_at: string;
   updated_at: string;
   fingerprint?: FingerprintConfig;
@@ -25,19 +29,9 @@ export interface SessionEnvironmentDto {
   protocol?: ProtocolConfig;
 }
 
-export interface FingerprintConfig {
-  enabled: boolean;
-  browser: string; os: string; user_agent: string; cpu_cores: CpuCores; memory: MemoryGb;
-  webgl_metadata: string;
-  /** 自定义 WebGL Vendor；空字符串表示启动时读系统真实值 */
-  webgl_vendor?: string | null;
-  /** 自定义 WebGL Renderer；空字符串表示启动时读系统真实值 */
-  webgl_renderer?: string | null;
-  webgpu: string; webgl_image: string; speech_voices: string; bluetooth: string;
-  battery: string; do_not_track: string; client_rects: string; webrtc: string; port_scan_protection: string;
-  allowed_port_range: string;
-  snapshot: FingerprintSnapshot;
-}
+/** 仅允许选择经过审核的标准硬件档位。 */
+export type CpuCores = "system_default" | 2 | 4 | 8 | 12;
+export type MemoryGb = "system_default" | 4 | 8 | 16 | 32;
 
 /** 环境启动后从页面只读采集的实际生效指纹，不包含设备唯一标识。 */
 export interface FingerprintSnapshot {
@@ -63,9 +57,30 @@ export interface FingerprintSnapshot {
   screen?: { width: number; height: number; color_depth: number; device_pixel_ratio: number };
 }
 
-/** 仅允许选择经过审核的标准硬件档位。 */
-export type CpuCores = "system_default" | 2 | 4 | 8 | 12;
-export type MemoryGb = "system_default" | 4 | 8 | 16 | 32;
+export interface FingerprintConfig {
+  enabled: boolean;
+  browser: string;
+  os: string;
+  user_agent: string;
+  cpu_cores: CpuCores;
+  memory: MemoryGb;
+  webgl_metadata: string;
+  /** 自定义 WebGL Vendor；空字符串表示启动时读系统真实值 */
+  webgl_vendor?: string | null;
+  /** 自定义 WebGL Renderer；空字符串表示启动时读系统真实值 */
+  webgl_renderer?: string | null;
+  webgpu: string;
+  webgl_image: string;
+  speech_voices: string;
+  bluetooth: string;
+  battery: string;
+  do_not_track: string;
+  client_rects: string;
+  webrtc: string;
+  port_scan_protection: string;
+  allowed_port_range: string;
+  snapshot: FingerprintSnapshot;
+}
 
 export interface ProxyConfig {
   enabled: boolean;
@@ -83,12 +98,11 @@ export interface ProtocolConfig {
   source_env_id?: string;
 }
 
-export interface ProtocolAccountOption { id: string; name: string; phone_masked: string; status: string; }
-export function fetchProtocolAccountOptions(client: ApiClient = apiClient): Promise<ProtocolAccountOption[]> {
-  return client.get<ProtocolAccountOption[]>("/protocol-accounts");
-}
-export function connectProtocolAccount(id: string, client: ApiClient = apiClient): Promise<{ connecting: boolean }> {
-  return client.post(`/protocol-accounts/${encodeURIComponent(id)}/connect`);
+export interface ProtocolAccountOption {
+  id: string;
+  name: string;
+  phone_masked: string;
+  status: string;
 }
 
 export interface SessionEnvBootstrap {
@@ -96,56 +110,54 @@ export interface SessionEnvBootstrap {
   environments: SessionEnvironmentDto[];
 }
 
-export function fetchSessionEnvBootstrap(client: ApiClient = apiClient): Promise<SessionEnvBootstrap> {
-  return client.get<SessionEnvBootstrap>("/session-env/bootstrap");
-}
+export type CreateSessionEnvironmentInput = {
+  id?: string;
+  name: string;
+  group_id?: string;
+  platform?: "whatsapp" | "telegram";
+  fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
+  protocol?: ProtocolConfig;
+  partition_random_key?: string | null;
+};
 
-export function createSessionEnvGroup(name: string, client: ApiClient = apiClient): Promise<SessionEnvGroupDto> {
-  return client.post<SessionEnvGroupDto>("/session-env/groups", { name });
-}
+export type PatchSessionEnvironmentInput = {
+  name?: string;
+  group_id?: string;
+  fingerprint?: FingerprintConfig;
+  proxy?: ProxyConfig;
+  protocol?: ProtocolConfig;
+  partition_random_key?: string | null;
+};
 
-export function renameSessionEnvGroup(
+export const fetchProtocolAccountOptions = (client: ApiClient = apiClient) =>
+  client.get<ProtocolAccountOption[]>("/protocol-accounts");
+
+export const connectProtocolAccount = (id: string, client: ApiClient = apiClient) =>
+  client.post<{ connecting: boolean }>(`/protocol-accounts/${enc(id)}/connect`);
+
+export const fetchSessionEnvBootstrap = (client: ApiClient = apiClient) =>
+  client.get<SessionEnvBootstrap>("/session-env/bootstrap");
+
+export const createSessionEnvGroup = (name: string, client: ApiClient = apiClient) =>
+  client.post<SessionEnvGroupDto>("/session-env/groups", { name });
+
+export const renameSessionEnvGroup = (id: string, name: string, client: ApiClient = apiClient) =>
+  client.patch<SessionEnvGroupDto>(`/session-env/groups/${enc(id)}`, { name });
+
+export const deleteSessionEnvGroup = (id: string, client: ApiClient = apiClient) =>
+  client.del<{ deleted: boolean }>(`/session-env/groups/${enc(id)}`);
+
+export const deleteSessionEnvironment = (id: string, client: ApiClient = apiClient) =>
+  client.post<{ deleted: boolean }>(`/session-env/environments/${enc(id)}/delete`);
+
+export const createSessionEnvironment = (
+  input: CreateSessionEnvironmentInput,
+  client: ApiClient = apiClient
+) => client.post<SessionEnvironmentDto>("/session-env/environments", input);
+
+export const patchSessionEnvironment = (
   id: string,
-  name: string,
+  input: PatchSessionEnvironmentInput,
   client: ApiClient = apiClient
-): Promise<SessionEnvGroupDto> {
-  return client.patch<SessionEnvGroupDto>(`/session-env/groups/${encodeURIComponent(id)}`, { name });
-}
-
-export function deleteSessionEnvGroup(id: string, client: ApiClient = apiClient): Promise<{ deleted: boolean }> {
-  return client.del<{ deleted: boolean }>(`/session-env/groups/${encodeURIComponent(id)}`);
-}
-
-export function deleteSessionEnvironment(id: string, client: ApiClient = apiClient): Promise<{ deleted: boolean }> {
-  // 优先 POST：部分网关对 DELETE /session-env/environments/:id 会直接 404
-  return client.post<{ deleted: boolean }>(`/session-env/environments/${encodeURIComponent(id)}/delete`);
-}
-
-export function createSessionEnvironment(
-  input: {
-    id?: string;
-    name: string;
-    group_id?: string;
-    platform?: "whatsapp" | "telegram";
-    fingerprint?: FingerprintConfig;
-    proxy?: ProxyConfig;
-    protocol?: ProtocolConfig;
-  },
-  client: ApiClient = apiClient
-): Promise<SessionEnvironmentDto> {
-  return client.post<SessionEnvironmentDto>("/session-env/environments", input);
-}
-
-export function patchSessionEnvironment(
-  id: string,
-  input: {
-    name?: string;
-    group_id?: string;
-    fingerprint?: FingerprintConfig;
-    proxy?: ProxyConfig;
-    protocol?: ProtocolConfig;
-  },
-  client: ApiClient = apiClient
-): Promise<SessionEnvironmentDto> {
-  return client.patch<SessionEnvironmentDto>(`/session-env/environments/${encodeURIComponent(id)}`, input);
-}
+) => client.patch<SessionEnvironmentDto>(`/session-env/environments/${enc(id)}`, input);

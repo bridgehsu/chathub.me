@@ -4,8 +4,7 @@ import { getPrisma } from "../db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { writeAudit } from "../audit/write.js";
 import { createHash } from "node:crypto";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
-import { buildObjectKey, getObjectStream, uploadObject } from "../media/minio.js";
+import { getObjectStream, publicUrl, uploadObject } from "../media/minio.js";
 import {
   bootstrapSessionEnv,
   createEnvironment,
@@ -16,6 +15,11 @@ import {
   patchEnvironment,
   renameGroup
 } from "./service.js";
+import {
+  readRegistryLoginCookies,
+  resolveRegistryForUser,
+  saveRegistryLoginState
+} from "./protocol-registry.js";
 
 const nameSchema = z.string().trim().min(1).max(64);
 const idSchema = z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/);
@@ -86,7 +90,8 @@ const createEnvBody = z
     platform: z.enum(["whatsapp", "telegram"]).optional(),
     fingerprint: fingerprintSchema.optional(),
     proxy: proxySchema.optional(),
-    protocol: protocolSchema.optional()
+    protocol: protocolSchema.optional(),
+    partition_random_key: z.string().regex(/^[a-fA-F0-9]{32}$/).nullable().optional()
   })
   .strict();
 const patchEnvBody = z
@@ -95,7 +100,8 @@ const patchEnvBody = z
     group_id: z.string().trim().min(1).max(128).optional(),
     fingerprint: fingerprintSchema.optional(),
     proxy: proxySchema.optional(),
-    protocol: protocolSchema.optional()
+    protocol: protocolSchema.optional(),
+    partition_random_key: z.string().regex(/^[a-fA-F0-9]{32}$/).nullable().optional()
   })
   .strict()
   .refine(
@@ -104,7 +110,8 @@ const patchEnvBody = z
       v.group_id !== undefined ||
       v.fingerprint !== undefined ||
       v.proxy !== undefined ||
-      v.protocol !== undefined,
+      v.protocol !== undefined ||
+      v.partition_random_key !== undefined,
     { message: "name_or_group_id_required" }
   );
 
@@ -112,19 +119,25 @@ const loginStateBody = z.object({
   cookies: z.array(z.record(z.unknown())).max(256)
 }).strict();
 const protocolCodeParam = z.string().regex(/^[a-fA-F0-9]{32}$/);
+// 仅保存 Electron 分区名中的原始 32 位随机码，不保存 hx-whatsapp- 等前缀。
+const partitionSnapshotKeyParam = z.string().trim().regex(/^[a-fA-F0-9]{32}$/);
+const partitionSnapshotPlatformParam = z.enum(["wa", "tg"]);
 
-function codeHash(code: string): string {
-  return createHash("sha256").update(code.toLowerCase()).digest("hex");
+function partitionSnapshotObjectKey(tenantId: string, partitionKey: string): string {
+  const keyHash = createHash("sha256").update(partitionKey).digest("hex");
+  return `partition-snapshots/${tenantId}/${keyHash}.waenv.tgz`;
 }
 
-async function protocolSourceForUser(prisma: ReturnType<typeof getPrisma>, tenantId: string, userId: string, code: string) {
-  return prisma.accountEnv.findFirst({
-    where: {
-      tenantId,
-      protocolCodeHash: codeHash(code),
-      OR: [{ ownerUserId: userId }, { assignedUserId: userId }]
-    }
-  });
+function readMultipartFieldText(
+  fields: Record<string, unknown> | undefined,
+  name: string
+): string | undefined {
+  if (!fields || !(name in fields)) return undefined;
+  const raw = fields[name];
+  const part = Array.isArray(raw) ? raw[0] : raw;
+  if (!part || typeof part !== "object") return undefined;
+  const value = (part as { value?: unknown }).value;
+  return typeof value === "string" ? value.trim() : undefined;
 }
 
 /** 桌面端会话环境分组 / 环境 CRUD（按当前用户隔离）。 */
@@ -137,22 +150,16 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data });
   });
 
-  // WhatsApp Web 登录态快照仅经此接口读写；存入 account_env metadata 的 AES-GCM 密文，
-  // 不会出现在 bootstrap DTO 或日志中。
+  // WhatsApp Web 登录态：存独立 ProtocolEnvRegistry，不依赖源 AccountEnv 是否存活。
   app.get("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
     const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
     if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
     const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-    try {
-      const meta = decryptJson<{ wa_login_state?: { cookies?: unknown[] } }>(source.metadataEncrypted);
-      const cookies = meta.wa_login_state?.cookies;
-      if (!Array.isArray(cookies) || cookies.length === 0) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-      return reply.send({ ok: true, data: { cookies } });
-    } catch {
-      return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
-    }
+    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    const cookies = readRegistryLoginCookies(registry);
+    if (!cookies) return reply.status(404).send({ ok: false, error: "login_state_not_found", reqId: req.id });
+    return reply.send({ ok: true, data: { cookies } });
   });
 
   app.put("/session-env/login-state/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
@@ -160,51 +167,123 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const body = loginStateBody.safeParse(req.body);
     if (!code.success || !body.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    let meta: Record<string, unknown> = {};
-    if (source.metadataEncrypted) {
-      try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt snapshot safely */ }
+    const registry = await resolveRegistryForUser(prisma, u.tenant_id, u.sub, code.data);
+    if (!registry || registry.ownerUserId !== u.sub) {
+      return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
     }
-    await prisma.accountEnv.update({
-      where: { id: source.id },
-      data: { metadataEncrypted: encryptJson({ ...meta, wa_login_state: { cookies: body.data.cookies, updated_at: new Date().toISOString() } }) }
-    });
+    await saveRegistryLoginState(prisma, registry.id, body.data.cookies);
     return reply.send({ ok: true, data: { saved: true } });
   });
 
-  // 完整 Chromium partition 快照：二进制存对象存储；数据库只保存加密 metadata 索引。
-  app.post("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
-    const file = await req.file();
-    if (!code.success || !file) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
-    const u = req.user!;
-    const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source) return reply.status(404).send({ ok: false, error: "protocol_code_not_found", reqId: req.id });
-    const chunks: Buffer[] = []; let size = 0;
-    for await (const chunk of file.file) { size += chunk.length; if (size > 512 * 1024 * 1024) return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id }); chunks.push(chunk); }
-    const bytes = Buffer.concat(chunks);
-    const key = buildObjectKey(u.tenant_id, "partition-snapshots", `${source.id}.tgz`);
-    await uploadObject(key, bytes, "application/gzip");
-    let meta: Record<string, unknown> = {};
-    if (source.metadataEncrypted) try { meta = decryptJson<Record<string, unknown>>(source.metadataEncrypted); } catch { /* replace corrupt index */ }
-    const snapshot = { storage_key: key, size_bytes: size, sha256: createHash("sha256").update(bytes).digest("hex"), platform: "desktop", created_at: new Date().toISOString() };
-    await prisma.accountEnv.update({ where: { id: source.id }, data: { metadataEncrypted: encryptJson({ ...meta, partition_snapshot: snapshot }) } });
-    return reply.status(201).send({ ok: true, data: { size_bytes: size, created_at: snapshot.created_at } });
+  // 完整 Chromium partition 快照：按 partition_persist_key 直接存对象存储，不依赖协议号登记。
+  app.post("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
+    let stage = "request_parse";
+    try {
+      const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
+      const file = await req.file();
+      if (!partitionKey.success) {
+        return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
+      }
+      if (!file || file.fieldname !== "snapshot") {
+        return reply.status(400).send({ ok: false, error: "snapshot_file_missing", reqId: req.id });
+      }
+      const platformRaw = readMultipartFieldText(file.fields as Record<string, unknown> | undefined, "platform");
+      const platformParsed = partitionSnapshotPlatformParam.safeParse((platformRaw || "wa").toLowerCase());
+      if (!platformParsed.success) {
+        return reply.status(400).send({ ok: false, error: "invalid_platform", reqId: req.id });
+      }
+      const platform = platformParsed.data;
+      const u = req.user!;
+      stage = "snapshot_read";
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of file.file) {
+        size += chunk.length;
+        if (size > 512 * 1024 * 1024) {
+          return reply.status(413).send({ ok: false, error: "snapshot_too_large", reqId: req.id });
+        }
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks);
+      const key = partitionSnapshotObjectKey(u.tenant_id, partitionKey.data);
+      stage = "storage_upload";
+      try {
+        await uploadObject(key, bytes, "application/gzip");
+      } catch (error) {
+        const err = error as { name?: unknown; message?: unknown };
+        req.log.error({ reqId: req.id, size_bytes: size, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "storage_error" }, "partition_snapshot_storage_upload_failed");
+        return reply.status(503).send({ ok: false, error: "snapshot_storage_unavailable", reqId: req.id });
+      }
+      stage = "mapping_save";
+      const fileUrl = publicUrl(key);
+      const now = new Date();
+      try {
+        await prisma.partitionSnapshotFile.upsert({
+          where: { partitionRandomKey: partitionKey.data },
+          create: {
+            partitionRandomKey: partitionKey.data,
+            fileUrl,
+            platform,
+            createdAt: now,
+            updatedAt: now
+          },
+          update: {
+            fileUrl,
+            platform,
+            updatedAt: now
+          }
+        });
+      } catch (error) {
+        const err = error as { name?: unknown; message?: unknown };
+        req.log.error({ reqId: req.id, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "mapping_error" }, "partition_snapshot_mapping_save_failed");
+        return reply.status(500).send({ ok: false, error: "snapshot_mapping_save_failed", reqId: req.id });
+      }
+      return reply.status(201).send({
+        ok: true,
+        data: {
+          partition_key: partitionKey.data,
+          platform,
+          file_url: fileUrl,
+          size_bytes: size,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          created_at: now.toISOString(),
+          updated_at: now.toISOString()
+        }
+      });
+    } catch (error) {
+      const err = error as { name?: unknown; message?: unknown };
+      req.log.error(
+        {
+          reqId: req.id,
+          stage,
+          error_name: typeof err.name === "string" ? err.name : "Error",
+          error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "snapshot_upload_error"
+        },
+        "partition_snapshot_upload_failed"
+      );
+      return reply.status(500).send({ ok: false, error: `snapshot_${stage}_failed`, reqId: req.id });
+    }
   });
 
-  app.get("/session-env/partition-snapshots/:protocolCode", { preHandler: [requireAuth] }, async (req, reply) => {
-    const code = protocolCodeParam.safeParse((req.params as { protocolCode?: string }).protocolCode);
-    if (!code.success) return reply.status(400).send({ ok: false, error: "invalid_protocol_code", reqId: req.id });
-    const u = req.user!; const source = await protocolSourceForUser(prisma, u.tenant_id, u.sub, code.data);
-    if (!source?.metadataEncrypted) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+  app.get("/session-env/partition-snapshots/:partitionKey", { preHandler: [requireAuth] }, async (req, reply) => {
+    const partitionKey = partitionSnapshotKeyParam.safeParse((req.params as { partitionKey?: string }).partitionKey);
+    if (!partitionKey.success) return reply.status(400).send({ ok: false, error: "invalid_partition_key", reqId: req.id });
+    const u = req.user!;
     try {
-      const meta = decryptJson<{ partition_snapshot?: { storage_key?: string; sha256?: string } }>(source.metadataEncrypted);
-      const snapshot = meta.partition_snapshot;
-      if (!snapshot?.storage_key) return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
-      const stream = await getObjectStream(snapshot.storage_key);
-      return reply.header("content-type", "application/gzip").header("x-hx-snapshot-sha256", snapshot.sha256 || "").send(stream);
-    } catch { return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id }); }
+      // 映射表确认该 32-hex 已上传过；对象仍按 tenant+key 取，不走 publicUrl（私有 bucket 会 403）。
+      const mapping = await prisma.partitionSnapshotFile.findUnique({
+        where: { partitionRandomKey: partitionKey.data },
+        select: { fileUrl: true }
+      });
+      if (!mapping?.fileUrl) {
+        return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+      }
+      const stream = await getObjectStream(partitionSnapshotObjectKey(u.tenant_id, partitionKey.data));
+      return reply.header("content-type", "application/gzip").send(stream);
+    } catch (error) {
+      req.log.warn({ reqId: req.id, error_name: error instanceof Error ? error.name : "Error" }, "partition_snapshot_download_failed");
+      return reply.status(404).send({ ok: false, error: "snapshot_not_found", reqId: req.id });
+    }
   });
 
   app.post("/session-env/groups", { preHandler: [requireAuth] }, async (req, reply) => {
@@ -251,7 +330,14 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await createEnvironment(prisma, u.tenant_id, u.sub, parsed.data);
     if (!result.ok) {
-      const status = result.error === "id_conflict" ? 409 : result.error === "protocol_source_forbidden" ? 403 : 404;
+      const status =
+        result.error === "id_conflict" || result.error === "partition_random_key_conflict"
+          ? 409
+          : result.error === "protocol_source_forbidden"
+            ? 403
+            : result.error === "invalid_partition_random_key"
+              ? 400
+              : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {
@@ -283,7 +369,12 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const result = await patchEnvironment(prisma, u.tenant_id, u.sub, id.data, parsed.data);
     if (!result.ok) {
-      const status = result.error === "not_found" ? 404 : 404;
+      const status =
+        result.error === "partition_random_key_conflict"
+          ? 409
+          : result.error === "invalid_partition_random_key"
+            ? 400
+            : 404;
       return reply.status(status).send({ ok: false, error: result.error, reqId: req.id });
     }
     if (parsed.data.fingerprint) {

@@ -71,6 +71,7 @@ export interface NavCaps {
   imChatArchive: boolean;
   imGroupArchive: boolean;
   assignment: boolean;
+  customerProfiles: boolean;
   takeover: boolean;
   releases: boolean;
   mediaFiles: boolean;
@@ -98,6 +99,7 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     imChatArchive: can(matrix, role, "ARCHIVE_READ"),
     imGroupArchive: can(matrix, role, "ARCHIVE_READ"),
     assignment: can(matrix, role, "ASSIGNMENT_READ"),
+    customerProfiles: can(matrix, role, "CUSTOMER_PROFILE_READ"),
     takeover: can(matrix, role, "TAKEOVER_CONTROL"),
     releases: can(matrix, role, "RELEASE_READ"),
     mediaFiles: can(matrix, role, "MEDIA_READ"),

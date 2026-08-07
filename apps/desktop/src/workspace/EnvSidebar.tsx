@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Button, StatusDot, Badge, SidebarItem } from "@hx/ui";
 import type { DotStatus } from "@hx/ui";
@@ -7,27 +7,25 @@ import type { Group, SessionEnv } from "@hx/shared-types";
 const loginDot = (s: SessionEnv["loginStatus"]): DotStatus =>
   s === "online" ? "online" : s === "logged_out" ? "error" : "offline";
 
+const cls = (...parts: Array<string | false | null | undefined>) => parts.filter(Boolean).join(" ");
+
 /** 右键菜单优先出现在鼠标左侧，并尽量限制在会话环境栏内，避免被原生 WhatsApp 层遮挡。 */
-function placeCtxMenu(
+const placeCtxMenu = (
   anchorX: number,
   anchorY: number,
   width: number,
   height: number,
   sidebarRight?: number
-): { left: number; top: number } {
+): { left: number; top: number } => {
   const pad = 8;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const maxRight = Math.min(vw - pad, sidebarRight != null ? sidebarRight - pad : vw - pad);
-  // 默认：菜单右边缘贴着点击点（整体在左侧）
-  let left = anchorX - width;
-  if (left < pad) left = pad;
+  let left = Math.max(pad, anchorX - width);
   if (left + width > maxRight) left = Math.max(pad, maxRight - width);
-  let top = anchorY;
-  if (top + height > vh - pad) top = Math.max(pad, vh - height - pad);
-  if (top < pad) top = pad;
+  let top = Math.min(Math.max(pad, anchorY), Math.max(pad, vh - height - pad));
   return { left, top };
-}
+};
 
 export interface EnvSidebarProps {
   sessionEnvs: SessionEnv[];
@@ -54,7 +52,7 @@ type CtxMenu =
   | { kind: "env"; x: number; y: number; left: number; top: number; envId: string }
   | null;
 
-export function EnvSidebar({
+export const EnvSidebar = ({
   sessionEnvs,
   groups,
   selectedEnvId,
@@ -72,7 +70,7 @@ export function EnvSidebar({
   onToggleGroupCollapsed,
   collapsed,
   onCollapsedChange
-}: EnvSidebarProps) {
+}: EnvSidebarProps) => {
   const selected = sessionEnvs.find((e) => e.id === selectedEnvId);
   const [ctx, setCtx] = useState<CtxMenu>(null);
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -83,14 +81,59 @@ export function EnvSidebar({
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const sidebarRight = () => rootRef.current?.getBoundingClientRect().right;
+  const closeCtx = () => setCtx(null);
+
+  const cancelRename = () => {
+    setRenamingGroupId(null);
+    setRenamingEnvId(null);
+    setRenameDraft("");
+  };
+
+  const commitRename = () => {
+    const name = renameDraft.trim();
+    if (renamingGroupId && name) onRenameGroup(renamingGroupId, name);
+    if (renamingEnvId && name) onRenameEnv(renamingEnvId, name);
+    cancelRename();
+  };
+
+  const startRenameGroup = (g: Group) => {
+    closeCtx();
+    setRenamingEnvId(null);
+    setRenamingGroupId(g.id);
+    setRenameDraft(g.name);
+  };
+
+  const startRenameEnv = (env: SessionEnv) => {
+    closeCtx();
+    setRenamingGroupId(null);
+    setRenamingEnvId(env.id);
+    setRenameDraft(env.name);
+  };
+
+  const onRenameKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") commitRename();
+    if (e.key === "Escape") cancelRename();
+  };
+
+  const openEnvMenu = (ev: MouseEvent, envId: string) => {
+    ev.preventDefault();
+    const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 200, sidebarRight());
+    setCtx({ kind: "env", x: ev.clientX, y: ev.clientY, left: pos.left, top: pos.top, envId });
+  };
+
+  const selectEnvByKey = (ev: KeyboardEvent, envId: string) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    ev.preventDefault();
+    onSelectEnv(envId);
+  };
 
   useEffect(() => {
     if (!ctx) return;
-    const onDoc = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setCtx(null);
+    const onDoc = (e: globalThis.MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) closeCtx();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtx(null);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") closeCtx();
     };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
@@ -105,44 +148,14 @@ export function EnvSidebar({
     if (!ctx || !menuRef.current) return;
     const rect = menuRef.current.getBoundingClientRect();
     const next = placeCtxMenu(ctx.x, ctx.y, rect.width || 180, rect.height || 160, sidebarRight());
-    if (next.left !== ctx.left || next.top !== ctx.top) {
-      setCtx({ ...ctx, left: next.left, top: next.top });
-    }
+    if (next.left !== ctx.left || next.top !== ctx.top) setCtx({ ...ctx, ...next });
   }, [ctx]);
 
   useEffect(() => {
-    if (renamingGroupId || renamingEnvId) {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
-    }
+    if (!renamingGroupId && !renamingEnvId) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
   }, [renamingGroupId, renamingEnvId]);
-
-  const commitRename = () => {
-    const name = renameDraft.trim();
-    if (renamingGroupId) {
-      if (name) onRenameGroup(renamingGroupId, name);
-      setRenamingGroupId(null);
-    }
-    if (renamingEnvId) {
-      if (name) onRenameEnv(renamingEnvId, name);
-      setRenamingEnvId(null);
-    }
-    setRenameDraft("");
-  };
-
-  const startRenameGroup = (g: Group) => {
-    setCtx(null);
-    setRenamingEnvId(null);
-    setRenamingGroupId(g.id);
-    setRenameDraft(g.name);
-  };
-
-  const startRenameEnv = (env: SessionEnv) => {
-    setCtx(null);
-    setRenamingGroupId(null);
-    setRenamingEnvId(env.id);
-    setRenameDraft(env.name);
-  };
 
   if (collapsed) {
     return (
@@ -166,6 +179,19 @@ export function EnvSidebar({
 
   const ctxEnv = ctx?.kind === "env" ? sessionEnvs.find((e) => e.id === ctx.envId) : null;
 
+  const renameInput = (opts?: { stopClick?: boolean }) => (
+    <input
+      ref={renameInputRef}
+      className="hx-env__rename-input"
+      value={renameDraft}
+      maxLength={64}
+      onClick={opts?.stopClick ? (ev) => ev.stopPropagation() : undefined}
+      onChange={(ev) => setRenameDraft(ev.target.value)}
+      onBlur={commitRename}
+      onKeyDown={onRenameKeyDown}
+    />
+  );
+
   return (
     <div className="hx-env" ref={rootRef}>
       <div className="hx-env__head">
@@ -173,7 +199,7 @@ export function EnvSidebar({
           type="button"
           className="hx-env__collapse-btn"
           title="向左收起"
-          aria-expanded={true}
+          aria-expanded
           onClick={() => onCollapsedChange(true)}
         >
           <span className="hx-env__collapse-chevron" aria-hidden>
@@ -212,21 +238,7 @@ export function EnvSidebar({
                   </span>
                 </button>
                 {renamingGroupId === g.id ? (
-                  <input
-                    ref={renameInputRef}
-                    className="hx-env__rename-input"
-                    value={renameDraft}
-                    maxLength={64}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onBlur={commitRename}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") commitRename();
-                      if (e.key === "Escape") {
-                        setRenamingGroupId(null);
-                        setRenameDraft("");
-                      }
-                    }}
-                  />
+                  renameInput()
                 ) : (
                   <button
                     type="button"
@@ -266,46 +278,13 @@ export function EnvSidebar({
                       key={e.id}
                       role="button"
                       tabIndex={0}
-                      className={["hx-env__item", e.id === selectedEnvId ? "hx-env__item--selected" : ""]
-                        .filter(Boolean)
-                        .join(" ")}
+                      className={cls("hx-env__item", e.id === selectedEnvId && "hx-env__item--selected")}
                       onClick={() => onSelectEnv(e.id)}
-                      onKeyDown={(ev) => {
-                        if (ev.key === "Enter" || ev.key === " ") {
-                          ev.preventDefault();
-                          onSelectEnv(e.id);
-                        }
-                      }}
-                      onContextMenu={(ev) => {
-                        ev.preventDefault();
-                        const pos = placeCtxMenu(ev.clientX, ev.clientY, 180, 200, sidebarRight());
-                        setCtx({
-                          kind: "env",
-                          x: ev.clientX,
-                          y: ev.clientY,
-                          left: pos.left,
-                          top: pos.top,
-                          envId: e.id
-                        });
-                      }}
+                      onKeyDown={(ev) => selectEnvByKey(ev, e.id)}
+                      onContextMenu={(ev) => openEnvMenu(ev, e.id)}
                     >
                       {renamingEnvId === e.id ? (
-                        <input
-                          ref={renameInputRef}
-                          className="hx-env__rename-input"
-                          value={renameDraft}
-                          maxLength={64}
-                          onClick={(ev) => ev.stopPropagation()}
-                          onChange={(ev) => setRenameDraft(ev.target.value)}
-                          onBlur={commitRename}
-                          onKeyDown={(ev) => {
-                            if (ev.key === "Enter") commitRename();
-                            if (ev.key === "Escape") {
-                              setRenamingEnvId(null);
-                              setRenameDraft("");
-                            }
-                          }}
-                        />
+                        renameInput({ stopClick: true })
                       ) : (
                         <span className="hx-env__item-name">
                           <StatusDot status={loginDot(e.loginStatus)} label={e.loginStatus} />
@@ -354,12 +333,7 @@ export function EnvSidebar({
 
       {ctx && ctxEnv && typeof document !== "undefined"
         ? createPortal(
-            <div
-              ref={menuRef}
-              className="hx-env__ctx"
-              style={{ left: ctx.left, top: ctx.top }}
-              role="menu"
-            >
+            <div ref={menuRef} className="hx-env__ctx" style={{ left: ctx.left, top: ctx.top }} role="menu">
               <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
                 重命名环境
               </button>
@@ -370,7 +344,7 @@ export function EnvSidebar({
                   role="menuitem"
                   onClick={() => {
                     onEditFingerprint(ctxEnv.id);
-                    setCtx(null);
+                    closeCtx();
                   }}
                 >
                   编辑指纹
@@ -383,7 +357,7 @@ export function EnvSidebar({
                   role="menuitem"
                   onClick={() => {
                     onViewFingerprint(ctxEnv.id);
-                    setCtx(null);
+                    closeCtx();
                   }}
                 >
                   查看当前指纹
@@ -400,7 +374,7 @@ export function EnvSidebar({
                   disabled={g.id === ctxEnv.groupId}
                   onClick={() => {
                     onMoveEnv(ctxEnv.id, g.id);
-                    setCtx(null);
+                    closeCtx();
                   }}
                 >
                   {g.name}
@@ -413,4 +387,4 @@ export function EnvSidebar({
         : null}
     </div>
   );
-}
+};

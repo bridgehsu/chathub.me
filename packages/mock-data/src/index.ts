@@ -199,6 +199,7 @@ export const adminNavFull: NavItem[] = [
   { key: "im-chat-archive", label: "IM 聊天归档", status: "active" },
   { key: "im-group-archive", label: "IM 群聊留痕", status: "active" },
   { key: "assignment", label: "客服分配", status: "active" },
+  { key: "customer-profiles", label: "客户画像", status: "active" },
   { key: "takeover", label: "管理员接管", status: "active" },
   { key: "releases", label: "版本发布", status: "active" },
   { key: "proxy", label: "IP 代理管理", status: "planned" },

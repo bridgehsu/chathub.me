@@ -1,6 +1,24 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { resetSqliteDatabase } from "./helpers/sqlite-migrate.js";
+
+const objectStore = new Map<string, Buffer>();
+
+vi.mock("../src/media/minio.js", () => ({
+  buildObjectKey: (tenantId: string, type: string, filename: string) => `${tenantId}/${type}/${filename}`,
+  publicUrl: (key: string) => `http://minio.test/${key}`,
+  uploadObject: async (key: string, input: Buffer | Readable) => {
+    const buf = Buffer.isBuffer(input) ? input : Buffer.from("stream");
+    objectStore.set(key, buf);
+  },
+  getObjectStream: async (key: string) => {
+    const buf = objectStore.get(key);
+    if (!buf) throw new Error("missing_object");
+    return Readable.from(buf);
+  }
+}));
 
 process.env.HX_MASTER_KEY = Buffer.alloc(32, 11).toString("base64");
 process.env.HX_LOOKUP_KEY = Buffer.alloc(32, 13).toString("base64");
@@ -99,7 +117,8 @@ describe("session-env groups & environments", () => {
         id: "env-local-test-001", name: "环境A · WA", group_id: defaultId,
         fingerprint: {
           enabled: true, browser: "Chrome Smart Match", os: "Windows", user_agent: "",
-          cpu_cores: 4, memory: 8, webgl_metadata: "system_default", webgpu: "system_default", webgl_image: "system_default",
+          cpu_cores: 4, memory: 8, webgl_metadata: "system_default", webgl_vendor: "", webgl_renderer: "",
+          webgpu: "system_default", webgl_image: "system_default",
           speech_voices: "system_default", bluetooth: "system_default", battery: "system_default", do_not_track: "enabled", client_rects: "system_default",
           webrtc: "system_default", port_scan_protection: "system_default", allowed_port_range: "blocked_all",
           snapshot: { instance_id: "fp-test-env-local-001", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
@@ -155,6 +174,8 @@ describe("session-env groups & environments", () => {
           cpu_cores: 4,
           memory: 8,
           webgl_metadata: "system_default",
+          webgl_vendor: "",
+          webgl_renderer: "",
           webgpu: "system_default",
           webgl_image: "system_default",
           speech_voices: "system_default",
@@ -184,6 +205,8 @@ describe("session-env groups & environments", () => {
           cpu_cores: 4,
           memory: 8,
           webgl_metadata: "system_default",
+          webgl_vendor: "",
+          webgl_renderer: "",
           webgpu: "system_default",
           webgl_image: "system_default",
           speech_voices: "system_default",
@@ -290,5 +313,85 @@ describe("session-env groups & environments", () => {
     expect(clone.json().data.proxy.host).toBe("proxy.example");
     const row = await prisma.accountEnv.findUnique({ where: { id: "env-protocol-clone-001" } });
     expect(row?.protocolCodeHash).toBeNull();
+  });
+
+  it("keeps protocol registry after source delete so snapshot and clone still work", async () => {
+    const code = "fedcba9876543210fedcba9876543210";
+    const fingerprint = {
+      enabled: true, browser: "Chrome Smart Match", os: "Windows", user_agent: "registry-ua",
+      cpu_cores: 4, memory: 8, webgl_metadata: "system_default", webgl_vendor: "v", webgl_renderer: "r",
+      webgpu: "system_default", webgl_image: "system_default", speech_voices: "system_default", bluetooth: "system_default",
+      battery: "system_default", do_not_track: "enabled", client_rects: "system_default", webrtc: "system_default",
+      port_scan_protection: "system_default", allowed_port_range: "blocked_all",
+      snapshot: { instance_id: "fp-protocol-registry-001", generated_at: "2026-01-01T00:00:00.000Z", status: "pending" }
+    };
+    const source = await app.inject({
+      method: "POST", url: "/session-env/environments", headers: auth(),
+      payload: {
+        id: "env-protocol-registry-source", name: "登记源", fingerprint,
+        protocol: { enabled: false, protocol_code: code }
+      }
+    });
+    expect(source.statusCode).toBe(201);
+
+    const { hashProtocolCode } = await import("../src/session-env/protocol-registry.js");
+    const hash = hashProtocolCode(code);
+    const registry = await prisma.protocolEnvRegistry.findUnique({ where: { protocolCodeHash: hash } });
+    expect(registry).toBeTruthy();
+    const bytes = Buffer.from("fake-partition-tgz");
+    const objectKey = `partition-snapshots/${registry!.tenantId}/${createHash("sha256").update(code).digest("hex")}.waenv.tgz`;
+    objectStore.set(objectKey, bytes);
+    await prisma.partitionSnapshotFile.create({
+      data: { partitionRandomKey: code, fileUrl: `http://minio.test/${objectKey}` }
+    });
+
+    const del = await app.inject({
+      method: "POST",
+      url: "/session-env/environments/env-protocol-registry-source/delete",
+      headers: auth()
+    });
+    expect(del.statusCode).toBe(200);
+    const deleted = await prisma.accountEnv.findUnique({ where: { id: "env-protocol-registry-source" } });
+    expect(deleted?.status).toBe("deleted");
+    expect(deleted?.protocolCodeHash).toBeNull();
+    expect(await prisma.protocolEnvRegistry.findUnique({ where: { protocolCodeHash: hash } })).toBeTruthy();
+
+    const getSnap = await app.inject({
+      method: "GET",
+      url: `/session-env/partition-snapshots/${code}`,
+      headers: auth()
+    });
+    expect(getSnap.statusCode).toBe(200);
+    expect(getSnap.rawPayload).toEqual(bytes);
+
+    const clone = await app.inject({
+      method: "POST", url: "/session-env/environments", headers: auth(),
+      payload: {
+        id: "env-protocol-registry-clone",
+        name: "删源后复制",
+        protocol: { enabled: true, protocol_code: code }
+      }
+    });
+    expect(clone.statusCode).toBe(201);
+    expect(clone.json().data.fingerprint.user_agent).toBe("registry-ua");
+
+    const missing = await app.inject({
+      method: "POST", url: "/session-env/environments", headers: auth(),
+      payload: {
+        id: "env-protocol-missing",
+        name: "无登记",
+        protocol: { enabled: true, protocol_code: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      }
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().error).toBe("protocol_code_not_found");
+
+    const missingSnap = await app.inject({
+      method: "GET",
+      url: "/session-env/partition-snapshots/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      headers: auth()
+    });
+    expect(missingSnap.statusCode).toBe(404);
+    expect(missingSnap.json().error).toBe("snapshot_not_found");
   });
 });
