@@ -66,6 +66,8 @@ export const TelegramHost = ({
   const [exportBusy, setExportBusy] = useState(false);
   const [, setPartitionSnapshotState] = useState<string | null>(null);
   const [partitionSnapshotError, setPartitionSnapshotError] = useState<string | null>(null);
+  // 协议号上传/导出会销毁 TG 视图；弹窗关闭后才重建，避免新视图加载黑屏覆盖弹窗。
+  const pendingReopenRef = useRef(false);
 
   const tg = typeof window !== "undefined" ? window.hx?.tg : undefined;
   // 与历史行为一致：手风琴展开仍可见原生层；仅 active=false（壳层弹层）时隐藏。
@@ -297,15 +299,9 @@ export const TelegramHost = ({
       );
       setProtocolModalPhase("error");
     } finally {
-      try {
-        await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
-        // openEnvironment 内部强制 tgViewDesiredVisible=true 并露出视图（WebContentsView 层在 HTML 上方）。
-        // 此时协议号弹窗仍在显示，立即还原隐藏，避免新建 TG 视图的加载黑屏覆盖弹窗。
-        // 弹窗关闭后 useTgNativeView 会因 nativeViewVisible 变 true 自动重新露出。
-        tg.setVisible?.(false);
-      } catch {
-        /* reopen best-effort */
-      }
+      // 弹窗期间不重建视图：openEnvironment 内部强制 setVisible(true)，
+      // 新建 TG 视图加载中的黑屏会覆盖弹窗。标记待重建，由弹窗 onClose 触发。
+      pendingReopenRef.current = true;
     }
   }, [tg, accountEnvId, persistKey, snapshotPayload, getOpenEnvPayload]);
 
@@ -505,7 +501,17 @@ export const TelegramHost = ({
         phase={protocolModalPhase}
         protocolCode={backendProtocolCode}
         error={partitionSnapshotError}
-        onClose={() => setShowProtocolModal(false)}
+        onClose={() => {
+          setShowProtocolModal(false);
+          if (pendingReopenRef.current) {
+            pendingReopenRef.current = false;
+            // 弹窗关闭后 viewVisible 变 true，useTgNativeView 会 setVisible(true)。
+            // 但视图已被销毁，需显式重建；延迟一帧确保 React 已渲染并露出 region。
+            window.setTimeout(() => {
+              void tg?.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+            }, 50);
+          }
+        }}
         onRetry={() => void viewProtocolCode()}
       />
     </div>
