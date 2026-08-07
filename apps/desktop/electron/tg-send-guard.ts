@@ -10,7 +10,7 @@ import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPol
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.3";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.5";
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -685,9 +685,22 @@ function applyTgOutboundButtonBaseStyle(btn: HTMLElement): void {
   btn.style.padding = "0 10px";
   btn.style.margin = "0 6px 0 0";
   btn.style.borderRadius = "18px";
-  btn.style.border = "1px solid #2f8fd6";
-  btn.style.background = "#0a3a5c";
-  btn.style.color = "#d7efff";
+  let dark = true;
+  try {
+    const t = localStorage.getItem("hx_ui_theme");
+    if (t === "light") dark = false;
+    else if (t === "dark") dark = true;
+    else {
+      dark =
+        document.documentElement.classList.contains("night") ||
+        document.documentElement.classList.contains("dark");
+    }
+  } catch {
+    /* ignore */
+  }
+  btn.style.border = dark ? "1px solid #1f8f5f" : "1px solid #16c47f";
+  btn.style.background = dark ? "#10241b" : "#e8f7f1";
+  btn.style.color = dark ? "#9ff0c0" : "#0ba15f";
   btn.style.font = "12px/1 system-ui,-apple-system,sans-serif";
   btn.style.fontWeight = "700";
   btn.style.whiteSpace = "nowrap";
@@ -796,7 +809,19 @@ function ensureTgOutboundButton(store: TgSendGuardStore): void {
     );
   }
   btn.textContent = "译发·" + String(store.targetLang || "en").toUpperCase();
+  applyTgOutboundButtonBaseStyle(btn);
   positionTgOutboundButton(btn);
+  try {
+    if (!(window as unknown as { __hxTgOutboundThemeHook?: boolean }).__hxTgOutboundThemeHook) {
+      (window as unknown as { __hxTgOutboundThemeHook?: boolean }).__hxTgOutboundThemeHook = true;
+      window.addEventListener("hx-theme-change", () => {
+        const el = document.getElementById("hx-tg-outbound-translate-btn") as HTMLElement | null;
+        if (el) applyTgOutboundButtonBaseStyle(el);
+      });
+    }
+  } catch {
+    /* ignore */
+  }
   if (!store.btnTimer) {
     store.btnTimer = setInterval(() => {
       const st = ensureTgSendGuardStore();

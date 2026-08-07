@@ -710,8 +710,8 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     expect(document.querySelector("[data-hx-copy-translation-button]")).toBeNull();
     expect(document.querySelector("[data-hx-translation-status-button]")).toBeNull();
     expect(document.querySelector("[data-hx-translation-restore-button]")).toBeNull();
-    // 浅色面：操作链用高对比蓝；深色面由 isDarkSurface 切换为浅蓝
-    expect(retry.style.color.replace(/\s/g, "")).toMatch(/^(#0369a1|#7dd3fc|rgb\(3,105,161\)|rgb\(125,211,252\))$/i);
+    // 浅色面：操作链用配色卡主绿；深色面由 isDarkSurface 切换为浅绿
+    expect(retry.style.color.replace(/\s/g, "")).toMatch(/^(#13b06e|#7dd3fc|#16c47f|rgb\(19,176,110\)|rgb\(125,211,252\)|rgb\(22,196,127\))$/i);
     expect(retry.style.background).toBe("transparent");
   });
 

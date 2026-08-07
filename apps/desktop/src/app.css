@@ -88,8 +88,8 @@ html, body, #root { height: 100%; margin: 0; }
   align-items: center;
   gap: var(--hx-space-3);
   padding: 0 var(--hx-space-4);
-  border-bottom: 1px solid var(--hx-border-subtle);
-  background: var(--hx-bg-space-800);
+  border-bottom: 1px solid var(--hx-divider, var(--hx-border-subtle));
+  background: var(--hx-topbar-bg, var(--hx-bg-space-800));
   color: var(--hx-text-secondary);
   font-size: var(--hx-fs-12);
 }
@@ -164,7 +164,7 @@ html, body, #root { height: 100%; margin: 0; }
 
 /* ───────── 四栏主外壳 ───────── */
 .hx-shell-wrap { height: 100vh; overflow: auto; }
-.hx-shell-wrap--wa-expanded { overflow: hidden; background: #000; }
+.hx-shell-wrap--wa-expanded { overflow: hidden; background: var(--hx-bg-space-900); }
 .hx-shell-wrap--wa-expanded.hx-starfield::before,
 .hx-shell-wrap--wa-expanded.hx-starfield::after { display: none; }
 .hx-shell {
@@ -216,9 +216,130 @@ html, body, #root { height: 100%; margin: 0; }
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 2px;
+  padding: var(--hx-space-3) 0 var(--hx-space-2);
+  overflow: visible;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+  background: var(--hx-rail-bg, var(--hx-bg-space-800));
+}
+.hx-rail__platforms {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: var(--hx-space-1);
-  padding: var(--hx-space-2) 0;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  width: 100%;
+  padding-bottom: var(--hx-space-2);
+  /* 避免滚动层盖住底部设置 */
+  position: relative;
+  z-index: 0;
+}
+.hx-rail__footer {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--hx-space-2) 0 var(--hx-space-3);
+  border-top: 1px solid var(--hx-border-subtle);
+  margin-top: auto;
+  background: var(--hx-rail-bg, var(--hx-bg-space-800));
+  pointer-events: auto;
+}
+.hx-rail__settings {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 48px;
+  padding: 8px 4px;
+  border: none;
+  border-radius: var(--hx-radius-md);
+  background: transparent;
+  color: var(--hx-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  pointer-events: auto;
+  position: relative;
+  z-index: 1;
+}
+.hx-rail__settings:hover,
+.hx-rail__settings.is-open {
+  background: var(--hx-success-soft);
+  color: var(--hx-accent-green-600);
+}
+.hx-rail__settings-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+.hx-rail__settings-label {
+  font-size: 10px;
+  line-height: 1.2;
+}
+.hx-theme-pop {
+  /* Portal 到 body：落在左侧会话环境栏内，不盖 WA/TG，也不触发隐藏聊天 */
+  position: fixed;
+  z-index: 10050;
+  width: 168px;
+  padding: var(--hx-space-2);
+  border-radius: var(--hx-radius-md);
+  border: 1px solid var(--hx-border-subtle);
+  background: var(--hx-bg-space-800);
+  box-shadow: var(--hx-shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: auto;
+}
+html[data-theme="light"] .hx-theme-pop {
+  background: #ffffff;
+  border-color: #ebeef1;
+  box-shadow: 0 8px 24px rgba(29, 33, 41, 0.1);
+}
+.hx-theme-pop__title {
+  font-size: var(--hx-fs-12);
+  color: var(--hx-text-muted);
+  padding: 4px 6px 6px;
+}
+.hx-theme-pop__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  border-radius: var(--hx-radius-sm);
+  background: transparent;
+  color: var(--hx-text-primary);
+  font: inherit;
+  font-size: var(--hx-fs-13);
+  padding: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.hx-theme-pop__item:hover { background: var(--hx-bg-space-700); }
+.hx-theme-pop__item.is-active {
+  background: var(--hx-success-soft);
+  color: var(--hx-accent-green-600);
+  font-weight: var(--hx-fw-medium);
+}
+.hx-theme-pop__swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--hx-border-strong);
+  flex-shrink: 0;
+}
+.hx-theme-pop__swatch--light {
+  background: linear-gradient(135deg, #ffffff 50%, #e8ebf0 50%);
+}
+.hx-theme-pop__swatch--dark {
+  background: linear-gradient(135deg, #0a0e1a 50%, #1a2233 50%);
 }
 
 /* ───────── 会话环境栏 ───────── */
@@ -227,6 +348,10 @@ html, body, #root { height: 100%; margin: 0; }
   flex-direction: column;
   min-height: 0;
   height: 100%;
+  background: var(--hx-env-bg, var(--hx-bg-space-900));
+}
+.hx-shell__col[aria-label="会话环境栏"] {
+  background: var(--hx-env-bg, var(--hx-bg-space-900));
 }
 .hx-env__head {
   display: flex;
@@ -581,7 +706,15 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-composer__hint { font-size: var(--hx-fs-12); color: var(--hx-text-muted); margin-top: var(--hx-space-2); }
 
 /* ───────── 工具栏 ───────── */
-.hx-toolbar { display: flex; flex-direction: column; align-items: center; gap: var(--hx-space-1); padding: var(--hx-space-2) 0; }
+.hx-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--hx-space-1);
+  padding: var(--hx-space-2) 0;
+  height: 100%;
+  background: var(--hx-toolbar-bg, var(--hx-bg-space-800));
+}
 .hx-tool {
   display: flex;
   flex-direction: column;
@@ -599,7 +732,11 @@ html, body, #root { height: 100%; margin: 0; }
   transition: background var(--hx-motion-fast), color var(--hx-motion-fast);
 }
 .hx-tool:hover { background: var(--hx-bg-space-700); color: var(--hx-text-primary); }
-.hx-tool--active { color: var(--hx-accent-green-400); background: var(--hx-bg-space-700); box-shadow: inset 2px 0 0 var(--hx-accent-green-500); }
+.hx-tool--active {
+  color: var(--hx-accent-green-600);
+  background: var(--hx-success-soft);
+  box-shadow: inset 2px 0 0 var(--hx-accent-green-500);
+}
 .hx-tool--placeholder { opacity: var(--hx-disabled-opacity); cursor: not-allowed; }
 .hx-tool__glyph { font-size: 16px; }
 
@@ -618,9 +755,6 @@ html, body, #root { height: 100%; margin: 0; }
 .hx-toolbar__divider { width: 24px; height: 1px; background: var(--hx-border-subtle); margin: var(--hx-space-1) 0; }
 .hx-tool__glyph { display: flex; align-items: center; justify-content: center; height: 20px; }
 .hx-tool--active .hx-tool__glyph { color: var(--hx-accent-green-400); }
-
-/* 平台栏：选中态更克制的辉光，间距 */
-.hx-rail { gap: 2px; padding-top: var(--hx-space-3); }
 
 /* 语言条紧凑 pill，不换行 */
 .hx-chat__langbar { flex-wrap: nowrap; }
@@ -966,10 +1100,10 @@ html, body, #root { height: 100%; margin: 0; }
 }
 
 /* ───────── MVP 2 WhatsApp 容器 ───────── */
-.hx-shell--wa { grid-template-columns: 64px 248px minmax(0, 1fr) 56px; }
+.hx-shell--wa { grid-template-columns: 88px 248px minmax(0,1fr) 78px; }
 .hx-shell--wa.hx-shell--wa-expanded { grid-template-columns: minmax(0, 1fr); }
 .hx-wa { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.hx-wa--expanded { background: #000; }
+.hx-wa--expanded { background: var(--hx-bg-space-900); }
 .hx-wa__expand-edge {
   flex-shrink: 0;
   height: 6px;

@@ -92,4 +92,70 @@
   /* ── 交互态 ── */
   --hx-disabled-opacity: 0.45;
   --hx-focus-ring: 0 0 0 2px var(--hx-bg-space-900), 0 0 0 4px var(--hx-accent-green-500);
+
+  /* 平台栏 / 顶栏 / 工具栏分层（深色默认，浅色在 data-theme 覆盖） */
+  --hx-rail-bg: var(--hx-bg-space-800);
+  --hx-env-bg: var(--hx-bg-space-900);
+  --hx-topbar-bg: var(--hx-bg-space-800);
+  --hx-toolbar-bg: var(--hx-bg-space-800);
+  --hx-brand-pale: rgba(31, 209, 142, 0.12);
+  --hx-divider: var(--hx-border-subtle);
+}
+
+/*
+ * 浅色主题（桌面端侧栏 / 顶栏 / 工具栏）— 对齐配色卡「清新简洁·绿色系」。
+ * 默认 :root 为深色星空；布局结构与深色一致，仅替换色值。
+ */
+html[data-theme="light"] {
+  color-scheme: light;
+  /* 背景分层：页面 / 卡片 / 悬停 */
+  --hx-bg-space-900: #f6f8fa; /* 页面背景 */
+  --hx-bg-space-800: #ffffff; /* 卡片 / 顶栏 / 会话环境 */
+  --hx-bg-space-700: #f1f5f9; /* Gray-100 悬停底 */
+  --hx-bg-space-600: #e4e7ec; /* Gray-200 */
+  --hx-border-subtle: #ebeef1; /* 边框-默认 */
+  --hx-border-strong: #e4e7ec; /* 边框-弱 */
+  /* 文字 */
+  --hx-text-primary: #1d2129; /* 主标题 */
+  --hx-text-secondary: #697586; /* 次要 */
+  --hx-text-muted: #8e98a3; /* 提示 */
+  --hx-text-on-accent: #ffffff;
+  /* 品牌绿 */
+  --hx-accent-green-400: #52d3a4;
+  --hx-accent-green-500: #16c47f;
+  --hx-accent-green-600: #13b06e;
+  --hx-accent-green-700: #0ba15f;
+  --hx-success: #16c47f;
+  --hx-info: #3a7bff;
+  --hx-warning: #ffb020;
+  --hx-danger: #ff4d4f;
+  --hx-danger-600: #e64547;
+  --hx-star-dot: rgba(29, 33, 41, 0.06);
+  --hx-accent-green-glow: rgba(22, 196, 127, 0.28);
+  --hx-glow-sm: 0 0 0 3px rgba(22, 196, 127, 0.16);
+  --hx-glow-md: 0 0 14px rgba(22, 196, 127, 0.22);
+  --hx-shadow-card: 0 4px 16px rgba(29, 33, 41, 0.06);
+  --hx-shadow-pop: 0 12px 32px rgba(29, 33, 41, 0.1);
+  --hx-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px var(--hx-accent-green-500);
+  --hx-success-soft: #e8f7f1; /* 品牌浅色 / 侧栏选中底 */
+  --hx-info-soft: rgba(58, 123, 255, 0.12);
+  --hx-warning-soft: rgba(255, 176, 32, 0.14);
+  --hx-danger-soft: rgba(255, 77, 79, 0.12);
+  /* 图二：平台栏 Gray-50，会话环境/顶栏/右栏 纯白 */
+  --hx-rail-bg: #f8fafc;
+  --hx-env-bg: #ffffff;
+  --hx-topbar-bg: #ffffff;
+  --hx-toolbar-bg: #ffffff;
+  --hx-brand-pale: #f3fbf7;
+  --hx-divider: #f4f6f8;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --hx-rail-bg: var(--hx-bg-space-800);
+  --hx-env-bg: var(--hx-bg-space-900);
+  --hx-topbar-bg: var(--hx-bg-space-800);
+  --hx-toolbar-bg: var(--hx-bg-space-800);
+  --hx-brand-pale: rgba(31, 209, 142, 0.12);
+  --hx-divider: var(--hx-border-subtle);
 }

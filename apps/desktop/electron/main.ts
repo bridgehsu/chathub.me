@@ -105,6 +105,7 @@ import {
   tgConfigureBlockedTerms,
   isTelegramEnabled,
   listTelegramWebContents,
+  applyTelegramWebTheme,
   getActiveTelegramWebContents,
   getCurrentTgAccountEnvId,
   tgEnsureMediaButtons,
@@ -125,6 +126,13 @@ import {
   buildTgTakeoverMaskApplyInjection,
   buildTgTakeoverMaskClearInjection
 } from "./tg-takeover-mask.js";
+import {
+  buildWhatsAppThemeInjection,
+  getPreferredWebTheme,
+  setPreferredWebTheme,
+  webThemeViewBackground,
+  type HxWebTheme
+} from "./web-theme";
 import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
@@ -238,6 +246,96 @@ interface CachedWaView {
 const cachedWaViews = new Map<string, CachedWaView>();
 /** 同一 environmentHash 并发 open 时复用创建中 Promise，避免 StrictMode/连点留下孤儿 WebContentsView。 */
 const inflightWaCreates = new Map<string, Promise<CachedWaView | null>>();
+
+function applyThemeToWaWebContents(wc: WebContents, theme: HxWebTheme = getPreferredWebTheme()): void {
+  if (wc.isDestroyed()) return;
+  const run = (attempt: number): void => {
+    if (wc.isDestroyed()) return;
+    void wc
+      .executeJavaScript(buildWhatsAppThemeInjection(theme), true)
+      .then((result: unknown) => {
+        const r = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+        diagLog("wa_theme_apply", {
+          attempt,
+          theme: theme === "light" ? "light" : "dark",
+          via: typeof r.via === "string" ? r.via : "unknown",
+          prefs: r.prefs === true,
+          reload: r.reload === true,
+          bodyDark: r.bodyDark === true,
+          no_chat_text_logged: true
+        });
+        // webpack 模块未就绪时延后重试（登录后才挂上 UserPrefs）
+        if (!r.prefs && attempt < 4) {
+          setTimeout(() => run(attempt + 1), 800 * (attempt + 1));
+        }
+      })
+      .catch(() => {
+        if (attempt < 3) setTimeout(() => run(attempt + 1), 1000 * (attempt + 1));
+      });
+  };
+  run(0);
+}
+
+function applyThemeToAllCachedWaViews(theme: HxWebTheme = getPreferredWebTheme()): void {
+  const bg = webThemeViewBackground(theme);
+  for (const entry of cachedWaViews.values()) {
+    const view = entry.view;
+    const wc = view?.webContents;
+    if (!wc || wc.isDestroyed()) continue;
+    try {
+      view.setBackgroundColor(bg);
+    } catch {
+      /* ignore */
+    }
+    applyThemeToWaWebContents(wc, theme);
+  }
+}
+
+async function applyPreferredThemeToAllHosts(theme: HxWebTheme): Promise<{ ok: true; theme: HxWebTheme }> {
+  setPreferredWebTheme(theme);
+  // 强制 Chromium prefers-color-scheme（WA「跟随系统」时生效）
+  for (const entry of cachedWaViews.values()) {
+    const wc = entry.view?.webContents;
+    if (!wc || wc.isDestroyed()) continue;
+    void applyPrefersColorScheme(wc, theme);
+  }
+  for (const wc of listTelegramWebContents()) {
+    if (wc.isDestroyed()) continue;
+    void applyPrefersColorScheme(wc, theme);
+  }
+  applyThemeToAllCachedWaViews(theme);
+  applyTelegramWebTheme(theme);
+  const bg = webThemeViewBackground(theme);
+  try {
+    if (waView && !waView.webContents.isDestroyed()) {
+      waView.setBackgroundColor(bg);
+      applyThemeToWaWebContents(waView.webContents, theme);
+      void applyPrefersColorScheme(waView.webContents, theme);
+    }
+  } catch {
+    /* ignore */
+  }
+  return { ok: true, theme };
+}
+
+async function applyPrefersColorScheme(wc: WebContents, theme: HxWebTheme): Promise<void> {
+  try {
+    if (wc.isDestroyed()) return;
+    if (!wc.debugger.isAttached()) {
+      try {
+        wc.debugger.attach("1.3");
+      } catch {
+        /* 可能已 attach 或不可用 */
+      }
+    }
+    if (!wc.debugger.isAttached()) return;
+    await wc.debugger.sendCommand("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: theme }]
+    });
+  } catch {
+    /* ignore */
+  }
+}
 let sendGuardDesired = false;
 let recentDlpDesired = false;
 /** TG 发送保护 / 最近消息 DLP 期望态（与 WA desired 同模式，便于 reload 后重注入 + 周期 drain） */
@@ -2450,9 +2548,9 @@ async function createWhatsAppView(
   win!.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   view.setVisible(false);
-  // 深色底，避免 Mac 上改高度时 WebContentsView 露出白块
+  // 随外壳主题设底色，避免 Mac 上改高度时 WebContentsView 露出色块
   try {
-    view.setBackgroundColor("#0b1220");
+    view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
   } catch {
     /* ignore */
   }
@@ -2508,6 +2606,8 @@ async function createWhatsAppView(
     !wc.isDestroyed() && cachedWaViews.get(environmentHash)?.view.webContents === wc;
   const enablePostLoginSafety = (): void => {
     if (!isWcValid()) return;
+    // 登录后 webpack 模块才齐，再套一次主题（扫码页时 UserPrefs 往往还没有）
+    applyThemeToWaWebContents(wc);
     // 常驻默认脱敏：仅在已进入会话壳（非扫码页）后启用，避免 privacy-gate 扫 body 把二维码区域 visibility:hidden。
     if (RESIDENT_REDACTION) {
       wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
@@ -2600,6 +2700,8 @@ async function createWhatsAppView(
     }
     entry.lastLoadError = null;
     sendCurrentStatus("loaded");
+    applyThemeToWaWebContents(wc);
+    void applyPrefersColorScheme(wc, getPreferredWebTheme());
     void probeWaUi().then((probe) => {
       // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
       if (!isWcValid()) return;
@@ -2958,6 +3060,46 @@ function registerIpc(): void {
             : "mac_x64"
           : null
   }));
+
+  ipcMain.handle("hx:ui:set-theme", async (_e, payload: unknown) => {
+    const raw =
+      payload && typeof payload === "object" && typeof (payload as { theme?: unknown }).theme === "string"
+        ? String((payload as { theme: string }).theme)
+        : "";
+    const theme: HxWebTheme = raw === "light" ? "light" : "dark";
+    // 清掉各 WA 页内「已应用」标记，强制允许再次 reload 吃新偏好
+    for (const entry of cachedWaViews.values()) {
+      const wc = entry.view?.webContents;
+      if (!wc || wc.isDestroyed()) continue;
+      void wc
+        .executeJavaScript(
+          `try{sessionStorage.removeItem("hx_wa_theme_v2");sessionStorage.removeItem("hx_theme_applied");}catch(e){};true`,
+          true
+        )
+        .catch(() => undefined);
+    }
+    for (const wc of listTelegramWebContents()) {
+      if (wc.isDestroyed()) continue;
+      void wc
+        .executeJavaScript(
+          `try{sessionStorage.removeItem("hx_tg_theme_v2");sessionStorage.removeItem("hx_theme_applied");}catch(e){};true`,
+          true
+        )
+        .catch(() => undefined);
+    }
+    const result = await applyPreferredThemeToAllHosts(theme);
+    diagLog("ui_theme_set", { theme: result.theme, no_chat_text_logged: true });
+    // 再延迟补打一轮（等菜单关闭、视图重新可见后 webpack 更稳）
+    setTimeout(() => {
+      applyThemeToAllCachedWaViews(theme);
+      applyTelegramWebTheme(theme);
+    }, 400);
+    setTimeout(() => {
+      applyThemeToAllCachedWaViews(theme);
+      applyTelegramWebTheme(theme);
+    }, 1600);
+    return result;
+  });
 
   ipcMain.handle("hx:updates:open-download", async (_e, payload: unknown) => {
     const url = payload && typeof payload === "object" && typeof (payload as { url?: unknown }).url === "string"

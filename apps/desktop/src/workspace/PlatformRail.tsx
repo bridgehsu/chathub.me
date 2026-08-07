@@ -1,6 +1,7 @@
 import { PlatformIconButton } from "@hx/ui";
 import { platforms } from "@hx/mock-data";
 import type { Platform } from "@hx/shared-types";
+import { ThemeSettings } from "./ThemeSettings";
 
 const GLYPH: Record<Platform, string> = {
   whatsapp: "WA",
@@ -26,17 +27,20 @@ export interface PlatformRailProps {
 export function PlatformRail({ selected, onSelect }: PlatformRailProps) {
   return (
     <div className="hx-rail">
-      {platforms.map((p) => (
-        <PlatformIconButton
-          key={p.key}
-          label={p.label}
-          glyph={GLYPH[p.key]}
-          active={p.status === "active" && selected === p.key}
-          placeholder={p.status === "placeholder"}
-          note={NOTE[p.key] ?? "即将上线"}
-          onClick={() => p.status === "active" && onSelect(p.key)}
-        />
-      ))}
+      <div className="hx-rail__platforms">
+        {platforms.map((p) => (
+          <PlatformIconButton
+            key={p.key}
+            label={p.label}
+            glyph={GLYPH[p.key]}
+            active={p.status === "active" && selected === p.key}
+            placeholder={p.status === "placeholder"}
+            note={NOTE[p.key] ?? "即将上线"}
+            onClick={() => p.status === "active" && onSelect(p.key)}
+          />
+        ))}
+      </div>
+      <ThemeSettings />
     </div>
   );
 }

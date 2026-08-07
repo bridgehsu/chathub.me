@@ -1197,8 +1197,24 @@ function removeOutboundTranslateButton(): void {
   }
 }
 
+function hxOutboundUiDark(): boolean {
+  try {
+    const t = localStorage.getItem("hx_ui_theme");
+    if (t === "light") return false;
+    if (t === "dark") return true;
+  } catch {
+    /* ignore */
+  }
+  try {
+    return document.body?.classList?.contains("dark") || document.documentElement?.classList?.contains("dark") || false;
+  } catch {
+    return true;
+  }
+}
+
 function applyOutboundTranslateButtonBaseStyle(btn: HTMLElement): void {
   // 固定紧凑尺寸，避免 left+right 同时存在时被拉成通栏长条
+  const dark = hxOutboundUiDark();
   btn.style.position = "fixed";
   btn.style.zIndex = "2147483000";
   btn.style.boxSizing = "border-box";
@@ -1211,9 +1227,10 @@ function applyOutboundTranslateButtonBaseStyle(btn: HTMLElement): void {
   btn.style.padding = "0 12px";
   btn.style.margin = "0";
   btn.style.borderRadius = "15px";
-  btn.style.border = "1px solid #1f8f5f";
-  btn.style.background = "#10241b";
-  btn.style.color = "#9ff0c0";
+  // 浅色对齐配色卡主色 #16C47F；深色保持高对比绿胶囊
+  btn.style.border = dark ? "1px solid #1f8f5f" : "1px solid #16c47f";
+  btn.style.background = dark ? "#10241b" : "#e8f7f1";
+  btn.style.color = dark ? "#9ff0c0" : "#0ba15f";
   btn.style.font = "12px/1 system-ui,-apple-system,sans-serif";
   btn.style.fontWeight = "600";
   btn.style.whiteSpace = "nowrap";
@@ -1223,7 +1240,7 @@ function applyOutboundTranslateButtonBaseStyle(btn: HTMLElement): void {
   btn.style.display = "inline-flex";
   btn.style.alignItems = "center";
   btn.style.justifyContent = "center";
-  btn.style.boxShadow = "0 4px 14px rgba(0,0,0,.35)";
+  btn.style.boxShadow = dark ? "0 4px 14px rgba(0,0,0,.35)" : "0 4px 12px rgba(29,33,41,.08)";
   btn.style.pointerEvents = "auto";
   btn.style.flex = "0 0 auto";
 }
@@ -1303,8 +1320,21 @@ function ensureOutboundTranslateButton(store: SendGuardStore): void {
     }
     const lang = store.outboundTranslationTargetLang || "en";
     btn.textContent = "译发·" + String(lang).toUpperCase();
-    // 仅创建时写完整样式；之后只刷新文案与坐标，避免与定位属性互相覆盖
-    if (created) applyOutboundTranslateButtonBaseStyle(btn);
+    // 创建或主题切换时写完整样式；日常 tick 只刷新文案与坐标
+    if (created) {
+      applyOutboundTranslateButtonBaseStyle(btn);
+      try {
+        if (!(window as unknown as { __hxWaOutboundThemeHook?: boolean }).__hxWaOutboundThemeHook) {
+          (window as unknown as { __hxWaOutboundThemeHook?: boolean }).__hxWaOutboundThemeHook = true;
+          window.addEventListener("hx-theme-change", () => {
+            const el = document.getElementById("hx-outbound-translate-btn") as HTMLElement | null;
+            if (el) applyOutboundTranslateButtonBaseStyle(el);
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     positionOutboundTranslateButton(btn);
     if (!s.outboundBtnTimer) {
       s.outboundBtnTimer = setInterval(() => {
@@ -2535,6 +2565,7 @@ function buildSendGuardDefs(): string {
     "var isAsciiChatText=" + isAsciiChatText.toString() + ";",
     "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
     "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
+    "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
     "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
     "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",
     "var ensureOutboundTranslateButton=" + ensureOutboundTranslateButton.toString() + ";",

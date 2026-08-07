@@ -676,6 +676,9 @@ declare global {
           cb: (p: { envs?: Array<{ env_id: string; synced_at: string }> }) => void
         ): HxUnsubscribe;
       };
+      ui?: {
+        setTheme(theme: "light" | "dark"): Promise<{ ok?: boolean; theme?: string; error?: string }>;
+      };
     };
   }
 }

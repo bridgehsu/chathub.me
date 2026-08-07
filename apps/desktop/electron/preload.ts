@@ -317,6 +317,10 @@ const tg = {
     ipcRenderer.invoke("hx:tg:send-translated-text", input)
 };
 
+const ui = {
+  setTheme: (theme: "light" | "dark") => ipcRenderer.invoke("hx:ui:set-theme", { theme })
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
@@ -330,5 +334,6 @@ contextBridge.exposeInMainWorld("hx", {
   crash,
   qaCrash,
   takeover,
-  presence
+  presence,
+  ui
 });

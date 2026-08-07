@@ -60,6 +60,12 @@ import {
 import { buildTgSendTextInjection } from "./tg-text-send";
 import { buildTgSendMediaInjection, type TgMaterialSendPayload } from "./tg-material-send";
 import { buildTgSendVoiceNoteInjection, type TgVoiceNoteSendPayload } from "./tg-voice-send";
+import {
+  buildTelegramThemeInjection,
+  getPreferredWebTheme,
+  webThemeViewBackground,
+  type HxWebTheme
+} from "./web-theme";
 
 export type TgEnvProxyConfig = {
   enabled: boolean;
@@ -315,6 +321,23 @@ export function normalizeTelegramEnvironmentPayload(payload: unknown): {
   };
 }
 
+/** 将外壳主题同步到全部已缓存 TG Web 视图（含底色）。 */
+export function applyTelegramWebTheme(theme: HxWebTheme = getPreferredWebTheme()): void {
+  const bg = webThemeViewBackground(theme);
+  const js = buildTelegramThemeInjection(theme);
+  for (const entry of cachedTgViews.values()) {
+    const view = entry.view;
+    const wc = view?.webContents;
+    if (!wc || wc.isDestroyed()) continue;
+    try {
+      view.setBackgroundColor(bg);
+    } catch {
+      /* ignore */
+    }
+    void wc.executeJavaScript(js, true).catch(() => undefined);
+  }
+}
+
 /** 仍存活的 TG WebContentsView（定时上传用）。 */
 export function listCachedTelegramEnvironments(): Array<{
   account_env_id: string;
@@ -438,7 +461,7 @@ async function createTelegramView(
     view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     view.setVisible(false);
     try {
-      view.setBackgroundColor("#0b1220");
+      view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
     } catch {
       /* ignore */
     }
@@ -547,6 +570,9 @@ async function createTelegramView(
       entry.lastLoadError = null;
       sendCurrentStatus("loaded");
       void applyTgWideLayout(wc);
+      void wc
+        .executeJavaScript(buildTelegramThemeInjection(getPreferredWebTheme()), true)
+        .catch(() => undefined);
       void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
         const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
         depsRef?.diagLog("tg_ui_probe", {

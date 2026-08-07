@@ -159,7 +159,7 @@ const TG_RETRANSLATE_ICON_SVG =
 
 function panelStyleForTone(tone: TgPaintTone): string {
   if (tone === "same_lang") {
-    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.04);border:1px dashed rgba(31,209,142,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:#f3fbf7;border:1px dashed rgba(22,196,127,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#16c47f;";
   }
   if (tone === "blocked") {
     return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(127,29,29,0.08);border:1px solid rgba(220,38,38,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b91c1c;";
@@ -167,7 +167,7 @@ function panelStyleForTone(tone: TgPaintTone): string {
   if (tone === "failed") {
     return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(120,53,15,0.08);border:1px solid rgba(217,119,6,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b45309;";
   }
-  return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(31,209,142,0.35);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#0f9f6e;";
+  return "margin-top:6px;padding:6px 8px;border-radius:8px;background:#ffffff;border:1px solid #e4e7ec;font:13px/1.45 system-ui,-apple-system,sans-serif;color:#16c47f;";
 }
 
 function paintInBubblePanel(bubble: Element, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {

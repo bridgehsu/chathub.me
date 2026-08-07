@@ -129,16 +129,16 @@ function hxThemePalette(host?: Element | null): HxThemePalette {
   }
   return {
     dark: false,
-    muted: "#64748b",
-    body: "#1e293b",
-    action: "#0369a1",
-    translated: "#059669",
-    warning: "#b45309",
-    danger: "#dc2626",
-    sameLang: "#64748b",
-    panelBg: "rgba(241, 245, 249, 0.95)",
-    panelBorder: "rgba(100, 116, 139, 0.25)",
-    divider: "rgba(15, 23, 42, 0.18)"
+    muted: "#697586",
+    body: "#2d3642",
+    action: "#13b06e",
+    translated: "#16c47f",
+    warning: "#ffb020",
+    danger: "#ff4d4f",
+    sameLang: "#8e98a3",
+    panelBg: "rgba(255, 255, 255, 0.96)",
+    panelBorder: "rgba(228, 231, 236, 0.95)",
+    divider: "rgba(244, 246, 248, 1)"
   };
 }
 
