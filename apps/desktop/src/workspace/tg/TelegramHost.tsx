@@ -299,6 +299,10 @@ export const TelegramHost = ({
     } finally {
       try {
         await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+        // openEnvironment 内部强制 tgViewDesiredVisible=true 并露出视图（WebContentsView 层在 HTML 上方）。
+        // 此时协议号弹窗仍在显示，立即还原隐藏，避免新建 TG 视图的加载黑屏覆盖弹窗。
+        // 弹窗关闭后 useTgNativeView 会因 nativeViewVisible 变 true 自动重新露出。
+        tg.setVisible?.(false);
       } catch {
         /* reopen best-effort */
       }
