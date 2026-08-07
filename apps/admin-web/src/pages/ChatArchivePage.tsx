@@ -647,6 +647,7 @@ function ConversationChat({
         open={!!detailMedia}
         title={detailMedia && detailMedia.kind !== "text" ? `消息详情 · ${detailMedia.label}` : "消息详情"}
         onClose={() => setDetailMedia(null)}
+        style={{ maxHeight: "50vh" }}
         footer={
           <Button variant="ghost" onClick={() => setDetailMedia(null)}>
             关闭

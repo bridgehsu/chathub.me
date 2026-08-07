@@ -469,7 +469,7 @@ html[data-theme="light"] .hx-platform--active .hx-platform__glyph {
 .hx-overlay--right { justify-content: flex-end; }
 .hx-modal {
   width: min(560px, calc(100vw - 32px));
-  max-height: min(50vh, calc(100vh - 32px));
+  max-height: min(90vh, calc(100vh - 32px));
   display: flex;
   flex-direction: column;
   background: var(--hx-bg-space-800);
