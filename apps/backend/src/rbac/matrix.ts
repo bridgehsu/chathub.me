@@ -14,7 +14,7 @@ export type Capability =
   | "IM_ACCESS"
   // MVP10 客服顺序分配 · 来源追踪
   | "ASSIGNMENT_READ" | "ASSIGNMENT_WRITE" | "CUSTOMER_READ" | "CUSTOMER_INTAKE"
-  | "CUSTOMER_PROFILE_READ" | "CUSTOMER_PROFILE_WRITE"
+  | "CUSTOMER_PROFILE_READ" | "CUSTOMER_PROFILE_WRITE" | "CUSTOMER_PROFILE_DETAIL_READ"
   // MVP11/18 版本发布 · 强制更新
   | "RELEASE_READ" | "RELEASE_PUBLISH"
   // MVP7 客户留痕 · 聊天归档
@@ -63,6 +63,8 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   CUSTOMER_INTAKE:           { Admin: true,  Manager: true,  Agent: true },
   CUSTOMER_PROFILE_READ:     { Admin: true,  Manager: true,  Agent: true },
   CUSTOMER_PROFILE_WRITE:    { Admin: true,  Manager: true,  Agent: true },
+  // 画像详情：仅 Admin/Manager（可在权限页对 Manager 关闭）
+  CUSTOMER_PROFILE_DETAIL_READ: { Admin: true,  Manager: true,  Agent: false },
   // MVP11/18 版本发布：Admin 发布/回滚，Manager 只读
   RELEASE_READ:              { Admin: true,  Manager: true,  Agent: false },
   RELEASE_PUBLISH:           { Admin: true,  Manager: false, Agent: false },

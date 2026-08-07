@@ -67,11 +67,14 @@ async function main() {
   }
 
   console.log("[desktop-dev] 启动 Electron…");
-  electronProcess = run(["run", "start"], {
+  const electronEnv = {
+    ...process.env,
     HX_ENV: "development",
     ELECTRON_IS_DEV: "true",
     VITE_DEV_SERVER_URL: viteUrl.replace(/\/$/, "")
-  });
+  };
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
+  electronProcess = spawn(pnpm, ["run", "start"], { cwd: packageDir, env: electronEnv, stdio: "inherit" });
   electronProcess.on("exit", (code) => {
     if (viteProcess && !viteProcess.killed) viteProcess.kill("SIGTERM");
     process.exitCode = code || 0;

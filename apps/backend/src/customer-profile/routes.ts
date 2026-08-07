@@ -45,10 +45,10 @@ const lookupSchema = z
 
 const upsertSchema = lookupSchema
   .extend({
-    peer_name: z.string().max(128).optional(),
+    peer_name: z.string().max(128).nullish(),
     ...profileFieldsSchema.shape
   })
-  .strict();
+  .strip();
 
 const listSchema = z
   .object({
@@ -242,6 +242,44 @@ export async function customerProfileRoutes(app: FastifyInstance): Promise<void>
           platform: parsed.data.platform,
           conversation_id: parsed.data.conversation_id
         }
+      });
+    }
+  );
+
+  // 静态路径（lookup/upsert/ai-init）注册后再挂 :id，避免把 lookup 当成 id。
+  app.get(
+    "/customer-profiles/:id",
+    { preHandler: [requireAuth, requirePermission("CUSTOMER_PROFILE_DETAIL_READ")] },
+    async (req, reply) => {
+      const id = String((req.params as { id?: string }).id || "").trim();
+      if (!id) return bad(reply, req);
+      const u = req.user!;
+      const row = await prisma.customerProfile.findFirst({
+        where: { id, tenantId: u.tenant_id }
+      });
+      if (!row) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "CUSTOMER_PROFILE_VIEWED",
+        resourceType: "customer_profile",
+        resourceId: row.id,
+        metadata: {
+          success: true,
+          profile_id: row.id,
+          account_env_id: row.envId,
+          platform: row.platform,
+          conversation_ref: row.conversationRef,
+          no_chat_text_logged: true
+        },
+        ip: req.ip,
+        userAgent: String(req.headers["user-agent"] ?? "")
+      });
+      const usernameById = await loadUsernames([row.updatedByUserId || ""]);
+      return reply.send({
+        ok: true,
+        data: rowToDto(row, { usernameById, maskConversation: true })
       });
     }
   );

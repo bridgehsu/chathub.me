@@ -124,4 +124,29 @@ describe("customer profiles", () => {
     expect(r.statusCode).toBe(501);
     expect(r.json().error).toBe("ai_not_enabled");
   });
+
+  it("detail read allowed for admin, forbidden for agent by default", async () => {
+    const list = await app.inject({
+      method: "GET",
+      url: "/customer-profiles?platform=whatsapp",
+      headers: auth(tok.admin)
+    });
+    const id = list.json().data.rows[0]?.id as string;
+    expect(id).toBeTruthy();
+
+    const adminDetail = await app.inject({
+      method: "GET",
+      url: `/customer-profiles/${id}`,
+      headers: auth(tok.admin)
+    });
+    expect(adminDetail.statusCode).toBe(200);
+    expect(adminDetail.json().data.id).toBe(id);
+
+    const agentDetail = await app.inject({
+      method: "GET",
+      url: `/customer-profiles/${id}`,
+      headers: auth(tok.agent1)
+    });
+    expect(agentDetail.statusCode).toBe(403);
+  });
 });

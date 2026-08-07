@@ -12,6 +12,20 @@ export function can(matrix: CapabilityMatrix | null, role: Role | null, capabili
   return matrix[capability]?.[role] ?? false;
 }
 
+/**
+ * 客户画像详情：矩阵含 CUSTOMER_PROFILE_DETAIL_READ 时以矩阵为准；
+ * 旧后端尚未下发该能力时，默认 Admin/Manager 可用（与 matrix 默认值一致）。
+ * Admin 始终可用（与后端 Admin 列不可被 DB 篡改一致）。
+ */
+export function canViewCustomerProfileDetail(matrix: CapabilityMatrix | null, role: Role | null): boolean {
+  if (!role) return false;
+  if (role === "Admin") return true;
+  if (matrix && Object.prototype.hasOwnProperty.call(matrix, "CUSTOMER_PROFILE_DETAIL_READ")) {
+    return can(matrix, role, "CUSTOMER_PROFILE_DETAIL_READ");
+  }
+  return role === "Manager";
+}
+
 /** 职级：仅可管理严格低于自己的账号（Admin 不能停用/改角色同级 Admin）。 */
 const ROLE_RANK: Record<Role, number> = { Admin: 3, Manager: 2, Agent: 1 };
 

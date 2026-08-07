@@ -30,6 +30,9 @@ until curl -sf "${VITE_URL}" > /dev/null 2>&1; do sleep 0.5; done
 echo "    Vite 已就绪：${VITE_URL}"
 
 echo "==> [3/3] 启动 Electron (开发模式)..."
-NODE_ENV=development \
+env -u ELECTRON_RUN_AS_NODE \
+  HX_ENV=development \
+  ELECTRON_IS_DEV=true \
+  NODE_ENV=development \
   VITE_DEV_SERVER_URL="${VITE_URL}" \
   electron .

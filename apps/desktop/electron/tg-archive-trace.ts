@@ -84,13 +84,13 @@ function normalizeBaseUrl(url: string): string {
 const TRACE_INJECTION = String.raw`
 (() => {
   const w = window;
-  // v16：每次选文件生成 captureId，确保 input/FileReader/Blob 多钩子只归档一次
-  if (w.__hxTgArchiveTrace?.version === "tg-archive-v17") {
+  // v18：群人数/创建人走 rootScope.managers（Promise）+ getParticipants({id}) + 强化 DOM 兜底
+  if (w.__hxTgArchiveTrace?.version === "tg-archive-v18") {
     try { if (typeof w.__hxTgArchiveTrace.scanNow === "function") w.__hxTgArchiveTrace.scanNow(); } catch (e) {}
     return {
       installed: true,
       reused: true,
-      version: "tg-archive-v17",
+      version: "tg-archive-v18",
       queue_size: w.__hxTgArchiveTrace.queue.length,
       last_scan_peer: w.__hxTgArchiveTrace.last_scan_peer || null,
       last_scan_bubble_count: w.__hxTgArchiveTrace.last_scan_bubble_count || 0,
@@ -100,10 +100,11 @@ const TRACE_INJECTION = String.raw`
   }
   try { w.__hxTgArchiveTrace = null; } catch (e) {}
   const state = {
-    version: "tg-archive-v17",
+    version: "tg-archive-v18",
     queue: [],
     seen: {},
     groupSnapshots: {},
+    groupCountRetryAt: {},
     mediaById: {},
     mediaExtracting: {},
     softMidSeq: {},
@@ -386,7 +387,7 @@ const TRACE_INJECTION = String.raw`
     const n = Number(s);
     return Number.isFinite(n) ? n : s;
   };
-  /** TG peer → appChatsManager 查询 id（群 peer 为负；Store 常用正数 chatId / 频道 id） */
+  /** TG peer → appChatsManager 查询 id（群 peer 为负；chats[] 键多为正数 chatId） */
   const chatLookupIds = (peerKey) => {
     const ids = [];
     if (peerKey == null) return ids;
@@ -402,26 +403,114 @@ const TRACE_INJECTION = String.raw`
     }
     return ids.filter((v, i, arr) => arr.indexOf(v) === i);
   };
-  const resolveChatModel = (peerKey) => {
-    for (const id of chatLookupIds(peerKey)) {
+  const awaitMaybe = async (value) => {
+    if (value && typeof value.then === "function") {
+      try { return await value; } catch (e) { return null; }
+    }
+    return value;
+  };
+  const tgManagers = () => {
+    try {
+      return (w.rootScope && w.rootScope.managers)
+        || w.Managers
+        || (w.appImManager && w.appImManager.managers)
+        || (w.appImManager && w.appImManager.chat && w.appImManager.chat.managers)
+        || null;
+    } catch (e) {
+      return null;
+    }
+  };
+  const readCount = (...vals) => {
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+  };
+  const parseMemberCountText = (text) => {
+    const s = String(text || "").replace(/\u00a0/g, " ").trim();
+    if (!s) return 0;
+    let m = s.match(/([\d][\d\s,.\u00a0]{0,16})\s*(members?|subscribers?|成员|位成员|订阅者|人)/i);
+    if (!m) m = s.match(/(members?|subscribers?|成员|位成员|订阅者)\s*[:：]?\s*([\d][\d\s,.\u00a0]{0,16})/i);
+    if (!m) return 0;
+    const raw = (m[2] && /members|subscribers|成员|人|订阅/i.test(m[1]) ? m[2] : m[1]) || "";
+    const cleaned = String(raw).replace(/[\s,\u00a0]/g, "");
+    if (/^\d+\.\d+[kKmM]$/.test(cleaned)) {
+      const base = parseFloat(cleaned);
+      const mul = /[mM]$/.test(cleaned) ? 1e6 : 1e3;
+      return Math.round(base * mul) || 0;
+    }
+    if (/^\d+[kKmM]$/.test(cleaned)) {
+      const base = parseInt(cleaned, 10);
+      const mul = /[mM]$/.test(cleaned) ? 1e6 : 1e3;
+      return (base * mul) || 0;
+    }
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const memberCountFromDom = () => {
+    const sels = [
+      "#column-center .sidebar-header .peer-subtitle",
+      "#column-center .sidebar-header .info .subtitle",
+      "#column-center .chat-info .peer-subtitle",
+      "#column-center .chat-info .person-subtitle",
+      ".sidebar-header .peer-subtitle",
+      ".sidebar-header .subtitle",
+      ".chat-info .peer-subtitle",
+      ".chat-info .person-subtitle",
+      ".person-subtitle",
+      ".peer-subtitle",
+      "#column-center .person-status",
+      ".chat .person-status",
+      "[class*='peer-subtitle']",
+      "[class*='person-subtitle']"
+    ];
+    for (const sel of sels) {
       try {
-        const chat =
-          w.appChatsManager?.getChat?.(id)
-          || w.appChatsManager?.chats?.get?.(id)
-          || null;
-        if (chat) return { chat, chatId: id };
+        const nodes = document.querySelectorAll(sel);
+        for (const el of nodes) {
+          const n = parseMemberCountText(el && el.textContent);
+          if (n > 0) return n;
+        }
       } catch (e) {}
     }
-    return { chat: null, chatId: peerKey };
+    return 0;
   };
-  const userDisplay = (uid) => {
+  const resolveChatModel = async (peerKey) => {
+    const managers = tgManagers();
+    const chatsMgr = (managers && managers.appChatsManager) || w.appChatsManager || null;
+    for (const id of chatLookupIds(peerKey)) {
+      try {
+        let chat = null;
+        if (chatsMgr && typeof chatsMgr.getChat === "function") {
+          chat = await awaitMaybe(chatsMgr.getChat(id));
+        }
+        if (!chat && chatsMgr && chatsMgr.chats) {
+          chat = chatsMgr.chats.get ? chatsMgr.chats.get(id) : chatsMgr.chats[id];
+          chat = await awaitMaybe(chat);
+        }
+        if (!chat && w.appChatsManager) {
+          chat = await awaitMaybe(w.appChatsManager.getChat?.(id));
+          if (!chat && w.appChatsManager.chats) {
+            chat = w.appChatsManager.chats.get ? w.appChatsManager.chats.get(id) : w.appChatsManager.chats[id];
+          }
+        }
+        if (chat && typeof chat === "object" && !chat.then) return { chat, chatId: id };
+      } catch (e) {}
+    }
+    return { chat: null, chatId: peerKey != null ? Math.abs(Number(peerKey)) || peerKey : peerKey };
+  };
+  const userDisplay = async (uid) => {
     if (uid == null) return { displayName: "", username: "", phone: "" };
     try {
-      const u = w.appUsersManager?.getUser?.(uid);
+      const managers = tgManagers();
+      const users = (managers && managers.appUsersManager) || w.appUsersManager;
+      let u = users && typeof users.getUser === "function" ? await awaitMaybe(users.getUser(uid)) : null;
+      if (!u) return { displayName: "", username: "", phone: "" };
       return {
-        displayName: ((u?.first_name || "") + " " + (u?.last_name || "")).trim(),
-        username: u?.username || "",
-        phone: u?.phone || ""
+        displayName: ((u.first_name || u.firstName || "") + " " + (u.last_name || u.lastName || "")).trim(),
+        username: u.username || "",
+        phone: u.phone || u.phoneNumber || ""
       };
     } catch (e) {
       return { displayName: "", username: "", phone: "" };
@@ -447,11 +536,20 @@ const TRACE_INJECTION = String.raw`
     const t = String(p._ || p.className || "").toLowerCase();
     return t.includes("admin");
   };
-  const awaitMaybe = async (value) => {
-    if (value && typeof value.then === "function") {
-      try { return await value; } catch (e) { return null; }
-    }
-    return value;
+  const extractCountFromFull = (full) => {
+    if (!full || typeof full !== "object") return 0;
+    const nested = full.full_chat || full.fullChat || full.chat_full || null;
+    return readCount(
+      full.participants_count,
+      full.participantsCount,
+      full.members_count,
+      full.membersCount,
+      nested && nested.participants_count,
+      nested && nested.participantsCount,
+      full.participants && full.participants.count,
+      full.participants && full.participants.participants && full.participants.participants.length,
+      nested && nested.participants && nested.participants.participants && nested.participants.participants.length
+    );
   };
   const collectGroupInfo = async (chatId) => {
     const title = peerName();
@@ -461,10 +559,10 @@ const TRACE_INJECTION = String.raw`
     let creatorName = "";
     const members = [];
     const seenUid = {};
-    const pushMember = (uid, p) => {
+    const pushMember = async (uid, p) => {
       if (uid == null || seenUid[String(uid)]) return;
       seenUid[String(uid)] = true;
-      const u = userDisplay(uid);
+      const u = await userDisplay(uid);
       const owner = isParticipantOwner(p);
       const admin = isParticipantAdmin(p);
       if (owner && !creator) {
@@ -480,87 +578,89 @@ const TRACE_INJECTION = String.raw`
       });
     };
     try {
-      const resolved = resolveChatModel(peerKey);
+      const managers = tgManagers();
+      const profile = (managers && managers.appProfileManager) || w.appProfileManager || null;
+      const chatsMgr = (managers && managers.appChatsManager) || w.appChatsManager || null;
+      const resolved = await resolveChatModel(peerKey);
       const chat = resolved.chat;
       const storeChatId = resolved.chatId;
       if (chat) {
-        memberCount =
-          Number(
-            chat.participants_count
-            || chat.participantsCount
-            || chat.participants?.count
-            || chat.count
-            || 0
-          ) || 0;
-        // chat.creator / pFlags.creator 在 MTProto 里是「我是创建者」布尔标志，不是 user id
+        memberCount = readCount(
+          chat.participants_count,
+          chat.participantsCount,
+          chat.participants && chat.participants.count,
+          chat.count
+        );
+        // chat.creator / pFlags.creator =「我是创建者」布尔，不是 user id
         if (chat.pFlags?.creator === true || chat.creator === true) {
           try {
-            const self = w.appUsersManager?.getSelf?.() || w.appImManager?.apiManager?.userAuth;
-            const selfId = self?.id || self?.userId || self?.user_id;
+            const self =
+              (await awaitMaybe(w.appUsersManager?.getSelf?.()))
+              || w.appImManager?.apiManager?.userAuth
+              || (w.rootScope && w.rootScope.myId != null ? { id: w.rootScope.myId } : null);
+            const selfId = self?.id || self?.userId || self?.user_id || (w.rootScope && w.rootScope.myId);
             if (selfId != null) {
               creator = "tg:" + String(selfId);
-              const u = userDisplay(selfId);
+              const u = await userDisplay(selfId);
               creatorName = u.displayName || u.username || "";
             }
           } catch (e) {}
         }
-        let full = null;
+      }
+      let full = null;
+      if (storeChatId != null && profile) {
         try {
-          if (typeof w.appProfileManager?.getChatFull === "function") {
-            full = await awaitMaybe(w.appProfileManager.getChatFull(storeChatId));
-          } else if (typeof w.appProfileManager?.getFullChat === "function") {
-            full = await awaitMaybe(w.appProfileManager.getFullChat(storeChatId));
-          } else if (typeof w.appChatsManager?.getChatFull === "function") {
-            full = await awaitMaybe(w.appChatsManager.getChatFull(storeChatId));
+          if (typeof profile.getChatFull === "function") {
+            full = await awaitMaybe(profile.getChatFull(storeChatId));
+          } else if (typeof profile.getChannelFull === "function") {
+            full = await awaitMaybe(profile.getChannelFull(storeChatId));
+          } else if (typeof profile.getFullChat === "function") {
+            full = await awaitMaybe(profile.getFullChat(storeChatId));
           }
         } catch (e) {}
-        if (full) {
-          memberCount =
-            Number(
-              full.participants_count
-              || full.participantsCount
-              || full.participants?.count
-              || full.about?.participants_count
-              || memberCount
-            ) || memberCount;
-        }
-        let parts =
-          full?.participants?.participants
-          || full?.participants
-          || chat.participants?.participants
-          || chat.participants
-          || null;
-        if (!parts || (typeof parts.then === "function")) {
-          parts = await awaitMaybe(parts);
-        }
-        if ((!parts || (!Array.isArray(parts) && !Array.isArray(parts?.participants))) && typeof w.appProfileManager?.getParticipants === "function") {
+      }
+      if (!full && storeChatId != null && chatsMgr && typeof chatsMgr.getChatFull === "function") {
+        try { full = await awaitMaybe(chatsMgr.getChatFull(storeChatId)); } catch (e) {}
+      }
+      memberCount = extractCountFromFull(full) || memberCount;
+
+      let parts =
+        (full && full.participants && full.participants.participants)
+        || (full && full.full_chat && full.full_chat.participants && full.full_chat.participants.participants)
+        || (full && Array.isArray(full.participants) ? full.participants : null)
+        || (chat && chat.participants && chat.participants.participants)
+        || (chat && chat.participants)
+        || null;
+      parts = await awaitMaybe(parts);
+
+      // tweb: getParticipants({ id })，不是 getParticipants(id)
+      if ((!parts || (!Array.isArray(parts) && !Array.isArray(parts.participants))) && profile && typeof profile.getParticipants === "function" && storeChatId != null) {
+        try {
+          parts = await awaitMaybe(profile.getParticipants({ id: storeChatId, limit: 200 }));
+        } catch (e) {
           try {
-            parts = await awaitMaybe(
-              w.appProfileManager.getParticipants(storeChatId)
-              || w.appProfileManager.getParticipants(peerKey)
-            );
-          } catch (e) {}
+            parts = await awaitMaybe(profile.getParticipants({ id: storeChatId }));
+          } catch (e2) {}
         }
-        const arr = Array.isArray(parts) ? parts : (Array.isArray(parts?.participants) ? parts.participants : []);
-        if (Array.isArray(arr)) {
-          for (const p of arr.slice(0, 500)) {
-            pushMember(participantUid(p), p);
-          }
-        }
+      }
+      if ((!parts || (!Array.isArray(parts) && !Array.isArray(parts.participants))) && profile && typeof profile.getChannelParticipants === "function" && storeChatId != null) {
+        try {
+          parts = await awaitMaybe(profile.getChannelParticipants({ id: storeChatId, limit: 200 }));
+        } catch (e) {}
+      }
+
+      const arr = Array.isArray(parts)
+        ? parts
+        : (Array.isArray(parts && parts.participants) ? parts.participants : []);
+      if (!memberCount && parts && typeof parts.count === "number") {
+        memberCount = readCount(parts.count);
+      }
+      for (const p of arr.slice(0, 500)) {
+        await pushMember(participantUid(p), p);
       }
     } catch (e) {}
     if (!memberCount && members.length) memberCount = members.length;
-    // DOM 人数兜底（如「123 members」）
-    if (!memberCount) {
-      try {
-        const sub =
-          document.querySelector(".chat-info .person-subtitle, .sidebar-header .peer-subtitle, .chat .person-status")
-          || document.querySelector(".person-subtitle")
-          || document.querySelector("#column-center .peer-subtitle, #column-center .person-subtitle");
-        const m = (sub?.textContent || "").match(/(\d[\d\s,]{0,12})\s*(members|subscribers|成员|位成员|subscribers)/i);
-        if (m) memberCount = Number(String(m[1]).replace(/[\s,]/g, "")) || 0;
-      } catch (e) {}
-    }
+    if (!memberCount) memberCount = memberCountFromDom();
     if (!creator) {
       const owner = members.find((m) => m.role === "owner");
       if (owner) {
@@ -580,8 +680,15 @@ const TRACE_INJECTION = String.raw`
         .filter(Boolean)
         .sort()
         .join(",");
+      const hasCount = !!(info.memberCount && info.memberCount > 0);
       const key = [info.title || "", info.memberCount || 0, info.creator || "", memberSig].join("|");
       if (state.groupSnapshots[groupId] === key) return;
+      // 尚无人数时限流重试，避免标题抖动刷屏，又保证稍后 fullChat 就绪能补上
+      if (!hasCount && !memberSig) {
+        const last = Number(state.groupCountRetryAt[groupId] || 0);
+        if (state.groupSnapshots[groupId] && Date.now() - last < 8000) return;
+        state.groupCountRetryAt[groupId] = Date.now();
+      }
       const prev = state.groupSnapshots[groupId];
       state.groupSnapshots[groupId] = key;
       state.queue.push({
@@ -1237,7 +1344,7 @@ const TRACE_INJECTION = String.raw`
   return {
     installed: true,
     reused: false,
-    version: "tg-archive-v17",
+    version: "tg-archive-v18",
     queue_size: state.queue.length,
     last_scan_peer: state.last_scan_peer,
     last_scan_bubble_count: state.last_scan_bubble_count,
@@ -2289,7 +2396,7 @@ export class TelegramArchiveTrace {
             `window.__hxTgArchiveTrace?.version || null`,
             true
           )) as string | null;
-          if (ver !== "tg-archive-v17") {
+          if (ver !== "tg-archive-v18") {
             await this.wc.executeJavaScript(
               `try { window.__hxTgArchiveTrace = null; } catch (e) {}`,
               true
