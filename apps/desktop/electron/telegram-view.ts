@@ -2,7 +2,7 @@
  * Telegram WebContentsView 生命周期（Phase 1–3）。
  * 与 WA 视图缓存隔离；归档 / 心跳 / 媒体译由 main 侧注入驱动。
  */
-import { session, WebContentsView, type BrowserWindow, type Session, type WebContents } from "electron";
+import { WebContentsView, type BrowserWindow, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import { telegramPlugin, isPlatformEnabled } from "./platforms";
 import {
@@ -336,6 +336,11 @@ export function findCachedTelegramByAccountEnvId(accountEnvId: string): CachedTg
   return [...cachedTgViews.values()].find((e) => e.accountEnvId === id);
 }
 
+export function findCachedTelegramByPartition(partition: string): CachedTgView | undefined {
+  const norm = partition.startsWith("persist:") ? partition : `persist:${partition}`;
+  return [...cachedTgViews.values()].find((e) => e.partition === norm);
+}
+
 export function getCachedTelegramByEnvironmentHash(environmentHash: string): CachedTgView | undefined {
   return cachedTgViews.get(environmentHash);
 }
@@ -395,11 +400,10 @@ async function createTelegramView(
   const createPromise = (async (): Promise<CachedTgView | null> => {
     const raced = cachedTgViews.get(environmentHash);
     if (raced) return raced;
-    const ses = session.fromPartition(partition);
+
+    // 对齐 WA：用 webPreferences.partition 建视图，避免先 session.fromPartition()
+    // 缓存空/旧 Session，随后把刚导入的 IndexedDB 登录态冲掉。
     const ua = environmentUserAgent(fingerprint ?? null);
-    ses.setUserAgent(ua);
-    applySessionPermissionPolicy(ses, fingerprint);
-    applySessionPortScanProtection(ses, fingerprint);
     const digest = fingerprintConfigDigest(fingerprint);
     const runtime = buildFingerprintRuntime({
       partitionHash: environmentHash,
@@ -407,13 +411,12 @@ async function createTelegramView(
       uaApplied: ua,
       rebuildRequired: false
     });
-    const proxyConfigured = await depsRef!.applySessionProxy(ses, proxy ?? null);
     const again = cachedTgViews.get(environmentHash);
     if (again) return again;
 
     const view = new WebContentsView({
       webPreferences: {
-        session: ses,
+        partition,
         preload: path.join(__dirname, telegramPlugin.preloadFileName),
         contextIsolation: true,
         nodeIntegration: false,
@@ -421,6 +424,12 @@ async function createTelegramView(
         webSecurity: true
       }
     });
+    const ses = view.webContents.session;
+    ses.setUserAgent(ua);
+    applySessionPermissionPolicy(ses, fingerprint);
+    applySessionPortScanProtection(ses, fingerprint);
+    const proxyConfigured = await depsRef!.applySessionProxy(ses, proxy ?? null);
+
     const entry: CachedTgView = {
       view,
       partition,
@@ -431,8 +440,14 @@ async function createTelegramView(
       lastLoadError: null,
       fingerprintDigest: digest,
       fingerprintRuntime: runtime,
-      proxyConfigured
+      proxyConfigured,
+      // 创建时即标记，避免 openTelegramEnvironment 再 hard loadURL 打断首屏读登录态。
+      layoutEpoch: TG_LAYOUT_EPOCH
     };
+    const stale = cachedTgViews.get(environmentHash);
+    if (stale && stale.view !== view) {
+      destroyTelegramViewsForImport({ environmentHash });
+    }
     cachedTgViews.set(environmentHash, entry);
     win.contentView.addChildView(view);
     view.setBounds({ x: 0, y: 0, width: 0, height: 0 });

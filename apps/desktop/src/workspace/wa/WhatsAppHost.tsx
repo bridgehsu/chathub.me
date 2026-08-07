@@ -22,7 +22,7 @@ import { WaProtocolModal } from "./WaProtocolModal";
 import { useWaNativeView, useWaOpenLifecycle, useWaSafetyTools, useWaFingerprintCapture } from "./hooks";
 
 /** 调试开关：true 导出本地环境包；false 上传当前 partition 到远端快照。 */
-const EXPORT_PARTITION_TO_LOCAL = false;
+const EXPORT_PARTITION_TO_LOCAL = true;
 
 export interface WhatsAppHostProps {
   /** 区域是否应显示原生容器（有弹窗/抽屉/诊断覆盖时置 false，让 React 内容可见）。 */
@@ -94,7 +94,7 @@ export const WhatsAppHost = ({
   const proxyKey = proxyDigestKey(proxy);
   const protocolKey = protocol?.protocol_code || "";
   const persistKey = (partitionPersistKey || "").replace(/^persist:/, "").trim();
-  const envId = (accountEnvId || "").trim() || "default";
+  const envId = (accountEnvId || "").trim();
   const partitionFields = useMemo(() => waPartitionFields(persistKey), [persistKey]);
 
   const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useWaNativeView({
@@ -124,7 +124,7 @@ export const WhatsAppHost = ({
   );
 
   useWaOpenLifecycle({
-    wa,
+    wa: envId ? wa : undefined,
     user,
     accountEnvId,
     envId,

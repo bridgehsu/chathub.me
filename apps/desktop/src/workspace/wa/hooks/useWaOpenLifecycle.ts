@@ -116,7 +116,7 @@ export function useWaOpenLifecycle(opts: {
       setStatus(await wa.getStatus());
       await startArchive("archive_trace_start");
 
-      // WebUI 打开成功：写入 account_envs.partition_random_key，并立即上传一次快照。
+      // WebUI 打开成功：仅写入 partition_random_key；云端快照改由宿主页手动上传。
       const randomKey = persistKey
         .replace(/^persist:/, "")
         .replace(/^hx-(?:whatsapp|telegram)-/, "")
@@ -124,20 +124,6 @@ export function useWaOpenLifecycle(opts: {
         .toLowerCase();
       if (/^[a-f0-9]{32}$/.test(randomKey) && accountEnvId) {
         void patchSessionEnvironment(accountEnvId, { partition_random_key: randomKey }).catch(() => undefined);
-        const token = apiClient.tokens.getAccess() || accessTokenForOpen;
-        if (wa.syncPartitionSnapshot && token) {
-          void wa
-            .syncPartitionSnapshot({
-              tenant_id: user.tenant_id,
-              user_id: user.user_id,
-              account_env_id: accountEnvId,
-              partition_persist_key: persistKey.replace(/^persist:/, ""),
-              access_token: token,
-              api_base_url: archiveApiBaseUrl(),
-              platform: "wa"
-            })
-            .catch(() => undefined);
-        }
       }
     });
 

@@ -7,7 +7,7 @@ import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./wa";
 import { TelegramHost } from "./tg";
-import { Drawer, Modal, Button, Input } from "@hx/ui";
+import { Drawer, Modal, Button, EmptyState, Input } from "@hx/ui";
 import { Toolbar } from "./Toolbar";
 import { TranslationPanel } from "./panels/TranslationPanel";
 import { ProfilePanel } from "./panels/ProfilePanel";
@@ -234,74 +234,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [user.tenant_id, user.user_id, backendOnline]);
 
-  // 所有仍缓存的 WA / TG 视图：每 5 分钟上传 partition 快照；退出 ClientShell（登出）即停止。
-  useEffect(() => {
-    if (!backendOnline) return;
-    const wa = window.hx?.wa;
-    const tg = window.hx?.tg;
-    const tick = async () => {
-      const token = apiClient.tokens.getAccess() || "";
-      if (!token) return;
-      const keys = loadPartitionPersistKeys(user);
-      const fps = loadFingerprintConfigs(user);
-      const proxies = loadProxyConfigs(user);
-
-      const syncListed = async (
-        listed: { ok?: boolean; environments?: Array<{ account_env_id?: string; partition?: string }> } | undefined,
-        sync:
-          | ((env: {
-              tenant_id: string;
-              user_id: string;
-              account_env_id?: string;
-              partition_persist_key?: string;
-              access_token?: string;
-              fingerprint?: FingerprintConfig;
-              proxy?: ProxyConfig;
-              session_name?: string;
-              platform?: "wa" | "tg";
-            }) => Promise<{ ok?: boolean; error?: string }>)
-          | undefined,
-        platform: "wa" | "tg"
-      ) => {
-        if (!sync || !listed?.ok || !Array.isArray(listed.environments)) return;
-        for (const row of listed.environments) {
-          const envId = String(row.account_env_id || "").trim();
-          if (!envId) continue;
-          const persist =
-            (keys[envId] || "").replace(/^persist:/, "").trim() ||
-            String(row.partition || "")
-              .replace(/^persist:/, "")
-              .trim();
-          if (!persist) continue;
-          try {
-            await sync({
-              tenant_id: user.tenant_id,
-              user_id: user.user_id,
-              account_env_id: envId,
-              partition_persist_key: persist,
-              access_token: token,
-              fingerprint: fps[envId],
-              proxy: proxies[envId],
-              session_name: envId,
-              platform
-            });
-          } catch {
-            /* 单条失败继续 */
-          }
-        }
-      };
-
-      if (wa?.syncPartitionSnapshot && wa.listCachedEnvironments) {
-        await syncListed(await wa.listCachedEnvironments(), wa.syncPartitionSnapshot, "wa");
-      }
-      if (tg?.syncPartitionSnapshot && tg.listCachedEnvironments) {
-        await syncListed(await tg.listCachedEnvironments(), tg.syncPartitionSnapshot, "tg");
-      }
-    };
-    const timer = window.setInterval(() => void tick(), 5 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, [user.tenant_id, user.user_id, backendOnline]);
-
   // 常连 realtime：接管状态变更立刻刷新遮罩（不依赖 5s 轮询）
   useEffect(() => {
     const handle = openImSocket((ev) => {
@@ -332,7 +264,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     activePlatform === "telegram" ? e.platform === "telegram" : e.platform !== "telegram"
   );
   const env = platformEnvs.find((e) => e.id === ws.selectedEnvId) || platformEnvs[0];
-  const selectedAccountEnvId = env?.id || ws.selectedEnvId;
+  /** 仅认当前平台真实会话；无会话时为空，不回落到 mock/默认 id。 */
+  const selectedAccountEnvId = env?.id ?? "";
+  const hasSelectedSession = Boolean(env);
   const envLoggedOut = env?.loginStatus === "logged_out";
   const selectedFingerprint = fingerprintConfigs[selectedAccountEnvId];
   const selectedProxy = proxyConfigs[selectedAccountEnvId];
@@ -448,18 +382,21 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         (groupId && envGroups.some((g) => g.id === groupId) ? groupId : null) || fallbackGroupId;
 
       // 对齐 example：包内指纹原样使用，禁止 resolve 重写 UA（否则 WhatsApp 常判新设备 → 扫码）。
+      // 协议号远端恢复：先占位指纹，导入后再用包内指纹覆盖（空 {} 不算有效指纹）。
+      const isUsableFingerprint = (fp: unknown): fp is FingerprintConfig =>
+        !!fp && typeof fp === "object" && typeof (fp as FingerprintConfig).os === "string";
+
       const rawFp =
         picked?.fingerprint && typeof picked.fingerprint === "object"
           ? (picked.fingerprint as unknown as FingerprintConfig)
           : null;
-      const fingerprint: FingerprintConfig =
-        rawFp && typeof rawFp.os === "string"
-          ? {
-              ...createFingerprintConfig(),
-              ...rawFp,
-              snapshot: rawFp.snapshot ?? createFingerprintSnapshot()
-            }
-          : createFingerprintConfig();
+      const fingerprint: FingerprintConfig = isUsableFingerprint(rawFp)
+        ? {
+            ...createFingerprintConfig(),
+            ...rawFp,
+            snapshot: rawFp.snapshot ?? createFingerprintSnapshot()
+          }
+        : createFingerprintConfig();
 
       const rawProxy =
         picked?.proxy && typeof picked.proxy === "object"
@@ -486,11 +423,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       // 导入到创建时分配的随机 partition，避免再走旧哈希规则。
       // 注意：此时尚不 setSelectedEnvId，防止 Host 在导入完成前 open 空分区。
+      const tokenForImport = apiClient.tokens.getAccess() || undefined;
       const imported = await importer({
         tenant_id: user.tenant_id,
         user_id: user.user_id,
         account_env_id: result.nextEnv.id,
         partition_persist_key: result.partitionPersistKey,
+        access_token: tokenForImport,
         ...(remotePartitionKey
           ? { remote_partition_random_key: remotePartitionKey }
           : { source_path: picked!.path }),
@@ -514,15 +453,14 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         return;
       }
 
-      const importedFingerprint =
-        imported.fingerprint && typeof imported.fingerprint === "object"
-          ? ({
-              ...createFingerprintConfig(),
-              ...(imported.fingerprint as unknown as FingerprintConfig),
-              snapshot:
-                (imported.fingerprint as unknown as FingerprintConfig).snapshot ?? createFingerprintSnapshot()
-            } as FingerprintConfig)
-          : fingerprint;
+      const importedFingerprint = isUsableFingerprint(imported.fingerprint)
+        ? ({
+            ...createFingerprintConfig(),
+            ...(imported.fingerprint as unknown as FingerprintConfig),
+            snapshot:
+              (imported.fingerprint as unknown as FingerprintConfig).snapshot ?? createFingerprintSnapshot()
+          } as FingerprintConfig)
+        : fingerprint;
       const importedProxy =
         imported.proxy && typeof imported.proxy === "object"
           ? ({ ...createProxyConfig(), ...(imported.proxy as unknown as ProxyConfig) } as ProxyConfig)
@@ -547,8 +485,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       await waitForShellPaint();
       opener?.setVisible?.(true);
 
-      // IndexedDB 刚写入后稍等，再挂 WebContentsView（避免偶发读到半截 LevelDB）。
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+      // IndexedDB / Local Storage 刚写入后稍等，再挂 WebContentsView。
+      await new Promise<void>((resolve) => window.setTimeout(resolve, isTelegram ? 2000 : 500));
 
       const token = apiClient.tokens.getAccess() || undefined;
       const opened = await opener!.openEnvironment({
@@ -564,8 +502,12 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       opener?.setVisible?.(true);
       await waitForShellPaint();
 
-      // 恢复后首次 loadURL 常发生在 0 尺寸/刚挂载时；与手动点「重新加载」等价。
-      if (opened && (!(typeof opened === "object" && "opened" in opened) || opened.opened)) {
+      // WA：恢复后硬刷一次有助于读到登录态。TG：硬刷易与 Host 生命周期抢跑，且可能触发空态写回，跳过。
+      if (
+        !isTelegram &&
+        opened &&
+        (!(typeof opened === "object" && "opened" in opened) || opened.opened)
+      ) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
         void opener?.reload?.();
         await waitForShellPaint();
@@ -853,6 +795,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       window.hx?.tg?.setVisible?.(false);
     }
   }, [waMode, activePlatform, overlayOpen]);
+
+  // 无会话时不挂载宿主：强制藏原生视图，避免首次进入就露出 WhatsApp/Telegram
+  useLayoutEffect(() => {
+    if (!waMode || hasSelectedSession) return;
+    window.hx?.wa?.setVisible?.(false);
+    window.hx?.tg?.setVisible?.(false);
+  }, [waMode, hasSelectedSession, activePlatform]);
 
   useEffect(() => {
     if (!waMode || activePlatform !== "whatsapp") return;
@@ -1842,7 +1791,19 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         ) : null}
         {waMode ? (
           <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
-            {activePlatform === "telegram" ? (
+            {!hasSelectedSession ? (
+              <div className="hx-wa hx-wa--empty" style={{ justifyContent: "center", alignItems: "center", padding: "var(--hx-space-6)" }}>
+                <EmptyState
+                  title={activePlatform === "telegram" ? "暂无 Telegram 会话" : "暂无 WhatsApp 会话"}
+                  description="请先点击左侧「新增会话」创建环境，再打开对应页面。"
+                  action={
+                    <Button variant="primary" onClick={openNewSession}>
+                      + 新增会话
+                    </Button>
+                  }
+                />
+              </div>
+            ) : activePlatform === "telegram" ? (
               <TelegramHost
                 active={!overlayOpen}
                 user={user}

@@ -82,7 +82,7 @@ export const TelegramHost = ({
     enabled: protocol?.enabled === true || Boolean(protocolCodeFromPersist),
     protocol_code: protocolKey
   };
-  const envId = (accountEnvId || "").trim() || "default";
+  const envId = (accountEnvId || "").trim();
   const partitionFields = useMemo(() => tgPartitionFields(persistKey), [persistKey]);
 
   const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useTgNativeView({
@@ -117,7 +117,7 @@ export const TelegramHost = ({
   );
 
   useTgOpenLifecycle({
-    tg,
+    tg: envId ? tg : undefined,
     user,
     accountEnvId,
     envId,
@@ -173,8 +173,10 @@ export const TelegramHost = ({
     });
     if (!result?.ok) throw new Error(result?.error || "remote_upload_failed");
     setPartitionSnapshotState("synced");
+    // 上传前会销毁 TG 视图以保证 LevelDB 完整，此处重新打开以恢复界面。
+    await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
     window.alert("Telegram 环境快照已上传到远端");
-  }, [tg, snapshotPayload]);
+  }, [tg, snapshotPayload, getOpenEnvPayload]);
 
   const exportPartitionSnapshotLocal = useCallback(async () => {
     if (!tg?.exportPartitionSnapshot) throw new Error("desktop_bridge_unavailable");
