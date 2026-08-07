@@ -235,7 +235,11 @@ export async function sessionEnvRoutes(app: FastifyInstance): Promise<void> {
         });
       } catch (error) {
         const err = error as { name?: unknown; message?: unknown };
-        req.log.error({ reqId: req.id, error_name: typeof err.name === "string" ? err.name : "Error", error_message: typeof err.message === "string" ? err.message.slice(0, 160) : "mapping_error" }, "partition_snapshot_mapping_save_failed");
+        req.log.error({
+          reqId: req.id,
+          error_name: typeof err.name === "string" ? err.name : "Error",
+          error_message: typeof err.message === "string" ? err.message.slice(0, 800) : "mapping_error"
+        }, "partition_snapshot_mapping_save_failed");
         return reply.status(500).send({ ok: false, error: "snapshot_mapping_save_failed", reqId: req.id });
       }
       return reply.status(201).send({
