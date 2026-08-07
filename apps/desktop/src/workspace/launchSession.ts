@@ -7,6 +7,7 @@ import type {
   SessionEnvironmentDto
 } from "../api/sessionEnvApi";
 import { createSessionEnvironment } from "../api/sessionEnvApi";
+import { ApiError, isBackendDown } from "../api/errors";
 
 const ENV_KEY = "hx_desktop_session_envs";
 const GROUP_KEY = "hx_desktop_session_groups";
@@ -107,7 +108,7 @@ export const randomHex32 = (): string => {
 
 /**
  * 为本机会话分配固定 partition 名：`hx-whatsapp|telegram-<32hex>`。
- * 若启用协议号且为合法 32 hex，则直接用该码，便于同协议号共享登录态。
+ * 有合法 32 hex（协议号 = partition_random_key）则直接用该码，便于同号共享登录态。
  */
 export const newPartitionPersistName = (
   platform: "whatsapp" | "telegram" = "whatsapp",
@@ -115,7 +116,7 @@ export const newPartitionPersistName = (
 ): string => {
   const prefix = platform === "telegram" ? "hx-telegram-" : "hx-whatsapp-";
   const code = (protocol?.protocol_code || "").trim().toLowerCase();
-  if (protocol?.enabled && /^[a-f0-9]{32}$/.test(code)) return `${prefix}${code}`;
+  if (/^[a-f0-9]{32}$/.test(code)) return `${prefix}${code}`;
   return `${prefix}${randomHex32()}`;
 };
 
@@ -201,8 +202,12 @@ export const createEnv = async ({
       proxy: dto.proxy ?? proxy,
       protocol: dto.protocol ?? protocol
     };
-  } catch {
-    return offline;
+  } catch (error) {
+    // 仅网络/后端不可达时降级本地草稿；参数错误等应抛出，避免「看起来创建成功但云端无环境」。
+    if (isBackendDown(error) || (error instanceof ApiError && error.code === "server_error")) {
+      return offline;
+    }
+    throw error;
   }
 };
 

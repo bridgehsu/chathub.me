@@ -4,8 +4,7 @@ import type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 export type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 
 export const createProtocolConfig = (): ProtocolConfig => ({
-  enabled: false,
-  protocol_code: ""
+  enabled: false
 });
 
 export const isValidProtocolCode = (code: string | undefined | null): boolean =>
@@ -59,8 +58,10 @@ export function ProtocolLoginTab({
             onChange({
               ...value,
               enabled,
-              // 关闭时清空，避免误带入旧码；开启时保持空，由用户粘贴
-              protocol_code: enabled ? value.protocol_code || "" : ""
+              // 关闭时去掉码字段；开启时保持已有值（可能为空，由用户粘贴）
+              ...(enabled
+                ? { protocol_code: value.protocol_code || "" }
+                : { protocol_code: undefined })
             })
           }
         />
@@ -70,7 +71,7 @@ export function ProtocolLoginTab({
         <Alert tone="info">协议号登录已关闭。直接启动将创建普通新会话（自动分配新协议号）。</Alert>
       ) : (
         <>
-          <Alert tone="info">已开启协议号登录：请粘贴已有会话的 32 位协议号，提交时必填。</Alert>
+          <Alert tone="info">已开启协议号登录：请粘贴已有会话的 32 位协议号（即 partition_random_key），提交后从云端环境包恢复。</Alert>
           <div className="hx-form-grid hx-form-grid--full" style={{ marginTop: "var(--hx-space-3)" }}>
             <Textarea
               label="协议号"

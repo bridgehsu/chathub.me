@@ -3,6 +3,7 @@
  */
 import { apiClient } from "./apiClient.js";
 import type { ApiClient } from "./apiClient.js";
+import { ApiError } from "./errors.js";
 
 const enc = (id: string) => encodeURIComponent(id);
 
@@ -151,13 +152,79 @@ export const deleteSessionEnvGroup = (id: string, client: ApiClient = apiClient)
 export const deleteSessionEnvironment = (id: string, client: ApiClient = apiClient) =>
   client.post<{ deleted: boolean }>(`/session-env/environments/${enc(id)}/delete`);
 
+/** 去掉空 protocol_code，避免后端 Zod 把 "" 判为非法 32 hex。 */
+export function sanitizeProtocolForApi(protocol?: ProtocolConfig | null): ProtocolConfig | undefined {
+  if (!protocol) return undefined;
+  const code = (protocol.protocol_code || "").trim().toLowerCase();
+  if (!code) return { enabled: protocol.enabled === true };
+  return {
+    enabled: protocol.enabled === true,
+    protocol_code: code,
+    ...(protocol.source_env_id ? { source_env_id: protocol.source_env_id } : {})
+  };
+}
+
 export const createSessionEnvironment = (
   input: CreateSessionEnvironmentInput,
   client: ApiClient = apiClient
-) => client.post<SessionEnvironmentDto>("/session-env/environments", input);
+) =>
+  client.post<SessionEnvironmentDto>("/session-env/environments", {
+    ...input,
+    ...(input.protocol !== undefined ? { protocol: sanitizeProtocolForApi(input.protocol) } : {})
+  });
 
 export const patchSessionEnvironment = (
   id: string,
   input: PatchSessionEnvironmentInput,
   client: ApiClient = apiClient
-) => client.patch<SessionEnvironmentDto>(`/session-env/environments/${enc(id)}`, input);
+) =>
+  client.patch<SessionEnvironmentDto>(`/session-env/environments/${enc(id)}`, {
+    ...input,
+    ...(input.protocol !== undefined ? { protocol: sanitizeProtocolForApi(input.protocol) } : {})
+  });
+
+/**
+ * 解析后端 account_envs.partition_random_key（协议号真源）。
+ * 若后端尚未写入，则用本机 partition 名中的 32 hex 回填后再返回。
+ * 若环境仅存在于本机（创建时曾静默失败），则补建后再回填。
+ */
+export async function resolveBackendPartitionRandomKey(
+  accountEnvId: string,
+  localPersistKey?: string,
+  client: ApiClient = apiClient
+): Promise<string> {
+  const envId = accountEnvId.trim();
+  if (!envId) throw new Error("missing_account_env_id");
+
+  const bootstrap = await fetchSessionEnvBootstrap(client);
+  const fromServer = (bootstrap.environments.find((e) => e.id === envId)?.partition_random_key || "")
+    .trim()
+    .toLowerCase();
+  if (/^[a-f0-9]{32}$/.test(fromServer)) return fromServer;
+
+  const persistRaw = (localPersistKey || "").replace(/^persist:/, "").trim().toLowerCase();
+  const fromLocal = persistRaw.replace(/^hx-(?:whatsapp|telegram)-/, "");
+  if (!/^[a-f0-9]{32}$/.test(fromLocal)) throw new Error("missing_partition_random_key");
+
+  try {
+    const patched = await patchSessionEnvironment(envId, { partition_random_key: fromLocal }, client);
+    const ensured = (patched.partition_random_key || fromLocal).trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(ensured)) throw new Error("invalid_partition_random_key");
+    return ensured;
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "not_found") throw error;
+    const platform = persistRaw.includes("hx-telegram-") ? "telegram" : "whatsapp";
+    const created = await createSessionEnvironment(
+      {
+        id: envId,
+        name: platform === "telegram" ? "环境 · TG" : "环境 · WA",
+        platform,
+        partition_random_key: fromLocal
+      },
+      client
+    );
+    const ensured = (created.partition_random_key || fromLocal).trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(ensured)) throw new Error("invalid_partition_random_key");
+    return ensured;
+  }
+}

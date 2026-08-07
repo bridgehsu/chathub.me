@@ -136,60 +136,51 @@ async function resolveProtocolClone(
 > {
   if (!protocol) return { ok: true, protocol };
   const code = String(protocol.protocol_code || "").trim().toLowerCase();
+  // 未粘贴码：普通新建。协议号真源是 partition_random_key，不再要求 protocol_code。
+  if (!code) return { ok: true, protocol: { enabled: false } };
   if (!/^[a-f0-9]{32}$/.test(code)) return { ok: false, error: "protocol_code_not_found" };
-  // 源环境创建时只登记随机复制码；复制目标查独立 registry（源会话可已删除）。
+
+  // 关闭「协议号登录」但带了码：仅兼容写入旧 protocolCodeHash，不阻塞创建。
   if (!protocol.enabled) {
     return { ok: true, protocol: { enabled: false, protocol_code: code }, codeHash: protocolCodeHash(code) };
   }
 
-  const registry = await resolveRegistryForUser(prisma, tenantId, userId, code);
-  if (!registry) {
-    // 兼容：仅有旧 AccountEnv 索引、尚未回填 registry 时再查一次存活源。
-    const source = await findActiveSourceEnv(prisma, tenantId, code);
-    if (!source) return { ok: false, error: "protocol_code_not_found" };
-    if (source.ownerUserId !== userId && source.assignedUserId !== userId) {
-      return { ok: false, error: "protocol_source_forbidden" };
-    }
-    let metadata: { fingerprint?: FingerprintConfig; proxy?: ProxyConfig } = {};
-    if (source.metadataEncrypted) {
-      try {
-        metadata = decryptJson<typeof metadata>(source.metadataEncrypted);
-      } catch {
-        /* source remains cloneable without optional config */
-      }
-    }
-    return {
-      ok: true,
-      protocol: { enabled: true, protocol_code: code, source_env_id: source.id },
-      fingerprint: metadata.fingerprint,
-      proxy: metadata.proxy
-    };
-  }
-
-  if (registry.ownerUserId !== userId) return { ok: false, error: "protocol_source_forbidden" };
-
-  const fromRegistry = readRegistryConfig(registry);
-  let fingerprint = fromRegistry.fingerprint;
-  let proxy = fromRegistry.proxy;
+  // enabled=true：UI 粘贴的码 = partition_random_key（跨设备恢复）。
+  // 指纹/代理由桌面端从环境包导入；registry 仅尽力附带，找不到也不再 404。
+  let fingerprint: FingerprintConfig | undefined;
+  let proxy: ProxyConfig | undefined;
   let sourceEnvId: string | undefined;
 
-  if (!fingerprint || !proxy) {
-    const source = await findActiveSourceEnv(prisma, tenantId, code);
-    if (source?.metadataEncrypted) {
+  const registry = await resolveRegistryForUser(prisma, tenantId, userId, code);
+  if (registry && registry.ownerUserId === userId) {
+    const fromRegistry = readRegistryConfig(registry);
+    fingerprint = fromRegistry.fingerprint;
+    proxy = fromRegistry.proxy;
+  }
+
+  const source =
+    (await prisma.accountEnv.findFirst({
+      where: {
+        tenantId,
+        partitionRandomKey: code,
+        status: "active",
+        OR: [{ ownerUserId: userId }, { assignedUserId: userId }]
+      }
+    })) || (await findActiveSourceEnv(prisma, tenantId, code));
+
+  if (source && (source.ownerUserId === userId || source.assignedUserId === userId)) {
+    sourceEnvId = source.id;
+    if ((!fingerprint || !proxy) && source.metadataEncrypted) {
       try {
         const metadata = decryptJson<{ fingerprint?: FingerprintConfig; proxy?: ProxyConfig }>(
           source.metadataEncrypted
         );
         fingerprint = fingerprint ?? metadata.fingerprint;
         proxy = proxy ?? metadata.proxy;
-        sourceEnvId = source.id;
       } catch {
         /* optional */
       }
     }
-  } else {
-    const source = await findActiveSourceEnv(prisma, tenantId, code);
-    sourceEnvId = source?.id;
   }
 
   return {
@@ -506,8 +497,7 @@ export async function createEnvironment(
         | "id_conflict"
         | "protocol_code_not_found"
         | "protocol_source_forbidden"
-        | "invalid_partition_random_key"
-        | "partition_random_key_conflict";
+        | "invalid_partition_random_key";
     }
 > {
   const defaultGroup = await ensureDefaultGroup(prisma, tenantId, userId);
@@ -533,17 +523,10 @@ export async function createEnvironment(
   if (input.partition_random_key !== undefined && partitionRandomKey === undefined) {
     return { ok: false, error: "invalid_partition_random_key" };
   }
-  // 协议号登录：协议码即 partition 32 位码
+  // 协议号 = partition_random_key；允许多个会话共用同一码（跨设备恢复）。
   if (partitionRandomKey == null && protocol?.protocol_code) {
     const fromProtocol = normalizePartitionRandomKey(protocol.protocol_code);
     if (fromProtocol) partitionRandomKey = fromProtocol;
-  }
-  if (partitionRandomKey) {
-    const keyClash = await prisma.accountEnv.findFirst({
-      where: { tenantId, partitionRandomKey, status: "active", ...(input.id ? { id: { not: input.id } } : {}) },
-      select: { id: true }
-    });
-    if (keyClash) return { ok: false, error: "partition_random_key_conflict" };
   }
 
   const hasMeta = fingerprint || proxy || protocol;
@@ -599,7 +582,7 @@ export async function patchEnvironment(
   }
 ): Promise<
   | { ok: true; env: EnvironmentDto }
-  | { ok: false; error: "not_found" | "group_not_found" | "invalid_partition_random_key" | "partition_random_key_conflict" }
+  | { ok: false; error: "not_found" | "group_not_found" | "invalid_partition_random_key" }
 > {
   const existing = await assertAccessibleEnv(prisma, tenantId, userId, envId);
   if (!existing) return { ok: false, error: "not_found" };
@@ -657,18 +640,6 @@ export async function patchEnvironment(
     if (partitionRandomKey === undefined) return { ok: false, error: "invalid_partition_random_key" };
   } else if (newProtocolCodeHash && input.protocol?.protocol_code) {
     partitionRandomKey = normalizePartitionRandomKey(input.protocol.protocol_code) ?? undefined;
-  }
-  if (partitionRandomKey) {
-    const keyClash = await prisma.accountEnv.findFirst({
-      where: {
-        tenantId,
-        partitionRandomKey,
-        status: "active",
-        id: { not: existing.id }
-      },
-      select: { id: true }
-    });
-    if (keyClash) return { ok: false, error: "partition_random_key_conflict" };
   }
 
   const updated = await prisma.accountEnv.update({

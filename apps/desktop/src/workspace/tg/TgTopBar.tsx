@@ -1,22 +1,19 @@
 import { Button, Badge } from "@hx/ui";
-import type { ProtocolConfig } from "../../api/sessionEnvApi";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
-import { STATE_LABEL, STATE_TONE, SNAPSHOT_STATE_LABEL, snapshotBadgeTone } from "./helpers";
+import { STATE_LABEL, STATE_TONE } from "./helpers";
 
 export interface TgTopBarProps {
   status: TgStatus;
   archiveTrace: ArchiveTraceStatus | null;
   backendOnline: boolean;
   expanded: boolean;
-  protocol?: ProtocolConfig;
-  protocolKey: string;
-  partitionSnapshotState: string | null;
-  partitionSnapshotError: string | null;
   tgReady: boolean;
+  protocolSyncing?: boolean;
+  importBusy?: boolean;
   onExitExpand?: () => void;
   onReload: () => void;
-  onExportSnapshot: () => void;
-  onOpenProtocol: () => void;
+  onViewProtocol: () => void;
+  onImportBundle: () => void;
 }
 
 export const TgTopBar = ({
@@ -24,49 +21,30 @@ export const TgTopBar = ({
   archiveTrace,
   backendOnline,
   expanded,
-  protocol,
-  protocolKey,
-  partitionSnapshotState,
-  partitionSnapshotError,
   tgReady,
+  protocolSyncing = false,
+  importBusy = false,
   onExitExpand,
   onReload,
-  onExportSnapshot,
-  onOpenProtocol
+  onViewProtocol,
+  onImportBundle
 }: TgTopBarProps) => (
   <div className="hx-wa__bar">
     <Badge tone={STATE_TONE[status.state] || "neutral"}>{STATE_LABEL[status.state] || status.state}</Badge>
     <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
       归档 {archiveTrace?.enabled ? "开" : "关"}
     </Badge>
-    <span style={{ display: "inline-flex", gap: "var(--hx-space-1)", alignItems: "center" }}>
-      <Badge tone={snapshotBadgeTone(partitionSnapshotState)}>
-        {SNAPSHOT_STATE_LABEL[partitionSnapshotState || ""] || "可上传云端快照（协议号恢复用）"}
-      </Badge>
-      <Button variant="ghost" disabled={!tgReady} onClick={onExportSnapshot}>
-        上传快照
-      </Button>
-      {partitionSnapshotState?.includes("failed") && partitionSnapshotError ? (
-        <span style={{ color: "var(--hx-color-danger)", fontSize: "var(--hx-fs-12)" }}>
-          {partitionSnapshotError}
-        </span>
-      ) : null}
-    </span>
-    {protocolKey ? (
-      <span
-        className="hx-wa__protocol-button"
-        role="button"
-        tabIndex={0}
-        title="点击查看并复制协议号，可在新会话中复制该环境与本机登录态"
-        style={{ cursor: "pointer" }}
-        onClick={onOpenProtocol}
-        onKeyDown={(e) => e.key === "Enter" && onOpenProtocol()}
-      >
-        <Badge tone={protocol?.enabled ? "success" : "info"}>
-          {protocol?.enabled ? "协议号 复用" : "协议号"}
-        </Badge>
-      </span>
-    ) : null}
+    <Button variant="secondary" disabled={!tgReady || protocolSyncing} onClick={onViewProtocol}>
+      {protocolSyncing ? "同步中…" : "查看协议号"}
+    </Button>
+    <Button
+      variant="ghost"
+      disabled={!tgReady || importBusy || protocolSyncing}
+      title="用本机环境包覆盖当前 Telegram 会话登录态"
+      onClick={onImportBundle}
+    >
+      {importBusy ? "导入中…" : "导入环境包"}
+    </Button>
     <div className="hx-wa__meta">
       Telegram · {status.urlHost || "web.telegram.org"}
       {archiveTrace?.enabled

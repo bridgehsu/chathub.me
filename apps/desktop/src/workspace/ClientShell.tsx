@@ -70,6 +70,7 @@ import {
   restoreRemotePartitionsAfterLogin
 } from "./sessionEnvironments";
 import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
+import { archiveApiBaseUrl } from "./wa/helpers";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
@@ -406,7 +407,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         rawProxy && typeof rawProxy.enabled === "boolean"
           ? { ...createProxyConfig(), ...rawProxy }
           : createProxyConfig();
-      // 协议号登录：本机 partition 必须绑定同一 32 位码；本地环境包恢复则分配新码。
+      // 协议号登录：本机 partition 必须绑定同一 32 位码（= partition_random_key）。
+      // enabled 仅影响本机命名；后端已不再用 protocol registry 强制克隆。
       const protocol = remotePartitionKey
         ? { enabled: true, protocol_code: remotePartitionKey }
         : createProtocolConfig();
@@ -430,6 +432,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         account_env_id: result.nextEnv.id,
         partition_persist_key: result.partitionPersistKey,
         access_token: tokenForImport,
+        api_base_url: archiveApiBaseUrl(),
         ...(remotePartitionKey
           ? { remote_partition_random_key: remotePartitionKey }
           : { source_path: picked!.path }),
@@ -437,7 +440,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       });
       if (!imported?.ok) {
         const error = imported && "error" in imported ? imported.error : "import_failed";
-        window.alert(`会话已创建，但登录分区导入失败：${error}`);
+        const hint =
+          error === "remote_snapshot_not_found"
+            ? "\n请先在源设备对该会话点「查看协议号」完成云端同步后再试。"
+            : error === "missing_access_token"
+              ? "\n登录态失效，请重新登录后再试。"
+              : "";
+        window.alert(`会话已创建，但登录分区导入失败：${error}${hint}`);
         return;
       }
       if ("canceled" in imported && imported.canceled) return;

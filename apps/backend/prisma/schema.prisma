@@ -131,7 +131,7 @@ model AccountEnv {
   @@index([ownerUserId], map: "ix_env_owner")
   @@index([assignedUserId], map: "ix_env_assignee")
   @@index([partitionRandomKey], map: "ix_account_envs_partition_random_key")
-  @@unique([tenantId, partitionRandomKey], map: "uq_account_envs_tenant_partition_random_key")
+  @@index([tenantId, partitionRandomKey], map: "ix_account_envs_tenant_partition_random_key")
   @@map("account_envs")
 }
 
