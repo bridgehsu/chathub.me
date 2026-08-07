@@ -2444,10 +2444,8 @@ async function uploadTgPartitionSnapshotRemote(
       partitionSnapshotReport("upload_failed", `partition_too_small_${packed.partitionBytes}`);
       return { ok: false, error: `partition_too_small_${packed.partitionBytes}` };
     }
-    if (packed.idbBytes < 64 * 1024) {
-      partitionSnapshotReport("upload_failed", `idb_too_small_${packed.idbBytes}`);
-      return { ok: false, error: `idb_too_small_${packed.idbBytes}` };
-    }
+    // TG 登录态存在 Local Storage（auth_key），IDB 可能合法地很小；不用 IDB 大小判断有效性。
+    // pack 阶段已由 assertTelegramPackedAuth 验证 auth_key 存在，此处无需重复检查。
     const bytes = fs.readFileSync(file);
     const form = new FormData();
     form.append("platform", "tg");
