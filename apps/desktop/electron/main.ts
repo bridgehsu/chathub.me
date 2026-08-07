@@ -3640,16 +3640,28 @@ function registerIpc(): void {
   });
 
   ipcMain.on("hx:tg:set-bounds", (_e, r: unknown) => {
-    const b = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
-    setTelegramBounds({
-      x: Number(b.x) || 0,
-      y: Number(b.y) || 0,
-      width: Math.max(0, Number(b.width) || 0),
-      height: Math.max(0, Number(b.height) || 0)
-    });
+    try {
+      const b = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
+      const epoch = typeof b.epoch === "number" ? b.epoch : null;
+      setTelegramBounds(
+        {
+          x: Number(b.x) || 0,
+          y: Number(b.y) || 0,
+          width: Math.max(0, Number(b.width) || 0),
+          height: Math.max(0, Number(b.height) || 0)
+        },
+        { epoch }
+      );
+    } catch {
+      /* ignore — TG 视图销毁窗口期的迟到 IPC */
+    }
   });
   ipcMain.on("hx:tg:set-visible", (_e, v: unknown) => {
-    setTelegramVisible(v === true);
+    try {
+      setTelegramVisible(v === true);
+    } catch {
+      /* ignore */
+    }
   });
   ipcMain.handle("hx:tg:reload", async () => reloadTelegram());
   ipcMain.handle("hx:tg:get-status", async () => getTelegramStatus());
@@ -4796,10 +4808,15 @@ function registerIpc(): void {
     const runningEntry = accountEnvId
       ? [...cachedWaViews.values()].find((e) => e.accountEnvId === accountEnvId)
       : undefined;
-    const actualPartition = runningEntry?.partition ?? env.partition;
-    const actualHash = runningEntry?.environmentHash ?? env.environmentHash;
+    const tgRunning =
+      (accountEnvId ? findCachedTelegramByAccountEnvId(accountEnvId) : undefined) ||
+      getCachedTelegramByEnvironmentHash(env.environmentHash) ||
+      findCachedTelegramByPartition(env.partition);
+    const actualPartition = runningEntry?.partition ?? tgRunning?.partition ?? env.partition;
+    const actualHash = runningEntry?.environmentHash ?? tgRunning?.environmentHash ?? env.environmentHash;
 
     // 先销毁视图，再清 Session / 删盘（与 example 一致）。
+    // TG 删除也走此 IPC：必须先关 WebContentsView，否则 purge 后迟到的 set-bounds/set-visible 会 SIGSEGV。
     const entry = runningEntry ?? cachedWaViews.get(actualHash);
     if (entry) {
       destroyCachedWaView(entry);
@@ -4807,6 +4824,9 @@ function registerIpc(): void {
         setCurrentWaView(null);
         sendStatus("disabled");
       }
+    }
+    if (tgRunning || accountEnvId) {
+      closeTelegramEnvironment(accountEnvId || tgRunning?.accountEnvId);
     }
 
     // 清理当前绑定目录；历史协议号目录若仍残留则按旧命名一并删。

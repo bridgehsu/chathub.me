@@ -767,7 +767,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   // WebContentsView 属于原生层，React 状态更新到 WhatsAppHost 前先同步隐藏，
   // 防止首次打开新增会话/新增分组时被原生 WebUI 短暂盖住。
   const hideNativeViewForOverlay = () => {
-    if (waMode) window.hx?.wa?.setVisible(false);
+    if (!waMode) return;
+    window.hx?.wa?.setVisible(false);
+    window.hx?.tg?.setVisible?.(false);
   };
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
   // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。

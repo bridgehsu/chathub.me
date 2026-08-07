@@ -92,6 +92,8 @@ type CachedTgView = {
   layoutEpoch?: string;
   /** 最近一次 insertCSS 的 key，便于替换而不是叠加 */
   layoutCssKey?: string;
+  /** close() 前清理 loginWatch 等定时器，避免回调触达正在销毁的 WebContents */
+  cleanup?: () => void;
 };
 
 /** 气泡保持；顶/底 inset；bubbles 仅 max-width（防虚拟列表丢气泡） */
@@ -131,6 +133,8 @@ type Deps = {
 const cachedTgViews = new Map<string, CachedTgView>();
 const inflightTgCreates = new Map<string, Promise<CachedTgView | null>>();
 let tgView: WebContentsView | null = null;
+/** 隐藏/销毁后递增；与 WA waBoundsEpoch 同目的，丢弃迟到的 bounds IPC */
+let tgBoundsEpoch = 0;
 /** 渲染进程最近一次有效区域（hide 会写成 -10000，show 时需恢复） */
 let lastGoodTgBounds: { x: number; y: number; width: number; height: number } | null = null;
 /** 渲染进程最近一次期望可见性（抽屉/弹层会请求 false） */
@@ -181,17 +185,42 @@ function setCurrentTgView(entry: CachedTgView | null): void {
   currentTgAccountEnvId = entry?.accountEnvId ?? null;
 }
 
+/** 当前指针仍指向缓存内存活视图时才可碰 setBounds/setVisible（防 close 后 use-after-free）。 */
+function isCurrentTgViewLive(): boolean {
+  if (!tgView || !currentTgEnvironmentHash) return false;
+  const entry = cachedTgViews.get(currentTgEnvironmentHash);
+  if (!entry || entry.view !== tgView) return false;
+  try {
+    return !entry.view.webContents.isDestroyed();
+  } catch {
+    return false;
+  }
+}
+
+function safeTgViewSetVisible(view: WebContentsView, visible: boolean): void {
+  try {
+    if (view.webContents.isDestroyed()) return;
+    view.setVisible(visible);
+  } catch {
+    /* ignore — native teardown 可能已开始 */
+  }
+}
+
+function safeTgViewSetBounds(
+  view: WebContentsView,
+  bounds: { x: number; y: number; width: number; height: number }
+): void {
+  try {
+    if (view.webContents.isDestroyed()) return;
+    view.setBounds(bounds);
+  } catch {
+    /* ignore */
+  }
+}
+
 function hideCachedTgView(entry: CachedTgView): void {
-  try {
-    entry.view.setVisible(false);
-  } catch {
-    /* ignore */
-  }
-  try {
-    entry.view.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
-  } catch {
-    /* ignore */
-  }
+  safeTgViewSetVisible(entry.view, false);
+  safeTgViewSetBounds(entry.view, { x: -10000, y: -10000, width: 0, height: 0 });
   const win = depsRef?.getMainWindow();
   if (process.platform === "darwin" && win && !win.isDestroyed()) {
     try {
@@ -200,6 +229,45 @@ function hideCachedTgView(entry: CachedTgView): void {
     } catch {
       entry.detachedFromHierarchy = true;
     }
+  }
+}
+
+/**
+ * 对齐 destroyCachedWaView：先摘缓存/清当前指针，再 hide → removeChild → stop/close。
+ * 禁止先 close() 再留给 IPC 去碰残留 tgView（会导致主进程 SIGSEGV）。
+ */
+function destroyCachedTgView(entry: CachedTgView, opts?: { crashed?: boolean }): void {
+  tgBoundsEpoch += 1;
+  if (cachedTgViews.get(entry.environmentHash) === entry) {
+    cachedTgViews.delete(entry.environmentHash);
+  }
+  entry.cleanup?.();
+  entry.cleanup = undefined;
+  const wasCurrent = tgView === entry.view || currentTgEnvironmentHash === entry.environmentHash;
+  if (wasCurrent) {
+    tgView = null;
+    currentTgEnvironmentHash = null;
+    currentTgAccountEnvId = null;
+  }
+  // render-process-gone 后尽量少碰 setBounds/setVisible，只卸层级
+  if (!opts?.crashed) hideCachedTgView(entry);
+  const win = depsRef?.getMainWindow();
+  if (win && !win.isDestroyed()) {
+    try {
+      win.contentView.removeChildView(entry.view);
+    } catch {
+      /* ignore */
+    }
+  }
+  entry.detachedFromHierarchy = true;
+  try {
+    const wc = entry.view.webContents;
+    if (!wc.isDestroyed()) {
+      if (!opts?.crashed) wc.stop();
+      wc.close({ waitForBeforeUnload: false });
+    }
+  } catch {
+    /* ignore */
   }
 }
 
@@ -380,25 +448,13 @@ export function destroyTelegramViewsForImport(opts: {
     : opts.partition
       ? `persist:${opts.partition}`
       : undefined;
-  for (const [hash, entry] of [...cachedTgViews.entries()]) {
+  for (const entry of [...cachedTgViews.values()]) {
     const match =
-      (opts.environmentHash && hash === opts.environmentHash) ||
+      (opts.environmentHash && entry.environmentHash === opts.environmentHash) ||
       (partition && entry.partition === partition) ||
       (opts.accountEnvId && entry.accountEnvId === opts.accountEnvId);
     if (!match) continue;
-    try {
-      if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
-    } catch {
-      /* ignore */
-    }
-    try {
-      const win = depsRef?.getMainWindow();
-      if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
-    } catch {
-      /* ignore */
-    }
-    cachedTgViews.delete(hash);
-    if (currentTgEnvironmentHash === hash) setCurrentTgView(null);
+    destroyCachedTgView(entry);
     destroyed = true;
   }
   return destroyed;
@@ -513,6 +569,8 @@ async function createTelegramView(
         loginWatchTimer = null;
       }
     };
+    // destroyCachedTgView 在 close() 前调用，防止 loginWatchTimer 回调触达已销毁 WebContents。
+    entry.cleanup = clearLoginWatch;
     const enablePostLoginSafetyIfNeeded = async (reason: string): Promise<void> => {
       if (currentTgEnvironmentHash !== environmentHash || wc.isDestroyed()) return;
       const ctx = depsRef?.getAuditContext?.();
@@ -615,12 +673,11 @@ async function createTelegramView(
     });
     wc.on("render-process-gone", (_e, details) => {
       depsRef?.diagLog("tg_render_gone", { reason: details.reason });
-      const wasCurrent = currentTgEnvironmentHash === environmentHash;
-      cachedTgViews.delete(environmentHash);
-      if (wasCurrent) {
-        setCurrentTgView(null);
-        sendTgStatus("crashed");
-      }
+      const wasCurrent = currentTgEnvironmentHash === environmentHash || tgView === view;
+      const live = cachedTgViews.get(environmentHash);
+      if (live && live.view === view) destroyCachedTgView(live, { crashed: true });
+      else if (wasCurrent) setCurrentTgView(null);
+      if (wasCurrent) sendTgStatus("crashed");
     });
     wc.on("page-title-updated", () => {
       if (currentTgEnvironmentHash !== environmentHash) return;
@@ -688,33 +745,37 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
   return { ok: true };
 }
 
-export function setTelegramBounds(bounds: { x: number; y: number; width: number; height: number }): { ok: boolean } {
-  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
-  try {
-    tgView.setBounds(bounds);
-    if (bounds.width >= 32 && bounds.height >= 32 && bounds.x > -5000 && bounds.y > -5000) {
-      lastGoodTgBounds = { ...bounds };
+export function setTelegramBounds(
+  bounds: { x: number; y: number; width: number; height: number },
+  opts?: { epoch?: number | null }
+): { ok: boolean } {
+  if (opts?.epoch != null && opts.epoch !== tgBoundsEpoch) return { ok: false };
+  if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+  // 隐藏态忽略正尺寸 bounds，防止销毁/抽屉后迟到同步再次碰原生视图
+  if (!tgViewDesiredVisible && !tgTtsSendForceVisible) {
+    if (bounds.width >= 32 && bounds.height >= 32 && bounds.x > -1000 && bounds.y > -1000) {
+      return { ok: false };
     }
-    return { ok: true };
-  } catch {
-    return { ok: false };
   }
+  const view = tgView;
+  safeTgViewSetBounds(view, bounds);
+  if (!isCurrentTgViewLive()) return { ok: false };
+  if (bounds.width >= 32 && bounds.height >= 32 && bounds.x > -5000 && bounds.y > -5000) {
+    lastGoodTgBounds = { ...bounds };
+  }
+  return { ok: true };
 }
 
 function showCurrentTelegramView(): { ok: boolean } {
-  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
+  if (!isCurrentTgViewLive() || !tgView) return { ok: false };
   try {
     const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
     if (entry) attachCachedTgView(entry);
+    if (!isCurrentTgViewLive() || !tgView) return { ok: false };
     // hide 会把 bounds 甩到 -10000；显示时先恢复上次有效区域，避免漂移/空白
-    if (lastGoodTgBounds) {
-      try {
-        tgView.setBounds(lastGoodTgBounds);
-      } catch {
-        /* ignore */
-      }
-    }
-    tgView.setVisible(true);
+    if (lastGoodTgBounds) safeTgViewSetBounds(tgView, lastGoodTgBounds);
+    if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+    safeTgViewSetVisible(tgView, true);
     return { ok: true };
   } catch {
     return { ok: false };
@@ -722,27 +783,26 @@ function showCurrentTelegramView(): { ok: boolean } {
 }
 
 function hideCurrentTelegramView(): { ok: boolean } {
-  if (!tgView || tgView.webContents.isDestroyed()) return { ok: false };
-  try {
-    tgView.setVisible(false);
-    tgView.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
-    // darwin：卸下以免盖住 React / 其它平台
-    if (process.platform === "darwin") {
-      const win = depsRef?.getMainWindow();
-      const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
-      if (win && !win.isDestroyed() && entry) {
-        try {
-          win.contentView.removeChildView(entry.view);
-          entry.detachedFromHierarchy = true;
-        } catch {
-          entry.detachedFromHierarchy = true;
-        }
+  tgBoundsEpoch += 1;
+  if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+  const view = tgView;
+  const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+  safeTgViewSetVisible(view, false);
+  if (!isCurrentTgViewLive()) return { ok: false };
+  safeTgViewSetBounds(view, { x: -10000, y: -10000, width: 0, height: 0 });
+  // darwin：卸下以免盖住 React / 其它平台
+  if (process.platform === "darwin" && entry && entry.view === view) {
+    const win = depsRef?.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      try {
+        win.contentView.removeChildView(entry.view);
+        entry.detachedFromHierarchy = true;
+      } catch {
+        entry.detachedFromHierarchy = true;
       }
     }
-    return { ok: true };
-  } catch {
-    return { ok: false };
   }
+  return { ok: true };
 }
 
 export function setTgTtsSendForceVisible(force: boolean): void {
@@ -768,14 +828,9 @@ export function setTelegramVisible(visible: boolean): { ok: boolean } {
 
 /** 切换到 WA 时调用：隐藏全部 TG 视图 */
 export function hideAllTelegramViews(): void {
+  tgBoundsEpoch += 1;
   for (const entry of cachedTgViews.values()) hideCachedTgView(entry);
-  if (tgView) {
-    try {
-      tgView.setVisible(false);
-    } catch {
-      /* ignore */
-    }
-  }
+  if (isCurrentTgViewLive() && tgView) safeTgViewSetVisible(tgView, false);
 }
 
 export function getTelegramStatus(): TgViewStatus {
@@ -809,31 +864,27 @@ export function reloadTelegram(): { ok: boolean } {
 }
 
 export function closeTelegramEnvironment(accountEnvId?: string): { ok: boolean } {
+  let closedCurrent = false;
   if (accountEnvId) {
-    for (const [hash, entry] of cachedTgViews) {
-      if (entry.accountEnvId === accountEnvId) {
-        try {
-          entry.view.webContents.close();
-        } catch {
-          /* ignore */
-        }
-        cachedTgViews.delete(hash);
-        if (currentTgEnvironmentHash === hash) setCurrentTgView(null);
-      }
+    for (const entry of [...cachedTgViews.values()]) {
+      if (entry.accountEnvId !== accountEnvId) continue;
+      const wasCurrent = currentTgEnvironmentHash === entry.environmentHash || tgView === entry.view;
+      destroyCachedTgView(entry);
+      if (wasCurrent) closedCurrent = true;
     }
-    return { ok: true };
-  }
-  if (currentTgEnvironmentHash) {
+  } else if (currentTgEnvironmentHash) {
     const entry = cachedTgViews.get(currentTgEnvironmentHash);
     if (entry) {
-      try {
-        entry.view.webContents.close();
-      } catch {
-        /* ignore */
-      }
-      cachedTgViews.delete(currentTgEnvironmentHash);
+      destroyCachedTgView(entry);
+      closedCurrent = true;
+    } else {
+      setCurrentTgView(null);
+      closedCurrent = true;
     }
-    setCurrentTgView(null);
+  }
+  if (closedCurrent) {
+    tgViewDesiredVisible = false;
+    sendTgStatus("disabled");
   }
   return { ok: true };
 }

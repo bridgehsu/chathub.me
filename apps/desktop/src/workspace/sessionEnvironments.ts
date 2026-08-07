@@ -542,6 +542,12 @@ export async function deleteEnvironmentRemote(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const protocol = loadProtocolConfigs(user)[envId];
   const persistKey = loadPartitionPersistKeys(user)[envId];
+  // 先关 TG 原生视图（若有），再清 partition；避免删盘后 set-bounds/set-visible 撞上正在销毁的 WebContentsView。
+  try {
+    await window.hx?.tg?.closeEnvironment?.({ account_env_id: envId });
+  } catch {
+    /* ignore */
+  }
   const partitionResult = await window.hx?.wa?.deletePartitionStorage({
     tenant_id: user.tenant_id,
     user_id: user.user_id,
