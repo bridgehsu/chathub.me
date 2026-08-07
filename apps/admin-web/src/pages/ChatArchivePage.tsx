@@ -357,10 +357,18 @@ function TxtFilePreview({ src }: { src: string }) {
 function MediaDetail({ media }: { media: BodyMedia }) {
   if (media.kind === "text") return <div style={{ whiteSpace: "pre-wrap" }}>{media.text}</div>;
   if (media.kind === "image") {
-    return <img src={media.src} alt={media.label} style={{ maxWidth: "100%", maxHeight: "calc(50vh - 140px)", display: "block", margin: "0 auto" }} />;
+    return (
+      <div className="hx-archive-media-detail">
+        <img src={media.src} alt={media.label} />
+      </div>
+    );
   }
   if (media.kind === "video") {
-    return <video src={media.src} controls style={{ maxWidth: "100%", maxHeight: "calc(50vh - 140px)", display: "block", margin: "0 auto" }} />;
+    return (
+      <div className="hx-archive-media-detail">
+        <video src={media.src} controls />
+      </div>
+    );
   }
   if (media.kind === "audio") {
     return <audio src={media.src} controls style={{ width: "100%" }} />;
@@ -370,7 +378,7 @@ function MediaDetail({ media }: { media: BodyMedia }) {
   const isPdf = /\.pdf(\b|$)/i.test(name) || media.mime.includes("pdf");
   const canPreview = isTxt || isPdf || /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) || media.mime.startsWith("image/");
   return (
-    <div>
+    <div className="hx-archive-media-detail hx-archive-media-detail--file">
       <div className="hx-page-sub" style={{ marginBottom: 8 }}>
         {media.label} · {name}
       </div>
@@ -379,9 +387,9 @@ function MediaDetail({ media }: { media: BodyMedia }) {
       </a>
       {canPreview ? null : <div className="hx-page-sub">此文件类型暂不支持在线预览，请下载后查看。</div>}
       {isTxt ? <TxtFilePreview src={media.src} /> : null}
-      {isPdf ? <iframe title={name} src={media.src} style={{ width: "100%", height: "calc(50vh - 170px)", border: "1px solid var(--hx-border-subtle)" }} /> : null}
+      {isPdf ? <iframe title={name} src={media.src} className="hx-archive-media-detail__frame" /> : null}
       {/\.(png|jpe?g|gif|webp|bmp)$/i.test(name) || media.mime.startsWith("image/") ? (
-        <img src={media.src} alt={name} style={{ maxWidth: "100%", maxHeight: "calc(50vh - 170px)", display: "block", margin: "12px auto 0" }} />
+        <img src={media.src} alt={name} />
       ) : null}
     </div>
   );
@@ -647,7 +655,6 @@ function ConversationChat({
         open={!!detailMedia}
         title={detailMedia && detailMedia.kind !== "text" ? `消息详情 · ${detailMedia.label}` : "消息详情"}
         onClose={() => setDetailMedia(null)}
-        style={{ maxHeight: "50vh" }}
         footer={
           <Button variant="ghost" onClick={() => setDetailMedia(null)}>
             关闭

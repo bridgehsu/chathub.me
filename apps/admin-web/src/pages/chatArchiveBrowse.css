@@ -10,6 +10,60 @@
   padding-top: var(--hx-space-3, 12px);
 }
 
+/* 消息详情（点气泡图片）：固定高度，图片撑满内容区 */
+.hx-modal:has(.hx-archive-media-detail) {
+  width: min(960px, calc(100vw - 48px));
+  height: 50vh;
+  max-height: 50vh;
+}
+
+.hx-modal:has(.hx-archive-media-detail) .hx-modal__body {
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hx-archive-media-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hx-archive-media-detail img,
+.hx-archive-media-detail video {
+  display: block;
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.hx-archive-media-detail--file {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.hx-archive-media-detail--file img {
+  margin: 12px auto 0;
+  height: auto;
+  max-height: calc(50vh - 180px);
+}
+
+.hx-archive-media-detail__frame {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 240px;
+  border: 1px solid var(--hx-border-subtle, #2a3140);
+}
+
 .hx-archive-browse-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

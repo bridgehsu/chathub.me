@@ -1864,21 +1864,21 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 onOpenVoiceSample={ws.openTtsVoiceSample}
               />
             ) : (
-              <WhatsAppHost
-                active={!overlayOpen}
+            <WhatsAppHost
+              active={!overlayOpen}
                 expanded={waExpanded}
                 onExitExpand={exitWaExpand}
-                role={user.role}
-                user={user}
+              role={user.role}
+              user={user}
                 accountEnvId={selectedAccountEnvId}
                 fingerprint={selectedFingerprint}
                 proxy={selectedProxy}
                 protocol={selectedProtocol}
                 partitionPersistKey={selectedPartitionPersistKey}
-                backendOnline={backendOnline}
-                onOpenTts={ws.openTtsGenerate}
-                onOpenVoiceSample={ws.openTtsVoiceSample}
-                onPermissionDenied={onPermissionDenied}
+              backendOnline={backendOnline}
+              onOpenTts={ws.openTtsGenerate}
+              onOpenVoiceSample={ws.openTtsVoiceSample}
+              onPermissionDenied={onPermissionDenied}
                 onFingerprintSnapshot={(snapshot) => {
                   const current = fingerprintConfigs[selectedAccountEnvId];
                   if (!current || current.snapshot.instance_id !== snapshot.instance_id) return;
