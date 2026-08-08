@@ -246,6 +246,7 @@ const tg = {
   closeEnvironment: (input?: { account_env_id?: string }) => ipcRenderer.invoke("hx:tg:close-environment", input || {}),
   setBounds: (r: Bounds) => ipcRenderer.send("hx:tg:set-bounds", r),
   setVisible: (v: boolean) => ipcRenderer.send("hx:tg:set-visible", v),
+  openDevTools: () => ipcRenderer.send("hx:tg:open-devtools"),
   reload: () => ipcRenderer.invoke("hx:tg:reload"),
   getStatus: () => ipcRenderer.invoke("hx:tg:get-status"),
   getActiveConversation: () => ipcRenderer.invoke("hx:tg:get-active-conversation"),

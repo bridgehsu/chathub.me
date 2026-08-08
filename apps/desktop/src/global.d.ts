@@ -540,6 +540,8 @@ declare global {
     closeEnvironment(input?: { account_env_id?: string }): Promise<{ ok?: boolean }>;
     setBounds(r: HxBounds): void;
     setVisible(v: boolean): void;
+    /** 开发态打开当前 Telegram WebContents DevTools（detach） */
+    openDevTools?(): void;
     reload(): Promise<{ ok?: boolean; error?: string; needs_reopen?: boolean } | void> | void;
     getStatus(): Promise<{
       state: string;

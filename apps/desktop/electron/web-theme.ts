@@ -204,13 +204,30 @@ export function buildWhatsAppThemeInjection(theme: HxWebTheme): string {
  * 修复被损坏的 tweb settings.themes。
  * 旧版 HX 曾 pushToState("settings", { theme }) 整段覆盖 settings，导致 themes 丢失；
  * themeController.getTheme 里 `appSettings.themes.find` 直接抛错，appIm 永不挂载。
- * 将 themes 设为 [] 即可走 SETTINGS_INIT.themes 回退。
+ * 优先回填 SETTINGS_INIT.themes（更接近首次打开）；读不到再设 [] 走 tweb 内置回退。
+ * 绝不 pushToState / 整段覆盖 settings。
  */
 export function buildTelegramSettingsThemesRepairInjection(): string {
   return `(() => {
   if (window.__hxTgThemesRepairInstalled) return { ok: true, already: true };
   window.__hxTgThemesRepairInstalled = true;
   var lastReason = "pending";
+  function defaultThemes() {
+    try {
+      var init = window.SETTINGS_INIT;
+      if (init && Array.isArray(init.themes) && init.themes.length) return init.themes.slice();
+    } catch (eInit) {}
+    return [];
+  }
+  function writeThemes(set, settings, value, reasonOk) {
+    if (typeof set === "function") {
+      try { set("themes", value); lastReason = reasonOk; return true; } catch (eSet) {}
+    }
+    try { settings.themes = value; lastReason = reasonOk.replace("set_", "mut_"); return true; } catch (eMut) {
+      lastReason = "fail:" + String(eMut).slice(0, 80);
+      return false;
+    }
+  }
   function repair() {
     try {
       var use = window.useAppSettings;
@@ -219,14 +236,13 @@ export function buildTelegramSettingsThemesRepairInjection(): string {
       var settings = Array.isArray(pair) ? pair[0] : pair;
       var set = Array.isArray(pair) ? pair[1] : null;
       if (!settings || typeof settings !== "object") { lastReason = "no_settings"; return false; }
-      if (Array.isArray(settings.themes)) { lastReason = "themes_ok"; return true; }
-      if (typeof set === "function") {
-        try { set("themes", []); lastReason = "set_empty"; return true; } catch (eSet) {}
+      if (Array.isArray(settings.themes)) {
+        lastReason = settings.themes.length ? "themes_ok" : "themes_ok_empty";
+        return true;
       }
-      try { settings.themes = []; lastReason = "mut_empty"; return true; } catch (eMut) {
-        lastReason = "fail:" + String(eMut).slice(0, 80);
-        return false;
-      }
+      var defaults = defaultThemes();
+      if (defaults.length) return writeThemes(set, settings, defaults, "set_defaults");
+      return writeThemes(set, settings, [], "set_empty");
     } catch (e) {
       lastReason = "err:" + String(e).slice(0, 80);
       return false;
@@ -281,8 +297,9 @@ export function buildTelegramSettingsThemesRepairInjection(): string {
 }
 
 /**
- * Telegram 主题：仅 DOM / localStorage。禁止 pushToState / setTheme（会冲掉 settings.themes）。
+ * Telegram 主题：仅 DOM / localStorage。禁止 pushToState / 整段覆盖 settings。
  * 启动期不要调用；等 sessionReady 后再同步外壳色。
+ * invokeControllers=true 时：仅当 settings.themes 为非空数组才 switchTheme（失败则静默降级 DOM）。
  */
 export function buildTelegramThemeInjection(
   theme: HxWebTheme,
@@ -296,6 +313,8 @@ export function buildTelegramThemeInjection(
   const hxMode = dark ? "dark" : "light";
   const invokeControllers = ${invokeControllers ? "true" : "false"};
   let via = "dom";
+  let themesLen = -1;
+  let switchSkipped = "";
   try {
     localStorage.setItem("hx_ui_theme", hxMode);
     try { localStorage.removeItem("tg_force_theme"); } catch (eRm) {}
@@ -322,18 +341,38 @@ export function buildTelegramThemeInjection(
       const use = window.useAppSettings;
       const pair = typeof use === "function" ? use() : null;
       const settings = pair && Array.isArray(pair) ? pair[0] : pair;
+      themesLen = settings && Array.isArray(settings.themes) ? settings.themes.length : -1;
       if (settings && Array.isArray(settings.themes) && settings.themes.length) {
         const tc = window.themeController;
         if (tc && typeof tc.switchTheme === "function") {
-          tc.switchTheme(mode);
-          via = "switchTheme";
+          try {
+            tc.switchTheme(mode);
+            via = "switchTheme";
+          } catch (eSw) {
+            switchSkipped = "switch_throw";
+          }
+        } else {
+          switchSkipped = "no_switchTheme";
         }
+      } else {
+        switchSkipped = "themes_not_ready";
       }
-    } catch (e) {}
+    } catch (e) {
+      switchSkipped = "ctrl_err";
+    }
   }
   try {
     sessionStorage.setItem("hx_tg_theme_v2", "hx_tg_theme_v2:" + hxMode);
   } catch (eS) {}
-  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: false, invokeControllers: invokeControllers };
+  return {
+    ok: true,
+    theme: hxMode,
+    platform: "telegram",
+    via: via,
+    reload: false,
+    invokeControllers: invokeControllers,
+    themes_len: themesLen,
+    switch_skipped: switchSkipped || undefined
+  };
 })()`;
 }

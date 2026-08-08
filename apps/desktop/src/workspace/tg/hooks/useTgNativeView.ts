@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { scheduleBoundsRetries } from "../helpers";
+import { clampBoundsToVisualViewport } from "../../nativeViewBounds";
 
 type TgBridge = NonNullable<Window["hx"]>["tg"];
 
@@ -25,12 +26,12 @@ export function useTgNativeView(opts: {
       const el = regionRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const next = {
-        x: Math.round(r.left),
-        y: Math.round(r.top),
-        width: Math.max(0, Math.round(r.width)),
-        height: Math.max(0, Math.round(r.height))
-      };
+      const next = clampBoundsToVisualViewport({
+        x: r.left,
+        y: r.top,
+        width: r.width,
+        height: r.height
+      });
       if (next.width < 32 || next.height < 32) return;
       const prev = lastBoundsRef.current;
       if (

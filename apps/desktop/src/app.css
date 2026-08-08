@@ -1099,8 +1099,26 @@ html[data-theme="light"] .hx-theme-pop {
   border-bottom: 1px solid var(--hx-border-subtle);
 }
 
-/* ───────── MVP 2 WhatsApp 容器 ───────── */
-.hx-shell--wa { grid-template-columns: 88px 248px minmax(0,1fr) 78px; }
+/* ───────── MVP 2 WhatsApp / Telegram 容器 ───────── */
+/* 全局 .hx-shell 有 min-height:900 + wrap overflow:auto；原生 WebContentsView 不随滚动，
+   会导致 region 布局矩形伸出可视区、底栏发送钮被裁。WA/TG：flex 吃满窗口剩余高度，禁止外壳滚动。 */
+.hx-shell-wrap:has(.hx-shell--wa):not(.hx-shell-wrap--wa-expanded) {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+}
+.hx-shell-wrap:has(.hx-shell--wa):not(.hx-shell-wrap--wa-expanded) > .hx-authbar {
+  flex-shrink: 0;
+}
+.hx-shell--wa {
+  grid-template-columns: 88px 248px minmax(0,1fr) 78px;
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  height: auto !important;
+  max-height: none;
+}
 .hx-shell--wa.hx-shell--wa-expanded { grid-template-columns: minmax(0, 1fr); }
 .hx-wa { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .hx-wa--expanded { background: var(--hx-bg-space-900); }
@@ -1219,9 +1237,21 @@ html[data-theme="light"] .hx-theme-pop {
   padding: var(--hx-space-2) var(--hx-space-3);
   border-bottom: 1px solid var(--hx-border-subtle);
   background: var(--hx-bg-space-800);
-  flex-wrap: wrap;
+  /* nowrap：避免顶栏折行抬高 y，进一步压缩原生视图高度导致底栏被裁 */
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-height: 0;
 }
-.hx-wa__meta { color: var(--hx-text-muted); font-size: var(--hx-fs-12); display: flex; gap: var(--hx-space-2); min-width: 0; }
+.hx-wa__meta {
+  color: var(--hx-text-muted);
+  font-size: var(--hx-fs-12);
+  display: flex;
+  gap: var(--hx-space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .hx-wa__protocol-button .hx-badge { min-width: 88px; justify-content: center; }
 
 /* 查看协议号弹窗：与壳层 Modal / Alert 一致，少装饰 */

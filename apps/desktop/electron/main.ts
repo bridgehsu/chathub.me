@@ -110,6 +110,7 @@ import {
   restoreTelegramNativeView,
   ensureTelegramView,
   getActiveTelegramWebContents,
+  openTelegramDevTools,
   getCurrentTgAccountEnvId,
   tgEnsureMediaButtons,
   tgDrainMediaRequests,
@@ -3824,6 +3825,10 @@ function registerIpc(): void {
     }
   });
   ipcMain.handle("hx:tg:reload", async () => reloadTelegram());
+  ipcMain.on("hx:tg:open-devtools", () => {
+    if (app.isPackaged) return; // 仅开发模式，对齐 WA
+    openTelegramDevTools();
+  });
   ipcMain.handle("hx:tg:get-status", async () => getTelegramStatus());
   ipcMain.handle("hx:tg:get-active-conversation", async () => {
     const wc = getActiveTelegramWebContents();

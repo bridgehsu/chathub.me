@@ -197,10 +197,10 @@ export const TelegramHost = ({
           ensureNativeView();
           return;
         }
-        // 状态看似正常也可能停在 -10000（主题/抽屉竞态）：强制露出 + 重校 bounds
+        // 露出即可；勿 force setBounds——每 4s 重跑会打断 viewport settle，底栏闪裁 ~16px
         if (st === "loaded" || st === "loading" || st === "error") {
           tg.setVisible(true);
-          syncNativeBounds(true);
+          syncNativeBounds(false);
         }
       });
     };
@@ -439,6 +439,7 @@ export const TelegramHost = ({
             exportBusy={exportBusy}
             onExitExpand={onExitExpand}
             onReload={reloadTg}
+            onOpenDevTools={() => tg?.openDevTools?.()}
             onViewProtocol={() => void viewProtocolCode()}
             onExportBundle={() => void exportPartitionSnapshotNow()}
           />
@@ -486,6 +487,7 @@ export const TelegramHost = ({
           exportBusy={exportBusy}
           onExitExpand={onExitExpand}
           onReload={reloadTg}
+          onOpenDevTools={() => tg?.openDevTools?.()}
           onViewProtocol={() => void viewProtocolCode()}
           onExportBundle={() => void exportPartitionSnapshotNow()}
         />

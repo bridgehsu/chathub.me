@@ -8,6 +8,7 @@ import type { AuthUser } from "../api/types";
 import { apiClient } from "../api/apiClient";
 import type { FingerprintConfig, ProxyConfig } from "../api/sessionEnvApi";
 import { resolveElectronApiBaseUrl } from "../api/resolveApiBaseUrl";
+import { clampBoundsToVisualViewport } from "./nativeViewBounds";
 
 type TgStatus = {
   state: string;
@@ -126,12 +127,12 @@ export function TelegramHost({
       const el = regionRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const next = {
-        x: Math.round(r.left),
-        y: Math.round(r.top),
-        width: Math.max(0, Math.round(r.width)),
-        height: Math.max(0, Math.round(r.height))
-      };
+      const next = clampBoundsToVisualViewport({
+        x: r.left,
+        y: r.top,
+        width: r.width,
+        height: r.height
+      });
       if (next.width < 32 || next.height < 32) return;
       const prev = lastBoundsRef.current;
       if (

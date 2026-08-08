@@ -54,18 +54,24 @@ describe("web-theme", () => {
     expect(darkJs).toContain("backgroundColor");
     expect(darkJs).not.toContain("location.reload");
     expect(darkJs).not.toContain('localStorage.setItem("theme"');
+    expect(darkJs).not.toContain("pushToState");
     // 默认不 invokeControllers，避免启动期打崩 themeController
     expect(darkJs).toContain("invokeControllers = false");
     const withCtrl = buildTelegramThemeInjection("dark", { invokeControllers: true });
     expect(withCtrl).toContain("invokeControllers = true");
     expect(withCtrl).toContain("switchTheme");
+    expect(withCtrl).toContain("themes_not_ready");
+    expect(withCtrl).toContain("themes_len");
   });
 
-  it("builds settings.themes repair that patches getTheme", () => {
+  it("builds settings.themes repair that patches getTheme and prefers SETTINGS_INIT", () => {
     const js = buildTelegramSettingsThemesRepairInjection();
     expect(js).toContain("useAppSettings");
-    expect(js).toContain('set("themes", [])');
+    expect(js).toContain("SETTINGS_INIT");
+    expect(js).toContain("set_defaults");
+    expect(js).toContain('set("themes", value)');
     expect(js).toContain("__hxThemesPatched");
     expect(js).toContain("getTheme");
+    expect(js).not.toContain("pushToState");
   });
 });
