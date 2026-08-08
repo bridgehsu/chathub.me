@@ -126,10 +126,10 @@ type CachedTgView = {
  * HX 自定义宽屏 / viewport settle。
  * false：只用 Telegram Web 原生样式；true：注入 TG_WIDE_LAYOUT_* + settle。
  */
-const TG_CUSTOM_LAYOUT_ENABLED = true;
+const TG_CUSTOM_LAYOUT_ENABLED = false;
 
 /** 布局策略版本；变更时硬刷以清掉 insertCSS 残留 */
-const TG_LAYOUT_EPOCH = "bubbles-maxwidth-send-visible-v17";
+const TG_LAYOUT_EPOCH = "native-webui-no-custom-v18";
 
 /** 关闭自定义布局时：去掉 hx-tg-wide 与 settle 写过的行内高度 */
 const TG_CLEAR_CUSTOM_LAYOUT_JS = `(() => {

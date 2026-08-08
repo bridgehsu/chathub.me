@@ -3,6 +3,7 @@
  * 顶栏左右各收约 200px；底栏左右各收约 100px。只作用 #column-center。
  *
  * 注入开关：telegram-view.ts → TG_CUSTOM_LAYOUT_ENABLED
+ *（当前 false：不注入本文件样式，使用 Telegram Web 原生 UI）
  */
 
 const TG_CHAT_SIDE_GAP = 30;
