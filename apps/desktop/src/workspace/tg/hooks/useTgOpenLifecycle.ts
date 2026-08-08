@@ -75,6 +75,8 @@ export function useTgOpenLifecycle(opts: {
     setArchiveHint({ message: "正在打开环境并准备启动归档…" });
 
     const startArchive = async (reason: string) => {
+      // 弹层/抽屉期间故意隐藏原生层：此时 tg_view_not_ready 是预期，绝不能抬成 crashed 去 open 盖住 React 弹窗（TTS 等）
+      if (!visibleRef.current) return;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken || !tg.archiveTrace) {
         if (!cancelled) setArchiveHint({ message: "未登录或归档桥不可用" });
@@ -95,9 +97,10 @@ export function useTgOpenLifecycle(opts: {
         api_base_url: archiveApiBaseUrl()
       })) as ArchiveTraceStartResult;
       if (!cancelled) applyTgArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
-      // 视图已毁：抬成 crashed，让 Host 自动 openEnvironment 重建
+      // 视图已毁：抬成 crashed，让 Host 自动 openEnvironment 重建（仍要求当前应可见）
       if (
         !cancelled &&
+        visibleRef.current &&
         !traceResult?.ok &&
         String(traceResult?.error || "").includes("tg_view_not_ready")
       ) {
@@ -157,8 +160,9 @@ export function useTgOpenLifecycle(opts: {
     // 注意：不要在 useTgOpenLifecycle 里再注册一次 onStatus，否则双重 setStatus 会闪烁
     const poll = window.setInterval(() => {
       if (cancelled || !tg.archiveTrace) return;
+      if (!visibleRef.current) return;
       void tg.archiveTrace.status().then(async (s) => {
-        if (cancelled || !s || typeof s !== "object") return;
+        if (cancelled || !visibleRef.current || !s || typeof s !== "object") return;
         const st = s as ArchiveTraceStatus;
         setArchiveTrace(st);
         if (!st.enabled) {
@@ -174,7 +178,7 @@ export function useTgOpenLifecycle(opts: {
           await startArchive("tg_archive_trace_rescan");
         }
       });
-      void refreshSafetyRef.current();
+      if (visibleRef.current) void refreshSafetyRef.current();
     }, 8000);
 
     // 对齐 WA：周期同步 access token，避免长会话后云端上传/恢复缺 token。

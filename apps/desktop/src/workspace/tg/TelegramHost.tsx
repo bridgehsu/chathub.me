@@ -108,8 +108,17 @@ export const TelegramHost = ({
     [user.tenant_id, user.user_id, user.role, envId, partitionFields, fingerprint, proxy]
   );
 
+  const ensureRevealTimersRef = useRef<number[]>([]);
+  const clearEnsureRevealTimers = useCallback(() => {
+    for (const t of ensureRevealTimersRef.current) window.clearTimeout(t);
+    ensureRevealTimersRef.current = [];
+  }, []);
+
   /** 回到 TG 会话：强制确保原生视图存在且可见（主题切换/抽屉/崩溃后兜底，防白屏） */
   const ensureNativeView = useCallback(() => {
+    // 弹层期间 active=false：禁止 ensure/open 强行露出盖住 TTS/抽屉
+    if (!viewVisible) return;
+    clearEnsureRevealTimers();
     const ensure = tg?.ensure;
     const open = tg?.openEnvironment;
     const token = apiClient.tokens.getAccess() || undefined;
@@ -118,19 +127,48 @@ export const TelegramHost = ({
       ? ensure(payload).catch(() => open?.(payload).catch(() => undefined))
       : open?.(payload).catch(() => undefined);
     void Promise.resolve(p).then(() => {
+      if (!visibleRef.current) {
+        tg?.setVisible?.(false);
+        hideOffscreen();
+        return;
+      }
       tg?.setVisible?.(true);
       resetBoundsCache();
       syncNativeBounds(true);
-      window.setTimeout(() => {
-        tg?.setVisible?.(true);
-        syncNativeBounds(true);
-      }, 200);
-      window.setTimeout(() => {
-        tg?.setVisible?.(true);
-        syncNativeBounds(true);
-      }, 800);
+      ensureRevealTimersRef.current.push(
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          tg?.setVisible?.(true);
+          syncNativeBounds(true);
+        }, 200)
+      );
+      ensureRevealTimersRef.current.push(
+        window.setTimeout(() => {
+          if (!visibleRef.current) return;
+          tg?.setVisible?.(true);
+          syncNativeBounds(true);
+        }, 800)
+      );
     });
-  }, [tg, getOpenEnvPayload, resetBoundsCache, syncNativeBounds]);
+  }, [
+    tg,
+    getOpenEnvPayload,
+    resetBoundsCache,
+    syncNativeBounds,
+    viewVisible,
+    hideOffscreen,
+    clearEnsureRevealTimers
+  ]);
+
+  useEffect(() => () => clearEnsureRevealTimers(), [clearEnsureRevealTimers]);
+
+  // 弹层打开（active→false）时立刻藏原生层，并取消未完成的 ensure 延迟露出
+  useLayoutEffect(() => {
+    if (viewVisible) return;
+    clearEnsureRevealTimers();
+    tg?.setVisible?.(false);
+    hideOffscreen();
+  }, [viewVisible, tg, hideOffscreen, clearEnsureRevealTimers]);
 
   // 主题切换后：强制重新露出并校准 bounds（提升到顶层，避免 toolsOpen 变化时丢失监听）
   useLayoutEffect(() => {
@@ -227,6 +265,10 @@ export const TelegramHost = ({
           if (viewVisible) {
             tg.setVisible(true);
             syncNativeBounds(true);
+          } else {
+            // openEnvironment 会强制露出；弹层期间必须立刻藏回，否则盖住 TTS 等 React 弹窗
+            tg.setVisible(false);
+            hideOffscreen();
           }
           setStatus(await tg.getStatus());
           setArchiveHint(null);
@@ -245,7 +287,7 @@ export const TelegramHost = ({
     };
     // 仅在 crashed 时尝试重建
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tg, envId, persistKey, status.state, viewVisible]);
+  }, [tg, envId, persistKey, status.state, viewVisible, hideOffscreen]);
 
   const snapshotPayload = useMemo(
     () => ({

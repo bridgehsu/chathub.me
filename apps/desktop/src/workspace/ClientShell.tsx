@@ -667,19 +667,29 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     } else {
       window.hx?.wa?.setVisible?.(false);
     }
+    // 弹层期间周期性压回：防止归档/ensure/open 异步把原生层又抬到 TTS 弹窗之上
+    const tick = window.setInterval(() => {
+      if (activePlatform === "telegram") window.hx?.tg?.setVisible?.(false);
+      else window.hx?.wa?.setVisible?.(false);
+    }, 400);
+    return () => window.clearInterval(tick);
   }, [waMode, overlayOpen, activePlatform]);
 
   // 抽屉/弹层关闭后强制露出当前平台原生层（Host active 也会 setVisible，这里防 IPC 竞态漏恢复）
   useLayoutEffect(() => {
     if (!waMode || overlayOpen || !hasSelectedSession) return;
+    const timers: number[] = [];
     if (activePlatform === "telegram") {
       window.hx?.tg?.setVisible?.(true);
       // 仅 setVisible 不够：若主进程 lastGoodBounds 丢失，需等 Host syncNativeBounds；这里再补一刀延迟
-      window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 80);
-      window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 320);
+      timers.push(window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 80));
+      timers.push(window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 320));
     } else {
       window.hx?.wa?.setVisible?.(true);
     }
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+    };
   }, [waMode, overlayOpen, activePlatform, hasSelectedSession]);
 
   // 平台互斥：切到 TG 时强制藏 WA（反之亦然），避免残留 WebContentsView 盖住对方

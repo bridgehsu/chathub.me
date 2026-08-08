@@ -1724,11 +1724,42 @@ function hideCurrentTelegramView(): { ok: boolean } {
 }
 
 /**
+ * TTS 发送：挂载可注入的 guest，但放在屏外正尺寸区域。
+ * 避免 setVisible(true)+屏幕 bounds 盖住「文字转语音」进度弹窗。
+ */
+function prepareTgForBackgroundSend(): { ok: boolean } {
+  if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+  try {
+    const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+    if (entry) attachCachedTgView(entry);
+    if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+    const w =
+      lastGoodTgBounds && lastGoodTgBounds.width >= 320 ? lastGoodTgBounds.width : 800;
+    const h =
+      lastGoodTgBounds && lastGoodTgBounds.height >= 240 ? lastGoodTgBounds.height : 600;
+    safeTgViewSetBounds(tgView, { x: -10000, y: -10000, width: w, height: h });
+    safeTgViewSetVisible(tgView, true);
+    depsRef?.diagLog("tg_tts_background_send_ready", {
+      width: w,
+      height: h,
+      no_chat_text_logged: true
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
  * 主题切换 / 抽屉关闭 / WebUI reload 后把当前 TG 视图重新挂回可见区域。
  * 不改变 tgViewDesiredVisible；仅在渲染层期望可见时恢复。
  */
 export function restoreTelegramNativeView(reason = "restore"): { ok: boolean } {
   if (!tgViewDesiredVisible && !tgTtsSendForceVisible) return { ok: false };
+  // TTS 强制期间且壳层仍要求隐藏：只保屏外注入，绝不抢回屏幕
+  if (tgTtsSendForceVisible && !tgViewDesiredVisible) {
+    return prepareTgForBackgroundSend();
+  }
   const out = showCurrentTelegramView();
   depsRef?.diagLog("tg_native_view_restored", {
     reason,
@@ -1768,10 +1799,10 @@ export async function ensureTelegramView(payload: unknown): Promise<{ ok: boolea
 export function setTgTtsSendForceVisible(force: boolean): void {
   tgTtsSendForceVisible = force === true;
   if (tgTtsSendForceVisible) {
-    showCurrentTelegramView();
+    prepareTgForBackgroundSend();
     return;
   }
-  // 恢复渲染进程期望可见性
+  // 恢复渲染进程期望可见性（弹窗仍开着时 desired=false → 继续隐藏，等弹窗关再露出）
   if (tgViewDesiredVisible) showCurrentTelegramView();
   else hideCurrentTelegramView();
 }
@@ -1779,7 +1810,8 @@ export function setTgTtsSendForceVisible(force: boolean): void {
 export function setTelegramVisible(visible: boolean): { ok: boolean } {
   tgViewDesiredVisible = visible === true;
   if (tgTtsSendForceVisible) {
-    // TTS 发送中忽略隐藏请求，但仍记录 desired
+    // 发送中：壳层 hide 只记 desired，guest 留在屏外可注入；勿抬到屏幕盖弹窗
+    if (!tgViewDesiredVisible) return prepareTgForBackgroundSend();
     return showCurrentTelegramView();
   }
   if (tgViewDesiredVisible) return showCurrentTelegramView();

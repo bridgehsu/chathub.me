@@ -4472,9 +4472,9 @@ function registerIpc(): void {
     if (!audioUrl) return { ok: false, error: "missing_audio_url" };
     if (!getActiveTelegramWebContents()) return { ok: false, error: "tg_disabled", reason: "tg_not_open" };
 
+    // 屏外保活注入即可发送；禁止 setTelegramVisible(true) 抢到 TTS 进度弹窗前面
     setTgTtsSendForceVisible(true);
     try {
-      setTelegramVisible(true);
       emitTtsProgress("downloading", 55);
       const downloadUrl = resolveBackendMediaUrl(audioUrl);
       const res = await fetch(downloadUrl);
@@ -4514,7 +4514,6 @@ function registerIpc(): void {
           });
           sendMode = "document_fallback";
           emitTtsProgress("sending_fallback", 90);
-          setTelegramVisible(true);
           result = await tgSendMedia({
             base64: voiceBuffer.toString("base64"),
             mimeType: "audio/ogg",
@@ -4530,7 +4529,6 @@ function registerIpc(): void {
         });
         sendMode = "document_fallback";
         emitTtsProgress("sending_fallback", 90);
-        setTelegramVisible(true);
         result = await tgSendMedia({
           base64: buffer.toString("base64"),
           mimeType: "audio/mpeg",

@@ -126,6 +126,8 @@ export function TtsGenerateModal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  /** 发送/生成成功：停在结果页等用户点「完成」，避免 0.9s 闪关后立刻露出 TG */
+  const [successDone, setSuccessDone] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -140,6 +142,7 @@ export function TtsGenerateModal({
     setSameLang(false);
     setDetectedLang(null);
     setTranslating(false);
+    setSuccessDone(false);
     setTranslateToTemplate(readTranslatePref());
     setLoadingTemplates(true);
     void listTtsTemplates()
@@ -261,6 +264,7 @@ export function TtsGenerateModal({
         setProgress(100);
         setPhase("done");
         setNotice(`语音已生成（mock 模式不发送到 ${platformLabel}）。`);
+        setSuccessDone(true);
         return;
       }
 
@@ -269,6 +273,7 @@ export function TtsGenerateModal({
         platform === "telegram" ? ttsBridge?.sendAudioToTelegram : ttsBridge?.sendAudioToWhatsApp;
       if (!sendAudio) {
         setNotice(`语音已生成，但当前环境无法发送到 ${platformLabel}。`);
+        setSuccessDone(true);
         return;
       }
 
@@ -291,9 +296,7 @@ export function TtsGenerateModal({
               : "语音已生成并已发送到 Telegram（附件兜底；若未发出请在聊天窗口确认）。")
             : "语音已生成并自动发送到 WhatsApp（音频消息，非文字）。"
         );
-        setText("");
-        setTranslatedText("");
-        setStep("compose");
+        setSuccessDone(true);
         await recordDesktopAudit({
           action_type: "TTS_AUDIO_SENT",
           metadata: {
@@ -305,7 +308,6 @@ export function TtsGenerateModal({
             no_chat_text_logged: true
           }
         });
-        window.setTimeout(() => onClose(), 900);
       } else if (sendRes.attached) {
         setProgress(95);
         setError(
@@ -440,6 +442,7 @@ export function TtsGenerateModal({
   const confirmReady = !!translatedText.trim() && !error;
 
   const primaryLabel = (() => {
+    if (successDone) return "完成";
     if (step === "confirm") {
       if (generating) return waMode ? "生成发送中…" : "生成中…";
       return waMode ? "确认生成并发送" : "确认生成预览";
@@ -449,152 +452,192 @@ export function TtsGenerateModal({
     return waMode ? "生成并发送" : "生成预览";
   })();
 
+  const modalTitle = successDone
+    ? waMode
+      ? "发送完成"
+      : "生成完成"
+    : step === "confirm"
+      ? "确认翻译后合成语音"
+      : "文字转语音";
+
   return (
     <Modal
       open={open}
-      title={step === "confirm" ? "确认翻译后合成语音" : "文字转语音"}
-      onClose={onClose}
+      title={modalTitle}
+      onClose={busy ? () => undefined : onClose}
       footer={(
-        <>
-          {step === "confirm" ? (
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setStep("compose");
-                setError(null);
-                setNotice(null);
-              }}
-            >
-              返回修改
-            </Button>
-          ) : (
-            <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
-          )}
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={step === "confirm" ? !canSubmit || !confirmReady : !canSubmit}
-            onClick={handlePrimary}
-          >
-            {primaryLabel}
+        successDone ? (
+          <Button variant="primary" onClick={onClose}>
+            完成
           </Button>
-        </>
+        ) : (
+          <>
+            {step === "confirm" ? (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setStep("compose");
+                  setError(null);
+                  setNotice(null);
+                }}
+              >
+                返回修改
+              </Button>
+            ) : (
+              <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
+            )}
+            <Button
+              variant="primary"
+              loading={busy}
+              disabled={step === "confirm" ? !canSubmit || !confirmReady : !canSubmit}
+              onClick={handlePrimary}
+            >
+              {primaryLabel}
+            </Button>
+          </>
+        )
       )}
     >
       <div className="hx-stack">
-        {!backendOnline && <Alert tone="warning">后端离线，无法生成语音。</Alert>}
-        {!waMode && open && step === "compose" && (
-          <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 {platform === "telegram" ? "Telegram" : "WhatsApp"}。</Alert>
-        )}
-        {waMode && step === "compose" && (
-          <Alert tone="info">
-            {platform === "telegram"
-              ? "将生成语音并自动发送为 Telegram 语音消息（可即时播放）。开启「先翻译」时，须确认译文后才会合成发送。"
-              : "将生成语音并自动发送为 WhatsApp 语音消息。开启「先翻译」时，须确认译文后才会合成发送。"}
-          </Alert>
-        )}
-        {!loadingTemplates && !hasTemplates && (
-          <Alert tone="warning">暂无可用 TTS 模板。请联系管理员在后台配置并绑定您的账号。</Alert>
-        )}
-
-        {step === "compose" && (
+        {successDone ? (
           <>
-            <Select
-              label="语音模板"
-              options={templates.map((t) => ({
-                value: t.id,
-                label: `${t.template_name} · ${t.voice_name}${t.is_personal ? "（专属）" : ""} (${t.language === "zh" ? "中文" : "英文"})`
-              }))}
-              value={templateId}
-              disabled={!hasTemplates || busy}
-              onChange={(e) => setTemplateId(e.target.value)}
-            />
+            {(phase === "done" || progress > 0) && (
+              <div className="hx-tts-progress" aria-live="polite">
+                <div className="hx-tts-progress__label">
+                  <span>{PHASE_LABELS.done || "完成"}</span>
+                  <span>100%</span>
+                </div>
+                <div className="hx-tts-progress__track">
+                  <div className="hx-tts-progress__bar" style={{ width: "100%" }} />
+                </div>
+              </div>
+            )}
+            {notice && <Alert tone="info">{notice}</Alert>}
+            {previewUrl && !waMode && (
+              <div className="hx-stack">
+                <span className="hx-page-sub">生成预览</span>
+                <audio controls src={previewUrl} className="hx-tts-audio" />
+              </div>
+            )}
+            <Alert tone="info">点击「完成」关闭后将返回聊天窗口。</Alert>
+          </>
+        ) : (
+          <>
+            {!backendOnline && <Alert tone="warning">后端离线，无法生成语音。</Alert>}
+            {!waMode && open && step === "compose" && (
+              <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 {platform === "telegram" ? "Telegram" : "WhatsApp"}。</Alert>
+            )}
+            {waMode && step === "compose" && (
+              <Alert tone="info">
+                {platform === "telegram"
+                  ? "将生成语音并自动发送为 Telegram 语音消息（可即时播放）。开启「先翻译」时，须确认译文后才会合成发送。"
+                  : "将生成语音并自动发送为 WhatsApp 语音消息。开启「先翻译」时，须确认译文后才会合成发送。"}
+              </Alert>
+            )}
+            {!loadingTemplates && !hasTemplates && (
+              <Alert tone="warning">暂无可用 TTS 模板。请联系管理员在后台配置并绑定您的账号。</Alert>
+            )}
 
-            <Select
-              label="语言"
-              options={LANGUAGE_OPTS}
-              value={language}
-              disabled={!hasTemplates || busy || Boolean(selectedTemplate)}
-              onChange={(e) => setLanguage(e.target.value as TtsLanguage)}
-            />
+            {step === "compose" && (
+              <>
+                <Select
+                  label="语音模板"
+                  options={templates.map((t) => ({
+                    value: t.id,
+                    label: `${t.template_name} · ${t.voice_name}${t.is_personal ? "（专属）" : ""} (${t.language === "zh" ? "中文" : "英文"})`
+                  }))}
+                  value={templateId}
+                  disabled={!hasTemplates || busy}
+                  onChange={(e) => setTemplateId(e.target.value)}
+                />
 
-            <label className="hx-tts-consent">
-              <input
-                type="checkbox"
-                checked={translateToTemplate}
-                disabled={busy}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  setTranslateToTemplate(on);
-                  saveTranslatePref(on);
-                }}
-              />
-              <span>
-                先翻译为模板语言（{language === "zh" ? "中文" : "英文"}）再合成；须确认译文后才能生成/发送
-              </span>
-            </label>
+                <Select
+                  label="语言"
+                  options={LANGUAGE_OPTS}
+                  value={language}
+                  disabled={!hasTemplates || busy || Boolean(selectedTemplate)}
+                  onChange={(e) => setLanguage(e.target.value as TtsLanguage)}
+                />
 
-            <Textarea
-              label="待转换文本"
-              value={text}
-              rows={4}
-              disabled={busy}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="输入或从 WhatsApp 输入框读取文字…"
-            />
+                <label className="hx-tts-consent">
+                  <input
+                    type="checkbox"
+                    checked={translateToTemplate}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setTranslateToTemplate(on);
+                      saveTranslatePref(on);
+                    }}
+                  />
+                  <span>
+                    先翻译为模板语言（{language === "zh" ? "中文" : "英文"}）再合成；须确认译文后才能生成/发送
+                  </span>
+                </label>
 
-            {waMode && (
-              <Button variant="secondary" disabled={busy} onClick={() => void readFromWhatsApp()}>
-                从 WhatsApp 输入框读取
-              </Button>
+                <Textarea
+                  label="待转换文本"
+                  value={text}
+                  rows={4}
+                  disabled={busy}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="输入或从 WhatsApp 输入框读取文字…"
+                />
+
+                {waMode && (
+                  <Button variant="secondary" disabled={busy} onClick={() => void readFromWhatsApp()}>
+                    从 WhatsApp 输入框读取
+                  </Button>
+                )}
+              </>
+            )}
+
+            {step === "confirm" && (
+              <>
+                <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+                  <span className="hx-lang-pill">模板语言：{displayLang(translateTarget)}</span>
+                  {detectedLang ? <span className="hx-lang-pill">检测源语：{displayLang(detectedLang)}</span> : null}
+                  {sameLang ? <span className="hx-lang-pill">已是目标语言，跳过翻译</span> : null}
+                </div>
+                <div>
+                  <div className="hx-field-label">原文</div>
+                  <div className="hx-tts-preview-box">{text.trim() || "（无内容）"}</div>
+                </div>
+                <Textarea
+                  label={sameLang ? "将合成文本（原文）" : `译文（${displayLang(translateTarget)}）— 可微调后再确认`}
+                  value={translatedText}
+                  rows={4}
+                  disabled={busy}
+                  onChange={(e) => setTranslatedText(e.target.value)}
+                />
+                <Alert tone="info">
+                  确认后才会调用语音合成{waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}；敏感内容会被拦截。
+                </Alert>
+              </>
+            )}
+
+            {(generating || phase === "done") && progress > 0 && (
+              <div className="hx-tts-progress" aria-live="polite">
+                <div className="hx-tts-progress__label">
+                  <span>{PHASE_LABELS[phase] || "处理中…"}</span>
+                  <span>{Math.round(progress)}%</span>
+                </div>
+                <div className="hx-tts-progress__track">
+                  <div className="hx-tts-progress__bar" style={{ width: `${Math.max(4, progress)}%` }} />
+                </div>
+              </div>
+            )}
+
+            {error && <Alert tone="danger">{error}</Alert>}
+            {notice && <Alert tone="info">{notice}</Alert>}
+            {previewUrl && !waMode && (
+              <div className="hx-stack">
+                <span className="hx-page-sub">生成预览</span>
+                <audio controls src={previewUrl} className="hx-tts-audio" />
+              </div>
             )}
           </>
-        )}
-
-        {step === "confirm" && (
-          <>
-            <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
-              <span className="hx-lang-pill">模板语言：{displayLang(translateTarget)}</span>
-              {detectedLang ? <span className="hx-lang-pill">检测源语：{displayLang(detectedLang)}</span> : null}
-              {sameLang ? <span className="hx-lang-pill">已是目标语言，跳过翻译</span> : null}
-            </div>
-            <div>
-              <div className="hx-field-label">原文</div>
-              <div className="hx-tts-preview-box">{text.trim() || "（无内容）"}</div>
-            </div>
-            <Textarea
-              label={sameLang ? "将合成文本（原文）" : `译文（${displayLang(translateTarget)}）— 可微调后再确认`}
-              value={translatedText}
-              rows={4}
-              disabled={busy}
-              onChange={(e) => setTranslatedText(e.target.value)}
-            />
-            <Alert tone="info">
-              确认后才会调用语音合成{waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}；敏感内容会被拦截。
-            </Alert>
-          </>
-        )}
-
-        {(generating || phase === "done") && progress > 0 && (
-          <div className="hx-tts-progress" aria-live="polite">
-            <div className="hx-tts-progress__label">
-              <span>{PHASE_LABELS[phase] || "处理中…"}</span>
-              <span>{Math.round(progress)}%</span>
-            </div>
-            <div className="hx-tts-progress__track">
-              <div className="hx-tts-progress__bar" style={{ width: `${Math.max(4, progress)}%` }} />
-            </div>
-          </div>
-        )}
-
-        {error && <Alert tone="danger">{error}</Alert>}
-        {notice && <Alert tone="info">{notice}</Alert>}
-        {previewUrl && !waMode && (
-          <div className="hx-stack">
-            <span className="hx-page-sub">生成预览</span>
-            <audio controls src={previewUrl} className="hx-tts-audio" />
-          </div>
         )}
       </div>
     </Modal>
