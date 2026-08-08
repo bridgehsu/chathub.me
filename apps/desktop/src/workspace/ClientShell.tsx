@@ -685,7 +685,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       timers.push(window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 80));
       timers.push(window.setTimeout(() => window.hx?.tg?.setVisible?.(true), 320));
     } else {
+      // 与 TG 一致：TTS「完成」关掉弹层后再露 WA，并延迟重试防竞态
       window.hx?.wa?.setVisible?.(true);
+      timers.push(window.setTimeout(() => window.hx?.wa?.setVisible?.(true), 80));
+      timers.push(window.setTimeout(() => window.hx?.wa?.setVisible?.(true), 320));
     }
     return () => {
       for (const t of timers) window.clearTimeout(t);

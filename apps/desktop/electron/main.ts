@@ -220,10 +220,17 @@ const RESIDENT_REDACTION =
 
 let win: BrowserWindow | null = null;
 let waView: WebContentsView | null = null;
-/** TTS 发送期间强制显示 WA 视图，避免被 React overlay 隐藏导致只能「附加需手动点发送」。 */
+/**
+ * TTS 发送期间强制保活 WA guest（屏外正尺寸可注入），避免被 React overlay 隐藏导致只能「附加需手动点发送」。
+ * 禁止抬到屏幕盖住「文字转语音」进度弹窗（对齐 TG prepareTgForBackgroundSend）。
+ */
 let ttsSendForceVisible = false;
+/** TTS 屏外保活已就绪：避免 ClientShell 400ms setVisible(false) 反复 attach 闪盖弹窗。 */
+let waTtsBackgroundPrepared = false;
 /** 渲染进程期望的 WA 可见性；抽屉/弹窗打开时为 false。set-bounds 在隐藏态下不得把视图「撑」出来。 */
 let waViewDesiredVisible = false;
+/** 最近一次可用的正尺寸 bounds（用于 TTS 屏外发送时复用宽高）。 */
+let lastGoodWaBounds: { x: number; y: number; width: number; height: number } | null = null;
 /** createWindow 里赋值，供全局快捷键调用 */
 let openShellDevToolsFn: (() => void) | null = null;
 /** 递增序号：丢弃隐藏后迟到的 set-bounds，避免 Mac 上幽灵容器。 */
@@ -2837,6 +2844,69 @@ function hideAllWhatsAppViewsForOverlay(): void {
   });
 }
 
+/**
+ * TTS 发送：挂载可注入的 guest，但放在屏外正尺寸区域。
+ * 避免 setVisible(true)+屏幕 bounds 盖住「文字转语音」进度弹窗。
+ * 幂等：已屏外就绪时直接返回，防止弹层轮询反复 addChildView 闪盖。
+ */
+function prepareWaForBackgroundSend(): void {
+  if (!waView) return;
+  try {
+    const w =
+      lastGoodWaBounds && lastGoodWaBounds.width >= 320 ? lastGoodWaBounds.width : 800;
+    const h =
+      lastGoodWaBounds && lastGoodWaBounds.height >= 240 ? lastGoodWaBounds.height : 600;
+    if (waTtsBackgroundPrepared) {
+      try {
+        const b = waView.getBounds();
+        if (b.x <= -1000 && b.y <= -1000 && b.width >= 320 && b.height >= 240) {
+          return;
+        }
+      } catch {
+        /* fall through and re-park */
+      }
+    }
+    try {
+      const b = waView.getBounds();
+      if (b.width >= 320 && b.height >= 240 && b.x > -1000 && b.y > -1000) {
+        lastGoodWaBounds = {
+          x: Math.round(b.x),
+          y: Math.round(b.y),
+          width: Math.round(b.width),
+          height: Math.round(b.height)
+        };
+      }
+    } catch {
+      /* ignore */
+    }
+    const park = {
+      x: -10000,
+      y: -10000,
+      width: lastGoodWaBounds && lastGoodWaBounds.width >= 320 ? lastGoodWaBounds.width : w,
+      height: lastGoodWaBounds && lastGoodWaBounds.height >= 240 ? lastGoodWaBounds.height : h
+    };
+    // 先移出屏幕再挂回层级，避免 addChildView 瞬间用旧屏幕 bounds 盖住 React 弹窗
+    try {
+      waView.setVisible(false);
+      waView.setBounds(park);
+    } catch {
+      /* ignore */
+    }
+    const cur = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
+    if (cur) attachCachedWaView(cur);
+    waView.setBounds(park);
+    waView.setVisible(true);
+    waTtsBackgroundPrepared = true;
+    diagLog("wa_tts_background_send_ready", {
+      width: park.width,
+      height: park.height,
+      no_chat_text_logged: true
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 function applyWaViewVisibility(visible: boolean): void {
   waViewDesiredVisible = visible === true;
   if (ttsSendForceVisible) {
@@ -2844,6 +2914,11 @@ function applyWaViewVisibility(visible: boolean): void {
       if (entry.view !== waView) hideCachedWaView(entry);
     }
     closeWaOrphanChildWindows("tts_force_visible");
+    // 发送中：壳层 hide 只记 desired，guest 留在屏外可注入；勿抬到屏幕盖弹窗
+    if (!waViewDesiredVisible) {
+      prepareWaForBackgroundSend();
+      return;
+    }
     if (waView) {
       const cur = currentWaEnvironmentHash ? cachedWaViews.get(currentWaEnvironmentHash) : null;
       if (cur) attachCachedWaView(cur);
@@ -2852,6 +2927,7 @@ function applyWaViewVisibility(visible: boolean): void {
     return;
   }
   if (!waViewDesiredVisible) {
+    waTtsBackgroundPrepared = false;
     hideAllWhatsAppViewsForOverlay();
     return;
   }
@@ -3226,7 +3302,11 @@ function activateWhatsAppView(entry: CachedWaView): void {
     for (const other of cachedWaViews.values()) {
       if (other.view !== entry.view) hideCachedWaView(other);
     }
-    try { entry.view.setVisible(true); } catch { /* ignore */ }
+    if (ttsSendForceVisible && !waViewDesiredVisible) {
+      prepareWaForBackgroundSend();
+    } else {
+      try { entry.view.setVisible(true); } catch { /* ignore */ }
+    }
   } else {
     hideCachedWaView(entry);
   }
@@ -4737,17 +4817,24 @@ function registerIpc(): void {
       if (width < 32 || height < 32 || (rect.x as number) < -1000 || (rect.y as number) < -1000) {
         return;
       }
+      const next = {
+        x: Math.round(rect.x as number),
+        y: Math.round(rect.y as number),
+        width,
+        height
+      };
+      lastGoodWaBounds = { ...next };
+      // TTS 强制保活且壳层仍要求隐藏：只记尺寸，guest 留在屏外，勿抢回屏幕盖弹窗
+      if (ttsSendForceVisible && !waViewDesiredVisible) {
+        prepareWaForBackgroundSend();
+        return;
+      }
       for (const entry of cachedWaViews.values()) {
         if (entry.view !== waView) hideCachedWaView(entry);
       }
       // 注意：不要在 set-bounds 里 setVisible(true)。可见性只由 set-visible 控制，
       // 否则抽屉打开后迟到的 bounds 会把容器强制拉回。
-      waView.setBounds({
-        x: Math.round(rect.x as number),
-        y: Math.round(rect.y as number),
-        width,
-        height
-      });
+      waView.setBounds(next);
     }
   });
 
@@ -6337,10 +6424,10 @@ function registerIpc(): void {
     if (!audioUrl) return { ok: false, error: "missing_audio_url" };
     if (!waView) return { ok: false, error: "wa_disabled", reason: "wa_not_open" };
 
+    // 屏外保活注入即可发送；禁止 setVisible(true) 抢到 TTS 进度弹窗前面
     ttsSendForceVisible = true;
+    prepareWaForBackgroundSend();
     try {
-      try { waView.setVisible(true); } catch { /* ignore */ }
-
       // 先清空输入框，防止草稿文字在发送语音前后被当成文本消息发出
       if (clearCompose) {
         try {
@@ -6383,7 +6470,7 @@ function registerIpc(): void {
           });
           sendMode = "document_fallback";
           emitTtsProgress("sending_fallback", 90);
-          try { waView.setVisible(true); } catch { /* ignore */ }
+          prepareWaForBackgroundSend();
           result = await execWA(buildSendMediaInjection({
             base64: buffer.toString("base64"),
             mimeType: "audio/mpeg",
@@ -6398,7 +6485,7 @@ function registerIpc(): void {
         });
         sendMode = "document_fallback";
         emitTtsProgress("sending_fallback", 90);
-        try { waView.setVisible(true); } catch { /* ignore */ }
+        prepareWaForBackgroundSend();
         result = await execWA(buildSendMediaInjection({
           base64: buffer.toString("base64"),
           mimeType: "audio/mpeg",
@@ -6426,7 +6513,8 @@ function registerIpc(): void {
       return { ok: false, error: msg.includes("fetch failed") ? "audio_download_failed" : msg, reason: msg };
     } finally {
       ttsSendForceVisible = false;
-      // 恢复抽屉/弹层期望的可见性（强制显示期间可能盖住了 overlay）
+      waTtsBackgroundPrepared = false;
+      // 恢复抽屉/弹层期望的可见性（弹窗仍开着时 desired=false → 继续隐藏）
       applyWaViewVisibility(waViewDesiredVisible);
     }
   });

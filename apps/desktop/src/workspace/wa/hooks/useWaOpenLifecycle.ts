@@ -65,6 +65,8 @@ export function useWaOpenLifecycle(opts: {
     setArchiveHint({ message: "正在打开环境并准备启动归档…" });
 
     const startArchive = async (reason: string) => {
+      // 弹层/抽屉期间故意隐藏原生层：跳过归档重试，避免与 TTS 等 React 弹窗抢焦点（对齐 TG）
+      if (!visibleRef.current) return null;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken) {
         if (!cancelled) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
@@ -128,8 +130,9 @@ export function useWaOpenLifecycle(opts: {
     });
 
     const poll = window.setInterval(() => {
-      if (cancelled) return;
+      if (cancelled || !visibleRef.current) return;
       void wa.archiveTrace.status().then(async (s) => {
+        if (cancelled || !visibleRef.current) return;
         const traceStatus = (s as { status?: ArchiveTraceStatus }).status;
         if (traceStatus) setArchiveTrace(traceStatus);
         if (traceStatus?.installed && traceStatus?.enabled) {

@@ -294,7 +294,9 @@ export function TtsGenerateModal({
             ? (mode === "voice_note"
               ? "语音已生成并自动发送到 Telegram（语音消息，可即时播放）。"
               : "语音已生成并已发送到 Telegram（附件兜底；若未发出请在聊天窗口确认）。")
-            : "语音已生成并自动发送到 WhatsApp（音频消息，非文字）。"
+            : (mode === "voice_note"
+              ? "语音已生成并自动发送到 WhatsApp（语音消息，可即时播放）。"
+              : "语音已生成并已发送到 WhatsApp（附件兜底；若未发出请在聊天窗口确认）。")
         );
         setSuccessDone(true);
         await recordDesktopAudit({
@@ -437,6 +439,8 @@ export function TtsGenerateModal({
   };
 
   const busy = generating || translating;
+  /** 进行中或成功结果页：禁止 Esc/点遮罩/右上角关掉，避免闪一下就露出聊天（对齐 TG） */
+  const dismissLocked = busy || successDone;
   const hasTemplates = templates.length > 0;
   const canSubmit = hasTemplates && backendOnline && !busy;
   const confirmReady = !!translatedText.trim() && !error;
@@ -464,7 +468,8 @@ export function TtsGenerateModal({
     <Modal
       open={open}
       title={modalTitle}
-      onClose={busy ? () => undefined : onClose}
+      onClose={dismissLocked ? () => undefined : onClose}
+      hideCloseButton={dismissLocked}
       footer={(
         successDone ? (
           <Button variant="primary" onClick={onClose}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../../api/types";
 import { apiClient } from "../../api/apiClient";
@@ -105,6 +105,13 @@ export const WhatsAppHost = ({
     expandEdgeHot,
     showExpandTip
   });
+
+  // 弹层打开（active→false）时立刻藏原生层，避免 TTS/抽屉被 WA WebContentsView 盖住（对齐 TelegramHost）
+  useLayoutEffect(() => {
+    if (nativeViewVisible) return;
+    wa?.setVisible?.(false);
+    hideOffscreen();
+  }, [nativeViewVisible, wa, hideOffscreen]);
 
   const getOpenEnvPayload = useCallback(
     (accessToken?: string) => ({
