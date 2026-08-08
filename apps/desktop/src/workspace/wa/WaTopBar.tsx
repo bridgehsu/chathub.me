@@ -1,5 +1,6 @@
 import { Button, Badge } from "@hx/ui";
 import type { Role } from "../../api/types";
+import { isDevOpen, isFptOpen } from "../../config/desktopUiConfig";
 import type { FingerprintRuntimeStatus, WaStatus } from "./types";
 import { STATE_LABEL, STATE_TONE, WEBRTC_LABEL, formatAppliedAt } from "./helpers";
 
@@ -49,19 +50,23 @@ export const WaTopBar = ({
       <Button variant="secondary" disabled={!waReady || protocolSyncing} onClick={onViewProtocol}>
         {protocolSyncing ? "同步中…" : "查看协议号"}
       </Button>
-      <Button
-        variant="ghost"
-        disabled={!waReady || exportBusy || protocolSyncing}
-        title="导出当前会话环境包（指纹 + Partition）到本机"
-        onClick={onExportBundle}
-      >
-        {exportBusy ? "导出中…" : "导出环境包"}
-      </Button>
+      {isDevOpen() ? (
+        <Button
+          variant="ghost"
+          disabled={!waReady || exportBusy || protocolSyncing}
+          title="导出当前会话环境包（指纹 + Partition）到本机"
+          onClick={onExportBundle}
+        >
+          {exportBusy ? "导出中…" : "导出环境包"}
+        </Button>
+      ) : null}
       {fpRuntime ? (
         <>
-          <Badge tone={fpRuntime.enabled ? "success" : "neutral"}>
-            指纹 {fpRuntime.enabled ? "开" : "关"}
-          </Badge>
+          {isFptOpen() ? (
+            <Badge tone={fpRuntime.enabled ? "success" : "neutral"}>
+              指纹 {fpRuntime.enabled ? "开" : "关"}
+            </Badge>
+          ) : null}
           <Badge tone={fpRuntime.webrtc_policy === "passthrough" ? "neutral" : "info"}>
             {WEBRTC_LABEL[fpRuntime.webrtc_policy] ?? fpRuntime.webrtc_policy}
           </Badge>
@@ -80,7 +85,7 @@ export const WaTopBar = ({
         <span>
           标题 <b>{status.title || "—"}</b>
         </span>
-        {fpRuntime?.last_error ? (
+        {isFptOpen() && fpRuntime?.last_error ? (
           <span style={{ color: "var(--hx-danger, #c0392b)" }}>
             指纹错误 <b>{fpRuntime.last_error}</b>
           </span>
@@ -90,22 +95,24 @@ export const WaTopBar = ({
       <Button variant="secondary" onClick={onReload}>
         重新加载
       </Button>
-      <Button
-        variant="secondary"
-        onClick={onProbe}
-        disabled={!probeReady}
-        title={
-          !waReady
-            ? "WhatsApp 桥未就绪"
-            : status.state === "disabled" || status.state === "error"
-              ? "请先成功加载 WhatsApp 后再检测"
-              : probeLoading
-                ? "检测中…"
-                : "检测当前环境实际指纹"
-        }
-      >
-        {probeLoading ? "检测中…" : "指纹检测"}
-      </Button>
+      {isFptOpen() ? (
+        <Button
+          variant="secondary"
+          onClick={onProbe}
+          disabled={!probeReady}
+          title={
+            !waReady
+              ? "WhatsApp 桥未就绪"
+              : status.state === "disabled" || status.state === "error"
+                ? "请先成功加载 WhatsApp 后再检测"
+                : probeLoading
+                  ? "检测中…"
+                  : "检测当前环境实际指纹"
+          }
+        >
+          {probeLoading ? "检测中…" : "指纹检测"}
+        </Button>
+      ) : null}
       <Button variant={showDiag ? "primary" : "ghost"} onClick={onToggleDiag}>
         {showDiag ? "关闭诊断" : "运行诊断"}
       </Button>

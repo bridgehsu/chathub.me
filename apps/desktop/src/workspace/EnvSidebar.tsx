@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button, StatusDot, Badge, SidebarItem } from "@hx/ui";
 import type { DotStatus } from "@hx/ui";
 import type { Group, SessionEnv } from "@hx/shared-types";
+import { isFptOpen } from "../config/desktopUiConfig";
 
 const loginDot = (s: SessionEnv["loginStatus"]): DotStatus =>
   s === "online" ? "online" : s === "logged_out" ? "error" : "offline";
@@ -305,19 +306,21 @@ export const EnvSidebar = ({
                       <span className="hx-env__item-meta">
                         <Badge tone="info">WhatsApp</Badge>
                         <Badge tone="neutral">代理 off</Badge>
-                        <button
-                          type="button"
-                          className="hx-env__fingerprint-button"
-                          title="查看当前环境指纹信息"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onViewFingerprint?.(e.id);
-                          }}
-                        >
-                          <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
-                            指纹 {e.fingerprintOn ? "on" : "off"}
-                          </Badge>
-                        </button>
+                        {isFptOpen() ? (
+                          <button
+                            type="button"
+                            className="hx-env__fingerprint-button"
+                            title="查看当前环境指纹信息"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              onViewFingerprint?.(e.id);
+                            }}
+                          >
+                            <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
+                              指纹 {e.fingerprintOn ? "on" : "off"}
+                            </Badge>
+                          </button>
+                        ) : null}
                         <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
                       </span>
                       <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>

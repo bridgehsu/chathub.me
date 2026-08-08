@@ -68,6 +68,7 @@ import {
 } from "./sessionEnvironments";
 import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
 import { restoreSessionFromEnvBundle as runRestoreSessionFromEnvBundle } from "./restoreSessionFromEnvBundle";
+import { isDevOpen } from "../config/desktopUiConfig";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
@@ -1623,7 +1624,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         <span className="hx-authbar__spacer" />
         <TranslationSettingsBadge />
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
-        <QaCrashTestPanel />
+        {isDevOpen() ? <QaCrashTestPanel /> : null}
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
       ) : null}
@@ -1794,7 +1795,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}
         onLaunch={launchNewSession}
         onSaveEdit={saveExistingFingerprint}
-        onRestoreFromBundle={restoreSessionFromEnvBundle}
+        onRestoreFromBundle={isDevOpen() ? restoreSessionFromEnvBundle : undefined}
         restoreBusy={restoreFromBundleBusy}
         onTestProxy={async (proxy) => {
           const wa = window.hx?.wa;

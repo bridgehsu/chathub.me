@@ -1,4 +1,5 @@
 import { Button, Badge } from "@hx/ui";
+import { isDevOpen } from "../../config/desktopUiConfig";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
 import { STATE_LABEL, STATE_TONE } from "./helpers";
 
@@ -37,14 +38,16 @@ export const TgTopBar = ({
     <Button variant="secondary" disabled={!tgReady || protocolSyncing} onClick={onViewProtocol}>
       {protocolSyncing ? "同步中…" : "查看协议号"}
     </Button>
-    <Button
-      variant="ghost"
-      disabled={!tgReady || exportBusy || protocolSyncing}
-      title="导出当前 Telegram 会话环境包（指纹 + Partition）到本机"
-      onClick={onExportBundle}
-    >
-      {exportBusy ? "导出中…" : "导出环境包"}
-    </Button>
+    {isDevOpen() ? (
+      <Button
+        variant="ghost"
+        disabled={!tgReady || exportBusy || protocolSyncing}
+        title="导出当前 Telegram 会话环境包（指纹 + Partition）到本机"
+        onClick={onExportBundle}
+      >
+        {exportBusy ? "导出中…" : "导出环境包"}
+      </Button>
+    ) : null}
     <div className="hx-wa__meta">
       Telegram · {status.urlHost || "web.telegram.org"}
       {archiveTrace?.enabled
