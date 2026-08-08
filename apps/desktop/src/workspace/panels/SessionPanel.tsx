@@ -38,7 +38,16 @@ function peerLabel(s: TakeoverSessionItem): string {
   return "未知会话";
 }
 
-export function SessionPanel({ envId, sessionEnvs }: { envId: string; sessionEnvs: SessionEnv[] }) {
+export function SessionPanel({
+  envId,
+  sessionEnvs,
+  onEditProxy
+}: {
+  envId: string;
+  sessionEnvs: SessionEnv[];
+  /** 点击代理状态时打开当前会话代理配置 */
+  onEditProxy?: (envId: string) => void;
+}) {
   const e = sessionEnvs.find((x) => x.id === envId);
   const [takeover, setTakeover] = useState<TakeoverState>({
     taken_over: false,
@@ -88,7 +97,21 @@ export function SessionPanel({ envId, sessionEnvs }: { envId: string; sessionEnv
           <div className="hx-panel-row"><span className="hx-panel-label">分组</span><span>{group?.name}</span></div>
           <div className="hx-panel-row"><span className="hx-panel-label">所属员工</span><span>@{e.nickname || e.owner}</span></div>
           <div className="hx-panel-row"><span className="hx-panel-label">登录状态</span><span className="hx-row" style={{ gap: "var(--hx-space-1)" }}><StatusDot status={dot} />{e.loginStatus}</span></div>
-          <div className="hx-panel-row"><span className="hx-panel-label">代理状态</span><Badge tone="neutral">代理 off</Badge></div>
+          <div className="hx-panel-row">
+            <span className="hx-panel-label">代理状态</span>
+            {onEditProxy ? (
+              <button
+                type="button"
+                className="hx-env__fingerprint-button"
+                title="配置当前会话代理"
+                onClick={() => onEditProxy(e.id)}
+              >
+                <Badge tone={e.proxyOn ? "success" : "neutral"}>代理 {e.proxyOn ? "on" : "off"}</Badge>
+              </button>
+            ) : (
+              <Badge tone={e.proxyOn ? "success" : "neutral"}>代理 {e.proxyOn ? "on" : "off"}</Badge>
+            )}
+          </div>
           <div className="hx-panel-row"><span className="hx-panel-label">最近同步</span><span>{e.lastSyncAt || "—"}</span></div>
         </div>
       </Card>

@@ -310,7 +310,7 @@ export function applyEnvSyncTimes(
     const at = map.get(e.id);
     if (!at || at === e.lastSyncAt) return e;
     changed = true;
-    return { ...e, lastSyncAt: at, proxyOn: false };
+    return { ...e, lastSyncAt: at };
   });
   return changed ? next : envs;
 }

@@ -27,6 +27,8 @@ export interface SessionConfigModalProps {
   /** 新建：从本地环境包恢复（对齐 example「从环境包恢复」） */
   onRestoreFromBundle?: (groupId?: string) => void | Promise<void>;
   restoreBusy?: boolean;
+  /** 打开时默认选中的 Tab（fingerprint / proxy / protocol） */
+  initialTab?: "fingerprint" | "proxy" | "protocol";
 }
 
 function defaultGroupId(groups: Group[]): string {
@@ -45,7 +47,8 @@ export function SessionConfigModal({
   onSaveEdit,
   onTestProxy,
   onRestoreFromBundle,
-  restoreBusy = false
+  restoreBusy = false,
+  initialTab = "fingerprint"
 }: SessionConfigModalProps) {
   const [tab, setTab] = useState("fingerprint");
   const [fingerprint, setFingerprint] = useState<FingerprintConfig>(createFingerprintConfig);
@@ -62,13 +65,13 @@ export function SessionConfigModal({
 
   useEffect(() => {
     if (!open) return;
-    setTab("fingerprint");
+    setTab(initialTab === "proxy" || initialTab === "protocol" ? initialTab : "fingerprint");
     setFingerprint(isEdit && initialFingerprint ? initialFingerprint : createFingerprintConfig());
     setProxy(isEdit && initialProxy ? initialProxy : createProxyConfig());
     setProtocol(isEdit && initialProtocol ? initialProtocol : createProtocolConfig());
     setProtocolError(null);
     setGroupId(defaultGroupId(groups));
-  }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol, groups]);
+  }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol, groups, initialTab]);
 
   const payload = (): SessionLaunchPayload => ({
     fingerprint,

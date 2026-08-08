@@ -136,6 +136,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [protocolConfigs, setProtocolConfigs] = useState(() => loadProtocolConfigs(user));
   const [partitionPersistKeys, setPartitionPersistKeys] = useState(() => loadPartitionPersistKeys(user));
   const [sessionConfigMode, setSessionConfigMode] = useState<"create" | "edit">("create");
+  const [sessionConfigInitialTab, setSessionConfigInitialTab] = useState<"fingerprint" | "proxy" | "protocol">(
+    "fingerprint"
+  );
   const [restoreFromBundleBusy, setRestoreFromBundleBusy] = useState(false);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [fingerprintInfoEnvId, setFingerprintInfoEnvId] = useState<string | null>(null);
@@ -304,6 +307,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
   const resetSessionConfigUi = () => {
     setSessionConfigMode("create");
+    setSessionConfigInitialTab("fingerprint");
     setEditingEnvId(null);
     ws.closeSessionConfig();
   };
@@ -311,6 +315,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const openNewSession = () => {
     hideNativeViewForOverlay();
     setSessionConfigMode("create");
+    setSessionConfigInitialTab("fingerprint");
     setEditingEnvId(null);
     ws.openSessionConfig();
   };
@@ -394,8 +399,24 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const openEditFingerprint = (envId: string) => {
     hideNativeViewForOverlay();
     setSessionConfigMode("edit");
+    setSessionConfigInitialTab("fingerprint");
     setEditingEnvId(envId);
     ws.openSessionConfig();
+  };
+
+  const openProxyConfigForEnv = (envId: string) => {
+    if (!envId) return;
+    hideNativeViewForOverlay();
+    ws.closePanel();
+    setSessionConfigMode("edit");
+    setSessionConfigInitialTab("proxy");
+    setEditingEnvId(envId);
+    ws.openSessionConfig();
+  };
+
+  const openProxyConfig = () => {
+    if (!selectedAccountEnvId) return;
+    openProxyConfigForEnv(selectedAccountEnvId);
   };
 
   const viewFingerprintInfo = async (envId: string) => {
@@ -1748,6 +1769,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             waExpanded={waExpanded}
             onToggleExpand={waMode ? toggleWaExpand : undefined}
             onOpen={ws.togglePanel}
+            onOpenProxy={openProxyConfig}
+            proxyDisabledReason={hasSelectedSession ? undefined : "请先选择会话环境"}
             onPermissionDenied={onPermissionDenied}
             onOpenInternalChat={() => setImOpen(true)}
           />
@@ -1770,7 +1793,9 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             waMode={waMode}
           />
         )}
-        {ws.activePanel === "session" && <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} />}
+        {ws.activePanel === "session" && (
+          <SessionPanel envId={ws.selectedEnvId} sessionEnvs={sessionEnvs} onEditProxy={openProxyConfigForEnv} />
+        )}
         {ws.activePanel === "ai" && <AiAssistantPanel conversationId={ws.selectedConversationId} onInsert={ws.setComposer} />}
         {ws.activePanel === "material" && (
           <MaterialPanel
@@ -1790,6 +1815,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         onClose={resetSessionConfigUi}
         mode={sessionConfigMode}
         groups={envGroups}
+        initialTab={sessionConfigInitialTab}
         initialFingerprint={editingEnvId ? fingerprintConfigs[editingEnvId] ?? null : null}
         initialProxy={editingEnvId ? proxyConfigs[editingEnvId] ?? null : null}
         initialProtocol={editingEnvId ? protocolConfigs[editingEnvId] ?? null : null}

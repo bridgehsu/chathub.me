@@ -305,7 +305,9 @@ export const EnvSidebar = ({
                       )}
                       <span className="hx-env__item-meta">
                         <Badge tone="info">WhatsApp</Badge>
-                        <Badge tone="neutral">代理 off</Badge>
+                        <Badge tone={e.proxyOn ? "success" : "neutral"}>
+                          代理 {e.proxyOn ? "on" : "off"}
+                        </Badge>
                         {isFptOpen() ? (
                           <button
                             type="button"

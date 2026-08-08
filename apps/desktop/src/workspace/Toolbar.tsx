@@ -11,12 +11,13 @@ type IconC = ComponentType<{ size?: number }>;
 type Tool =
   | { key: string; label: string; Icon: IconC; kind: "placeholder" }
   | { key: "expand"; label: string; Icon: IconC; kind: "expand" }
+  | { key: "proxy"; label: string; Icon: IconC; kind: "proxy" }
   | { key: ToolPanel; label: string; Icon: IconC; kind: "panel" }
   | { kind: "divider" };
 
 const TOOLS: Tool[] = [
   { key: "expand", label: "展开", Icon: IconExpand, kind: "expand" },
-  { key: "proxy", label: "代理", Icon: IconProxy, kind: "placeholder" },
+  { key: "proxy", label: "代理", Icon: IconProxy, kind: "proxy" },
   { kind: "divider" },
   { key: "translation", label: "翻译", Icon: IconTranslate, kind: "panel" },
   { key: "profile", label: "画像", Icon: IconProfile, kind: "panel" },
@@ -33,6 +34,9 @@ export interface ToolbarProps {
   waExpanded?: boolean;
   onToggleExpand?: () => void;
   onOpen: (p: ToolPanel) => void;
+  /** 打开当前会话的代理配置（复用 SessionConfigModal） */
+  onOpenProxy?: () => void;
+  proxyDisabledReason?: string;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
   onOpenInternalChat: () => void;
 }
@@ -43,6 +47,8 @@ export function Toolbar({
   waExpanded = false,
   onToggleExpand,
   onOpen,
+  onOpenProxy,
+  proxyDisabledReason,
   onPermissionDenied,
   onOpenInternalChat
 }: ToolbarProps) {
@@ -69,6 +75,22 @@ export function Toolbar({
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
               {waExpanded ? "收起" : t.label}
+            </button>
+          );
+        }
+        if (t.kind === "proxy") {
+          const disabled = Boolean(proxyDisabledReason) || !onOpenProxy;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              className={["hx-tool", disabled ? "hx-tool--placeholder" : ""].filter(Boolean).join(" ")}
+              disabled={disabled}
+              onClick={() => onOpenProxy?.()}
+              title={proxyDisabledReason || "配置当前会话代理"}
+            >
+              <span className="hx-tool__glyph"><Icon size={18} /></span>
+              {t.label}
             </button>
           );
         }
