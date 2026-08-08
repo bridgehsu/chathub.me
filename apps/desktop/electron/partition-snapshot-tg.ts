@@ -79,6 +79,33 @@ function assertTelegramImportedAuth(storage: string): void {
   }
 }
 
+/**
+ * 导入后清掉易坏的瞬时目录，保留 Local Storage / IndexedDB / Cookies / Network。
+ * 跨机或跨 Electron 版本带过来的 Service Worker 常导致 Telegram Web 白壳：
+ * 文档 URL 正常，但既无 chatlist 也无扫码页（sessionReady=false && hasQr=false）。
+ */
+function purgeTelegramTransientDirsAfterImport(storage: string): void {
+  const names = [
+    "Service Worker",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "GrShaderCache",
+    "GraphiteDawnCache"
+  ];
+  for (const name of names) {
+    const full = path.join(storage, name);
+    if (!fs.existsSync(full)) continue;
+    try {
+      fs.rmSync(full, { recursive: true, force: true });
+    } catch {
+      /* ignore locked */
+    }
+  }
+}
+
 /** TG：IndexedDB + Local Storage / Session Storage / Cookies / Network 失败均中断。 */
 function tgMustFailOnCopyError(relNorm: string): boolean {
   return (
@@ -115,7 +142,16 @@ export async function importTgPartitionFromArchive(
 ): Promise<ImportPartitionResult> {
   // TG 登录态在 Local Storage（auth_key），IDB 可能很小；跳过 IDB 强制检查，
   // 由 assertTelegramImportedAuth 验证 auth_key 是否存在。
-  return importPartitionFromArchiveCore(partition, sourceFile, assertTelegramImportedAuth, { skipIdbCheck: true });
+  const imported = await importPartitionFromArchiveCore(
+    partition,
+    sourceFile,
+    assertTelegramImportedAuth,
+    { skipIdbCheck: true }
+  );
+  purgeTelegramTransientDirsAfterImport(imported.path);
+  // 清瞬时目录后再确认 auth_key 仍在（避免误删 Local Storage）。
+  assertTelegramImportedAuth(imported.path);
+  return imported;
 }
 
 export type { ImportPartitionResult, PackEnvBundleOpts, PackPartitionResult };

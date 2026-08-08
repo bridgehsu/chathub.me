@@ -246,13 +246,60 @@ export function resolveTgMessageId(bubble: Element): string {
   return `tg_fp_${("00000000" + h.toString(16)).slice(-8)}`;
 }
 
-/** 登录态探针 */
+/** 登录态探针（含 localStorage / 壳层信号，便于区分「未登录」与「白壳未挂载」） */
 export const TG_UI_PROBE_JS = `(() => {
   const chatlist = document.querySelector(".chatlist, #column-left .chatlist-chat, .chatlist-chat, .ChatList");
   const bubbles = document.querySelector(".bubbles, .bubbles-inner, #column-center .bubbles");
   const qr = document.querySelector(".qr-canvas, canvas.qr-canvas, .auth-image, .auth-pages");
   const input = document.querySelector(".chat-input, .input-message-container, #editable-message-text, .input-message-input");
+  const pageChats = document.querySelector("#page-chats, .page-chats, #main-columns");
+  const authPages = document.querySelector("#auth-pages, .auth-pages, .page-sign");
   const bubbleCount = document.querySelectorAll(".bubble[data-mid], .bubbles .bubble").length;
+  let lsLen = -1;
+  let lsAuth = false;
+  try {
+    lsLen = localStorage.length;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || "";
+      const v = localStorage.getItem(k) || "";
+      if (k.includes("account") || k.includes("user_auth") || v.includes("auth_key")) {
+        lsAuth = true;
+        break;
+      }
+    }
+  } catch (e) {
+    lsLen = -2;
+  }
+  const bodyTextLen = (document.body && (document.body.innerText || "").trim().length) || 0;
+  let colLeftW = -1;
+  let colLeftH = -1;
+  let pageW = -1;
+  let pageH = -1;
+  let pageDisplay = "";
+  let bodyH = -1;
+  try {
+    bodyH = document.body ? document.body.clientHeight : -1;
+  } catch (e) {}
+  try {
+    const left = document.querySelector("#column-left");
+    if (left) {
+      const r = left.getBoundingClientRect();
+      colLeftW = Math.round(r.width);
+      colLeftH = Math.round(r.height);
+    }
+  } catch (e) {}
+  try {
+    const page = document.querySelector("#page-chats, #main-columns");
+    if (page) {
+      const r = page.getBoundingClientRect();
+      pageW = Math.round(r.width);
+      pageH = Math.round(r.height);
+      try { pageDisplay = (window.getComputedStyle(page).display || "").slice(0, 24); } catch (e2) {}
+    }
+  } catch (e) {}
+  const preloader = document.querySelector(".preloader, .progress, .Loading, .loading");
+  // managers 已灌库但未挂 .chatlist 时：authHydrated=true，但 sessionReady 仍要求可见 UI
+  const authHydrated = lsAuth && !!pageChats && !qr;
   return {
     loginLikely: !chatlist && !!qr,
     sessionReady: !!(chatlist || bubbles || input),
@@ -260,6 +307,160 @@ export const TG_UI_PROBE_JS = `(() => {
     hasBubbles: !!bubbles,
     bubbleCount: bubbleCount,
     hasInput: !!input,
-    hasQr: !!qr
+    hasQr: !!qr,
+    hasPageChats: !!pageChats,
+    hasAuthPages: !!authPages,
+    lsLen: lsLen,
+    lsAuth: lsAuth,
+    authHydrated: authHydrated,
+    bodyTextLen: bodyTextLen,
+    colLeftW: colLeftW,
+    colLeftH: colLeftH,
+    pageW: pageW,
+    pageH: pageH,
+    pageDisplay: pageDisplay,
+    bodyH: bodyH,
+    winW: window.innerWidth || 0,
+    winH: window.innerHeight || 0,
+    hasPreloader: !!preloader,
+    readyState: document.readyState || ""
+  };
+})()`;
+
+/**
+ * 黑屏/白壳全量诊断：尺寸链、computed style、class、CSS 变量、LS keys、子节点概览。
+ * 返回值全部为 string/number/boolean，便于 diagLog 原样打出。
+ */
+export const TG_DOM_DUMP_JS = `(() => {
+  function rect(el) {
+    if (!el) return { w: -1, h: -1, x: -1, y: -1 };
+    try {
+      var r = el.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.x), y: Math.round(r.y) };
+    } catch (e) {
+      return { w: -2, h: -2, x: -2, y: -2 };
+    }
+  }
+  function cs(el, props) {
+    if (!el) return "";
+    try {
+      var s = window.getComputedStyle(el);
+      return props.map(function(p) { return p + ":" + (s.getPropertyValue(p) || s[p] || ""); }).join(";");
+    } catch (e) {
+      return "err";
+    }
+  }
+  function chain(el, max) {
+    var out = [];
+    var n = el;
+    var i = 0;
+    while (n && i < (max || 8)) {
+      var tag = (n.tagName || "").toLowerCase();
+      var id = n.id ? "#" + n.id : "";
+      var cls = (n.className && typeof n.className === "string") ? ("." + n.className.trim().split(/\\s+/).slice(0, 4).join(".")) : "";
+      var rr = rect(n);
+      out.push(tag + id + cls + "[" + rr.w + "x" + rr.h + "]");
+      n = n.parentElement;
+      i++;
+    }
+    return out.join(" < ");
+  }
+  var html = document.documentElement;
+  var body = document.body;
+  var page = document.getElementById("page-chats") || document.querySelector(".page-chats");
+  var main = document.getElementById("main-columns");
+  var left = document.getElementById("column-left");
+  var center = document.getElementById("column-center");
+  var auth = document.getElementById("auth-pages") || document.querySelector(".auth-pages,.page-sign");
+  var pageR = rect(page);
+  var mainR = rect(main);
+  var leftR = rect(left);
+  var centerR = rect(center);
+  var bodyR = rect(body);
+  var htmlR = rect(html);
+  var lsKeys = [];
+  try {
+    for (var i = 0; i < Math.min(localStorage.length, 30); i++) {
+      lsKeys.push(String(localStorage.key(i) || ""));
+    }
+  } catch (e) {}
+  var cssVars = "";
+  try {
+    var rs = window.getComputedStyle(html);
+    cssVars = [
+      "--vh", "--window-height", "--window-width", "--height", "--left-column-width",
+      "--tabs-height", "--messages-container-height"
+    ].map(function(v) { return v + "=" + (rs.getPropertyValue(v) || "").trim(); }).join("|");
+  } catch (e2) {}
+  var childIds = [];
+  try {
+    var kids = body ? body.children : [];
+    for (var c = 0; c < Math.min(kids.length, 20); c++) {
+      var k = kids[c];
+      var kr = rect(k);
+      childIds.push((k.id || k.className || k.tagName || "?").toString().slice(0, 40) + ":" + kr.w + "x" + kr.h);
+    }
+  } catch (e3) {}
+  var activeTabs = [];
+  try {
+    document.querySelectorAll(".tabs-tab.active, .page.active, [class*='active']").forEach(function(el) {
+      if (activeTabs.length < 12) activeTabs.push((el.id || el.className || "").toString().slice(0, 48));
+    });
+  } catch (e4) {}
+  var bg = "";
+  try {
+    bg = "html:" + (window.getComputedStyle(html).backgroundColor || "") + ";body:" + (window.getComputedStyle(body).backgroundColor || "");
+  } catch (e5) {}
+  var hasIm = false;
+  var hasRoot = false;
+  try { hasIm = !!(window.appImManager); } catch (e6) {}
+  try { hasRoot = !!(window.rootScope); } catch (e7) {}
+  return {
+    href: String(location.href || "").slice(0, 120),
+    title: String(document.title || "").slice(0, 80),
+    ready: String(document.readyState || ""),
+    win_w: window.innerWidth || 0,
+    win_h: window.innerHeight || 0,
+    outer_w: window.outerWidth || 0,
+    outer_h: window.outerHeight || 0,
+    dpr: Number(window.devicePixelRatio || 0),
+    html_w: htmlR.w,
+    html_h: htmlR.h,
+    body_w: bodyR.w,
+    body_h: bodyR.h,
+    body_client_h: body ? body.clientHeight : -1,
+    body_scroll_h: body ? body.scrollHeight : -1,
+    page_w: pageR.w,
+    page_h: pageR.h,
+    page_x: pageR.x,
+    page_y: pageR.y,
+    page_display: page ? cs(page, ["display", "visibility", "opacity", "position", "width", "height", "z-index", "transform"]) : "missing",
+    page_class: page ? String(page.className || "").slice(0, 120) : "",
+    page_chain: page ? chain(page, 8) : "",
+    main_w: mainR.w,
+    main_h: mainR.h,
+    main_display: main ? cs(main, ["display", "visibility", "opacity", "width", "height"]) : "missing",
+    left_w: leftR.w,
+    left_h: leftR.h,
+    left_display: left ? cs(left, ["display", "visibility", "opacity", "width", "height", "flex"]) : "missing",
+    center_w: centerR.w,
+    center_h: centerR.h,
+    center_display: center ? cs(center, ["display", "visibility", "opacity", "width", "height"]) : "missing",
+    auth_exists: !!auth,
+    auth_display: auth ? cs(auth, ["display", "visibility", "opacity"]) : "missing",
+    html_class: String(html.className || "").slice(0, 160),
+    body_class: body ? String(body.className || "").slice(0, 160) : "",
+    css_vars: cssVars.slice(0, 300),
+    body_children: childIds.join(",").slice(0, 400),
+    active_tabs: activeTabs.join("|").slice(0, 300),
+    bg: bg.slice(0, 120),
+    ls_len: (() => { try { return localStorage.length; } catch (e) { return -2; } })(),
+    ls_keys: lsKeys.join(",").slice(0, 300),
+    has_app_im: hasIm,
+    has_root_scope: hasRoot,
+    body_text_len: body && body.innerText ? body.innerText.trim().length : 0,
+    body_text_head: body && body.innerText ? body.innerText.replace(/\\s+/g, " ").trim().slice(0, 80) : "",
+    theme_ls: (() => { try { return String(localStorage.getItem("theme") || ""); } catch (e) { return ""; } })(),
+    hx_theme: (() => { try { return String(localStorage.getItem("hx_ui_theme") || ""); } catch (e) { return ""; } })()
   };
 })()`;

@@ -200,23 +200,110 @@ export function buildWhatsAppThemeInjection(theme: HxWebTheme): string {
 })()`;
 }
 
-export function buildTelegramThemeInjection(theme: HxWebTheme): string {
+/**
+ * 修复被损坏的 tweb settings.themes。
+ * 旧版 HX 曾 pushToState("settings", { theme }) 整段覆盖 settings，导致 themes 丢失；
+ * themeController.getTheme 里 `appSettings.themes.find` 直接抛错，appIm 永不挂载。
+ * 将 themes 设为 [] 即可走 SETTINGS_INIT.themes 回退。
+ */
+export function buildTelegramSettingsThemesRepairInjection(): string {
+  return `(() => {
+  if (window.__hxTgThemesRepairInstalled) return { ok: true, already: true };
+  window.__hxTgThemesRepairInstalled = true;
+  var lastReason = "pending";
+  function repair() {
+    try {
+      var use = window.useAppSettings;
+      if (typeof use !== "function") { lastReason = "no_useAppSettings"; return false; }
+      var pair = use();
+      var settings = Array.isArray(pair) ? pair[0] : pair;
+      var set = Array.isArray(pair) ? pair[1] : null;
+      if (!settings || typeof settings !== "object") { lastReason = "no_settings"; return false; }
+      if (Array.isArray(settings.themes)) { lastReason = "themes_ok"; return true; }
+      if (typeof set === "function") {
+        try { set("themes", []); lastReason = "set_empty"; return true; } catch (eSet) {}
+      }
+      try { settings.themes = []; lastReason = "mut_empty"; return true; } catch (eMut) {
+        lastReason = "fail:" + String(eMut).slice(0, 80);
+        return false;
+      }
+    } catch (e) {
+      lastReason = "err:" + String(e).slice(0, 80);
+      return false;
+    }
+  }
+  function patchGetTheme() {
+    try {
+      var tc = window.themeController;
+      if (!tc || typeof tc.getTheme !== "function" || tc.__hxThemesPatched) return !!tc;
+      var orig = tc.getTheme.bind(tc);
+      tc.getTheme = function(name) {
+        repair();
+        try { return orig(name); } catch (e1) {
+          repair();
+          try { return orig(name); } catch (e2) {
+            return { name: name || "night", settings: [] };
+          }
+        }
+      };
+      tc.__hxThemesPatched = true;
+      return true;
+    } catch (e) { return false; }
+  }
+  function tick() {
+    repair();
+    patchGetTheme();
+  }
+  tick();
+  var n = 0;
+  var id = setInterval(function() {
+    n += 1;
+    tick();
+    if ((window.themeController && window.themeController.__hxThemesPatched && lastReason.indexOf("themes_ok") === 0) || n > 400) {
+      clearInterval(id);
+    }
+  }, 25);
+  try {
+    var desc = Object.getOwnPropertyDescriptor(window, "themeController");
+    if (!desc || desc.configurable) {
+      var _tc = window.themeController;
+      Object.defineProperty(window, "themeController", {
+        configurable: true,
+        enumerable: true,
+        get: function() { return _tc; },
+        set: function(v) { _tc = v; try { patchGetTheme(); repair(); } catch (eP) {} }
+      });
+      if (_tc) patchGetTheme();
+    }
+  } catch (eDef) {}
+  return { ok: true, reason: lastReason };
+})()`;
+}
+
+/**
+ * Telegram 主题：仅 DOM / localStorage。禁止 pushToState / setTheme（会冲掉 settings.themes）。
+ * 启动期不要调用；等 sessionReady 后再同步外壳色。
+ */
+export function buildTelegramThemeInjection(
+  theme: HxWebTheme,
+  opts?: { invokeControllers?: boolean }
+): string {
   const dark = theme === "dark";
+  const invokeControllers = opts?.invokeControllers === true;
   return `(() => {
   const dark = ${dark ? "true" : "false"};
   const mode = dark ? "night" : "day";
   const hxMode = dark ? "dark" : "light";
-  let themeChanged = false;
+  const invokeControllers = ${invokeControllers ? "true" : "false"};
   let via = "dom";
   try {
-    const prev = localStorage.getItem("theme");
-    localStorage.setItem("theme", mode);
-    localStorage.setItem("tg_force_theme", mode);
     localStorage.setItem("hx_ui_theme", hxMode);
-    if (prev !== mode) themeChanged = true;
+    try { localStorage.removeItem("tg_force_theme"); } catch (eRm) {}
+    // 不写 localStorage.theme：避免在 themes 缺失时干扰 tweb 引导
   } catch (e) {}
   try {
     const html = document.documentElement;
+    const body = document.body;
     if (html) {
       html.style.colorScheme = hxMode;
       html.dataset.theme = mode;
@@ -224,79 +311,29 @@ export function buildTelegramThemeInjection(theme: HxWebTheme): string {
       html.classList.toggle("day", !dark);
       html.classList.toggle("dark", dark);
       if (!dark) html.classList.remove("dark");
+      html.style.backgroundColor = dark ? "#0e0e0e" : "#ffffff";
+    }
+    if (body) {
+      body.style.backgroundColor = dark ? "#0e0e0e" : "#ffffff";
     }
   } catch (e) {}
-  const applyControllers = () => {
+  if (invokeControllers) {
     try {
-      const tc = window.themeController;
-      if (tc) {
-        if (typeof tc.setTheme === "function") { tc.setTheme(mode); via = "themeController"; }
-        else if (typeof tc.switchTheme === "function") { tc.switchTheme(mode); via = "themeController"; }
-        else if (typeof tc.setNightTheme === "function") { tc.setNightTheme(dark); via = "themeController"; }
-        else if (typeof tc.applyTheme === "function") { tc.applyTheme(mode); via = "themeController"; }
-      }
-    } catch (e) {}
-    try {
-      if (typeof window.useAppSettings === "function") {
-        const store = window.useAppSettings();
-        const settings = Array.isArray(store) ? store[0] : store;
-        const set = Array.isArray(store) ? store[1] : null;
-        if (settings && typeof settings === "object") {
-          if (settings.theme !== mode) themeChanged = true;
-          if ("theme" in settings) settings.theme = mode;
-          if ("isNightTheme" in settings) settings.isNightTheme = dark;
-        }
-        if (typeof set === "function") {
-          try { set({ theme: mode, isNightTheme: dark }); via = "useAppSettings"; } catch (e2) {}
+      const use = window.useAppSettings;
+      const pair = typeof use === "function" ? use() : null;
+      const settings = pair && Array.isArray(pair) ? pair[0] : pair;
+      if (settings && Array.isArray(settings.themes) && settings.themes.length) {
+        const tc = window.themeController;
+        if (tc && typeof tc.switchTheme === "function") {
+          tc.switchTheme(mode);
+          via = "switchTheme";
         }
       }
     } catch (e) {}
-    try {
-      if (window.rootScope && window.rootScope.settings) {
-        if (window.rootScope.settings.theme !== mode) themeChanged = true;
-        window.rootScope.settings.theme = mode;
-      }
-    } catch (e) {}
-    try {
-      const managers = window.rootScope && window.rootScope.managers;
-      const asm = managers && managers.appStateManager;
-      if (asm && typeof asm.pushToState === "function") {
-        asm.pushToState("settings", { theme: mode });
-        via = "appStateManager";
-      }
-    } catch (e) {}
-    try {
-      window.dispatchEvent(new CustomEvent("theme_changed", { detail: { theme: mode } }));
-      window.dispatchEvent(new CustomEvent("hx-theme-change", { detail: { theme: hxMode } }));
-    } catch (e) {}
-  };
-  applyControllers();
-  try { setTimeout(applyControllers, 200); } catch (e) {}
-  try {
-    const htmlNight = !!(document.documentElement && document.documentElement.classList.contains("night"));
-    if (htmlNight !== dark) themeChanged = true;
-  } catch (e) {}
-  // 主题通过 DOM class + themeController + localStorage 即时生效，禁止 location.reload：
-  // reload 会让 WebContentsView 整页卸载变白，且 TG 大页面 reload 易 render-process-gone 直接销毁视图。
+  }
   try {
     sessionStorage.setItem("hx_tg_theme_v2", "hx_tg_theme_v2:" + hxMode);
   } catch (eS) {}
-  // 兜底：若 200ms 后 DOM class 仍不对，再补一次 class 强制（仍不 reload）
-  setTimeout(function() {
-    try {
-      var html2 = document.documentElement;
-      if (!html2) return;
-      var nowNight = html2.classList.contains("night");
-      if (nowNight !== dark) {
-        html2.classList.toggle("night", dark);
-        html2.classList.toggle("day", !dark);
-        html2.classList.toggle("dark", dark);
-        if (!dark) html2.classList.remove("dark");
-        html2.style.colorScheme = hxMode;
-        html2.dataset.theme = mode;
-      }
-    } catch (e2) {}
-  }, 400);
-  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: false };
+  return { ok: true, theme: hxMode, platform: "telegram", via: via, reload: false, invokeControllers: invokeControllers };
 })()`;
 }

@@ -3777,6 +3777,8 @@ function registerIpc(): void {
         path: sourceFile,
         partition: imported.partition,
         idb_bytes: imported.idb_bytes,
+        has_local_storage: hasLocalStorage,
+        has_auth_key: hasAuthKey,
         has_fingerprint: Boolean(imported.fingerprint),
         fingerprint: imported.fingerprint,
         proxy: imported.proxy

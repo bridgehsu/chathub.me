@@ -54,6 +54,11 @@ type HxWaEnvironment = {
   preserve_logged_in_partition?: boolean;
   /** 环境包平台：wa | tg（写入 partition_snapshot_files.platform）。 */
   platform?: "wa" | "tg" | "whatsapp" | "telegram";
+  /**
+   * syncPartitionSnapshot：是否在打包前销毁 WebContents（默认 true）。
+   * 查看协议号传 false，只 flush 后打包，避免 TG 视图重建黑屏。
+   */
+  quiesce_views?: boolean;
 };
 
 type HxCanceledOk = { ok: true; canceled: true };
@@ -540,6 +545,7 @@ declare global {
       state: string;
       urlHost: string;
       title: string;
+      session_ready?: boolean;
       errorCode?: number;
       errorDesc?: string;
       proxyConfigured?: boolean;

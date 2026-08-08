@@ -77,7 +77,7 @@ export const TelegramHost = ({
   const partitionFields = useMemo(() => tgPartitionFields(persistKey), [persistKey]);
   const protocolSyncing = showProtocolModal && protocolModalPhase === "uploading";
 
-  const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen } = useTgNativeView({
+  const { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen, nativeBoundsReady } = useTgNativeView({
     tg,
     regionRef,
     nativeViewVisible: viewVisible,
@@ -327,6 +327,7 @@ export const TelegramHost = ({
       setPartitionSnapshotState("exported");
       const path = "path" in result ? result.path : "";
       const bytes = "bytes" in result && typeof result.bytes === "number" ? result.bytes : null;
+      // 对齐 WA：先 alert，再在 finally 里重开（导出会销毁视图）。
       window.alert(
         path
           ? `已导出 Telegram 环境包${bytes !== null ? `（${Math.round(bytes / 1024)}KB）` : ""}：\n${path}`
@@ -337,15 +338,21 @@ export const TelegramHost = ({
       setPartitionSnapshotError("ipc_exception");
       window.alert("Telegram 环境导出失败：IPC 调用异常");
     } finally {
-      // 导出会销毁 TG 视图以保证登录态完整，无论成败都重新打开。
+      // 对齐 WA：alert 返回后再 open；并校准 bounds，避免停在 0×0。
       try {
         await tg.openEnvironment(getOpenEnvPayload(apiClient.tokens.getAccess() || undefined));
+        tg.setVisible(true);
+        syncNativeBounds(true);
+        window.setTimeout(() => {
+          tg.setVisible(true);
+          syncNativeBounds(true);
+        }, 200);
       } catch {
         /* reopen best-effort */
       }
       setExportBusy(false);
     }
-  }, [tg, snapshotPayload, getOpenEnvPayload]);
+  }, [tg, snapshotPayload, getOpenEnvPayload, syncNativeBounds]);
 
   const reloadTg = () => {
     if (!tg) return;
@@ -487,7 +494,7 @@ export const TelegramHost = ({
       <div ref={regionRef} className="hx-wa__region" aria-label="Telegram Web 容器">
         {!active ? (
           <div className="hx-wa__placeholder">Telegram 视图已隐藏（弹层打开中）</div>
-        ) : status.state === "loading" || status.state === "disabled" ? (
+        ) : status.state === "loading" || status.state === "disabled" || !nativeBoundsReady ? (
           <div className="hx-wa__placeholder">正在加载 Telegram Web…</div>
         ) : null}
       </div>

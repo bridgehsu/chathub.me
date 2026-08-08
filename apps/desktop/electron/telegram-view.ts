@@ -16,7 +16,7 @@ import {
   type FingerprintRuntime
 } from "./wa-fingerprint-policy.js";
 import { TG_WIDE_LAYOUT_CSS, TG_WIDE_LAYOUT_JS } from "./tg-wide-layout";
-import { TG_UI_PROBE_JS } from "./tg-adapter";
+import { TG_UI_PROBE_JS, TG_DOM_DUMP_JS } from "./tg-adapter";
 import { partitionTelegramLocalAuthReady } from "./partition-snapshot-tg.js";
 import {
   buildTgApplyTranslationResultsInjection,
@@ -63,6 +63,7 @@ import { buildTgSendMediaInjection, type TgMaterialSendPayload } from "./tg-mate
 import { buildTgSendVoiceNoteInjection, type TgVoiceNoteSendPayload } from "./tg-voice-send";
 import {
   buildTelegramThemeInjection,
+  buildTelegramSettingsThemesRepairInjection,
   getPreferredWebTheme,
   webThemeViewBackground,
   type HxWebTheme
@@ -100,12 +101,16 @@ type CachedTgView = {
   /** 销毁后置 true，所有原生访问点必须先检查 */
   dead?: boolean;
   /**
-   * 此 view 是否已成功加载过一次有效 TG URL（did-finish-load + isTelegramDocumentUrl）。
-   * false = 新建 view 尚未完成首次加载，openTelegramEnvironment 不立即 setVisible，
-   * 让 React 占位符（"正在加载 Telegram Web…"）可见，避免首次加载期间显示黑色背景。
-   * did-finish-load 成功后置 true，并由 restoreTelegramNativeView 露出视图。
+   * 是否已成功加载过一次有效 TG URL（状态/诊断用）。
+   * 可见性对齐 WA：不依赖此标记延迟 setVisible。
    */
   hasLoadedOnce?: boolean;
+  /**
+   * 尚未导航到 Telegram：必须等正尺寸 bounds 后再 loadURL。
+   * 在 0×0 视口启动时，tweb 会按窄屏初始化，之后即使拉大窗口也可能不挂载 .chatlist
+   *（日志：ls_auth=true + managers chat_count>0，但 hasChatlist=false / body_len=0）。
+   */
+  pendingLoadUrl?: boolean;
 };
 
 /** 气泡保持；顶/底 inset；bubbles 仅 max-width（防虚拟列表丢气泡） */
@@ -257,6 +262,119 @@ function safeTgViewSetBounds(
   } catch {
     /* ignore */
   }
+}
+
+function isUsableTgViewport(bounds: { width: number; height: number } | null | undefined): boolean {
+  return Boolean(bounds && bounds.width >= 320 && bounds.height >= 240);
+}
+
+/** 有正尺寸且视图已露出后再首次导航。
+ * 隐藏态 loadURL 时 Chromium 常把 window.innerWidth 报成 0，
+ * tweb 会把 #column-left 做成 0×0 白壳（日志：auth_hydrated + col_left_w=0）。
+ */
+function flushPendingTelegramLoad(
+  entry: CachedTgView | null | undefined,
+  reason: string
+): boolean {
+  if (!entry?.pendingLoadUrl) return false;
+  if (!tgViewDesiredVisible && !tgTtsSendForceVisible) return false;
+  if (!isUsableTgViewport(lastGoodTgBounds) && !isUsableTgViewport(pendingTgBounds)) {
+    const b = entry.view?.getBounds?.();
+    if (!isUsableTgViewport(b)) return false;
+  }
+  const wc = safeTgEntryWebContents(entry);
+  if (!wc) return false;
+  // 必须先露出：隐藏 WebContentsView 的布局视口经常是 0。
+  safeTgViewSetVisible(entry.view, true);
+  entry.pendingLoadUrl = false;
+  const w = lastGoodTgBounds?.width ?? pendingTgBounds?.width ?? 0;
+  const h = lastGoodTgBounds?.height ?? pendingTgBounds?.height ?? 0;
+  depsRef?.diagLog("tg_loadurl_after_bounds", {
+    reason,
+    width: w,
+    height: h,
+    visible: true,
+    no_chat_text_logged: true
+  });
+  // 等一帧让 Chromium 把可见 bounds 同步进 guest 视口，再导航。
+  setTimeout(() => {
+    if (wc.isDestroyed()) return;
+    void wc.loadURL(telegramPlugin.url);
+  }, 50);
+  return true;
+}
+
+/** 将页面 dump 打成扁平 diag（仅 string/number/boolean）。 */
+function logTgDomDump(reason: string, dump: unknown): void {
+  if (!dump || typeof dump !== "object") {
+    depsRef?.diagLog("tg_dom_dump", { reason, error: "empty_dump", no_chat_text_logged: true });
+    return;
+  }
+  const flat: Record<string, string | number | boolean> = {
+    reason,
+    no_chat_text_logged: true
+  };
+  for (const [k, v] of Object.entries(dump as Record<string, unknown>)) {
+    if (typeof v === "string") flat[k] = v.slice(0, 400);
+    else if (typeof v === "number" || typeof v === "boolean") flat[k] = v;
+    else if (v != null) flat[k] = String(v).slice(0, 400);
+  }
+  depsRef?.diagLog("tg_dom_dump", flat);
+}
+
+function logTgNativeViewState(reason: string, entry: CachedTgView): void {
+  let bw = -1;
+  let bh = -1;
+  let bx = -1;
+  let by = -1;
+  let visible = false;
+  try {
+    const b = entry.view.getBounds();
+    bw = b.width;
+    bh = b.height;
+    bx = b.x;
+    by = b.y;
+  } catch {
+    /* ignore */
+  }
+  try {
+    // Electron 无稳定 getVisible；用 desired + bounds 推断
+    visible = tgViewDesiredVisible === true && bw >= 32 && bh >= 32;
+  } catch {
+    /* ignore */
+  }
+  depsRef?.diagLog("tg_native_view_state", {
+    reason,
+    environment_hash: entry.environmentHash,
+    x: bx,
+    y: by,
+    width: bw,
+    height: bh,
+    desired_visible: tgViewDesiredVisible,
+    inferred_visible: visible,
+    pending_load: Boolean(entry.pendingLoadUrl),
+    has_loaded_once: Boolean(entry.hasLoadedOnce),
+    session_ready: Boolean(entry.sessionReady),
+    dead: Boolean(entry.dead),
+    no_chat_text_logged: true
+  });
+}
+
+type TgBounds = { x: number; y: number; width: number; height: number };
+
+/**
+ * 仅使用渲染层校准过的区域 bounds。
+ * 禁止回退到整窗尺寸：open 时立刻 setVisible + 整窗 bounds 会把深色 WebContentsView
+ * 盖满主窗口，表现为「恢复后黑屏」（WA 创建时用 0×0，等 set-bounds）。
+ */
+function resolveTgRevealBounds(): TgBounds | null {
+  if (pendingTgBounds && pendingTgBounds.width >= 32 && pendingTgBounds.height >= 32) {
+    return { ...pendingTgBounds };
+  }
+  if (lastGoodTgBounds && lastGoodTgBounds.width >= 32 && lastGoodTgBounds.height >= 32) {
+    return { ...lastGoodTgBounds };
+  }
+  return null;
 }
 
 function hideCachedTgView(entry: CachedTgView): void {
@@ -566,7 +684,9 @@ async function createTelegramView(
       fingerprintRuntime: runtime,
       proxyConfigured,
       // 创建时即标记，避免 openTelegramEnvironment 再 hard loadURL 打断首屏读登录态。
-      layoutEpoch: TG_LAYOUT_EPOCH
+      layoutEpoch: TG_LAYOUT_EPOCH,
+      // 等正尺寸 bounds 再导航（见 pendingLoadUrl 注释）。
+      pendingLoadUrl: true
     };
     const stale = cachedTgViews.get(environmentHash);
     if (stale && stale.view !== view) {
@@ -574,20 +694,15 @@ async function createTelegramView(
     }
     cachedTgViews.set(environmentHash, entry);
     win.contentView.addChildView(view);
-    // 初始 bounds 用缓存的有效区域（重建场景），避免 0x0 白屏窗口期；
-    // 没有缓存则用主窗口内容区兜底，随后渲染层 syncNativeBounds 会精确校准。
-    const initialBounds =
-      lastGoodTgBounds && lastGoodTgBounds.width >= 32 && lastGoodTgBounds.height >= 32
-        ? { ...lastGoodTgBounds }
-        : (() => {
-            try {
-              const [w, h] = win.getContentSize();
-              return { x: 0, y: 0, width: Math.max(0, w), height: Math.max(0, h) };
-            } catch {
-              return { x: 0, y: 0, width: 0, height: 0 };
-            }
-          })();
-    view.setBounds(initialBounds);
+    // 对齐 WA：初始 0×0 + 不可见，等 open/set-bounds 露出后再 loadURL。
+    // 切勿在 setVisible(false) 时导航：guest 视口会是 0 → tweb 白壳。
+    const bootBounds = resolveTgRevealBounds();
+    if (bootBounds && isUsableTgViewport(bootBounds)) {
+      view.setBounds(bootBounds);
+      lastGoodTgBounds = { ...bootBounds };
+    } else {
+      view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
     view.setVisible(false);
     try {
       view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
@@ -596,8 +711,25 @@ async function createTelegramView(
     }
 
     const wc = view.webContents;
+    try {
+      wc.setMaxListeners(32);
+    } catch {
+      /* ignore */
+    }
     // 拒绝弹窗，避免多窗口泄漏（与 WA 同策略）
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
+    // guest 控制台：warning/error 全打，便于黑屏时看 tweb 报错
+    wc.on("console-message", (_e, level, message, line, sourceId) => {
+      if (level < 1 && !/error|fail|black|blank|crash/i.test(String(message || ""))) return;
+      depsRef?.diagLog("tg_guest_console", {
+        level: typeof level === "number" ? level : -1,
+        message: String(message || "").slice(0, 400),
+        line: typeof line === "number" ? line : -1,
+        source: String(sourceId || "").slice(0, 160),
+        environment_hash: environmentHash,
+        no_chat_text_logged: true
+      });
+    });
     const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
     const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
     const injectFingerprintPolicies = (): void => {
@@ -610,6 +742,16 @@ async function createTelegramView(
     });
     wc.on("dom-ready", () => {
       injectFingerprintPolicies();
+      // 必须在 got state → themeController.getTheme 之前装好补丁（包内 settings.themes 常被冲掉）
+      void wc
+        .executeJavaScript(buildTelegramSettingsThemesRepairInjection(), true)
+        .then((r) =>
+          depsRef?.diagLog("tg_themes_repair_dom_ready", {
+            ...(r && typeof r === "object" ? (r as object) : { raw: String(r) }),
+            no_chat_text_logged: true
+          })
+        )
+        .catch(() => undefined);
     });
 
     const sendCurrentStatus = (state: string): void => {
@@ -686,12 +828,18 @@ async function createTelegramView(
           const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
           if (!p.sessionReady) return;
           clearLoginWatch();
+          entry.sessionReady = true;
           depsRef?.diagLog("tg_login_completed_enable_safety", {
             tick: ticks,
             hasChatlist: Boolean(p.hasChatlist),
             hasBubbles: Boolean(p.hasBubbles),
             no_chat_text_logged: true
           });
+          if (currentTgEnvironmentHash === environmentHash) sendCurrentStatus("loaded");
+          // sessionReady 后再同步外壳主题（仅 DOM，不 pushToState）
+          void wc
+            .executeJavaScript(buildTelegramThemeInjection(getPreferredWebTheme()), true)
+            .catch(() => undefined);
           await enablePostLoginSafetyIfNeeded("login_watch");
         }).catch(() => undefined);
       }, 2000);
@@ -699,36 +847,276 @@ async function createTelegramView(
 
     wc.on("did-finish-load", () => {
       const url = wc.getURL();
+      depsRef?.diagLog("tg_did_finish_load", {
+        url: String(url || "").slice(0, 120),
+        environment_hash: environmentHash,
+        is_tg_url: isTelegramDocumentUrl(url),
+        no_chat_text_logged: true
+      });
+      logTgNativeViewState("did_finish_load", entry);
       if (!isTelegramDocumentUrl(url)) {
         if (!entry.lastLoadError) entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
         sendCurrentStatus("error");
         return;
       }
       entry.lastLoadError = null;
-      // 首次成功加载后标记：openTelegramEnvironment 对新 view 不立即 setVisible，
-      // 由此处的 restoreTelegramNativeView 完成首次露出，避免加载期显示黑色背景。
       entry.hasLoadedOnce = true;
       sendCurrentStatus("loaded");
       void applyTgWideLayout(wc);
+      // 启动期禁止主题注入（会写 theme / 碰 settings）；只修 themes + 不透明底。
       void wc
-        .executeJavaScript(buildTelegramThemeInjection(getPreferredWebTheme()), true)
+        .executeJavaScript(buildTelegramSettingsThemesRepairInjection(), true)
+        .then((r) =>
+          depsRef?.diagLog("tg_themes_repair_finish_load", {
+            ...(r && typeof r === "object" ? (r as object) : { raw: String(r) }),
+            no_chat_text_logged: true
+          })
+        )
         .catch(() => undefined);
-      // 主题切换触发的 reload，以及首次加载完成：按期望可见性恢复原生层。
+      try {
+        const bg = getPreferredWebTheme() === "dark" ? "#0e0e0e" : "#ffffff";
+        void wc.insertCSS(`html, body { background-color: ${bg} !important; }`).catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+      // 对齐 WA：打开时已立刻露出；此处仅在主题/抽屉竞态后补一次挂回。
       if (currentTgEnvironmentHash === environmentHash) {
         restoreTelegramNativeView("tg_did_finish_load");
       }
+      // 每次 finish_load 都打全量 DOM dump（黑屏排查用）
+      void wc
+        .executeJavaScript(TG_DOM_DUMP_JS, true)
+        .then((dump) => logTgDomDump("did_finish_load", dump))
+        .catch((e) =>
+          depsRef?.diagLog("tg_dom_dump", {
+            reason: "did_finish_load",
+            error: String(e).slice(0, 160),
+            no_chat_text_logged: true
+          })
+        );
       void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
         const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
         entry.sessionReady = Boolean(p.sessionReady);
-    entry.sessionReady = Boolean(p.sessionReady);
-    depsRef?.diagLog("tg_ui_probe", {
-      loginLikely: Boolean(p.loginLikely),
-      sessionReady: Boolean(p.sessionReady),
-      hasChatlist: Boolean(p.hasChatlist),
-      hasBubbles: Boolean(p.hasBubbles),
-      hasQr: Boolean(p.hasQr),
-      no_chat_text_logged: true
-    });
+        depsRef?.diagLog("tg_ui_probe", {
+          loginLikely: Boolean(p.loginLikely),
+          sessionReady: Boolean(p.sessionReady),
+          hasChatlist: Boolean(p.hasChatlist),
+          hasBubbles: Boolean(p.hasBubbles),
+          hasQr: Boolean(p.hasQr),
+          hasPageChats: Boolean(p.hasPageChats),
+          hasAuthPages: Boolean(p.hasAuthPages),
+          ls_len: typeof p.lsLen === "number" ? p.lsLen : -1,
+          ls_auth: Boolean(p.lsAuth),
+          auth_hydrated: Boolean(p.authHydrated),
+          body_len: typeof p.bodyTextLen === "number" ? p.bodyTextLen : -1,
+          col_left_w: typeof p.colLeftW === "number" ? p.colLeftW : -1,
+          col_left_h: typeof p.colLeftH === "number" ? p.colLeftH : -1,
+          page_w: typeof p.pageW === "number" ? p.pageW : -1,
+          page_h: typeof p.pageH === "number" ? p.pageH : -1,
+          page_display: typeof p.pageDisplay === "string" ? p.pageDisplay.slice(0, 24) : "",
+          body_h: typeof p.bodyH === "number" ? p.bodyH : -1,
+          win_w: typeof p.winW === "number" ? p.winW : -1,
+          win_h: typeof p.winH === "number" ? p.winH : -1,
+          has_preloader: Boolean(p.hasPreloader),
+          ready: typeof p.readyState === "string" ? p.readyState : "",
+          no_chat_text_logged: true
+        });
+        // 未就绪就再 dump 一次（与 probe 对照）
+        if (!p.sessionReady && !wc.isDestroyed()) {
+          void wc
+            .executeJavaScript(TG_DOM_DUMP_JS, true)
+            .then((dump) => logTgDomDump("after_probe_not_ready", dump))
+            .catch(() => undefined);
+        }
+        // 已登录但白壳：#page-chats display:none + has-auth-pages + 透明底 + 全屏 overlay。
+        // --vh 在 tweb 是「1% 视口高」，绝不能写成整高。
+        // body 可能仅有 toast（如「读取媒体失败」），不能要求 bodyTextLen===0。
+        const pageW = typeof p.pageW === "number" ? p.pageW : -1;
+        const pageDisp =
+          typeof p.pageDisplay === "string" ? p.pageDisplay.toLowerCase() : "";
+        const blankShellLikely =
+          Boolean(p.lsAuth) &&
+          Boolean(p.hasPageChats) &&
+          !p.hasChatlist &&
+          !p.sessionReady &&
+          (pageW <= 0 || pageDisp.includes("none"));
+        if (blankShellLikely && !wc.isDestroyed()) {
+          depsRef?.diagLog("tg_blank_shell_detected", {
+            win_w: typeof p.winW === "number" ? p.winW : -1,
+            win_h: typeof p.winH === "number" ? p.winH : -1,
+            page_w: typeof p.pageW === "number" ? p.pageW : -1,
+            page_h: typeof p.pageH === "number" ? p.pageH : -1,
+            page_display: typeof p.pageDisplay === "string" ? p.pageDisplay.slice(0, 24) : "",
+            no_chat_text_logged: true
+          });
+          void wc
+            .executeJavaScript(TG_DOM_DUMP_JS, true)
+            .then((dump) => logTgDomDump("before_blank_shell_fix", dump))
+            .catch(() => undefined);
+          try {
+            await wc.insertCSS(`
+              html, body {
+                height: 100% !important; min-height: 100% !important; overflow: hidden !important;
+                background-color: #0e0e0e !important;
+              }
+              .sidebar-left-overlay {
+                display: none !important; pointer-events: none !important;
+                opacity: 0 !important; visibility: hidden !important;
+              }
+              #page-chats, .page-chats {
+                display: flex !important; flex-direction: row !important;
+                width: 100% !important; height: 100% !important; min-height: 100% !important;
+                opacity: 1 !important; visibility: visible !important; pointer-events: auto !important;
+                position: relative !important; transform: none !important; z-index: 1 !important;
+              }
+              #main-columns {
+                display: flex !important; width: 100% !important; height: 100% !important;
+              }
+              #column-left {
+                display: flex !important; visibility: visible !important; opacity: 1 !important;
+                width: 420px !important; min-width: 280px !important; flex: 0 0 420px !important;
+                height: 100% !important;
+              }
+              #column-center {
+                display: flex !important; flex: 1 1 auto !important; height: 100% !important; min-width: 0 !important;
+              }
+            `);
+          } catch {
+            /* ignore */
+          }
+          void wc
+            .executeJavaScript(
+              `(() => {
+                try {
+                  var w = window.innerWidth || 1024;
+                  var h = window.innerHeight || 768;
+                  var vhUnit = Math.max(1, h / 100);
+                  var root = document.documentElement;
+                  var body = document.body;
+                  if (root) {
+                    root.style.height = "100%";
+                    root.style.minHeight = h + "px";
+                    root.style.backgroundColor = "#0e0e0e";
+                    // tweb: --vh 是 1% 视口高（calc(var(--vh)*100)）
+                    root.style.setProperty("--vh", vhUnit + "px");
+                    root.style.setProperty("--window-height", h + "px");
+                    root.style.setProperty("--window-width", w + "px");
+                    root.style.setProperty("--height", h + "px");
+                    root.style.setProperty("--left-column-width", "420px");
+                    root.classList.remove("is-chat-open", "chat-open");
+                  }
+                  if (body) {
+                    body.style.height = "100%";
+                    body.style.minHeight = h + "px";
+                    body.style.overflow = "hidden";
+                    body.style.backgroundColor = "#0e0e0e";
+                    body.classList.remove("has-auth-pages");
+                  }
+                  try {
+                    document.querySelectorAll(".sidebar-left-overlay").forEach(function(el) {
+                      el.style.display = "none";
+                      el.style.pointerEvents = "none";
+                      el.style.opacity = "0";
+                    });
+                  } catch (eOv) {}
+                  try {
+                    document.querySelectorAll(".tabs-tab, .page").forEach(function(el) {
+                      if (el && el.id !== "page-chats") el.classList.remove("active");
+                    });
+                  } catch (eTabs) {}
+                  var page = document.getElementById("page-chats") || document.querySelector(".page-chats");
+                  if (page) {
+                    page.classList.add("active");
+                    page.style.display = "flex";
+                    page.style.flexDirection = "row";
+                    page.style.width = "100%";
+                    page.style.height = "100%";
+                    page.style.minHeight = h + "px";
+                    page.style.opacity = "1";
+                    page.style.visibility = "visible";
+                  }
+                  var main = document.getElementById("main-columns");
+                  if (main) {
+                    main.style.display = "flex";
+                    main.style.width = "100%";
+                    main.style.height = "100%";
+                  }
+                  var left = document.getElementById("column-left");
+                  if (left) {
+                    left.style.display = "flex";
+                    left.style.visibility = "visible";
+                    left.style.width = "420px";
+                    left.style.minWidth = "280px";
+                    left.style.flex = "0 0 420px";
+                    left.style.height = "100%";
+                  }
+                  try {
+                    if (window.appImManager && typeof window.appImManager.selectTab === "function") {
+                      window.appImManager.selectTab(0);
+                    }
+                  } catch (eIm) {}
+                  window.dispatchEvent(new Event("resize"));
+                  window.dispatchEvent(new Event("orientationchange"));
+                } catch (e) {}
+                var page2 = document.getElementById("page-chats");
+                var pr = page2 ? page2.getBoundingClientRect() : null;
+                return {
+                  winW: window.innerWidth||0,
+                  winH: window.innerHeight||0,
+                  pageW: pr ? Math.round(pr.width) : -1,
+                  pageH: pr ? Math.round(pr.height) : -1,
+                  pageDisplay: page2 ? (window.getComputedStyle(page2).display||"") : ""
+                };
+              })()`,
+              true
+            )
+            .then(async (r: unknown) => {
+              const o = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
+              depsRef?.diagLog("tg_blank_shell_resize", {
+                col_left_w: typeof p.colLeftW === "number" ? p.colLeftW : -1,
+                col_left_h: typeof p.colLeftH === "number" ? p.colLeftH : -1,
+                win_w: typeof o.winW === "number" ? o.winW : -1,
+                win_h: typeof o.winH === "number" ? o.winH : -1,
+                page_w: typeof o.pageW === "number" ? o.pageW : -1,
+                page_h: typeof o.pageH === "number" ? o.pageH : -1,
+                page_display: typeof o.pageDisplay === "string" ? o.pageDisplay.slice(0, 24) : "",
+                no_chat_text_logged: true
+              });
+              // 强制布局后再探一次 + 全量 dump
+              if (!wc.isDestroyed()) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 400));
+                try {
+                  const dump2 = await wc.executeJavaScript(TG_DOM_DUMP_JS, true);
+                  logTgDomDump("after_blank_shell_fix", dump2);
+                } catch {
+                  /* ignore */
+                }
+                try {
+                  const probe2 = await wc.executeJavaScript(TG_UI_PROBE_JS, true);
+                  const p2 =
+                    probe2 && typeof probe2 === "object" ? (probe2 as Record<string, unknown>) : {};
+                  depsRef?.diagLog("tg_ui_probe_after_blank_fix", {
+                    sessionReady: Boolean(p2.sessionReady),
+                    hasChatlist: Boolean(p2.hasChatlist),
+                    page_w: typeof p2.pageW === "number" ? p2.pageW : -1,
+                    page_display: typeof p2.pageDisplay === "string" ? p2.pageDisplay.slice(0, 24) : "",
+                    body_len: typeof p2.bodyTextLen === "number" ? p2.bodyTextLen : -1,
+                    no_chat_text_logged: true
+                  });
+                  if (p2.sessionReady) {
+                    entry.sessionReady = true;
+                    if (currentTgEnvironmentHash === environmentHash) {
+                      await enablePostLoginSafetyIfNeeded("blank_shell_fix");
+                      sendCurrentStatus("loaded");
+                    }
+                  }
+                } catch {
+                  /* ignore */
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
         if (p.sessionReady && currentTgEnvironmentHash === environmentHash) {
           await enablePostLoginSafetyIfNeeded("did_finish_load");
         } else {
@@ -767,10 +1155,13 @@ async function createTelegramView(
     });
 
     wc.setUserAgent(ua);
-    void wc.loadURL(telegramPlugin.url);
+    // 创建阶段保持 pending；open / setVisible / set-bounds 露出后再 flushPendingTelegramLoad。
     depsRef?.diagLog("tg_view_created", {
       environment_hash: environmentHash,
       fingerprint_digest: digest,
+      pending_load: true,
+      boot_w: bootBounds?.width ?? 0,
+      boot_h: bootBounds?.height ?? 0,
       no_chat_text_logged: true
     });
     return entry;
@@ -825,21 +1216,19 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
   setCurrentTgView(entry);
   entry.lastActivatedAt = Date.now();
   entry.accountEnvId = env.accountEnvId;
-  // 打开/重建即视为「当前需要可见」：直接用缓存 bounds 或 pending 恢复，避免还停在 -10000
-  const wantBounds = pendingTgBounds || lastGoodTgBounds;
-  pendingTgBounds = null;
+  // 对齐 WA activateWhatsAppView：期望可见时立刻 setVisible(true)。
+  // 有 Host 校准过的区域则落地；否则保持 0×0，等随后 set-bounds（勿用整窗兜底）。
   tgViewDesiredVisible = true;
+  const wantBounds = resolveTgRevealBounds();
+  pendingTgBounds = null;
   try {
     if (wantBounds) {
       safeTgViewSetBounds(entry.view, wantBounds);
       lastGoodTgBounds = { ...wantBounds };
     }
-    // 已成功加载过的 view（会话切换/主题重建）立即露出；
-    // 首次加载中的新 view（恢复协议号/首次打开）保持隐藏，等 did-finish-load →
-    // restoreTelegramNativeView 露出，期间 React 占位符"正在加载 Telegram Web…"可见。
-    if (entry.hasLoadedOnce) {
-      safeTgViewSetVisible(entry.view, true);
-    }
+    safeTgViewSetVisible(entry.view, true);
+    flushPendingTelegramLoad(entry, "open_environment");
+    logTgNativeViewState("open_environment", entry);
   } catch {
     /* ignore */
   }
@@ -849,8 +1238,9 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
       // 布局策略变更时硬刷，清掉历次 insertCSS（宽屏残留会导致无顶栏/无气泡）
       if (entry.layoutEpoch !== TG_LAYOUT_EPOCH) {
         entry.layoutEpoch = TG_LAYOUT_EPOCH;
+        entry.pendingLoadUrl = false;
         void wc.loadURL(telegramPlugin.url);
-      } else {
+      } else if (!entry.pendingLoadUrl) {
         void applyTgWideLayout(wc);
       }
     }
@@ -898,11 +1288,25 @@ export function setTelegramBounds(
   // 可见态忽略迟到的 offscreen 复位
   if (offscreen) return { ok: false };
 
+  const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+  // darwin：hide 会 removeChildView；必须先挂回再 setBounds，否则 JS 仍跑、用户只看到 React 深色底。
+  if (entry) attachCachedTgView(entry);
   const view = tgView;
+  if (!view) return { ok: false };
   safeTgViewSetBounds(view, bounds);
   if (!isCurrentTgViewLive()) return { ok: false };
   lastGoodTgBounds = { ...bounds };
   pendingTgBounds = null;
+  // Host 首次校准到正尺寸时再露出（open 可能仍停在 0×0）
+  safeTgViewSetVisible(view, true);
+  if (entry) flushPendingTelegramLoad(entry, "set_bounds");
+  depsRef?.diagLog("tg_bounds_applied", {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    no_chat_text_logged: true
+  });
   return { ok: true };
 }
 
@@ -922,17 +1326,17 @@ function showCurrentTelegramView(): { ok: boolean } {
     const entry = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
     if (entry) attachCachedTgView(entry);
     if (!isCurrentTgViewLive() || !tgView) return { ok: false };
-    // 新建 view 尚未完成首次加载：保持隐藏，等 did-finish-load → restoreTelegramNativeView 露出。
-    // 注意：此处 return 在 pendingTgBounds = null 之前，bounds 保留给后续 show 使用。
-    if (entry && !entry.hasLoadedOnce) return { ok: false };
-    const bounds = pendingTgBounds || lastGoodTgBounds;
+    const bounds = resolveTgRevealBounds();
     pendingTgBounds = null;
     if (bounds) {
       safeTgViewSetBounds(tgView, bounds);
       lastGoodTgBounds = { ...bounds };
     }
     if (!isCurrentTgViewLive() || !tgView) return { ok: false };
+    // 对齐 WA：即使尚无 bounds 也可 setVisible（0×0）；Host set-bounds 随后校准。
     safeTgViewSetVisible(tgView, true);
+    const cur = currentTgEnvironmentHash ? cachedTgViews.get(currentTgEnvironmentHash) : null;
+    if (cur) flushPendingTelegramLoad(cur, "show_view");
     return { ok: true };
   } catch {
     return { ok: false };
@@ -987,11 +1391,11 @@ export async function ensureTelegramView(payload: unknown): Promise<{ ok: boolea
     if (cached) destroyCachedTgView(cached);
     return openTelegramEnvironment(payload);
   }
-  // 已有存活视图：attach + 恢复 bounds + setVisible
+  // 已有存活视图：对齐 WA activate——attach + 立刻露出。
   attachCachedTgView(cached!);
   setCurrentTgView(cached!);
   tgViewDesiredVisible = true;
-  const bounds = pendingTgBounds || lastGoodTgBounds;
+  const bounds = resolveTgRevealBounds();
   pendingTgBounds = null;
   if (bounds) {
     safeTgViewSetBounds(cached!.view, bounds);
@@ -1049,12 +1453,13 @@ export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: 
   try {
     if (entry) {
       entry.lastLoadError = null;
+      entry.pendingLoadUrl = false;
       attachCachedTgView(entry);
       setCurrentTgView(entry);
     }
     // 重新加载时强制按「期望可见」恢复 bounds，避免停在 hide 的 -10000 白屏
     tgViewDesiredVisible = true;
-    const bounds = pendingTgBounds || lastGoodTgBounds;
+    const bounds = resolveTgRevealBounds();
     pendingTgBounds = null;
     if (bounds) {
       safeTgViewSetBounds(view, bounds);
@@ -1063,7 +1468,7 @@ export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: 
     safeTgViewSetVisible(view, true);
     // 与 WA 一致：blank/chrome-error 上 soft reload 常无效，强制回到 TG 入口
     void wc.loadURL(telegramPlugin.url);
-    depsRef?.diagLog("tg_reload", { hard: true, no_chat_text_logged: true });
+    depsRef?.diagLog("tg_reload", { hard: true, has_bounds: Boolean(bounds), no_chat_text_logged: true });
     sendTgStatus("loading");
     return { ok: true };
   } catch (e) {

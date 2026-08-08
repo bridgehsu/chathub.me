@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { scheduleBoundsRetries } from "../helpers";
 
 type TgBridge = NonNullable<Window["hx"]>["tg"];
@@ -16,6 +16,7 @@ export function useTgNativeView(opts: {
   const visibleRef = useRef(nativeViewVisible);
   visibleRef.current = nativeViewVisible;
   const lastBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [nativeBoundsReady, setNativeBoundsReady] = useState(false);
 
   const syncNativeBounds = useCallback(
     (force = false) => {
@@ -44,19 +45,26 @@ export function useTgNativeView(opts: {
       }
       lastBoundsRef.current = next;
       tg.setBounds(next);
+      setNativeBoundsReady(true);
     },
     [tg, regionRef]
   );
 
   const resetBoundsCache = useCallback(() => {
     lastBoundsRef.current = null;
+    setNativeBoundsReady(false);
   }, []);
 
   const hideOffscreen = useCallback(() => {
     if (!tg) return;
     lastBoundsRef.current = null;
+    setNativeBoundsReady(false);
     tg.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
   }, [tg]);
+
+  useLayoutEffect(() => {
+    setNativeBoundsReady(false);
+  }, [accountEnvId]);
 
   useLayoutEffect(() => {
     if (!tg || !nativeViewVisible) return;
@@ -70,6 +78,7 @@ export function useTgNativeView(opts: {
     tg.setVisible(nativeViewVisible);
     if (!nativeViewVisible) {
       lastBoundsRef.current = null;
+      setNativeBoundsReady(false);
       tg.setBounds({ x: -10000, y: -10000, width: 0, height: 0 });
       return;
     }
@@ -128,5 +137,5 @@ export function useTgNativeView(opts: {
     return () => window.removeEventListener("hx-ui-theme-changed", onTheme);
   }, [tg, nativeViewVisible, syncNativeBounds]);
 
-  return { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen };
+  return { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen, nativeBoundsReady };
 }

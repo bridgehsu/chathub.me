@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
@@ -15,9 +14,7 @@ import { SessionPanel } from "./panels/SessionPanel";
 import { AiAssistantPanel } from "./panels/AiAssistantPanel";
 import { MaterialPanel } from "./panels/MaterialPanel";
 import { SessionConfigModal } from "./modals/SessionConfigModal";
-import { createFingerprintConfig, createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
-import { createProxyConfig } from "./modals/tabs/ProxyTab";
-import { createProtocolConfig } from "./modals/tabs/ProtocolLoginTab";
+import { createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
@@ -70,11 +67,11 @@ import {
   restoreRemotePartitionsAfterLogin
 } from "./sessionEnvironments";
 import { launchSession, loadPartitionPersistKeys, loadProxyConfigs, loadProtocolConfigs, migrateLegacyPartitionPersistKey, saveProxyConfig, saveProtocolConfig } from "./launchSession";
-import { archiveApiBaseUrl } from "./wa/helpers";
+import { restoreSessionFromEnvBundle as runRestoreSessionFromEnvBundle } from "./restoreSessionFromEnvBundle";
 import { defaultTranslationSettings, conversationItems } from "@hx/mock-data";
 import type { Group } from "@hx/shared-types";
 import { fetchSessionEnvBootstrap, patchSessionEnvironment } from "../api/sessionEnvApi";
-import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig } from "../api/sessionEnvApi";
+import type { FingerprintSnapshot } from "../api/sessionEnvApi";
 import type { SessionLaunchPayload } from "./modals/SessionConfigModal";
 
 const PANEL_TITLE: Record<ToolPanel, string> = {
@@ -359,204 +356,33 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
   /** 新增会话：从本地环境包或分区随机码对应的远端环境包恢复。 */
   const restoreSessionFromEnvBundle = async (groupId?: string, remotePartitionKey?: string) => {
-    const wa = window.hx?.wa;
-    const tg = window.hx?.tg;
-    const isTelegram = activePlatform === "telegram";
-    const importer = isTelegram ? tg?.importPartitionSnapshot : wa?.importPartitionSnapshot;
-    const opener = isTelegram ? tg : wa;
-    const pickBundle = isTelegram ? tg?.pickEnvBundle : wa?.pickEnvBundle;
-    const downloadBundle = isTelegram ? tg?.downloadEnvBundle : wa?.downloadEnvBundle;
-    if (!importer || (!remotePartitionKey && !pickBundle) || (remotePartitionKey && !downloadBundle)) {
-      window.alert("从环境包恢复失败：桌面桥不可用，请重启桌面端");
-      return;
-    }
     setRestoreFromBundleBusy(true);
     try {
-      // 协议号：先下载+peek，得到与「手动选文件」同形的 picked，后续指纹/导入/打开走同一套。
-      const tokenForDownload = apiClient.tokens.getAccess() || undefined;
-      const picked = remotePartitionKey
-        ? await downloadBundle!({
-            remote_partition_random_key: remotePartitionKey,
-            access_token: tokenForDownload,
-            api_base_url: archiveApiBaseUrl()
-          })
-        : await pickBundle!();
-      if (!picked?.ok) {
-        const error = picked && "error" in picked ? picked.error : "pick_failed";
-        const hint =
-          error === "remote_snapshot_not_found"
-            ? "\n请先在源设备对该会话点「查看协议号」完成云端同步后再试。"
-            : error === "missing_access_token"
-              ? "\n登录态失效，请重新登录后再试。"
-              : "";
-        window.alert(`从环境包恢复失败：${error}${hint}`);
-        return;
-      }
-      if ("canceled" in picked && picked.canceled) return;
-      if (!("path" in picked) || !picked.path) {
-        window.alert("从环境包恢复失败：环境包路径无效");
-        return;
-      }
-
-      const fallbackGroupId = envGroups.find((g) => g.isDefault)?.id || envGroups[0]?.id;
-      const targetGroupId =
-        (groupId && envGroups.some((g) => g.id === groupId) ? groupId : null) || fallbackGroupId;
-
-      // 对齐手动导入：包内指纹原样优先；用 createFingerprintConfig 仅补缺省字段，snapshot 以包内为准。
-      const isUsableFingerprint = (fp: unknown): fp is FingerprintConfig =>
-        !!fp && typeof fp === "object" && typeof (fp as FingerprintConfig).os === "string";
-
-      const rawFp =
-        picked.fingerprint && typeof picked.fingerprint === "object"
-          ? (picked.fingerprint as unknown as FingerprintConfig)
-          : null;
-      const fingerprint: FingerprintConfig = isUsableFingerprint(rawFp)
-        ? {
-            ...createFingerprintConfig(),
-            ...rawFp,
-            snapshot: rawFp.snapshot ?? createFingerprintSnapshot()
-          }
-        : createFingerprintConfig();
-
-      const rawProxy =
-        picked.proxy && typeof picked.proxy === "object" ? (picked.proxy as unknown as ProxyConfig) : null;
-      const proxy: ProxyConfig =
-        rawProxy && typeof rawProxy.enabled === "boolean"
-          ? { ...createProxyConfig(), ...rawProxy }
-          : createProxyConfig();
-      // 与手动导入相同：始终用新随机 partition。
-      // protocol_code 只用于从云端查找快照，不作为本机 partition 命名依据。
-      // 若复用旧 partition（hx-whatsapp-AAAA），Chromium Session 仍持有 LevelDB 锁，导入必败。
-      const protocol = createProtocolConfig();
-
-      const result = await launchSession({
+      const result = await runRestoreSessionFromEnvBundle({
         user,
+        platform: activePlatform,
+        groupId,
+        remotePartitionKey,
         sessionEnvs,
-        defaultGroupId: targetGroupId,
-        fingerprint,
-        proxy,
-        protocol,
-        platform: activePlatform
+        envGroups,
+        waitForShellPaint,
+        applyLaunchState: ({ launch, fingerprint, proxy }) => {
+          setSessionEnvs(launch.nextEnvs);
+          setFingerprintConfigs({ ...launch.fingerprintConfigs, [launch.nextEnv.id]: fingerprint });
+          setProxyConfigs({ ...launch.proxyConfigs, [launch.nextEnv.id]: proxy });
+          setProtocolConfigs(launch.protocolConfigs);
+          setPartitionPersistKeys(launch.partitionPersistKeys);
+          ws.setSelectedEnvId(launch.nextEnv.id);
+          resetSessionConfigUi();
+          setRestoreFromBundleBusy(false);
+        }
       });
-
-      let openFingerprint = fingerprint;
-      let openProxy = proxy;
-
-      // 与手动导入相同：只传 source_path，不再走 remote_partition_random_key 分支。
-      const tokenForImport = apiClient.tokens.getAccess() || undefined;
-      const imported = await importer({
-        tenant_id: user.tenant_id,
-        user_id: user.user_id,
-        account_env_id: result.nextEnv.id,
-        partition_persist_key: result.partitionPersistKey,
-        access_token: tokenForImport,
-        api_base_url: archiveApiBaseUrl(),
-        fingerprint: openFingerprint,
-        proxy: openProxy,
-        source_path: picked.path,
-        platform: isTelegram ? "tg" : "wa"
-      });
-      if (!imported?.ok) {
-        const error = imported && "error" in imported ? imported.error : "import_failed";
-        window.alert(`会话已创建，但登录分区导入失败：${error}`);
+      if ("canceled" in result && result.canceled) return;
+      if (!result.ok) {
+        window.alert(result.message);
         return;
       }
-      if ("canceled" in imported && imported.canceled) return;
-
-      const skippedLocal = "skipped" in imported && imported.skipped === true;
-      const idbBytes =
-        imported && "idb_bytes" in imported && typeof imported.idb_bytes === "number"
-          ? imported.idb_bytes
-          : null;
-      // TG 登录态存在 Local Storage（auth_key），IDB 可能合法地很小，不能用 IDB 大小判断导入是否成功。
-      if (!isTelegram && !skippedLocal && idbBytes !== null && idbBytes < 1024) {
-        window.alert(
-          `登录分区导入异常（IndexedDB ${idbBytes} bytes）。请确认导出前已登录成功，并重新导出后再试。`
-        );
-        return;
-      }
-
-      // 与手动导入相同：导入结果指纹/代理写回（包内优先）。
-      const bundleFp = isUsableFingerprint(imported.fingerprint)
-        ? ({ ...(imported.fingerprint as unknown as FingerprintConfig) } as FingerprintConfig)
-        : null;
-      const importedFingerprint = bundleFp
-        ? ({
-            ...createFingerprintConfig(),
-            ...bundleFp,
-            snapshot: bundleFp.snapshot ?? createFingerprintSnapshot()
-          } as FingerprintConfig)
-        : openFingerprint;
-      const importedProxy =
-        imported.proxy && typeof imported.proxy === "object"
-          ? ({ ...createProxyConfig(), ...(imported.proxy as unknown as ProxyConfig) } as ProxyConfig)
-          : openProxy;
-      openFingerprint = importedFingerprint;
-      openProxy = importedProxy;
-      if (!isUsableFingerprint(openFingerprint)) {
-        window.alert(
-          "环境包缺少可用指纹配置。请回到源会话确认指纹已保存后重新导出/上传，再试恢复。"
-        );
-        return;
-      }
-      const nextFingerprintConfigs = { ...result.fingerprintConfigs, [result.nextEnv.id]: openFingerprint };
-      const nextProxyConfigs = { ...result.proxyConfigs, [result.nextEnv.id]: openProxy };
-      saveFingerprintConfig(user, result.nextEnv.id, openFingerprint);
-      saveProxyConfig(user, result.nextEnv.id, openProxy);
-      const persistName = result.partitionPersistKey;
-
-      flushSync(() => {
-        setSessionEnvs(result.nextEnvs);
-        setFingerprintConfigs(nextFingerprintConfigs);
-        setProxyConfigs(nextProxyConfigs);
-        setProtocolConfigs(result.protocolConfigs);
-        setPartitionPersistKeys(result.partitionPersistKeys);
-        ws.setSelectedEnvId(result.nextEnv.id);
-        resetSessionConfigUi();
-        setRestoreFromBundleBusy(false);
-      });
-      await waitForShellPaint();
-      opener?.setVisible?.(true);
-
-      await new Promise<void>((resolve) => window.setTimeout(resolve, isTelegram ? 2000 : 500));
-
-      const token = apiClient.tokens.getAccess() || undefined;
-      const opened = await opener!.openEnvironment({
-        tenant_id: user.tenant_id,
-        user_id: user.user_id,
-        role: user.role,
-        account_env_id: result.nextEnv.id,
-        partition_persist_key: persistName,
-        access_token: token,
-        api_base_url: archiveApiBaseUrl(),
-        fingerprint: openFingerprint,
-        proxy: openProxy
-      });
-      opener?.setVisible?.(true);
-      await waitForShellPaint();
-
-      // 与手动导入相同：WA 恢复后硬刷一次。
-      if (
-        !isTelegram &&
-        !skippedLocal &&
-        opened &&
-        (!(typeof opened === "object" && "opened" in opened) || opened.opened)
-      ) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
-        void opener?.reload?.();
-        await waitForShellPaint();
-      }
-
-      const platformLabel = isTelegram ? "Telegram" : "WhatsApp";
-      const okMsg =
-        idbBytes !== null
-          ? `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
-          : `已${remotePartitionKey ? "从远端环境包" : "从环境包"}恢复。`;
-      if (!opened || (typeof opened === "object" && "opened" in opened && !opened.opened)) {
-        window.alert(`${okMsg}\n但 ${platformLabel} 视图打开失败，请点侧栏该会话或「重新加载」。`);
-      } else {
-        window.setTimeout(() => window.alert(okMsg), 0);
-      }
+      window.setTimeout(() => window.alert(result.message), 0);
     } catch (error) {
       window.alert(fingerprintSaveFailureMessage(error, "环境包恢复未完成"));
     } finally {
