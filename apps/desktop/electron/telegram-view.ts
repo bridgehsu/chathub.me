@@ -21,7 +21,13 @@ import {
   TG_VIEWPORT_SETTLE_JS,
   buildTgViewportSettleJs
 } from "./tg-wide-layout";
-import { TG_UI_PROBE_JS, TG_DOM_DUMP_JS } from "./tg-adapter";
+import {
+  TG_UI_PROBE_JS,
+  TG_DOM_DUMP_JS,
+  TG_QR_MARK_SELECTOR,
+  TG_AUTH_ROOT_SELECTOR,
+  shouldApplyTgBlankShellFix
+} from "./tg-adapter";
 import { partitionTelegramLocalAuthReady } from "./partition-snapshot-tg.js";
 import {
   buildTgApplyTranslationResultsInjection,
@@ -97,6 +103,8 @@ type CachedTgView = {
   detachedFromHierarchy?: boolean;
   /** 最近一次探测到的登录态（用于状态展示/诊断） */
   sessionReady?: boolean;
+  /** 本视图生命周期内见过扫码 UI：此后禁止白壳急救（防 QR 闪一下被拆掉） */
+  loginUiLatched?: boolean;
   /** 布局策略版本；变更时硬刷以清掉 insertCSS 残留 */
   layoutEpoch?: string;
   /** 最近一次 insertCSS 的 key，便于替换而不是叠加 */
@@ -1009,9 +1017,15 @@ async function createTelegramView(
         }
         void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
           const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
+          if (p.hasQrCanvas || p.hasVisibleQr || p.loginUiActive) {
+            entry.loginUiLatched = true;
+            entry.sessionReady = false;
+            return;
+          }
           if (!p.sessionReady) return;
           clearLoginWatch();
           entry.sessionReady = true;
+          entry.loginUiLatched = false;
           depsRef?.diagLog("tg_login_completed_enable_safety", {
             tick: ticks,
             hasChatlist: Boolean(p.hasChatlist),
@@ -1077,15 +1091,26 @@ async function createTelegramView(
         );
       void wc.executeJavaScript(TG_UI_PROBE_JS, true).then(async (probe: unknown) => {
         const p = probe && typeof probe === "object" ? (probe as Record<string, unknown>) : {};
-        entry.sessionReady = Boolean(p.sessionReady);
+        if (p.hasQrCanvas || p.hasVisibleQr || p.loginUiActive) {
+          entry.loginUiLatched = true;
+          entry.sessionReady = false;
+        } else {
+          entry.sessionReady = Boolean(p.sessionReady);
+          if (p.sessionReady && p.hasChatlist) entry.loginUiLatched = false;
+        }
         depsRef?.diagLog("tg_ui_probe", {
           loginLikely: Boolean(p.loginLikely),
           sessionReady: Boolean(p.sessionReady),
           hasChatlist: Boolean(p.hasChatlist),
           hasBubbles: Boolean(p.hasBubbles),
           hasQr: Boolean(p.hasQr),
+          has_qr_canvas: Boolean(p.hasQrCanvas),
+          has_visible_qr: Boolean(p.hasVisibleQr),
+          login_ui_active: Boolean(p.loginUiActive),
+          login_ui_latched: Boolean(entry.loginUiLatched),
           hasPageChats: Boolean(p.hasPageChats),
           hasAuthPages: Boolean(p.hasAuthPages),
+          body_has_auth_class: Boolean(p.bodyHasAuthClass),
           ls_len: typeof p.lsLen === "number" ? p.lsLen : -1,
           ls_auth: Boolean(p.lsAuth),
           auth_hydrated: Boolean(p.authHydrated),
@@ -1112,16 +1137,46 @@ async function createTelegramView(
         // 已登录但白壳：#page-chats display:none + has-auth-pages + 透明底 + 全屏 overlay。
         // --vh 在 tweb 是「1% 视口高」，绝不能写成整高。
         // body 可能仅有 toast（如「读取媒体失败」），不能要求 bodyTextLen===0。
-        const pageW = typeof p.pageW === "number" ? p.pageW : -1;
-        const pageDisp =
-          typeof p.pageDisplay === "string" ? p.pageDisplay.toLowerCase() : "";
-        const blankShellLikely =
-          Boolean(p.lsAuth) &&
-          Boolean(p.hasPageChats) &&
-          !p.hasChatlist &&
-          !p.sessionReady &&
-          (pageW <= 0 || pageDisp.includes("none"));
+        // 硬约束：loginUiActive / 扫码文案 / auth-flow-root 时绝不急救（日志已证实会拆掉 QR）。
+        const blankShellLikely = shouldApplyTgBlankShellFix(p, {
+          loginUiLatched: Boolean(entry.loginUiLatched)
+        });
         if (blankShellLikely && !wc.isDestroyed()) {
+          // 多等一会：authStateSignQr 常晚于 finish_load；见到登录 UI 则闩锁并跳过急救。
+          // 协议号恢复白壳无登录文案 / auth-flow，延迟后仍会急救。
+          await new Promise<void>((resolve) => setTimeout(resolve, 1200));
+          if (wc.isDestroyed() || currentTgEnvironmentHash !== environmentHash) return;
+          let allowBlankFix = !entry.loginUiLatched;
+          try {
+            const probeQr = await wc.executeJavaScript(TG_UI_PROBE_JS, true);
+            const pq =
+              probeQr && typeof probeQr === "object" ? (probeQr as Record<string, unknown>) : {};
+            if (pq.hasQrCanvas || pq.hasVisibleQr || pq.loginUiActive) {
+              entry.loginUiLatched = true;
+              entry.sessionReady = false;
+              allowBlankFix = false;
+            }
+            if (pq.sessionReady && !entry.loginUiLatched) {
+              allowBlankFix = false;
+              entry.sessionReady = true;
+              await alignTelegramUiAfterSessionReady(entry, "blank_shell_skip_ready");
+              await enablePostLoginSafetyIfNeeded("blank_shell_skip_ready");
+            }
+            if (!allowBlankFix) {
+              depsRef?.diagLog("tg_blank_shell_skipped_for_login", {
+                has_qr_canvas: Boolean(pq.hasQrCanvas),
+                has_visible_qr: Boolean(pq.hasVisibleQr),
+                login_ui_active: Boolean(pq.loginUiActive),
+                sessionReady: Boolean(pq.sessionReady),
+                login_ui_latched: Boolean(entry.loginUiLatched),
+                body_len: typeof pq.bodyTextLen === "number" ? pq.bodyTextLen : -1,
+                no_chat_text_logged: true
+              });
+            }
+          } catch {
+            /* ignore — 仍按原空白壳尝试急救 */
+          }
+          if (allowBlankFix && !entry.loginUiLatched) {
           depsRef?.diagLog("tg_blank_shell_detected", {
             win_w: typeof p.winW === "number" ? p.winW : -1,
             win_h: typeof p.winH === "number" ? p.winH : -1,
@@ -1173,6 +1228,23 @@ async function createTelegramView(
             .executeJavaScript(
               `(() => {
                 try {
+                  // 急救前再挡一次：扫码/登录 UI 已挂则绝不改 auth / page-chats
+                  if (document.querySelector(${JSON.stringify(TG_QR_MARK_SELECTOR)})) {
+                    return { aborted: true, reason: "qr_mark_present" };
+                  }
+                  var authRoot = document.querySelector(${JSON.stringify(TG_AUTH_ROOT_SELECTOR)});
+                  var authVis = false;
+                  try {
+                    if (authRoot) {
+                      var ar = authRoot.getBoundingClientRect();
+                      authVis = ar.width > 8 && ar.height > 8;
+                    }
+                  } catch (eAv) {}
+                  var bodyTxt = (document.body && (document.body.innerText || "").trim()) || "";
+                  var loginCopy = /qr\\s*code|log\\s*in by qr|scan with telegram|打开\\s*telegram|扫码登录|登录电报/i.test(bodyTxt);
+                  if (authVis || loginCopy) {
+                    return { aborted: true, reason: "login_ui_active", body_len: bodyTxt.length, auth_vis: authVis };
+                  }
                   var w = window.innerWidth || 1024;
                   var h = window.innerHeight || 768;
                   var vhUnit = Math.max(1, h / 100);
@@ -1263,6 +1335,13 @@ async function createTelegramView(
             )
             .then(async (r: unknown) => {
               const o = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
+              if (o.aborted === true) {
+                depsRef?.diagLog("tg_blank_shell_aborted", {
+                  reason: typeof o.reason === "string" ? o.reason.slice(0, 40) : "unknown",
+                  no_chat_text_logged: true
+                });
+                return;
+              }
               depsRef?.diagLog("tg_blank_shell_resize", {
                 col_left_w: typeof p.colLeftW === "number" ? p.colLeftW : -1,
                 col_left_h: typeof p.colLeftH === "number" ? p.colLeftH : -1,
@@ -1308,11 +1387,12 @@ async function createTelegramView(
               }
             })
             .catch(() => undefined);
+          } // allowBlankFix
         }
         if (p.sessionReady && currentTgEnvironmentHash === environmentHash) {
           await alignTelegramUiAfterSessionReady(entry, "did_finish_load");
           await enablePostLoginSafetyIfNeeded("did_finish_load");
-        } else {
+        } else if (!entry.sessionReady) {
           scheduleLoginWatch();
         }
         // 登录页也要刷新状态（扫码页正常显示）

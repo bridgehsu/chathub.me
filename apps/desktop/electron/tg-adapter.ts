@@ -246,13 +246,77 @@ export function resolveTgMessageId(bubble: Element): string {
   return `tg_fp_${("00000000" + h.toString(16)).slice(-8)}`;
 }
 
+/** 是否应对「已登录白壳」做急救（协议号恢复可用；真实扫码/登录文案出现则必须为 false） */
+export function shouldApplyTgBlankShellFix(
+  probe: {
+    lsAuth?: unknown;
+    hasPageChats?: unknown;
+    hasChatlist?: unknown;
+    sessionReady?: unknown;
+    hasQrCanvas?: unknown;
+    hasVisibleQr?: unknown;
+    loginUiActive?: unknown;
+    pageW?: unknown;
+    pageDisplay?: unknown;
+  },
+  opts?: { loginUiLatched?: boolean }
+): boolean {
+  if (opts?.loginUiLatched) return false;
+  if (probe.loginUiActive || probe.hasQrCanvas || probe.hasVisibleQr) return false;
+  const pageW = typeof probe.pageW === "number" ? probe.pageW : -1;
+  const pageDisp =
+    typeof probe.pageDisplay === "string" ? probe.pageDisplay.toLowerCase() : "";
+  return (
+    Boolean(probe.lsAuth) &&
+    Boolean(probe.hasPageChats) &&
+    !probe.hasChatlist &&
+    !probe.sessionReady &&
+    (pageW <= 0 || pageDisp.includes("none"))
+  );
+}
+
+/** 注入脚本内共用：识别 tweb 扫码控件（.qr-container+svg 常见；勿用 #auth-pages svg，图标会误伤白壳急救） */
+export const TG_QR_MARK_SELECTOR =
+  '.qr-canvas, canvas.qr-canvas, .auth-image, .qr-container, .qr-canvas-container, .qr-container canvas, .qr-container svg, canvas[class*="qr"], svg[class*="qr"]';
+
+/** 新版 tweb 登录根（日志 body_children 可见 auth-flow-root） */
+export const TG_AUTH_ROOT_SELECTOR =
+  "#auth-pages, .auth-pages, .page-sign, #auth-flow-root, .auth-flow-root, [class*='auth-flow']";
+
 /** 登录态探针（含 localStorage / 壳层信号，便于区分「未登录」与「白壳未挂载」） */
 export const TG_UI_PROBE_JS = `(() => {
+  const isVisibleEl = (el) => {
+    if (!el) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 8 && r.height > 8)) return false;
+      const s = window.getComputedStyle(el);
+      if (!s) return true;
+      if (s.display === "none" || s.visibility === "hidden") return false;
+      if (Number(s.opacity) === 0) return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
   const chatlist = document.querySelector(".chatlist, #column-left .chatlist-chat, .chatlist-chat, .ChatList");
   const bubbles = document.querySelector(".bubbles, .bubbles-inner, #column-center .bubbles");
-  const qr = document.querySelector(".qr-canvas, canvas.qr-canvas, .auth-image, .auth-pages");
+  // 宽匹配：DOM 可能残留 .auth-pages；不能单凭存在判「正在扫码」
+  const qr = document.querySelector(".qr-canvas, canvas.qr-canvas, .auth-image, .auth-pages, .qr-container, .auth-flow-root");
+  // 真实扫码控件（tweb 常用 .qr-container+svg，不只 .qr-canvas）。协议号恢复白壳通常无此节点。
+  const qrMarks = document.querySelectorAll(${JSON.stringify(TG_QR_MARK_SELECTOR)});
+  let hasQrCanvas = qrMarks.length > 0;
+  let hasVisibleQr = false;
+  for (let qi = 0; qi < qrMarks.length; qi++) {
+    if (isVisibleEl(qrMarks[qi])) { hasVisibleQr = true; break; }
+  }
+  if (!hasVisibleQr) {
+    const qrWrap = document.querySelector(".qr-container, .qr-canvas-container");
+    if (isVisibleEl(qrWrap)) { hasVisibleQr = true; hasQrCanvas = true; }
+  }
   const input = document.querySelector(".chat-input, .input-message-container, #editable-message-text, .input-message-input");
   const pageChats = document.querySelector("#page-chats, .page-chats, #main-columns");
+  const authRoot = document.querySelector(${JSON.stringify(TG_AUTH_ROOT_SELECTOR)});
   const authPages = document.querySelector("#auth-pages, .auth-pages, .page-sign");
   const bubbleCount = document.querySelectorAll(".bubble[data-mid], .bubbles .bubble").length;
   let lsLen = -1;
@@ -262,7 +326,8 @@ export const TG_UI_PROBE_JS = `(() => {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i) || "";
       const v = localStorage.getItem(k) || "";
-      if (k.includes("account") || k.includes("user_auth") || v.includes("auth_key")) {
+      // 仅认真正 auth_key；number_of_accounts / account1 空壳会误伤踢会话后的扫码页
+      if (v.includes("auth_key") || k.includes("user_auth")) {
         lsAuth = true;
         break;
       }
@@ -270,7 +335,17 @@ export const TG_UI_PROBE_JS = `(() => {
   } catch (e) {
     lsLen = -2;
   }
-  const bodyTextLen = (document.body && (document.body.innerText || "").trim().length) || 0;
+  const bodyText = (document.body && (document.body.innerText || "").trim()) || "";
+  const bodyTextLen = bodyText.length;
+  const bodyHasAuthClass = !!(document.body && document.body.classList.contains("has-auth-pages"));
+  // 真实扫码登录：有登录文案 / 可见 auth 根。协议号白壳通常 body_text≈0 且 auth 未挂。
+  const loginCopy = /qr\\s*code|log\\s*in by qr|scan with telegram|打开\\s*telegram|扫码登录|登录电报/i.test(bodyText);
+  const loginUiActive =
+    hasVisibleQr ||
+    hasQrCanvas ||
+    isVisibleEl(authRoot) ||
+    (bodyHasAuthClass && loginCopy) ||
+    (loginCopy && bodyTextLen > 40);
   let colLeftW = -1;
   let colLeftH = -1;
   let pageW = -1;
@@ -299,17 +374,23 @@ export const TG_UI_PROBE_JS = `(() => {
   } catch (e) {}
   const preloader = document.querySelector(".preloader, .progress, .Loading, .loading");
   // managers 已灌库但未挂 .chatlist 时：authHydrated=true，但 sessionReady 仍要求可见 UI
-  const authHydrated = lsAuth && !!pageChats && !qr;
+  const authHydrated = lsAuth && !!pageChats && !hasQrCanvas && !hasVisibleQr && !loginUiActive;
+  // 扫码页时 DOM 可能仍残留 chatlist/input；登录 UI 激活则不算 sessionReady
+  const sessionReady = !!(chatlist || bubbles || input) && !hasQrCanvas && !hasVisibleQr && !loginUiActive;
   return {
-    loginLikely: !chatlist && !!qr,
-    sessionReady: !!(chatlist || bubbles || input),
+    loginLikely: loginUiActive || (!chatlist && (!!qr || hasVisibleQr || hasQrCanvas)),
+    sessionReady: sessionReady,
     hasChatlist: !!chatlist,
     hasBubbles: !!bubbles,
     bubbleCount: bubbleCount,
     hasInput: !!input,
     hasQr: !!qr,
+    hasQrCanvas: hasQrCanvas,
+    hasVisibleQr: hasVisibleQr,
+    loginUiActive: loginUiActive,
     hasPageChats: !!pageChats,
-    hasAuthPages: !!authPages,
+    hasAuthPages: !!(authPages || authRoot),
+    bodyHasAuthClass: bodyHasAuthClass,
     lsLen: lsLen,
     lsAuth: lsAuth,
     authHydrated: authHydrated,
@@ -371,7 +452,9 @@ export const TG_DOM_DUMP_JS = `(() => {
   var main = document.getElementById("main-columns");
   var left = document.getElementById("column-left");
   var center = document.getElementById("column-center");
-  var auth = document.getElementById("auth-pages") || document.querySelector(".auth-pages,.page-sign");
+  var auth = document.getElementById("auth-pages")
+    || document.getElementById("auth-flow-root")
+    || document.querySelector(".auth-pages,.page-sign,.auth-flow-root,[class*='auth-flow']");
   var pageR = rect(page);
   var mainR = rect(main);
   var leftR = rect(left);
