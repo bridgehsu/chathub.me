@@ -534,10 +534,38 @@ function stopTakeoverWatch(reason?: string): void {
   if (reason) diagLog("takeover_watch_stopped", { reason, no_chat_text_logged: true });
 }
 
+let lastWaMaskDiagKey = "";
+let lastTgMaskDiagKey = "";
+
+function logTakeoverMaskTick(platform: "wa" | "tg", result: unknown): void {
+  if (!result || typeof result !== "object") return;
+  const r = result as Record<string, unknown>;
+  const shown = r.shown === true;
+  const reason = typeof r.reason === "string" ? r.reason.slice(0, 40) : "";
+  const role = typeof r.role === "string" ? r.role.slice(0, 16) : "";
+  const key = `${shown ? 1 : 0}|${reason}|${role}|${takeoverMaskTargets.length}`;
+  if (platform === "wa") {
+    if (key === lastWaMaskDiagKey) return;
+    lastWaMaskDiagKey = key;
+  } else {
+    if (key === lastTgMaskDiagKey) return;
+    lastTgMaskDiagKey = key;
+  }
+  diagLog(platform === "wa" ? "wa_takeover_mask_tick" : "tg_takeover_mask_tick", {
+    shown,
+    reason,
+    role,
+    targets: takeoverMaskTargets.length,
+    ok: r.ok !== false,
+    no_chat_text_logged: true
+  });
+}
+
 async function applyTakeoverMaskToWc(wc: WebContents | null | undefined): Promise<void> {
   if (!wc || wc.isDestroyed()) return;
   try {
-    await wc.executeJavaScript(buildTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+    const result = await wc.executeJavaScript(buildTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+    logTakeoverMaskTick("wa", result);
   } catch {
     /* ignore */
   }
@@ -546,7 +574,8 @@ async function applyTakeoverMaskToWc(wc: WebContents | null | undefined): Promis
 async function applyTgTakeoverMaskToWc(wc: WebContents | null | undefined): Promise<void> {
   if (!wc || wc.isDestroyed()) return;
   try {
-    await wc.executeJavaScript(buildTgTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+    const result = await wc.executeJavaScript(buildTgTakeoverMaskApplyInjection(takeoverMaskTargets), true);
+    logTakeoverMaskTick("tg", result);
   } catch {
     /* ignore */
   }

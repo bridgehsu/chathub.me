@@ -18,6 +18,40 @@ export interface TakeoverMaskTarget {
   session_id?: string;
 }
 
+/** 供单测：归一化 WA JID，消掉 @c.us / @s.whatsapp.net / @lid 等差异 */
+export function normalizeWaConversationId(raw: unknown): string {
+  let s = String(raw == null ? "" : raw).trim().toLowerCase();
+  if (!s) return "";
+  s = s.replace(/^whatsapp:/i, "").trim();
+  if (!s.includes("@")) {
+    if (/^\d{5,}$/.test(s)) return `${s}@c.us`;
+    return s;
+  }
+  const [user, server = ""] = s.split("@");
+  if (!user) return s;
+  if (server === "s.whatsapp.net" || server === "c.us") return `${user}@c.us`;
+  if (server === "g.us") return `${user}@g.us`;
+  if (server === "lid") return `${user}@lid`;
+  return `${user}@${server}`;
+}
+
+/** 供单测：比较两个 WA conversation id（含仅 user 部分相同） */
+export function waConversationIdsEqual(a: unknown, b: unknown): boolean {
+  const na = normalizeWaConversationId(a);
+  const nb = normalizeWaConversationId(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ua = na.split("@")[0] || "";
+  const ub = nb.split("@")[0] || "";
+  if (ua && ub && ua === ub) {
+    const sa = na.split("@")[1] || "";
+    const sb = nb.split("@")[1] || "";
+    // @c.us ↔ 裸号；@lid 与 @c.us 不同账号体系，不互认
+    if ((sa === "c.us" || !sa) && (sb === "c.us" || !sb)) return true;
+  }
+  return false;
+}
+
 export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): string {
   const payload = JSON.stringify(targets);
   return `
@@ -30,6 +64,38 @@ export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): 
   const STYLE_ID = "hx-takeover-mask-style";
   const store = w[STORE] || (w[STORE] = { targets: [], installed: false, lastKey: "" });
   store.targets = Array.isArray(targets) ? targets : [];
+
+  const normalizeWaId = (raw) => {
+    let s = String(raw == null ? "" : raw).trim().toLowerCase();
+    if (!s) return "";
+    s = s.replace(/^whatsapp:/i, "").trim();
+    if (!s.includes("@")) {
+      if (/^\\d{5,}$/.test(s)) return s + "@c.us";
+      return s;
+    }
+    const parts = s.split("@");
+    const user = parts[0] || "";
+    const server = parts[1] || "";
+    if (!user) return s;
+    if (server === "s.whatsapp.net" || server === "c.us") return user + "@c.us";
+    if (server === "g.us") return user + "@g.us";
+    if (server === "lid") return user + "@lid";
+    return user + "@" + server;
+  };
+  const waIdsEqual = (a, b) => {
+    const na = normalizeWaId(a);
+    const nb = normalizeWaId(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const ua = na.split("@")[0] || "";
+    const ub = nb.split("@")[0] || "";
+    if (ua && ub && ua === ub) {
+      const sa = na.split("@")[1] || "";
+      const sb = nb.split("@")[1] || "";
+      if ((sa === "c.us" || !sa) && (sb === "c.us" || !sb)) return true;
+    }
+    return false;
+  };
 
   const serializedId = (value) => {
     if (!value) return "";
@@ -148,17 +214,17 @@ export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): 
     }
     let match = null;
     for (let i = 0; i < list.length; i++) {
-      if (list[i] && list[i].conversation_id === conversationId) {
-        match = list[i];
-        break;
-      }
+      const t = list[i];
+      if (!t) continue;
+      if (waIdsEqual(t.conversation_id, conversationId)) { match = t; break; }
+      if (t.peer_account && waIdsEqual(t.peer_account, conversationId)) { match = t; break; }
     }
     if (!match) {
       removeOverlay();
       removeBanner();
       lockComposer(false);
       store.lastKey = conversationId + "|none";
-      return { ok: true, shown: false, conversation_id: conversationId };
+      return { ok: true, shown: false, reason: "no_match", id_len: String(conversationId).length };
     }
     const role = match.role === "admin" ? "admin" : "target";
     const key = conversationId + "|" + role + "|" + (match.session_id || "");
