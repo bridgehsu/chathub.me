@@ -49,11 +49,17 @@ function friendlyError(error: unknown): string {
   return "发生未知错误。";
 }
 
-async function closeWhatsAppEnvironment(reason: string): Promise<void> {
+/** 登出 / 401：对称关闭 WA + TG 原生视图（TG 无 envId = 销毁全部缓存）。 */
+async function closeNativeImEnvironments(reason: string): Promise<void> {
   try {
     await window.hx?.wa?.closeEnvironment(reason);
   } catch {
     // HX auth state must still clear even if the native WhatsApp container is already gone.
+  }
+  try {
+    await window.hx?.tg?.closeEnvironment?.({});
+  } catch {
+    // TG 桥未就绪或不存在时忽略。
   }
 }
 
@@ -69,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     apiClient.onNetworkStatus = setBackendOnline;
     apiClient.onUnauthorized = () => {
       apiClient.tokens.clear();
-      void closeWhatsAppEnvironment("auth_unauthorized");
+      void closeNativeImEnvironments("auth_unauthorized");
       setUser(null);
       setStatus("anonymous");
       setError("登录态已失效，请重新登录。");
@@ -116,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!alive) return;
         if (me.status && me.status !== "active") {
           apiClient.tokens.clear();
-          void closeWhatsAppEnvironment("account_disabled");
+          void closeNativeImEnvironments("account_disabled");
           setUser(null);
           setStatus("anonymous");
           setError("账号已停用，请联系管理员。");
@@ -127,7 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // 401 unauthorized / ACCOUNT_DISABLED → 清会话回登录
         if (err instanceof ApiError && (err.code === "unauthorized" || err.status === 401)) {
           apiClient.tokens.clear();
-          void closeWhatsAppEnvironment("account_disabled");
+          void closeNativeImEnvironments("account_disabled");
           setUser(null);
           setStatus("anonymous");
           setError(err.message || "账号已停用，请重新登录。");
@@ -174,7 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }).then(setAuditStatus);
         } else {
           apiClient.tokens.clear();
-          void closeWhatsAppEnvironment("auth_restore_failed");
+          void closeNativeImEnvironments("auth_restore_failed");
           setStatus("anonymous");
         }
       }
@@ -237,7 +243,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Logout must clear HX auth state even if backend is unavailable.
     }
-    await closeWhatsAppEnvironment("hx_logout");
+    await closeNativeImEnvironments("hx_logout");
     apiClient.tokens.clear();
     setUser(null);
     setStatus("anonymous");

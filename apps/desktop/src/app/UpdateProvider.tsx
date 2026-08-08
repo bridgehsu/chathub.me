@@ -24,6 +24,11 @@ async function closeWhatsAppForForceUpdate(): Promise<void> {
   } catch {
     /* ignore */
   }
+  try {
+    await window.hx?.tg?.closeEnvironment?.({});
+  } catch {
+    /* ignore */
+  }
 }
 
 export function UpdateProvider({ children }: { children: ReactNode }) {

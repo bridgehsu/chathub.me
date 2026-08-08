@@ -1755,24 +1755,46 @@ export function reloadTelegram(): { ok: boolean; error?: string; needs_reopen?: 
   }
 }
 
+/**
+ * 销毁全部缓存 TG WebContentsView（登出 / 强制更新等）。
+ * 对齐 WA closeAllWhatsAppViews：无 accountEnvId 时不应只关「当前」而留下指纹缓存残影。
+ */
+export function closeAllTelegramEnvironments(reason = "close_all"): { ok: boolean } {
+  const count = cachedTgViews.size;
+  for (const entry of [...cachedTgViews.values()]) {
+    try {
+      destroyCachedTgView(entry);
+    } catch {
+      /* ignore */
+    }
+  }
+  cachedTgViews.clear();
+  setCurrentTgView(null);
+  currentTgAccountEnvId = null;
+  tgViewDesiredVisible = false;
+  lastGoodTgBounds = null;
+  pendingTgBounds = null;
+  tgBoundsEpoch += 1;
+  sendTgStatus("disabled");
+  depsRef?.diagLog("tg_environments_closed", {
+    reason,
+    closed_count: count,
+    no_chat_text_logged: true
+  });
+  return { ok: true };
+}
+
 export function closeTelegramEnvironment(accountEnvId?: string): { ok: boolean } {
+  // 无 envId：彻底登出语义（关全部缓存，含指纹环境）
+  if (!accountEnvId) {
+    return closeAllTelegramEnvironments("close_environment");
+  }
   let closedCurrent = false;
-  if (accountEnvId) {
-    for (const entry of [...cachedTgViews.values()]) {
-      if (entry.accountEnvId !== accountEnvId) continue;
-      const wasCurrent = currentTgEnvironmentHash === entry.environmentHash || tgView === entry.view;
-      destroyCachedTgView(entry);
-      if (wasCurrent) closedCurrent = true;
-    }
-  } else if (currentTgEnvironmentHash) {
-    const entry = cachedTgViews.get(currentTgEnvironmentHash);
-    if (entry) {
-      destroyCachedTgView(entry);
-      closedCurrent = true;
-    } else {
-      setCurrentTgView(null);
-      closedCurrent = true;
-    }
+  for (const entry of [...cachedTgViews.values()]) {
+    if (entry.accountEnvId !== accountEnvId) continue;
+    const wasCurrent = currentTgEnvironmentHash === entry.environmentHash || tgView === entry.view;
+    destroyCachedTgView(entry);
+    if (wasCurrent) closedCurrent = true;
   }
   if (closedCurrent) {
     tgViewDesiredVisible = false;

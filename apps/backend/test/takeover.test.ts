@@ -124,6 +124,26 @@ describe("MVP8 管理员接管", () => {
     expect((await app.inject({ method: "GET", url: "/takeover/state/me", headers: auth(tok.a1) })).json().data.taken_over).toBe(false);
   });
 
+  it("TG 心跳：会话数 >200 仍可被接受（避免接管侧长期离线）", async () => {
+    const chats = Array.from({ length: 250 }, (_, i) => ({
+      conversation_id: `tg:chat:${i}`,
+      chat_type: i % 2 === 0 ? "direct" : "group",
+      peer_name: `peer-${i}`
+    }));
+    const res = await app.inject({
+      method: "POST",
+      url: "/presence/tg/heartbeat",
+      headers: auth(tok.a1),
+      payload: {
+        fingerprint: "fp-tg-heartbeat",
+        tg_accounts: [{ env_id: "env-tg-1", self_account: "tg:12345", chats }]
+      }
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().ok).toBe(true);
+    expect(res.json().data.accepted).toBeGreaterThan(200);
+  });
+
   it("WS 推送：接管/解除实时到达被接管客服", async () => {
     const a1c = await connect(tok.a1);
     await a1c.waitFor((e) => e.event === "im.ready");

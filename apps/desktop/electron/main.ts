@@ -75,6 +75,7 @@ import {
   getTelegramStatus,
   reloadTelegram,
   closeTelegramEnvironment,
+  closeAllTelegramEnvironments,
   hideAllTelegramViews,
   normalizeTelegramEnvironmentPayload,
   listCachedTelegramEnvironments,
@@ -1050,20 +1051,36 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       return;
     }
     const chatsRaw = Array.isArray(raw.chats) ? raw.chats : [];
-    const chats = chatsRaw.map((c) => {
-      const name = typeof c?.peer_name === "string" ? c.peer_name.trim() : "";
-      const bad =
-        !name ||
-        name === "[object Promise]" ||
-        name === "[object Object]" ||
-        name === "[object Undefined]";
-      return {
-        conversation_id: String(c?.conversation_id || ""),
-        chat_type: c?.chat_type === "group" ? ("group" as const) : ("direct" as const),
-        peer_account: typeof c?.peer_account === "string" ? c.peer_account : undefined,
-        peer_name: bad ? undefined : name.slice(0, 120)
-      };
-    }).filter((c) => c.conversation_id);
+    // 与后端 presenceAccountSchema.chats.max 对齐；超限整包 400 → 管理端长期离线/无会话
+    const TG_PRESENCE_MAX_CHATS = 500;
+    let chats = chatsRaw
+      .map((c) => {
+        const name = typeof c?.peer_name === "string" ? c.peer_name.trim() : "";
+        const bad =
+          !name ||
+          name === "[object Promise]" ||
+          name === "[object Object]" ||
+          name === "[object Undefined]";
+        return {
+          conversation_id: String(c?.conversation_id || ""),
+          chat_type: c?.chat_type === "group" ? ("group" as const) : ("direct" as const),
+          peer_account: typeof c?.peer_account === "string" ? c.peer_account : undefined,
+          peer_name: bad ? undefined : name.slice(0, 120)
+        };
+      })
+      .filter((c) => c.conversation_id);
+    if (chats.length > TG_PRESENCE_MAX_CHATS) {
+      const before = chats.length;
+      const named = chats.filter((c) => !!c.peer_name);
+      const rest = chats.filter((c) => !c.peer_name);
+      chats = [...named, ...rest].slice(0, TG_PRESENCE_MAX_CHATS);
+      diagLog("tg_presence_chats_truncated", {
+        before,
+        after: chats.length,
+        max: TG_PRESENCE_MAX_CHATS,
+        no_chat_text_logged: true
+      });
+    }
     const body = {
       fingerprint: deviceFingerprint(),
       tg_accounts: [
@@ -1104,11 +1121,20 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
       });
     }
     if (!res.ok) {
+      let errorCode = "";
+      try {
+        const errBody = (await res.json()) as { error?: unknown };
+        if (typeof errBody?.error === "string") errorCode = errBody.error.slice(0, 64);
+      } catch {
+        /* ignore */
+      }
       diagLog("tg_presence_heartbeat_http_error", {
         status: res.status,
         via,
+        error: errorCode,
         self_prefix: String(raw.self_account || "").slice(0, 8),
         chat_count: body.tg_accounts[0]?.chats?.length ?? 0,
+        chat_raw: chatsRaw.length,
         no_chat_text_logged: true
       });
       if (res.status === 401) {
@@ -1149,6 +1175,78 @@ async function tickTgPresenceHeartbeat(): Promise<void> {
   } finally {
     tgPresenceHeartbeatInFlight = false;
   }
+}
+
+function stopTgPresenceHeartbeat(reason?: string): void {
+  if (tgPresenceHeartbeatTimer) {
+    clearInterval(tgPresenceHeartbeatTimer);
+    tgPresenceHeartbeatTimer = null;
+  }
+  tgPresenceHeartbeatConfig = null;
+  tgPresenceHeartbeatInFlight = false;
+  if (reason) {
+    diagLog("tg_presence_heartbeat_stopped", { reason, no_chat_text_logged: true });
+  }
+}
+
+async function flushTgPresenceOffline(
+  reason: string,
+  opts?: { envId?: string; accessToken?: string; baseUrl?: string }
+): Promise<void> {
+  const token = (opts?.accessToken || tgPresenceHeartbeatConfig?.accessToken || backendAccessToken || "").trim();
+  const base = (opts?.baseUrl || tgPresenceHeartbeatConfig?.baseUrl || backendBaseUrl()).replace(/\/+$/, "");
+  if (!token) {
+    diagLog("tg_presence_offline_skip", { reason, cause: "no_token", no_chat_text_logged: true });
+    return;
+  }
+  const body: Record<string, string> = { reason, fingerprint: deviceFingerprint() };
+  if (opts?.envId) body.env_id = opts.envId;
+  try {
+    const res = await fetch(`${base}/presence/tg/offline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      keepalive: true
+    });
+    diagLog("tg_presence_offline_ok", {
+      reason,
+      status: res.status,
+      env_id: opts?.envId || "",
+      no_chat_text_logged: true
+    });
+  } catch (e) {
+    diagLog("tg_presence_offline_error", {
+      reason,
+      error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
+      no_chat_text_logged: true
+    });
+  }
+}
+
+/** 停止 TG 心跳并视原因上报离线（不碰 WA 心跳 / takeover watch）。 */
+async function stopTgPresenceHeartbeatAndFlush(
+  reason: string,
+  opts?: { envId?: string; flush?: boolean }
+): Promise<void> {
+  const cfg = tgPresenceHeartbeatConfig;
+  const flush =
+    opts?.flush !== undefined
+      ? opts.flush
+      : reason === "tg_environments_closed" ||
+        reason === "tg_environment_closed" ||
+        reason === "hx_logout" ||
+        reason === "client_quit";
+  if (flush && cfg) {
+    await flushTgPresenceOffline(reason, {
+      envId: opts?.envId,
+      accessToken: cfg.accessToken,
+      baseUrl: cfg.baseUrl
+    });
+  }
+  stopTgPresenceHeartbeat(reason);
 }
 
 function startTgPresenceHeartbeat(input: {
@@ -3841,8 +3939,35 @@ function registerIpc(): void {
   });
   ipcMain.handle("hx:tg:close-environment", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-    const accountEnvId = typeof p.account_env_id === "string" ? p.account_env_id : undefined;
-    return closeTelegramEnvironment(accountEnvId);
+    const accountEnvId =
+      typeof p.account_env_id === "string" && p.account_env_id.trim()
+        ? p.account_env_id.trim()
+        : undefined;
+    if (!accountEnvId) {
+      // 登出等：停心跳/归档并销毁全部缓存 TG（含指纹环境）
+      tgArchiveDesired = null;
+      try {
+        tgArchiveTrace.stop();
+      } catch {
+        /* ignore */
+      }
+      await stopTgPresenceHeartbeatAndFlush("tg_environments_closed", { flush: true });
+      return closeAllTelegramEnvironments("renderer_request");
+    }
+    const result = closeTelegramEnvironment(accountEnvId);
+    if (tgPresenceHeartbeatConfig?.accountEnvId === accountEnvId) {
+      await stopTgPresenceHeartbeatAndFlush("tg_environment_closed", {
+        flush: true,
+        envId: accountEnvId
+      });
+      tgArchiveDesired = null;
+      try {
+        tgArchiveTrace.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    return result;
   });
   ipcMain.handle("hx:tg:translation-collect-visible", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};

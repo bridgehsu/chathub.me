@@ -53,7 +53,8 @@ const presenceAccountSchema = z.object({
         peer_name: z.string().max(256).optional()
       })
     )
-    .max(200)
+    // 桌面 TG 会话列表常 >200；过严会导致整包 heartbeat 400 → 接管侧离线/无会话
+    .max(500)
     .default([])
 });
 
