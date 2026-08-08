@@ -73,6 +73,13 @@ const wa = {
   setVisible: (v: boolean) => ipcRenderer.send("hx:wa:set-visible", v),
   /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
   setChromeExpanded: (v: boolean) => ipcRenderer.send("hx:wa:set-chrome-expanded", !!v),
+  onChromeExpanded: (cb: (payload: { expanded: boolean }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { expanded?: boolean }) => {
+      cb({ expanded: payload?.expanded === true });
+    };
+    ipcRenderer.on("hx:wa:chrome-expanded", handler);
+    return () => ipcRenderer.removeListener("hx:wa:chrome-expanded", handler);
+  },
   onExitExpand: (cb: () => void) => {
     const handler = () => cb();
     ipcRenderer.on("hx:wa:exit-expand", handler);

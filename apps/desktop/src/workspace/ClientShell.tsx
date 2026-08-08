@@ -644,6 +644,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     window.hx?.tg?.setVisible?.(false);
   };
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
+  /** 左下角主题设置打开时也要藏原生层（会话栏收缩后菜单会伸进聊天区）。 */
+  const [themeSettingsOpen, setThemeSettingsOpen] = useState(false);
+  useEffect(() => {
+    const onThemeSettings = (e: Event) => {
+      const open = Boolean((e as CustomEvent<{ open?: boolean }>).detail?.open);
+      setThemeSettingsOpen(open);
+    };
+    window.addEventListener("hx-theme-settings-open", onThemeSettings);
+    return () => window.removeEventListener("hx-theme-settings-open", onThemeSettings);
+  }, []);
   // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。
   const overlayOpen =
     imOpen ||
@@ -656,7 +666,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     // 译发预览弹窗期间隐藏 WA；确认发送前会先露出 WA，避免 replace_failed
     (Boolean(outboundPreview) && !outboundSending) ||
     ws.ttsGenerateOpen ||
-    ws.ttsVoiceSampleOpen;
+    ws.ttsVoiceSampleOpen ||
+    themeSettingsOpen;
 
   // Mac：抽屉一开就同步藏原生 IM 视图（只走 setVisible→主进程 offscreen hide）
   useLayoutEffect(() => {
@@ -1715,6 +1726,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             ) : activePlatform === "telegram" ? (
               <TelegramHost
                 active={!overlayOpen}
+                expanded={waExpanded}
+                onExitExpand={exitWaExpand}
                 user={user}
                 accountEnvId={selectedAccountEnvId}
                 fingerprint={selectedFingerprint}

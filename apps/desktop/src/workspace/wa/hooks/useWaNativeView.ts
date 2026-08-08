@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { scheduleBoundsRetries } from "../helpers";
 import { clampBoundsToVisualViewport } from "../../nativeViewBounds";
 
@@ -99,7 +99,7 @@ export function useWaNativeView(opts: {
     };
   }, [wa, nativeViewVisible, accountEnvId, syncNativeBounds, regionRef]);
 
-  // 手风琴 / 全屏边缘热区：高度变化后对齐
+  // 手风琴 / 全屏边缘热区 / OS 全屏动画：高度变化后对齐（Mac 全屏过渡较慢，多段重试）
   useLayoutEffect(() => {
     if (!wa || !nativeViewVisible) return;
     lastBoundsRef.current = null;
@@ -109,7 +109,7 @@ export function useWaNativeView(opts: {
     });
     const clearRetries = scheduleBoundsRetries(
       () => syncNativeBounds(true),
-      [100],
+      expanded ? [80, 200, 450, 900, 1600] : [100],
       () => visibleRef.current
     );
     return () => {
@@ -117,6 +117,18 @@ export function useWaNativeView(opts: {
       clearRetries();
     };
   }, [toolsOpen, expanded, expandEdgeHot, showExpandTip, wa, nativeViewVisible, syncNativeBounds]);
+
+  useEffect(() => {
+    if (!wa?.onChromeExpanded || !nativeViewVisible) return;
+    return wa.onChromeExpanded(() => {
+      if (!visibleRef.current) return;
+      lastBoundsRef.current = null;
+      syncNativeBounds(true);
+      window.setTimeout(() => {
+        if (visibleRef.current) syncNativeBounds(true);
+      }, 320);
+    });
+  }, [wa, nativeViewVisible, syncNativeBounds]);
 
   return { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen };
 }

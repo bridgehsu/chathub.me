@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { scheduleBoundsRetries } from "../helpers";
 import { clampBoundsToVisualViewport } from "../../nativeViewBounds";
 
@@ -111,7 +111,7 @@ export function useTgNativeView(opts: {
     });
     const clearRetries = scheduleBoundsRetries(
       () => syncNativeBounds(true),
-      [100],
+      expanded ? [80, 200, 450, 900, 1600] : [100],
       () => visibleRef.current
     );
     return () => {
@@ -136,6 +136,20 @@ export function useTgNativeView(opts: {
     };
     window.addEventListener("hx-ui-theme-changed", onTheme);
     return () => window.removeEventListener("hx-ui-theme-changed", onTheme);
+  }, [tg, nativeViewVisible, syncNativeBounds]);
+
+  // 与 WA 共用 chrome 全屏 IPC：尺寸稳定后重校 TG bounds
+  useEffect(() => {
+    const wa = typeof window !== "undefined" ? window.hx?.wa : undefined;
+    if (!tg || !wa?.onChromeExpanded || !nativeViewVisible) return;
+    return wa.onChromeExpanded(() => {
+      if (!visibleRef.current) return;
+      lastBoundsRef.current = null;
+      syncNativeBounds(true);
+      window.setTimeout(() => {
+        if (visibleRef.current) syncNativeBounds(true);
+      }, 320);
+    });
   }, [tg, nativeViewVisible, syncNativeBounds]);
 
   return { visibleRef, syncNativeBounds, resetBoundsCache, hideOffscreen, nativeBoundsReady };

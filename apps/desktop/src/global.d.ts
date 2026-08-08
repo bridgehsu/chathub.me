@@ -272,6 +272,8 @@ interface HxWaBridge {
   setVisible(v: boolean): void;
   /** 聊天区全屏：主进程在 WA 焦点下拦截 Esc 并通知退出 */
   setChromeExpanded?(expanded: boolean): void;
+  /** OS 全屏切换后通知重校 WebContentsView bounds */
+  onChromeExpanded?(cb: (payload: { expanded: boolean }) => void): HxUnsubscribe;
   onExitExpand?(cb: () => void): HxUnsubscribe;
   reload(): void;
   openDevTools(): void;

@@ -164,7 +164,16 @@ html, body, #root { height: 100%; margin: 0; }
 
 /* ───────── 四栏主外壳 ───────── */
 .hx-shell-wrap { height: 100vh; overflow: auto; }
-.hx-shell-wrap--wa-expanded { overflow: hidden; background: var(--hx-bg-space-900); }
+/* 全屏聊天：flex 吃满视口。勿只用 height:100vh——.hx-shell--wa 的 height:auto !important 会盖掉，
+   region 高度塌缩/错位后 WebContentsView 底栏（发送区）会被裁掉一大截。 */
+.hx-shell-wrap--wa-expanded {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  background: var(--hx-bg-space-900);
+}
 .hx-shell-wrap--wa-expanded.hx-starfield::before,
 .hx-shell-wrap--wa-expanded.hx-starfield::after { display: none; }
 .hx-shell {
@@ -175,9 +184,10 @@ html, body, #root { height: 100%; margin: 0; }
   min-height: 900px;
 }
 .hx-shell-wrap--wa-expanded .hx-shell {
-  height: 100vh;
+  flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
+  min-height: 0 !important;
+  height: 100% !important;
 }
 .hx-shell--wa-expanded {
   grid-template-columns: minmax(0, 1fr) !important;
@@ -283,7 +293,7 @@ html, body, #root { height: 100%; margin: 0; }
   line-height: 1.2;
 }
 .hx-theme-pop {
-  /* Portal 到 body：落在左侧会话环境栏内，不盖 WA/TG，也不触发隐藏聊天 */
+  /* Portal 到 body；会话栏收缩时壳层会短暂隐藏 WA/TG，避免被原生层盖住 */
   position: fixed;
   z-index: 10050;
   width: 168px;

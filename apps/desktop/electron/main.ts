@@ -4811,18 +4811,36 @@ function registerIpc(): void {
     const epoch = typeof rect.epoch === "number" ? rect.epoch : null;
     if (epoch != null && epoch !== waBoundsEpoch) return;
     if (rect && isNum(rect.x) && isNum(rect.y) && isNum(rect.width) && isNum(rect.height)) {
-      const width = Math.max(0, Math.round(rect.width as number));
-      const height = Math.max(0, Math.round(rect.height as number));
+      let width = Math.max(0, Math.round(rect.width as number));
+      let height = Math.max(0, Math.round(rect.height as number));
+      let x = Math.round(rect.x as number);
+      let y = Math.round(rect.y as number);
       // 过小/offscreen：可见态下丢弃（等下一帧正确尺寸）；已隐藏则保持隐藏
-      if (width < 32 || height < 32 || (rect.x as number) < -1000 || (rect.y as number) < -1000) {
+      if (width < 32 || height < 32 || x < -1000 || y < -1000) {
         return;
       }
-      const next = {
-        x: Math.round(rect.x as number),
-        y: Math.round(rect.y as number),
-        width,
-        height
-      };
+      // 对齐 TG：钳到主窗口内容区，避免全屏过渡 / 外壳滚动时底栏被裁
+      if (win && !win.isDestroyed()) {
+        try {
+          const [cw, ch] = win.getContentSize();
+          if (cw >= 32 && ch >= 32) {
+            if (x < 0) {
+              width += x;
+              x = 0;
+            }
+            if (y < 0) {
+              height += y;
+              y = 0;
+            }
+            if (x + width > cw) width = Math.max(0, cw - x);
+            if (y + height > ch) height = Math.max(0, ch - y);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      if (width < 32 || height < 32) return;
+      const next = { x, y, width, height };
       lastGoodWaBounds = { ...next };
       // TTS 强制保活且壳层仍要求隐藏：只记尺寸，guest 留在屏外，勿抢回屏幕盖弹窗
       if (ttsSendForceVisible && !waViewDesiredVisible) {
@@ -4845,6 +4863,12 @@ function registerIpc(): void {
       // 真正全屏：隐藏 Windows 任务栏与窗口标题栏/菜单（类 F11）
       win.setFullScreen(waChromeExpanded);
       win.setMenuBarVisibility(!waChromeExpanded);
+    } catch {
+      /* ignore */
+    }
+    // 通知渲染层在 OS 全屏尺寸稳定后重校 WebContentsView（resize 有时会漏）
+    try {
+      win.webContents.send("hx:wa:chrome-expanded", { expanded: waChromeExpanded });
     } catch {
       /* ignore */
     }
