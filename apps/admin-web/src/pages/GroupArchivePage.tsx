@@ -237,11 +237,13 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           onChange={(e) => setFilter({ operator_user_id: e.target.value || undefined })}
         />
         {!isIm ? (
-          <Select
-            options={envOptions}
-            value={filters.env_id ?? ""}
-            onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
-          />
+          <div style={{ width: 200, flex: "0 0 450px" }}>
+            <Select
+              options={envOptions}
+              value={filters.env_id ?? ""}
+              onChange={(e) => setFilter({ env_id: e.target.value || undefined })}
+            />
+          </div>
         ) : null}
         <Button variant="ghost" onClick={reload}>
           刷新
