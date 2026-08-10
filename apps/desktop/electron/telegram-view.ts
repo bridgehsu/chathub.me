@@ -67,7 +67,8 @@ import {
   buildTgApplyMediaResultsInjection,
   buildTgDrainMediaCancelsInjection,
   buildTgResetStuckMediaInjection,
-  buildTgShowToastInjection
+  buildTgShowToastInjection,
+  buildTgClearToastInjection
 } from "./tg-media-translation";
 import { buildTgSendTextInjection } from "./tg-text-send";
 import { buildTgSendMediaInjection, type TgMaterialSendPayload } from "./tg-material-send";
@@ -2075,6 +2076,10 @@ export async function tgShowToast(input: {
   ms?: number;
 }): Promise<unknown> {
   return execTg(buildTgShowToastInjection(input));
+}
+
+export async function tgClearToast(): Promise<unknown> {
+  return execTg(buildTgClearToastInjection());
 }
 
 export async function tgSendText(text: string): Promise<unknown> {

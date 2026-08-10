@@ -976,7 +976,11 @@ export function buildTgShowToastInjection(input: {
     var ms=${ms};
     var id="hx-tg-toast";
     var old=document.getElementById(id);
-    if(old) try{ old.remove(); }catch(e){}
+    if(old){
+      var prev=Number(old.getAttribute("data-hx-timer")||"0");
+      if(prev) try{ window.clearTimeout(prev); }catch(e){}
+      try{ old.remove(); }catch(e){}
+    }
     var el=document.createElement("div");
     el.id=id;
     el.setAttribute("data-hx-ui","1");
@@ -998,7 +1002,19 @@ export function buildTgShowToastInjection(input: {
           ? "background:#0f172a;color:#e2e8f0;border:1px solid rgba(148,163,184,0.45);"
           : "background:#ffffff;color:#0f172a;border:1px solid rgba(148,163,184,0.55);"));
     document.body.appendChild(el);
-    setTimeout(function(){ try{ el.remove(); }catch(e){} }, ms);
+    var timer=setTimeout(function(){ try{ el.remove(); }catch(e){} }, ms);
+    try{ el.setAttribute("data-hx-timer", String(timer)); }catch(e){}
     return { ok:true };
+  })()`;
+}
+
+export function buildTgClearToastInjection(): string {
+  return `(function(){
+    var el=document.getElementById("hx-tg-toast");
+    if(!el) return { ok:true, cleared:false };
+    var prev=Number(el.getAttribute("data-hx-timer")||"0");
+    if(prev) try{ window.clearTimeout(prev); }catch(e){}
+    try{ el.remove(); }catch(e){}
+    return { ok:true, cleared:true };
   })()`;
 }

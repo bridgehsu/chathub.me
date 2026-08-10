@@ -73,6 +73,8 @@ export function useTgOpenLifecycle(opts: {
     let emptyScanRescanned = false;
     setStatus({ state: "loading", urlHost: "", title: "" });
     setArchiveHint({ message: "正在打开环境并准备启动归档…" });
+    void tg.translation?.clearToast?.();
+    void window.hx?.wa?.translation?.clearToast?.();
 
     const startArchive = async (reason: string) => {
       // 弹层/抽屉期间故意隐藏原生层：此时 tg_view_not_ready 是预期，绝不能抬成 crashed 去 open 盖住 React 弹窗（TTS 等）

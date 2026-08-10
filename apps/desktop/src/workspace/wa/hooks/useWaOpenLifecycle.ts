@@ -63,6 +63,7 @@ export function useWaOpenLifecycle(opts: {
     let cancelled = false;
     setStatus({ state: "loading", urlHost: "", title: "" });
     setArchiveHint({ message: "正在打开环境并准备启动归档…" });
+    void wa.translation?.clearToast?.();
 
     const startArchive = async (reason: string) => {
       // 弹层/抽屉期间故意隐藏原生层：跳过归档重试，避免与 TTS 等 React 弹窗抢焦点（对齐 TG）

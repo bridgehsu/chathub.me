@@ -375,6 +375,7 @@ interface HxWaBridge {
     ): Promise<HxJsonOrError>;
     resetStuckMedia(): Promise<{ reset?: number } | HxIpcError>;
     showToast(input: { message: string; ms?: number; tone?: HxToastTone }): Promise<HxJsonOrError>;
+    clearToast(): Promise<HxJsonOrError>;
     configureOutbound(input: HxOutboundConfigInput): Promise<HxJsonOrError>;
     configureBlockedTerms(input: HxBlockedTermsInput): Promise<HxJsonOrError>;
   };
@@ -631,6 +632,7 @@ declare global {
       resetStuckMedia?(): Promise<HxJsonOrError>;
       ensureMediaButtons?(): Promise<HxJsonOrError>;
       showToast?(input: { message: string; ms?: number; tone?: HxToastTone }): Promise<HxJsonOrError>;
+      clearToast?(): Promise<HxJsonOrError>;
     };
     sendGuard?: {
       enable(input?: { target_lang?: string; source_lang?: string }): Promise<Record<string, unknown>>;

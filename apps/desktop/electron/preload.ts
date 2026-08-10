@@ -121,6 +121,7 @@ const wa = {
     applyMediaResults: (results: unknown[]) => ipcRenderer.invoke("hx:wa:translation-media-apply", { results }),
     resetStuckMedia: () => ipcRenderer.invoke("hx:wa:translation-media-reset-stuck"),
     showToast: (input: { message: string; ms?: number; tone?: "info" | "danger" }) => ipcRenderer.invoke("hx:wa:translation-toast", input),
+    clearToast: () => ipcRenderer.invoke("hx:wa:translation-toast-clear"),
     configureOutbound: (input: { enabled: boolean; target_lang?: string; source_lang?: string; access_token?: string | null }) => ipcRenderer.invoke("hx:wa:translation-configure-outbound", input),
     configureBlockedTerms: (input: { terms: Array<{ term: string; match_type?: string; term_hash?: string }> }) =>
       ipcRenderer.invoke("hx:wa:translation-configure-blocked-terms", input)
@@ -294,7 +295,8 @@ const tg = {
     resetStuckMedia: () => ipcRenderer.invoke("hx:tg:translation-media-reset-stuck"),
     ensureMediaButtons: () => ipcRenderer.invoke("hx:tg:translation-media-ensure"),
     showToast: (input: { message: string; ms?: number; tone?: "info" | "danger" }) =>
-      ipcRenderer.invoke("hx:tg:translation-toast", input)
+      ipcRenderer.invoke("hx:tg:translation-toast", input),
+    clearToast: () => ipcRenderer.invoke("hx:tg:translation-toast-clear")
   },
   sendGuard: {
     enable: (input?: { target_lang?: string; source_lang?: string }) =>

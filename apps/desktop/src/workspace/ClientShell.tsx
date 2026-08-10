@@ -1014,12 +1014,22 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   useEffect(() => {
     if (!waMode) return;
     let cancelled = false;
-    const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
-      // TG 视图盖住时 WA toast 看不见；两边都试一次
-      void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
-      void window.hx?.tg?.translation?.showToast?.({ message, tone, ms });
-    };
     const mediaPlatform = activePlatform === "telegram" ? "telegram" : "whatsapp";
+    const clearToasts = () => {
+      void window.hx?.wa?.translation?.clearToast?.();
+      void window.hx?.tg?.translation?.clearToast?.();
+    };
+    // 切换环境/平台：立刻清掉上一侧残留的「未就绪」等 toast，避免再挂 1–2s
+    clearToasts();
+    const toast = (message: string, tone: "info" | "danger" = "info", ms = 2800) => {
+      // 只打到当前平台，避免切到 TG 仍看到「WhatsApp 未就绪」
+      if (mediaPlatform === "telegram") {
+        void window.hx?.tg?.translation?.showToast?.({ message, tone, ms });
+      } else {
+        void window.hx?.wa?.translation?.showToast?.({ message, tone, ms });
+      }
+    };
+    let lastDeferredToastAt = 0;
     const mediaErrorMessage = (e: unknown): string => {
       if (e instanceof ApiError) {
         const reason = e.reasonCode || "";
@@ -1097,13 +1107,18 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           };
           if (drained.deferred_login) {
             await bridge.resetStuckMedia?.();
-            toast(
-              mediaPlatform === "telegram"
-                ? "Telegram 未就绪，请完成登录后再试识别翻译"
-                : "WhatsApp 未就绪，请完成登录后再试识别翻译",
-              "danger",
-              3600
-            );
+            // 轮询期间勿每秒刷同一条「未就绪」toast（切环境/平台后会像粘住 1–2s）
+            const now = Date.now();
+            if (now - lastDeferredToastAt > 8000) {
+              lastDeferredToastAt = now;
+              toast(
+                mediaPlatform === "telegram"
+                  ? "Telegram 未就绪，请完成登录后再试识别翻译"
+                  : "WhatsApp 未就绪，请完成登录后再试识别翻译",
+                "danger",
+                2800
+              );
+            }
             return;
           }
           if (drained.error) {
@@ -1617,6 +1632,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       window.clearTimeout(timer);
       window.clearInterval(interval);
       mediaTranslationRunningRef.current = false;
+      clearToasts();
     };
   }, [waMode, ws.selectedEnvId, backendOnline, activePlatform]);
 

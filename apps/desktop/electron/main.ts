@@ -58,6 +58,7 @@ import {
   buildApplyMediaTranslationInjection,
   buildSetMediaButtonBusyInjection,
   buildShowToastInjection,
+  buildClearToastInjection,
   buildResetStuckMediaButtonsInjection,
   buildConfigureBlockedTermsInjection,
   buildPrepareMediaImageCaptureInjection,
@@ -120,6 +121,7 @@ import {
   tgDrainMediaCancels,
   tgResetStuckMedia,
   tgShowToast,
+  tgClearToast,
   tgSendText,
   tgSendMedia,
   tgSendVoiceNote,
@@ -4423,6 +4425,7 @@ function registerIpc(): void {
       ms: typeof p.ms === "number" ? p.ms : undefined
     });
   });
+  ipcMain.handle("hx:tg:translation-toast-clear", async () => tgClearToast());
 
   ipcMain.handle("hx:materials:send-remote-to-tg", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
@@ -5663,6 +5666,7 @@ function registerIpc(): void {
     const tone = p.tone === "danger" ? "danger" : "info";
     return execWA(buildShowToastInjection(message, ms, tone));
   });
+  ipcMain.handle("hx:wa:translation-toast-clear", async () => execWA(buildClearToastInjection()));
 
   ipcMain.handle("hx:wa:translation-configure-outbound", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;

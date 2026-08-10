@@ -3276,3 +3276,13 @@ export const buildResetStuckMediaButtonsInjection = (): string =>
 export const buildShowToastInjection = (message: string, ms = 2000, tone: "info" | "danger" = "info"): string =>
   "(function(){var showCopyToast=" + showCopyToast.toString() + ";showCopyToast(" + JSON.stringify(message) + "," + JSON.stringify(ms) + "," + JSON.stringify(tone) + ");return{ok:true};})()";
 
+/** 立刻移除 WA 页内 toast（切换环境/平台时避免「未就绪」提示残留 1–2s）。 */
+export const buildClearToastInjection = (): string =>
+  `(function(){
+    var toast=document.querySelector("[data-hx-copy-toast]");
+    if(!toast) return { ok:true, cleared:false };
+    var prev=Number(toast.getAttribute("data-hx-timer")||"0");
+    if(prev) try{ window.clearTimeout(prev); }catch(e){}
+    try{ toast.remove(); }catch(e){}
+    return { ok:true, cleared:true };
+  })()`;
