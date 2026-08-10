@@ -723,6 +723,7 @@ declare global {
         closeThemePopup(): Promise<{ ok?: boolean }>;
         raiseThemePopup(): Promise<{ ok?: boolean }>;
         onThemePicked(cb: (theme: "light" | "dark") => void): () => void;
+        onThemePopupClosed(cb: () => void): () => void;
       };
     };
   }

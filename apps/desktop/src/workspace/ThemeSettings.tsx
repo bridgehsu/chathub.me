@@ -10,22 +10,24 @@ async function syncNativeHosts(theme: HxUiTheme): Promise<void> {
 }
 
 const POP_W = 168;
-const POP_H = 132;
+const POP_H = 148;
 const POP_GAP = 8;
 
 /**
  * 左下角主题设置：浅色 / 深色。
- * 弹层走主进程 WebContentsView，叠在 WA/TG 之上；聊天容器不隐藏、不右移。
+ * 弹层走主进程 WebContentsView（仅菜单尺寸），叠在 WA/TG 之上；不隐藏、不右移聊天。
  */
 export function ThemeSettings() {
   const [theme, setTheme] = useState<HxUiTheme>(() => getUiTheme());
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef(false);
+  openRef.current = open;
 
   useEffect(() => subscribeUiTheme(setTheme), []);
 
   useEffect(() => {
-    const off = window.hx?.ui?.onThemePicked?.((next) => {
+    const offPick = window.hx?.ui?.onThemePicked?.((next) => {
       setUiTheme(next);
       setTheme(next);
       setOpen(false);
@@ -34,17 +36,32 @@ export function ThemeSettings() {
         window.dispatchEvent(new CustomEvent("hx-ui-theme-changed", { detail: { theme: next } }));
       })();
     });
+    const offClosed = window.hx?.ui?.onThemePopupClosed?.(() => {
+      setOpen(false);
+    });
     return () => {
-      off?.();
+      offPick?.();
+      offClosed?.();
     };
   }, []);
 
+  // 点击菜单外关闭（延迟绑定，避免打开瞬间同一次 click 立刻关掉）
   useEffect(() => {
     if (!open) return;
-    const tick = window.setInterval(() => {
-      void window.hx?.ui?.raiseThemePopup?.();
-    }, 500);
-    return () => window.clearInterval(tick);
+    let onDoc: ((e: MouseEvent) => void) | null = null;
+    const timer = window.setTimeout(() => {
+      onDoc = (e: MouseEvent) => {
+        const t = e.target as Node;
+        if (btnRef.current?.contains(t)) return;
+        void window.hx?.ui?.closeThemePopup?.();
+        setOpen(false);
+      };
+      document.addEventListener("mousedown", onDoc, true);
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      if (onDoc) document.removeEventListener("mousedown", onDoc, true);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -78,6 +95,8 @@ export function ThemeSettings() {
       top = Math.max(8, window.innerHeight - POP_H - 8);
     }
     const current = getUiTheme();
+    // 先标 open，避免异步返回前二次点击又走 open
+    setOpen(true);
     void window.hx?.ui
       ?.openThemePopup?.({
         x: left,
@@ -87,9 +106,10 @@ export function ThemeSettings() {
         height: window.innerHeight
       })
       .then((res) => {
-        if (res && res.ok === false) return;
-        setOpen(true);
-      });
+        if (res && res.ok === false) setOpen(false);
+        else void window.hx?.ui?.raiseThemePopup?.();
+      })
+      .catch(() => setOpen(false));
   };
 
   return (
@@ -101,7 +121,7 @@ export function ThemeSettings() {
         aria-label="设置"
         aria-expanded={open}
         title="设置"
-        onClick={() => (open ? closeMenu() : openMenu())}
+        onClick={() => (openRef.current ? closeMenu() : openMenu())}
       >
         <span className="hx-rail__settings-icon" aria-hidden>
           ⚙

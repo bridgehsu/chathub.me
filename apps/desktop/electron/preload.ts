@@ -352,6 +352,11 @@ const ui = {
     };
     ipcRenderer.on("hx:ui:theme-picked", handler);
     return () => ipcRenderer.removeListener("hx:ui:theme-picked", handler);
+  },
+  onThemePopupClosed: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:ui:theme-popup-closed", handler);
+    return () => ipcRenderer.removeListener("hx:ui:theme-popup-closed", handler);
   }
 };
 

@@ -1,5 +1,6 @@
 /**
- * 主题设置悬浮层：独立 WebContentsView，叠在 WA/TG 之上，不移动聊天 bounds。
+ * 主题设置悬浮层：独立 WebContentsView，叠在 WA/TG 之上。
+ * 仅覆盖菜单矩形（非整窗），避免首击落在 backdrop 上被立刻关掉；不周期性卸挂以免闪烁。
  */
 import { WebContentsView, ipcMain, type BrowserWindow } from "electron";
 import path from "node:path";
@@ -14,19 +15,38 @@ type OpenInput = {
   height?: number;
 };
 
+const MENU_W = 168;
+const MENU_H = 148;
+/** 打开后忽略 dismiss，避免打开瞬间同一次点击穿透关掉弹层 */
+const DISMISS_GUARD_MS = 400;
+
 let popupView: WebContentsView | null = null;
 let getMainWindow: (() => BrowserWindow | null) | null = null;
 let onPick: ((theme: ThemePopupTheme) => void) | null = null;
+let onClosed: (() => void) | null = null;
 let ipcWired = false;
+let openedAtMs = 0;
+let lastMenuPos = { x: 8, y: 8 };
 
 function preloadPath(): string {
   return path.join(__dirname, "theme-popup-preload.js");
 }
 
-function buildPopupHtml(input: OpenInput): string {
+function notifyClosed(): void {
+  try {
+    onClosed?.();
+  } catch {
+    /* ignore */
+  }
+  try {
+    getMainWindow?.()?.webContents.send("hx:ui:theme-popup-closed");
+  } catch {
+    /* ignore */
+  }
+}
+
+function buildPopupHtml(input: { theme: ThemePopupTheme }): string {
   const theme = input.theme === "light" ? "light" : "dark";
-  const left = Math.max(8, Math.round(input.x));
-  const top = Math.max(8, Math.round(input.y));
   const isLight = theme === "light";
   const bg = isLight ? "#ffffff" : "#1a2332";
   const border = isLight ? "#ebeef1" : "#2d3a4f";
@@ -42,9 +62,8 @@ function buildPopupHtml(input: OpenInput): string {
   <meta charset="UTF-8" />
   <style>
     html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-    #backdrop { position: fixed; inset: 0; background: transparent; }
     #menu {
-      position: fixed; left: ${left}px; top: ${top}px; width: 168px;
+      box-sizing: border-box; width: 100%; height: 100%;
       padding: 8px; border-radius: 10px; border: 1px solid ${border};
       background: ${bg}; color: ${text}; box-shadow: ${shadow};
       display: flex; flex-direction: column; gap: 4px;
@@ -63,7 +82,6 @@ function buildPopupHtml(input: OpenInput): string {
   </style>
 </head>
 <body>
-  <div id="backdrop"></div>
   <div id="menu" role="menu" aria-label="主题设置">
     <div class="title">外观主题</div>
     <button type="button" data-theme="light" class="${theme === "light" ? "is-active" : ""}" role="menuitemradio" aria-checked="${theme === "light"}">
@@ -74,12 +92,9 @@ function buildPopupHtml(input: OpenInput): string {
     </button>
   </div>
   <script>
-    document.getElementById("backdrop").addEventListener("mousedown", function(e) {
-      e.preventDefault();
-      window.hxThemePopup && window.hxThemePopup.dismiss();
-    });
     document.querySelectorAll("button[data-theme]").forEach(function(btn) {
-      btn.addEventListener("click", function() {
+      btn.addEventListener("click", function(e) {
+        e.stopPropagation();
         var t = btn.getAttribute("data-theme") === "light" ? "light" : "dark";
         window.hxThemePopup && window.hxThemePopup.pick(t);
       });
@@ -92,7 +107,7 @@ function buildPopupHtml(input: OpenInput): string {
 </html>`;
 }
 
-function destroyPopupView(): void {
+function destroyPopupView(opts?: { silent?: boolean }): void {
   if (!popupView) return;
   const view = popupView;
   popupView = null;
@@ -113,21 +128,46 @@ function destroyPopupView(): void {
   } catch {
     /* ignore */
   }
+  if (!opts?.silent) notifyClosed();
 }
 
 export function closeThemeSettingsPopup(): void {
   destroyPopupView();
 }
 
+function clampMenuPos(x: number, y: number, winW: number, winH: number): { x: number; y: number } {
+  return {
+    x: Math.min(Math.max(8, Math.round(x)), Math.max(8, winW - MENU_W - 8)),
+    y: Math.min(Math.max(8, Math.round(y)), Math.max(8, winH - MENU_H - 8))
+  };
+}
+
+function raisePopupToTop(win: BrowserWindow, view: WebContentsView): void {
+  try {
+    const children = win.contentView.children ?? [];
+    if (children.length && children[children.length - 1] === view) return;
+    win.contentView.removeChildView(view);
+    win.contentView.addChildView(view);
+  } catch {
+    try {
+      win.contentView.addChildView(view);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function openThemeSettingsPopup(input: OpenInput): { ok: boolean; error?: string } {
   const win = getMainWindow?.() ?? null;
   if (!win || win.isDestroyed()) return { ok: false, error: "no_window" };
 
-  destroyPopupView();
+  destroyPopupView({ silent: true });
 
   const content = win.getContentSize();
-  const width = Math.max(1, Math.round(input.width || content[0] || 1));
-  const height = Math.max(1, Math.round(input.height || content[1] || 1));
+  const winW = Math.max(1, Math.round(content[0] || 1));
+  const winH = Math.max(1, Math.round(content[1] || 1));
+  const pos = clampMenuPos(input.x, input.y, winW, winH);
+  lastMenuPos = pos;
 
   const view = new WebContentsView({
     webPreferences: {
@@ -139,26 +179,28 @@ export function openThemeSettingsPopup(input: OpenInput): { ok: boolean; error?:
     }
   });
   popupView = view;
+  openedAtMs = Date.now();
   try {
     view.setBackgroundColor("#00000000");
   } catch {
     /* ignore */
   }
-  view.setBounds({ x: 0, y: 0, width, height });
+  view.setBounds({ x: pos.x, y: pos.y, width: MENU_W, height: MENU_H });
   view.setVisible(true);
 
   try {
     win.contentView.addChildView(view);
   } catch {
-    destroyPopupView();
+    destroyPopupView({ silent: true });
     return { ok: false, error: "add_child_failed" };
   }
 
-  const html = buildPopupHtml({
-    ...input,
-    x: Math.min(Math.max(8, input.x), Math.max(8, width - 176)),
-    y: Math.min(Math.max(8, input.y), Math.max(8, height - 140))
+  // 打开后再置顶一次（避免与 WA/TG 同帧抢层级），不做周期性卸挂
+  queueMicrotask(() => {
+    if (popupView === view && !view.webContents.isDestroyed()) raisePopupToTop(win, view);
   });
+
+  const html = buildPopupHtml({ theme: input.theme === "light" ? "light" : "dark" });
   const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
   void view.webContents.loadURL(url).catch(() => {
     destroyPopupView();
@@ -167,36 +209,39 @@ export function openThemeSettingsPopup(input: OpenInput): { ok: boolean; error?:
   return { ok: true };
 }
 
-/** 主窗口尺寸变化时铺满，并重新置顶以免被 WA/TG 盖住。 */
+/** 窗口尺寸变化时只改 bounds，不卸挂（避免闪烁）。 */
 export function relayoutThemeSettingsPopup(): void {
   if (!popupView || popupView.webContents.isDestroyed()) return;
   const win = getMainWindow?.() ?? null;
   if (!win || win.isDestroyed()) return;
   const content = win.getContentSize();
+  const winW = Math.max(1, content[0] || 1);
+  const winH = Math.max(1, content[1] || 1);
+  const pos = clampMenuPos(lastMenuPos.x, lastMenuPos.y, winW, winH);
+  lastMenuPos = pos;
   try {
-    popupView.setBounds({
-      x: 0,
-      y: 0,
-      width: Math.max(1, content[0] || 1),
-      height: Math.max(1, content[1] || 1)
-    });
-    try {
-      win.contentView.removeChildView(popupView);
-      win.contentView.addChildView(popupView);
-    } catch {
-      /* ignore */
-    }
+    popupView.setBounds({ x: pos.x, y: pos.y, width: MENU_W, height: MENU_H });
   } catch {
     /* ignore */
   }
 }
 
+/** 仅在需要时置顶一次（不重建、不闪）。 */
+export function raiseThemeSettingsPopup(): void {
+  if (!popupView || popupView.webContents.isDestroyed()) return;
+  const win = getMainWindow?.() ?? null;
+  if (!win || win.isDestroyed()) return;
+  raisePopupToTop(win, popupView);
+}
+
 export function initThemeSettingsPopup(opts: {
   getMainWindow: () => BrowserWindow | null;
   onPick: (theme: ThemePopupTheme) => void;
+  onClosed?: () => void;
 }): void {
   getMainWindow = opts.getMainWindow;
   onPick = opts.onPick;
+  onClosed = opts.onClosed ?? null;
   if (ipcWired) return;
   ipcWired = true;
 
@@ -216,7 +261,7 @@ export function initThemeSettingsPopup(opts: {
   });
 
   ipcMain.handle("hx:ui:theme-popup-raise", () => {
-    relayoutThemeSettingsPopup();
+    raiseThemeSettingsPopup();
     return { ok: true };
   });
 
@@ -226,7 +271,7 @@ export function initThemeSettingsPopup(opts: {
         ? String((payload as { theme: string }).theme)
         : "";
     const theme: ThemePopupTheme = themeRaw === "light" ? "light" : "dark";
-    closeThemeSettingsPopup();
+    destroyPopupView({ silent: true });
     try {
       onPick?.(theme);
     } catch {
@@ -235,6 +280,7 @@ export function initThemeSettingsPopup(opts: {
   });
 
   ipcMain.on("hx:ui:theme-popup-dismiss", () => {
+    if (Date.now() - openedAtMs < DISMISS_GUARD_MS) return;
     closeThemeSettingsPopup();
   });
 }
