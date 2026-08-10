@@ -139,6 +139,11 @@ import {
   type HxWebTheme
 } from "./web-theme";
 import {
+  closeThemeSettingsPopup,
+  initThemeSettingsPopup,
+  relayoutThemeSettingsPopup
+} from "./theme-settings-popup";
+import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
 } from "./active-conversation.js";
@@ -3389,6 +3394,17 @@ function registerIpc(): void {
   const sendGuardQueuePath = (): string => path.join(app.getPath("userData"), "sendguard-audit-queue.jsonl");
   const recentDlpQueuePath = (): string => path.join(app.getPath("userData"), "recentdlp-audit-queue.jsonl");
 
+  initThemeSettingsPopup({
+    getMainWindow: () => win,
+    onPick: (theme) => {
+      try {
+        win?.webContents.send("hx:ui:theme-picked", { theme });
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
   const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await tgDrainSendGuardEvents();
     if (res && typeof res === "object" && !Array.isArray(res) && typeof (res as { error?: unknown }).error === "string") {
@@ -6631,6 +6647,13 @@ function createWindow(): void {
     } catch {
       /* ignore */
     }
+  });
+
+  win.on("resize", () => {
+    relayoutThemeSettingsPopup();
+  });
+  win.on("closed", () => {
+    closeThemeSettingsPopup();
   });
 
   win.webContents.on("did-finish-load", () => {

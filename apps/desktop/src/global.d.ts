@@ -713,6 +713,16 @@ declare global {
       };
       ui?: {
         setTheme(theme: "light" | "dark"): Promise<{ ok?: boolean; theme?: string; error?: string }>;
+        openThemePopup(input: {
+          x: number;
+          y: number;
+          theme: "light" | "dark";
+          width?: number;
+          height?: number;
+        }): Promise<{ ok?: boolean; error?: string }>;
+        closeThemePopup(): Promise<{ ok?: boolean }>;
+        raiseThemePopup(): Promise<{ ok?: boolean }>;
+        onThemePicked(cb: (theme: "light" | "dark") => void): () => void;
       };
     };
   }

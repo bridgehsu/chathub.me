@@ -293,7 +293,7 @@ html, body, #root { height: 100%; margin: 0; }
   line-height: 1.2;
 }
 .hx-theme-pop {
-  /* Portal 到 body；会话栏收缩时壳层会短暂隐藏 WA/TG，避免被原生层盖住 */
+  /* 主题弹层已改为主进程 WebContentsView 悬浮；样式保留供对照 */
   position: fixed;
   z-index: 10050;
   width: 168px;

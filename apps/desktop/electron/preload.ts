@@ -341,7 +341,18 @@ const tg = {
 };
 
 const ui = {
-  setTheme: (theme: "light" | "dark") => ipcRenderer.invoke("hx:ui:set-theme", { theme })
+  setTheme: (theme: "light" | "dark") => ipcRenderer.invoke("hx:ui:set-theme", { theme }),
+  openThemePopup: (input: { x: number; y: number; theme: "light" | "dark"; width?: number; height?: number }) =>
+    ipcRenderer.invoke("hx:ui:theme-popup-open", input),
+  closeThemePopup: () => ipcRenderer.invoke("hx:ui:theme-popup-close"),
+  raiseThemePopup: () => ipcRenderer.invoke("hx:ui:theme-popup-raise"),
+  onThemePicked: (cb: (theme: "light" | "dark") => void) => {
+    const handler = (_e: unknown, p: { theme?: string }) => {
+      cb(p?.theme === "light" ? "light" : "dark");
+    };
+    ipcRenderer.on("hx:ui:theme-picked", handler);
+    return () => ipcRenderer.removeListener("hx:ui:theme-picked", handler);
+  }
 };
 
 contextBridge.exposeInMainWorld("hx", {
