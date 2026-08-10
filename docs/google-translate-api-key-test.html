@@ -78,7 +78,9 @@
       grid-template-columns: 1fr 1fr;
       gap: 12px;
     }
-    @media (max-width: 640px) { .status-grid { grid-template-columns: 1fr; } }
+    .status-grid.cols-3 { grid-template-columns: 1fr 1fr 1fr; }
+    @media (max-width: 900px) { .status-grid.cols-3 { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 640px) { .status-grid, .status-grid.cols-3 { grid-template-columns: 1fr; } }
     .status-card {
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -178,7 +180,14 @@
       控制台也可调用：
       <code>hxTranslateTest</code> /
       <code>hxVisionOcrTest</code> /
-      <code>hxGoogleKeyProbe</code>
+      <code>hxGoogleKeyProbe</code> /
+      <code>hxGoogleQuotaProbe</code>
+      <br />
+      说明：Google API Key <strong>不能</strong>像预付费 Token 一样直接返回「账户现金余额」；
+      本页「余额/配额」会探测计费绑定、服务开通状态与配额指标（需填写 Project ID，并启用
+      <a href="https://console.cloud.google.com/apis/library/serviceusage.googleapis.com" target="_blank" rel="noreferrer">Service Usage API</a>
+      /
+      <a href="https://console.cloud.google.com/apis/library/cloudbilling.googleapis.com" target="_blank" rel="noreferrer">Cloud Billing API</a>）。
     </p>
 
     <div class="card">
@@ -186,11 +195,16 @@
         Google API Key
         <input id="apiKey" type="password" autocomplete="off" placeholder="AIza..." required />
       </label>
+      <label>
+        GCP Project ID（查余额/配额必填，例如 my-project-123）
+        <input id="projectId" type="text" autocomplete="off" placeholder="可选；查询配额与计费绑定时填写" />
+      </label>
       <div class="actions">
         <button type="button" id="btnProbeAll">一键检测（翻译 + 图片 OCR）</button>
+        <button type="button" class="secondary" id="btnQuota">查询余额 / 配额</button>
         <button type="button" class="secondary" id="btnClear">清空结果</button>
       </div>
-      <div class="status-grid">
+      <div class="status-grid cols-3">
         <div class="status-card" id="cardTranslate">
           <div class="title">
             <span>文本翻译 · Translation API</span>
@@ -201,6 +215,13 @@
         <div class="status-card" id="cardVision">
           <div class="title">
             <span>图片识别 · Vision API</span>
+            <span class="badge idle" data-badge>未检测</span>
+          </div>
+          <div class="detail" data-detail>等待检测…</div>
+        </div>
+        <div class="status-card" id="cardQuota">
+          <div class="title">
+            <span>余额 / 配额 · Billing &amp; Quota</span>
             <span class="badge idle" data-badge>未检测</span>
           </div>
           <div class="detail" data-detail>等待检测…</div>
@@ -271,12 +292,17 @@
       <strong>使用方式</strong><br />
       1. <code>npx --yes serve docs -p 8765</code> →
       <code>http://127.0.0.1:8765/google-translate-api-key-test.html</code><br />
-      2. 填入 Key，点「一键检测」查看两项是否已开通。<br />
-      3. 若浏览器 CORS / Failed to fetch：换本机代理，或用 curl；HTTP 403 常见原因：未启用对应 API、未开通计费、Key 限制了 HTTP referrer/IP。<br />
+      2. 填入 Key，点「一键检测」查看翻译/OCR 是否已开通。<br />
+      3. 填入 Project ID，点「查询余额 / 配额」查看计费绑定与配额剩余（需启用 Service Usage / Cloud Billing API）。<br />
+      4. 若浏览器 CORS / Failed to fetch：换本机代理，或用 curl；HTTP 403 常见原因：未启用对应 API、未开通计费、Key 限制了 HTTP referrer/IP。<br />
       <strong>开通地址</strong>：
       <a href="https://console.cloud.google.com/apis/library/translate.googleapis.com" target="_blank" rel="noreferrer">Cloud Translation API</a>
       ·
       <a href="https://console.cloud.google.com/apis/library/vision.googleapis.com" target="_blank" rel="noreferrer">Cloud Vision API</a>
+      ·
+      <a href="https://console.cloud.google.com/apis/library/serviceusage.googleapis.com" target="_blank" rel="noreferrer">Service Usage API</a>
+      ·
+      <a href="https://console.cloud.google.com/apis/library/cloudbilling.googleapis.com" target="_blank" rel="noreferrer">Cloud Billing API</a>
     </p>
   </div>
 
@@ -485,6 +511,197 @@
       return out;
     }
 
+    function formatQuotaNumber(n) {
+      if (n == null || Number.isNaN(Number(n))) return "—";
+      const v = Number(n);
+      if (v >= 1e12) return "unlimited/极大";
+      return String(v);
+    }
+
+    function summarizeQuotaMetrics(metricsJson) {
+      const metrics = Array.isArray(metricsJson?.metrics) ? metricsJson.metrics : [];
+      const rows = [];
+      for (const m of metrics.slice(0, 12)) {
+        const name = String(m.displayName || m.metric || m.name || "metric");
+        const limits = Array.isArray(m.consumerQuotaLimits) ? m.consumerQuotaLimits : [];
+        for (const lim of limits.slice(0, 4)) {
+          const unit = String(lim.unit || lim.metric || "");
+          const buckets = Array.isArray(lim.quotaBuckets) ? lim.quotaBuckets : [];
+          for (const b of buckets.slice(0, 3)) {
+            const effective = b.effectiveLimit;
+            const remaining = b.remaining;
+            const defaultLimit = b.defaultLimit;
+            rows.push({
+              name,
+              unit,
+              effectiveLimit: effective,
+              remaining,
+              defaultLimit,
+              line: `${name}${unit ? ` (${unit})` : ""} · 限额 ${formatQuotaNumber(effective ?? defaultLimit)} · 剩余 ${formatQuotaNumber(remaining)}`
+            });
+          }
+        }
+      }
+      return rows;
+    }
+
+    /**
+     * 探测 Key 对应项目的计费绑定与配额。
+     * 注意：Google 不提供「API Key → 现金余额」接口；本函数返回 billing 绑定 + Service Usage 配额。
+     */
+    async function hxGoogleQuotaProbe(opts) {
+      const apiKey = String(opts.apiKey || "").trim();
+      const projectId = String(opts.projectId || "").trim();
+      if (!apiKey) throw new Error("缺少 apiKey");
+      if (!projectId) {
+        const err = new Error("查询余额/配额需要填写 GCP Project ID（控制台项目 ID，不是数字编号也可）");
+        err.classify = { code: "NEED_PROJECT", label: "缺少 Project ID" };
+        throw err;
+      }
+
+      const started = performance.now();
+      const out = {
+        ok: false,
+        projectId,
+        note: "API Key 无法查询 Cloud 账户现金余额；以下为计费绑定与配额指标。",
+        billing: null,
+        translateService: null,
+        visionService: null,
+        translateQuota: null,
+        visionQuota: null,
+        elapsedMs: 0
+      };
+
+      // 1) 计费绑定（是否已开通结算账户）
+      try {
+        const url = new URL(
+          `https://cloudbilling.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/billingInfo`
+        );
+        url.searchParams.set("key", apiKey);
+        const { res, json, elapsedMs } = await fetchJson(url.toString(), { method: "GET" });
+        if (!res.ok) {
+          out.billing = {
+            ok: false,
+            elapsedMs,
+            classify: classifyGoogleError(res.status, json),
+            message: json?.error?.message || `[${res.status}] billingInfo 失败`,
+            raw: json
+          };
+        } else {
+          out.billing = {
+            ok: true,
+            elapsedMs,
+            billingEnabled: Boolean(json?.billingEnabled),
+            billingAccountName: json?.billingAccountName || null,
+            projectId: json?.projectId || projectId,
+            name: json?.name || null,
+            raw: json
+          };
+        }
+      } catch (e) {
+        out.billing = {
+          ok: false,
+          classify: e?.classify || { code: "NETWORK", label: "网络/CORS" },
+          message: e instanceof Error ? e.message : String(e),
+          elapsedMs: e?.elapsedMs
+        };
+      }
+
+      async function fetchService(serviceId) {
+        const url = new URL(
+          `https://serviceusage.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/services/${serviceId}`
+        );
+        url.searchParams.set("key", apiKey);
+        const { res, json, elapsedMs } = await fetchJson(url.toString(), { method: "GET" });
+        if (!res.ok) {
+          return {
+            ok: false,
+            serviceId,
+            elapsedMs,
+            classify: classifyGoogleError(res.status, json),
+            message: json?.error?.message || `[${res.status}] service 查询失败`,
+            raw: json
+          };
+        }
+        return {
+          ok: true,
+          serviceId,
+          elapsedMs,
+          state: json?.state || null,
+          enabled: String(json?.state || "").toUpperCase() === "ENABLED",
+          raw: json
+        };
+      }
+
+      async function fetchQuota(serviceId) {
+        const url = new URL(
+          `https://serviceusage.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/services/${serviceId}/consumerQuotaMetrics`
+        );
+        url.searchParams.set("key", apiKey);
+        url.searchParams.set("pageSize", "50");
+        const { res, json, elapsedMs } = await fetchJson(url.toString(), { method: "GET" });
+        if (!res.ok) {
+          return {
+            ok: false,
+            serviceId,
+            elapsedMs,
+            classify: classifyGoogleError(res.status, json),
+            message: json?.error?.message || `[${res.status}] 配额查询失败`,
+            rows: [],
+            raw: json
+          };
+        }
+        const rows = summarizeQuotaMetrics(json);
+        return {
+          ok: true,
+          serviceId,
+          elapsedMs,
+          rows,
+          summary: rows.slice(0, 8).map((r) => r.line),
+          raw: json
+        };
+      }
+
+      out.translateService = await fetchService("translate.googleapis.com").catch((e) => ({
+        ok: false,
+        serviceId: "translate.googleapis.com",
+        classify: e?.classify || { code: "NETWORK", label: "网络/CORS" },
+        message: e instanceof Error ? e.message : String(e),
+        elapsedMs: e?.elapsedMs
+      }));
+      out.visionService = await fetchService("vision.googleapis.com").catch((e) => ({
+        ok: false,
+        serviceId: "vision.googleapis.com",
+        classify: e?.classify || { code: "NETWORK", label: "网络/CORS" },
+        message: e instanceof Error ? e.message : String(e),
+        elapsedMs: e?.elapsedMs
+      }));
+      out.translateQuota = await fetchQuota("translate.googleapis.com").catch((e) => ({
+        ok: false,
+        serviceId: "translate.googleapis.com",
+        classify: e?.classify || { code: "NETWORK", label: "网络/CORS" },
+        message: e instanceof Error ? e.message : String(e),
+        rows: [],
+        elapsedMs: e?.elapsedMs
+      }));
+      out.visionQuota = await fetchQuota("vision.googleapis.com").catch((e) => ({
+        ok: false,
+        serviceId: "vision.googleapis.com",
+        classify: e?.classify || { code: "NETWORK", label: "网络/CORS" },
+        message: e instanceof Error ? e.message : String(e),
+        rows: [],
+        elapsedMs: e?.elapsedMs
+      }));
+
+      out.elapsedMs = Math.round(performance.now() - started);
+      out.ok = Boolean(
+        (out.billing && out.billing.ok) ||
+        (out.translateService && out.translateService.ok) ||
+        (out.translateQuota && out.translateQuota.ok)
+      );
+      return out;
+    }
+
     async function makeSampleImageBase64() {
       const canvas = document.createElement("canvas");
       canvas.width = 480;
@@ -513,9 +730,11 @@
     window.hxTranslateTest = hxTranslateTest;
     window.hxVisionOcrTest = hxVisionOcrTest;
     window.hxGoogleKeyProbe = hxGoogleKeyProbe;
+    window.hxGoogleQuotaProbe = hxGoogleQuotaProbe;
 
     const resultEl = document.getElementById("result");
     const apiKeyEl = document.getElementById("apiKey");
+    const projectIdEl = document.getElementById("projectId");
     const previewEl = document.getElementById("imagePreview");
     const imageBase64El = document.getElementById("imageBase64");
     const imageFileEl = document.getElementById("imageFile");
@@ -534,7 +753,7 @@
       badge.textContent =
         state === "ok" ? "已开通可用"
         : state === "err" ? "不可用"
-        : state === "warn" ? "未开通"
+        : state === "warn" ? "未开通/缺配置"
         : "未检测";
       detailEl.textContent = detail || "等待检测…";
     }
@@ -543,6 +762,49 @@
       const apiKey = apiKeyEl.value.trim();
       if (!apiKey) throw new Error("请先填写 Google API Key");
       return apiKey;
+    }
+
+    function requireProjectId() {
+      const projectId = projectIdEl.value.trim();
+      if (!projectId) throw new Error("请填写 GCP Project ID（用于查询计费绑定与配额）");
+      return projectId;
+    }
+
+    function renderQuotaCard(probe) {
+      if (!probe) {
+        setCard("cardQuota", "idle", "等待检测…");
+        return;
+      }
+      const lines = [];
+      if (probe.billing?.ok) {
+        lines.push(
+          probe.billing.billingEnabled
+            ? `计费已绑定${probe.billing.billingAccountName ? ` · ${probe.billing.billingAccountName}` : ""}`
+            : "项目未启用计费（billingEnabled=false）"
+        );
+      } else if (probe.billing) {
+        lines.push(`计费查询失败: ${probe.billing.classify?.label || ""} ${probe.billing.message || ""}`.trim());
+      }
+      if (probe.translateService?.ok) {
+        lines.push(`Translation 服务: ${probe.translateService.enabled ? "ENABLED" : probe.translateService.state}`);
+      }
+      if (probe.translateQuota?.ok && probe.translateQuota.summary?.length) {
+        lines.push("配额: " + probe.translateQuota.summary[0]);
+        if (probe.translateQuota.summary[1]) lines.push(probe.translateQuota.summary[1]);
+      } else if (probe.translateQuota && !probe.translateQuota.ok) {
+        lines.push(`配额查询: ${probe.translateQuota.classify?.label || "失败"}`);
+      }
+      const warn =
+        (probe.billing && !probe.billing.ok && probe.billing.classify?.code === "NOT_ENABLED") ||
+        (probe.translateQuota && !probe.translateQuota.ok && probe.translateQuota.classify?.code === "NOT_ENABLED");
+      const ok =
+        Boolean(probe.billing?.ok && probe.billing.billingEnabled) ||
+        Boolean(probe.translateQuota?.ok && probe.translateQuota.rows?.length);
+      setCard(
+        "cardQuota",
+        ok ? "ok" : warn ? "warn" : "err",
+        lines.join("\n") || (probe.note || "无数据")
+      );
     }
 
     async function resolveImageBase64() {
@@ -764,15 +1026,80 @@
       }
     });
 
+    document.getElementById("btnQuota").addEventListener("click", async () => {
+      const btn = document.getElementById("btnQuota");
+      btn.disabled = true;
+      setCard("cardQuota", "idle", "查询中…");
+      show(true, "查询计费绑定与配额中…");
+      try {
+        const probe = await hxGoogleQuotaProbe({
+          apiKey: requireKey(),
+          projectId: requireProjectId()
+        });
+        renderQuotaCard(probe);
+        const lines = [
+          probe.ok ? "✅ 配额/计费探测完成" : "⚠️ 探测完成（部分接口失败，见下方）",
+          "",
+          probe.note,
+          `Project: ${probe.projectId}`,
+          `总耗时: ${probe.elapsedMs} ms`,
+          "",
+          `[计费] ${
+            probe.billing?.ok
+              ? (probe.billing.billingEnabled
+                ? `已绑定 ${probe.billing.billingAccountName || ""}`
+                : "未启用计费")
+              : `失败 · ${probe.billing?.message || ""}`
+          }`,
+          `[Translation 服务] ${
+            probe.translateService?.ok
+              ? (probe.translateService.enabled ? "ENABLED" : probe.translateService.state)
+              : `失败 · ${probe.translateService?.message || ""}`
+          }`,
+          `[Vision 服务] ${
+            probe.visionService?.ok
+              ? (probe.visionService.enabled ? "ENABLED" : probe.visionService.state)
+              : `失败 · ${probe.visionService?.message || ""}`
+          }`,
+          "",
+          "[Translation 配额]",
+          ...(probe.translateQuota?.ok
+            ? (probe.translateQuota.summary?.length ? probe.translateQuota.summary : ["（无配额指标返回）"])
+            : [`失败 · ${probe.translateQuota?.message || ""}`]),
+          "",
+          "[Vision 配额]",
+          ...(probe.visionQuota?.ok
+            ? (probe.visionQuota.summary?.length ? probe.visionQuota.summary : ["（无配额指标返回）"])
+            : [`失败 · ${probe.visionQuota?.message || ""}`]),
+          "",
+          "完整结果:",
+          JSON.stringify(probe, null, 2)
+        ];
+        show(probe.ok, lines.join("\n"));
+        console.log("[hxGoogleQuotaProbe]", probe);
+      } catch (err) {
+        const cls = err.classify || { code: "OTHER", label: "失败" };
+        setCard(
+          "cardQuota",
+          cls.code === "NEED_PROJECT" || cls.code === "NOT_ENABLED" ? "warn" : "err",
+          `${cls.label}\n${err instanceof Error ? err.message : String(err)}`
+        );
+        show(false, `❌ 余额/配额查询失败\n${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.getElementById("btnClear").addEventListener("click", () => {
       resultEl.className = "result";
       resultEl.textContent = "等待测试…";
       setCard("cardTranslate", "idle", "等待检测…");
       setCard("cardVision", "idle", "等待检测…");
+      setCard("cardQuota", "idle", "等待检测…");
     });
 
     console.info(
-      "%c[Google Key 测试台]%c hxTranslateTest / hxVisionOcrTest / hxGoogleKeyProbe",
+      "%c[Google Key 测试台]%c hxTranslateTest / hxVisionOcrTest / hxGoogleKeyProbe / hxGoogleQuotaProbe",
       "color:#4da3ff;font-weight:bold",
       "color:inherit"
     );
