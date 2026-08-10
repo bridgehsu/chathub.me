@@ -640,8 +640,11 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   // 防止首次打开新增会话/新增分组时被原生 WebUI 短暂盖住。
   const hideNativeViewForOverlay = () => {
     if (!waMode) return;
+    const park = { x: -10000, y: -10000, width: 0, height: 0 };
     window.hx?.wa?.setVisible(false);
+    window.hx?.wa?.setBounds?.(park);
     window.hx?.tg?.setVisible?.(false);
+    window.hx?.tg?.setBounds?.(park);
   };
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
   /** 左下角主题设置打开时也要藏原生层（会话栏收缩后菜单会伸进聊天区）。 */
@@ -669,20 +672,23 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.ttsVoiceSampleOpen ||
     themeSettingsOpen;
 
-  // Mac：抽屉一开就同步藏原生 IM 视图（只走 setVisible→主进程 offscreen hide）
+  // Mac：抽屉一开就同步藏原生 IM 视图（setVisible + 移出屏外，避免仍盖住设置/TTS）
   useLayoutEffect(() => {
     if (!waMode) return;
     if (!overlayOpen) return;
-    if (activePlatform === "telegram") {
-      window.hx?.tg?.setVisible?.(false);
-    } else {
-      window.hx?.wa?.setVisible?.(false);
-    }
+    const park = { x: -10000, y: -10000, width: 0, height: 0 };
+    const hideActive = () => {
+      if (activePlatform === "telegram") {
+        window.hx?.tg?.setVisible?.(false);
+        window.hx?.tg?.setBounds?.(park);
+      } else {
+        window.hx?.wa?.setVisible?.(false);
+        window.hx?.wa?.setBounds?.(park);
+      }
+    };
+    hideActive();
     // 弹层期间周期性压回：防止归档/ensure/open 异步把原生层又抬到 TTS 弹窗之上
-    const tick = window.setInterval(() => {
-      if (activePlatform === "telegram") window.hx?.tg?.setVisible?.(false);
-      else window.hx?.wa?.setVisible?.(false);
-    }, 400);
+    const tick = window.setInterval(hideActive, 400);
     return () => window.clearInterval(tick);
   }, [waMode, overlayOpen, activePlatform]);
 
