@@ -71,7 +71,7 @@ export function Toolbar({
               type="button"
               className={["hx-tool", waExpanded ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
               onClick={() => onToggleExpand?.()}
-              title={waExpanded ? "退出全屏（Esc）" : "聊天界面全屏"}
+              title={waExpanded ? "退出全屏（Esc / 再次点击）" : "整个桌面端全屏"}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
               {waExpanded ? "收起" : t.label}

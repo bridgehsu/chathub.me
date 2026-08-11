@@ -1,5 +1,5 @@
 /*
- * 聊天归档浏览：客服卡片 → 会话（单聊/群聊标签）→ 气泡 + 向上滚动加载更早消息。
+ * 聊天归档浏览：客服卡片 → 同窗左右分栏（左会话列表 / 右气泡）+ 向上滚动加载更早消息。
  * 外联归档按 WhatsApp / Telegram 分栏；IM 归档独立入口。
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type UIEvent } from "react";
@@ -497,7 +497,7 @@ function ConversationChat({
   platform: ExternalArchivePlatform;
   operator: ArchiveBrowseOperator;
   conversation: ArchiveBrowseConversation;
-  onBack: () => void;
+  onBack?: () => void;
   personLabel: string;
 }) {
   const isIm = mode === "im";
@@ -619,9 +619,11 @@ function ConversationChat({
               {conversation.chat_type === "group" ? "群聊" : "单聊"} · {conversation.message_count} 条
             </div>
           </div>
-          <Button variant="ghost" onClick={onBack}>
-            返回会话列表
-          </Button>
+          {onBack ? (
+            <Button variant="ghost" onClick={onBack}>
+              返回会话列表
+            </Button>
+          ) : null}
         </div>
         <div className="hx-wa-chat__body" ref={bodyRef} onScroll={onScroll}>
           {loading ? <div className="hx-wa-chat__hint">加载中…</div> : null}
@@ -714,14 +716,12 @@ function SessionsPanel({
   mode,
   platform,
   operator,
-  personLabel,
-  onClose
+  personLabel
 }: {
   mode: ChatArchiveMode;
   platform: ExternalArchivePlatform;
   operator: ArchiveBrowseOperator;
   personLabel: string;
-  onClose: () => void;
 }) {
   const isIm = mode === "im";
   const [chatType, setChatType] = useState<"direct" | "group">("direct");
@@ -735,73 +735,83 @@ function SessionsPanel({
     [chatType, isIm, operator.operator_user_id, platform]
   );
 
-  if (active) {
-    return (
-      <ConversationChat
-        mode={mode}
-        platform={platform}
-        operator={operator}
-        conversation={active}
-        personLabel={personLabel}
-        onBack={() => setActive(null)}
-      />
-    );
-  }
+  useEffect(() => {
+    setActive(null);
+  }, [chatType, operator.operator_user_id, platform]);
 
   return (
-    <div>
-      <div className="hx-page-sub" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span>
-          {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count} 个会话 ·{" "}
-          {operator.message_count} 条消息
-        </span>
-        {!isIm ? <PlatformBadge platform={platform} /> : null}
-      </div>
-      <Tabs
-        items={[
-          { key: "direct", label: "单聊" },
-          { key: "group", label: "群聊" }
-        ]}
-        value={chatType}
-        onChange={(key) => setChatType(key === "group" ? "group" : "direct")}
-      />
-      <AsyncView
-        loading={loading}
-        error={error}
-        data={data}
-        onRetry={reload}
-        isEmpty={(d) => (d ?? []).length === 0}
-        emptyTitle={chatType === "group" ? "暂无群聊会话" : "暂无单聊会话"}
-      >
-        {(rows) => (
-          <div className="hx-archive-browse-sessions">
-            {(rows ?? []).map((c) => (
-              <button
-                key={c.conversation_ref}
-                type="button"
-                className="hx-archive-browse-session"
-                onClick={() => setActive(c)}
-              >
-                <div>
-                  <div className="hx-archive-browse-session__title">{c.title}</div>
-                  <div className="hx-archive-browse-session__sub">
-                    {c.subtitle?.trim() || (c.chat_type === "group" ? "群聊" : "单聊")}
-                  </div>
-                </div>
-                <div className="hx-archive-browse-session__meta">
-                  <div>{c.message_count} 条</div>
-                  <div>{c.last_at ? formatTime(c.last_at) : "—"}</div>
-                </div>
-              </button>
-            ))}
+    <div className="hx-archive-browse-split">
+      <aside className="hx-archive-browse-split__list">
+        <div className="hx-archive-browse-split__list-head">
+          <div className="hx-page-sub" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span>
+              {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count} 个会话 ·{" "}
+              {operator.message_count} 条消息
+            </span>
+            {!isIm ? <PlatformBadge platform={platform} /> : null}
           </div>
-          )}
-        </AsyncView>
-      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-        <Button variant="ghost" onClick={onClose}>
-          关闭
-        </Button>
-      </div>
+          <Tabs
+            items={[
+              { key: "direct", label: "单聊" },
+              { key: "group", label: "群聊" }
+            ]}
+            value={chatType}
+            onChange={(key) => setChatType(key === "group" ? "group" : "direct")}
+          />
+        </div>
+        <div className="hx-archive-browse-split__list-body">
+          <AsyncView
+            loading={loading}
+            error={error}
+            data={data}
+            onRetry={reload}
+            isEmpty={(d) => (d ?? []).length === 0}
+            emptyTitle={chatType === "group" ? "暂无群聊会话" : "暂无单聊会话"}
+          >
+            {(rows) => (
+              <div className="hx-archive-browse-sessions">
+                {(rows ?? []).map((c) => (
+                  <button
+                    key={c.conversation_ref}
+                    type="button"
+                    className={[
+                      "hx-archive-browse-session",
+                      active?.conversation_ref === c.conversation_ref ? "is-active" : ""
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onClick={() => setActive(c)}
+                  >
+                    <div>
+                      <div className="hx-archive-browse-session__title">{c.title}</div>
+                      <div className="hx-archive-browse-session__sub">
+                        {c.subtitle?.trim() || (c.chat_type === "group" ? "群聊" : "单聊")}
+                      </div>
+                    </div>
+                    <div className="hx-archive-browse-session__meta">
+                      <div>{c.message_count} 条</div>
+                      <div>{c.last_at ? formatTime(c.last_at) : "—"}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </AsyncView>
+        </div>
+      </aside>
+      <section className="hx-archive-browse-split__chat">
+        {active ? (
+          <ConversationChat
+            mode={mode}
+            platform={platform}
+            operator={operator}
+            conversation={active}
+            personLabel={personLabel}
+          />
+        ) : (
+          <div className="hx-archive-browse-split__empty">选择左侧会话查看聊天记录</div>
+        )}
+      </section>
     </div>
   );
 }
@@ -822,90 +832,97 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
   }, [platform]);
 
   return (
-    <div>
-      <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
-      <Alert tone="info">
-        {isIm
-          ? "只读 · 按账号浏览内部 IM 归档；点击账号查看会话，再进入聊天记录。"
-          : "只读 · 按平台与客服浏览外联归档（WhatsApp / Telegram）；客服消息在右侧，对方消息在左侧；向上滚动加载更早消息。"}
-      </Alert>
+    <div className="hx-archive-browse-page">
+      <div className="hx-archive-browse-page__top">
+        <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
+        <Alert tone="info">
+          {isIm
+            ? "只读 · 左侧竖向选择账号，右侧直接展示会话列表与聊天记录。"
+            : "只读 · 左侧竖向选择客服，右侧直接展示会话与气泡（客服消息在右、对方在左）；向上滚动加载更早消息。"}
+        </Alert>
 
-      {!isIm ? (
-        <div style={{ marginTop: "var(--hx-space-3)" }}>
-          <Tabs
-            items={[
-              { key: "whatsapp", label: "WhatsApp" },
-              { key: "telegram", label: "Telegram" }
-            ]}
-            value={platform}
-            onChange={(key) => setPlatform(key === "telegram" ? "telegram" : "whatsapp")}
-          />
+        {!isIm ? (
+          <div style={{ marginTop: "var(--hx-space-3)" }}>
+            <Tabs
+              items={[
+                { key: "whatsapp", label: "WhatsApp" },
+                { key: "telegram", label: "Telegram" }
+              ]}
+              value={platform}
+              onChange={(key) => setPlatform(key === "telegram" ? "telegram" : "whatsapp")}
+            />
+          </div>
+        ) : null}
+
+        <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
+          <Button variant="ghost" onClick={reload}>
+            刷新
+          </Button>
         </div>
-      ) : null}
-
-      <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
-        <Button variant="ghost" onClick={reload}>
-          刷新
-        </Button>
       </div>
 
-      <AsyncView
-        loading={loading}
-        error={error}
-        data={data}
-        onRetry={reload}
-        isEmpty={(d) => (d ?? []).length === 0}
-        emptyTitle={
-          isIm
-            ? "暂无 IM 归档账号"
-            : platform === "telegram"
-              ? "暂无 Telegram 归档客服"
-              : "暂无 WhatsApp 归档客服"
-        }
-      >
-        {(ops) => (
-          <div className="hx-archive-browse-grid">
-            {(ops ?? []).map((op) => (
-              <button
-                key={`${platform}:${op.operator_user_id}`}
-                type="button"
-                className="hx-archive-browse-card"
-                onClick={() => setSelected(op)}
-              >
-                <div className="hx-archive-browse-card__head">
-                  <div className="hx-archive-browse-card__name">{op.operator_name?.trim() || "未命名"}</div>
-                  {!isIm ? <PlatformBadge platform={op.platform ?? platform} /> : null}
+      <div className="hx-archive-browse-page__body">
+        <AsyncView
+          loading={loading}
+          error={error}
+          data={data}
+          onRetry={reload}
+          isEmpty={(d) => (d ?? []).length === 0}
+          emptyTitle={
+            isIm
+              ? "暂无 IM 归档账号"
+              : platform === "telegram"
+                ? "暂无 Telegram 归档客服"
+                : "暂无 WhatsApp 归档客服"
+          }
+        >
+          {(ops) => (
+            <div className="hx-archive-browse-workspace">
+              <div className="hx-archive-browse-ops" aria-label={isIm ? "账号列表" : "客服列表"}>
+                <div className="hx-archive-browse-ops__scroll">
+                  {(ops ?? []).map((op) => {
+                    const active = selected?.operator_user_id === op.operator_user_id;
+                    return (
+                      <button
+                        key={`${platform}:${op.operator_user_id}`}
+                        type="button"
+                        className={["hx-archive-browse-card", active ? "is-active" : ""].filter(Boolean).join(" ")}
+                        onClick={() => setSelected(op)}
+                      >
+                        <div className="hx-archive-browse-card__head">
+                          <div className="hx-archive-browse-card__name">{op.operator_name?.trim() || "未命名"}</div>
+                          {!isIm ? <PlatformBadge platform={op.platform ?? platform} /> : null}
+                        </div>
+                        <div className="hx-archive-browse-card__meta">
+                          <span>{op.conversation_count} 个会话</span>
+                          <span>{op.message_count} 条消息</span>
+                          <span>最近：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="hx-archive-browse-card__meta">
-                  <span>{op.conversation_count} 个会话</span>
-                  <span>{op.message_count} 条消息</span>
-                  <span>最近：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}</span>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </AsyncView>
+              </div>
 
-      <Modal
-        open={!!selected}
-        title={
-          selected
-            ? `${personLabel}会话 · ${selected.operator_name?.trim() || "—"}${!isIm ? ` · ${platformLabel(platform)}` : ""}`
-            : personLabel
-        }
-        onClose={() => setSelected(null)}
-      >
-        {selected ? (
-          <SessionsPanel
-            mode={mode}
-            platform={platform}
-            operator={selected}
-            personLabel={personLabel}
-            onClose={() => setSelected(null)}
-          />
-        ) : null}
-      </Modal>
+              <div className="hx-archive-browse-main">
+                {selected ? (
+                  <SessionsPanel
+                    key={`${platform}:${selected.operator_user_id}`}
+                    mode={mode}
+                    platform={platform}
+                    operator={selected}
+                    personLabel={personLabel}
+                  />
+                ) : (
+                  <div className="hx-archive-browse-main__empty">
+                    请选择左侧{personLabel}，右侧将显示会话列表与聊天记录
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </AsyncView>
+      </div>
     </div>
   );
 }

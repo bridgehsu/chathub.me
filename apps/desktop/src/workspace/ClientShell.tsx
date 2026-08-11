@@ -1645,6 +1645,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     });
   };
 
+  // 「展开」= 整窗系统全屏；侧栏/顶栏/工具栏布局保持不变。
   useEffect(() => {
     if (!waMode || !waExpanded) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1668,8 +1669,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   }, [waMode]);
 
   return (
-    <div className={cls("hx-root", "hx-starfield", "hx-shell-wrap", waExpanded && "hx-shell-wrap--wa-expanded")}>
-      {!waExpanded ? (
+    <div className={cls("hx-root", "hx-starfield", "hx-shell-wrap")}>
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
         <span>当前版本 <b>{currentVersion}</b></span>
@@ -1684,21 +1684,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         {isDevOpen() ? <QaCrashTestPanel /> : null}
         <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
       </div>
-      ) : null}
       <div
         className={cls(
           "hx-shell",
           waMode && "hx-shell--wa",
-          envSidebarCollapsed && "hx-shell--env-collapsed",
-          waExpanded && "hx-shell--wa-expanded"
+          envSidebarCollapsed && "hx-shell--env-collapsed"
         )}
       >
-        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="平台栏">
           <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
         </div>
-        ) : null}
-        {!waExpanded ? (
         <div className={cls("hx-shell__col", envSidebarCollapsed && "hx-shell__col--env-rail")} aria-label="会话环境栏">
           <EnvSidebar
             sessionEnvs={platformEnvs}
@@ -1720,7 +1715,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             onCollapsedChange={setEnvSidebarCollapsed}
           />
         </div>
-        ) : null}
         {waMode ? (
           <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
             {!hasSelectedSession ? (
@@ -1738,8 +1732,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             ) : activePlatform === "telegram" ? (
               <TelegramHost
                 active={!overlayOpen}
-                expanded={waExpanded}
-                onExitExpand={exitWaExpand}
+                expanded={false}
                 user={user}
                 accountEnvId={selectedAccountEnvId}
                 fingerprint={selectedFingerprint}
@@ -1753,8 +1746,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             ) : (
             <WhatsAppHost
               active={!overlayOpen}
-                expanded={waExpanded}
-                onExitExpand={exitWaExpand}
+                expanded={false}
               role={user.role}
               user={user}
                 accountEnvId={selectedAccountEnvId}
@@ -1799,7 +1791,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             </div>
           </>
         )}
-        {!waExpanded ? (
         <div className="hx-shell__col" aria-label="工具栏">
           <Toolbar
             activePanel={ws.activePanel}
@@ -1813,7 +1804,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             onOpenInternalChat={() => setImOpen(true)}
           />
         </div>
-        ) : null}
       </div>
 
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}

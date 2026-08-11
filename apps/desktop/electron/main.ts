@@ -4879,13 +4879,13 @@ function registerIpc(): void {
     waChromeExpanded = expanded === true;
     if (!win || win.isDestroyed()) return;
     try {
-      // 真正全屏：隐藏 Windows 任务栏与窗口标题栏/菜单（类 F11）
+      // 「展开」= 整个桌面端窗口系统全屏；聊天功能界面布局由渲染层保持不变。
       win.setFullScreen(waChromeExpanded);
       win.setMenuBarVisibility(!waChromeExpanded);
     } catch {
       /* ignore */
     }
-    // 通知渲染层在 OS 全屏尺寸稳定后重校 WebContentsView（resize 有时会漏）
+    // 全屏尺寸稳定后通知渲染层重校 WebContentsView bounds
     try {
       win.webContents.send("hx:wa:chrome-expanded", { expanded: waChromeExpanded });
     } catch {

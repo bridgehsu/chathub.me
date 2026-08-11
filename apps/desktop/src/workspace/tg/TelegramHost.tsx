@@ -481,7 +481,6 @@ export const TelegramHost = ({
             exportBusy={exportBusy}
             onExitExpand={onExitExpand}
             onReload={reloadTg}
-            onOpenDevTools={() => tg?.openDevTools?.()}
             onViewProtocol={() => void viewProtocolCode()}
             onExportBundle={() => void exportPartitionSnapshotNow()}
           />
@@ -529,7 +528,6 @@ export const TelegramHost = ({
           exportBusy={exportBusy}
           onExitExpand={onExitExpand}
           onReload={reloadTg}
-          onOpenDevTools={() => tg?.openDevTools?.()}
           onViewProtocol={() => void viewProtocolCode()}
           onExportBundle={() => void exportPartitionSnapshotNow()}
         />

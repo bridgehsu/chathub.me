@@ -9,7 +9,6 @@ export interface WaTopBarProps {
   role: Role;
   probeLoading: boolean;
   probeReady: boolean;
-  showDiag: boolean;
   waReady: boolean;
   /** 正在上传云端快照并准备展示协议号 */
   protocolSyncing?: boolean;
@@ -19,8 +18,6 @@ export interface WaTopBarProps {
   onExportBundle: () => void;
   onReload: () => void;
   onProbe: () => void;
-  onToggleDiag: () => void;
-  onOpenDevTools: () => void;
   onClearSession: () => void;
 }
 
@@ -29,7 +26,6 @@ export const WaTopBar = ({
   role,
   probeLoading,
   probeReady,
-  showDiag,
   waReady,
   protocolSyncing = false,
   exportBusy = false,
@@ -37,8 +33,6 @@ export const WaTopBar = ({
   onExportBundle,
   onReload,
   onProbe,
-  onToggleDiag,
-  onOpenDevTools,
   onClearSession
 }: WaTopBarProps) => {
   const fpRuntime: FingerprintRuntimeStatus | null | undefined = status.fingerprint_runtime;
@@ -78,19 +72,13 @@ export const WaTopBar = ({
           </Badge>
         </>
       ) : null}
-      <div className="hx-wa__meta">
-        <span>
-          URL <b>{status.urlHost || "—"}</b>
-        </span>
-        <span>
-          标题 <b>{status.title || "—"}</b>
-        </span>
-        {isFptOpen() && fpRuntime?.last_error ? (
+      {isFptOpen() && fpRuntime?.last_error ? (
+        <div className="hx-wa__meta">
           <span style={{ color: "var(--hx-danger, #c0392b)" }}>
             指纹错误 <b>{fpRuntime.last_error}</b>
           </span>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       <div className="hx-wa__spacer" />
       <Button variant="secondary" onClick={onReload}>
         重新加载
@@ -113,12 +101,6 @@ export const WaTopBar = ({
           {probeLoading ? "检测中…" : "指纹检测"}
         </Button>
       ) : null}
-      <Button variant={showDiag ? "primary" : "ghost"} onClick={onToggleDiag}>
-        {showDiag ? "关闭诊断" : "运行诊断"}
-      </Button>
-      <Button variant="ghost" onClick={onOpenDevTools}>
-        DevTools
-      </Button>
       <Button variant="ghost" onClick={onClearSession}>
         清除会话
       </Button>

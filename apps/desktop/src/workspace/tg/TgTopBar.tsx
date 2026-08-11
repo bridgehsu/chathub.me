@@ -15,7 +15,6 @@ export interface TgTopBarProps {
   onReload: () => void;
   onViewProtocol: () => void;
   onExportBundle: () => void;
-  onOpenDevTools?: () => void;
 }
 
 export const TgTopBar = ({
@@ -29,8 +28,7 @@ export const TgTopBar = ({
   onExitExpand,
   onReload,
   onViewProtocol,
-  onExportBundle,
-  onOpenDevTools
+  onExportBundle
 }: TgTopBarProps) => (
   <div className="hx-wa__bar">
     <Badge tone={STATE_TONE[status.state] || "neutral"}>{STATE_LABEL[status.state] || status.state}</Badge>
@@ -50,22 +48,16 @@ export const TgTopBar = ({
         {exportBusy ? "导出中…" : "导出环境包"}
       </Button>
     ) : null}
-    <div className="hx-wa__meta">
-      Telegram · {status.urlHost || "web.telegram.org"}
-      {archiveTrace?.enabled
-        ? ` · 消息 ${archiveTrace.synced_message_count ?? 0} / 捕获 ${archiveTrace.captured_message_count ?? 0}`
-        : null}
-    </div>
+    {archiveTrace?.enabled ? (
+      <div className="hx-wa__meta">
+        消息 {archiveTrace.synced_message_count ?? 0} / 捕获 {archiveTrace.captured_message_count ?? 0}
+      </div>
+    ) : null}
     {!backendOnline ? <Badge tone="warning">后端离线</Badge> : null}
     <div className="hx-wa__spacer" />
     {expanded && onExitExpand ? (
       <Button variant="secondary" onClick={onExitExpand}>
         退出全屏
-      </Button>
-    ) : null}
-    {onOpenDevTools ? (
-      <Button variant="ghost" disabled={!tgReady} onClick={onOpenDevTools} title="打开 Telegram Web DevTools">
-        DevTools
       </Button>
     ) : null}
     <Button variant="secondary" onClick={onReload}>
