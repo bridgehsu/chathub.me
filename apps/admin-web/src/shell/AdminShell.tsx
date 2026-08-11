@@ -25,6 +25,7 @@ import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
 import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
 import { MonitorActivityPage } from "../pages/MonitorActivityPage";
+import { NetworkPoliciesPage } from "../pages/NetworkPoliciesPage";
 import { CrashReportsPage } from "../pages/CrashReportsPage";
 import { ProtocolAccountsPage } from "../pages/ProtocolAccountsPage";
 
@@ -126,6 +127,7 @@ export function AdminShell() {
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
           {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
           {nav.active === "device-activity" && caps.terminalMonitor && <MonitorActivityPage />}
+          {nav.active === "network-policies" && caps.terminalMonitor && <NetworkPoliciesPage />}
           {nav.active === "crash-reports" && caps.crashReports && <CrashReportsPage />}
           {nav.active === "ws-protocol" && caps.protocolAccounts && <ProtocolAccountsPage />}
         </div>

@@ -1,5 +1,5 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type { MonitorActivityEvent, MonitorActivityEventType, MonitorAppUsage, MonitorCommand, MonitorDevice, MonitorSoftware } from "./types.js";
+import type { MonitorActivityEvent, MonitorActivityEventType, MonitorAppUsage, MonitorCommand, MonitorDevice, MonitorNetworkPolicy, MonitorNetworkRule, MonitorSoftware } from "./types.js";
 export interface MonitorDeviceQuery { page?: number; page_size?: number; keyword?: string; status?: "online" | "offline"; }
 export interface MonitorScanConfig { macos_paths: string[]; windows_paths: string[]; }
 export function getMonitorScanConfig(client: ApiClient = apiClient) { return client.get<MonitorScanConfig>("/monitor/scan-config"); }
@@ -32,3 +32,6 @@ export function getMonitorAppUsage(query: { device_id?: string; date_from?: stri
     truncated: Boolean(r.meta?.truncated)
   }));
 }
+export function listMonitorNetworkPolicies(client: ApiClient = apiClient): Promise<MonitorNetworkPolicy[]> { return client.get("/monitor/network-policies"); }
+export function createMonitorNetworkPolicy(input: { name: string; description?: string; enabled: boolean; rules: MonitorNetworkRule[] }, client: ApiClient = apiClient): Promise<MonitorNetworkPolicy> { return client.post("/monitor/network-policies", input); }
+export function updateMonitorNetworkPolicy(id: string, input: Partial<{ name: string; description: string; enabled: boolean; rules: MonitorNetworkRule[] }>, client: ApiClient = apiClient): Promise<MonitorNetworkPolicy> { return client.patch(`/monitor/network-policies/${encodeURIComponent(id)}`, input); }

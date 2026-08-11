@@ -837,10 +837,32 @@ model MonitorDevice {
   commands       MonitorCommand[]
   software       MonitorSoftware[]
   activityEvents DeviceActivityEvent[]
+  networkPolicyVersion String? @map("network_policy_version")
+  networkPolicyRuleCount Int? @map("network_policy_rule_count")
+  networkPolicyAppliedAt DateTime? @map("network_policy_applied_at")
+  networkPolicyError String? @map("network_policy_error")
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
   @@index([tenantId, status], map: "ix_monitor_device_tenant_status")
   @@map("monitor_devices")
+}
+
+// Windows 网络访问控制策略。rulesJson 保存 Agent 可直接消费的 JSON 契约，避免服务端参与 DNS/IP 展开。
+model MonitorNetworkPolicy {
+  id          String   @id @default(cuid())
+  tenantId    String   @map("tenant_id")
+  name        String
+  description String?
+  version     String
+  enabled     Boolean  @default(true)
+  rulesJson   String   @map("rules_json")
+  createdBy   String?  @map("created_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, name], map: "uq_monitor_network_policy_name")
+  @@index([tenantId, enabled], map: "ix_monitor_network_policy_tenant_enabled")
+  @@map("monitor_network_policies")
 }
 
 model MonitorCommand {

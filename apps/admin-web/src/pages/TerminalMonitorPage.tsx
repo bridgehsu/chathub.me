@@ -74,6 +74,7 @@ export function TerminalMonitorPage() {
     { key: "os", header: "系统", render: (device) => <div>{device.os ?? "—"}<div className="hx-monitor-muted">{device.version ?? "未知版本"}</div></div> },
     { key: "ip_address", header: "IP 地址", render: (device) => device.ip_address ?? "—" },
     { key: "status", header: "设备状态", render: (device) => <span className="hx-monitor-status"><StatusDot status={device.status} /><Badge tone={device.status === "online" ? "success" : "neutral"}>{device.status === "online" ? "在线" : "离线"}</Badge></span> },
+    { key: "network_policy", header: "网络策略", render: (device) => device.network_policy_error ? <span title={device.network_policy_error}><Badge tone="danger">下发失败</Badge></span> : device.network_policy_version ? <span title={device.network_policy_applied_at ? `生效于 ${formatDate(device.network_policy_applied_at)}` : undefined}><Badge tone="success">已生效 {device.network_policy_rule_count ?? 0} 条</Badge></span> : <span className="hx-monitor-muted">未上报</span> },
     { key: "last_seen_at", header: "最后在线", render: (device) => formatDate(device.last_seen_at) },
     { key: "ops", header: "操作", render: (device) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" onClick={() => void showSoftware(device)}>软件</Button><Button variant="ghost" onClick={() => showActivity(device)}>行为</Button>{canDelete && <Button variant="ghost" onClick={() => void removeDevice(device)}>删除</Button>}</span> }
   ];
@@ -108,7 +109,7 @@ export function TerminalMonitorPage() {
     {error && <Alert tone="danger">{error}</Alert>}
     <div className="hx-monitor-filter-panel">
       <div className="hx-monitor-filters"><Input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="按设备名称查询" /><Select value={status} onChange={(event) => setStatus(event.target.value as "" | "online" | "offline")} options={[{ value: "", label: "全部状态" }, { value: "online", label: "在线" }, { value: "offline", label: "离线" }]} /><Button variant="secondary" onClick={applyQuery}>查询</Button><Button variant="secondary" disabled={!keyword && !status} onClick={resetDeviceQuery}>重置</Button>
-      <span className="hx-monitor-config"><Button variant="secondary" onClick={() => void openConfig()}>+ 配置</Button></span></div>
+      <span className="hx-monitor-config"><Button variant="secondary" onClick={() => navigate("/network-policies")}>网络策略</Button><Button variant="secondary" onClick={() => void openConfig()}>+ 配置</Button></span></div>
     </div>
     <div className="hx-monitor-table-panel">
       <div className="hx-monitor-table-panel__body"><AsyncView loading={devices.loading} error={devices.error} data={devices.data} onRetry={devices.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="未找到终端" emptyDescription="请调整设备名称或状态查询条件。">{(data) => <><Table columns={columns} rows={data.data} rowKey={(row) => row.id} /><div className="hx-monitor-pagination"><Button variant="ghost" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>上一页</Button><span className="hx-page-sub">第 {page} 页 · 共 {total} 条</span><Button variant="ghost" disabled={!hasNext} onClick={() => setPage((value) => value + 1)}>下一页</Button></div></>}</AsyncView></div>

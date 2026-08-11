@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { writeAudit } from "../audit/write.js";
@@ -28,6 +28,15 @@ const inventorySchema = z.object({
   items: z.array(z.object({ name: z.string().min(1).max(256), version: z.string().max(128).optional(), install_path: z.string().max(1024).optional(), publisher: z.string().max(256).optional(), source: z.string().max(128).optional(), process_ids: z.array(z.number().int().nonnegative()).max(1000).default([]) }).strict()).max(10_000)
 }).strict();
 const createCommandSchema = z.object({ device_id: z.string().min(1).max(64), command: z.string().min(1).max(10_000) }).strict();
+const networkRuleSchema = z.object({
+  id: z.string().min(1).max(128), action: z.enum(["allow", "block", "audit"]),
+  application_path: z.string().min(1).max(1024).optional(), application_exe_name: z.string().min(1).max(256).optional(),
+  domains: z.array(z.string().min(1).max(253)).max(100).default([]), ports: z.array(z.number().int().min(1).max(65535)).max(100).default([]),
+  block_all_network: z.boolean().default(false)
+}).strict().refine((rule) => Boolean(rule.application_path || rule.application_exe_name), { message: "application_path or application_exe_name is required" });
+const networkPolicySchema = z.object({ name: z.string().min(1).max(128), description: z.string().max(500).optional(), enabled: z.boolean().default(true), rules: z.array(networkRuleSchema).min(1).max(200) }).strict();
+const networkPolicyUpdateSchema = networkPolicySchema.partial().refine((value) => Object.keys(value).length > 0, { message: "at least one field is required" });
+const networkPolicyStatusSchema = z.object({ device_id: z.string().min(1).max(64), version: z.string().max(128), status: z.enum(["success", "failed"]), rule_count: z.number().int().min(0).max(100_000), last_error: z.string().max(2000).optional() }).strict();
 const activityQuerySchema = z.object({
   event_type: z.string().max(64).optional(),
   app_name: z.string().max(256).optional(),
@@ -70,6 +79,9 @@ function agentAuthorized(req: FastifyRequest, storedHash: string): boolean {
 function pageNumber(value: unknown, fallback: number): number {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+function toNetworkPolicyDto(policy: { id: string; name: string; description: string | null; version: string; enabled: boolean; rulesJson: string; createdAt: Date; updatedAt: Date }) {
+  return { id: policy.id, name: policy.name, description: policy.description, version: policy.version, enabled: policy.enabled, rules: JSON.parse(policy.rulesJson), created_at: policy.createdAt.toISOString(), updated_at: policy.updatedAt.toISOString() };
 }
 
 /**
@@ -115,6 +127,47 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
     if (!device || !agentAuthorized(req, device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
     await prisma.monitorDevice.update({ where: { id: device.id }, data: { status: "online", lastSeenAt: new Date() } });
     return reply.send({ ok: true, data: { status: "ok" } });
+  });
+
+  // Agent 拉取的是未展开的应用+域名契约；DNS 解析与 WFP 下发均由本地 Agent 负责。
+  app.get<{ Querystring: { device_id?: string } }>("/monitor/agent/network-policy", async (req, reply) => {
+    const deviceId = req.query.device_id;
+    if (!deviceId) return reply.status(400).send({ ok: false, error: "device_id_required", reqId: req.id });
+    const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
+    if (!device || !agentAuthorized(req, device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+    const policies = await prisma.monitorNetworkPolicy.findMany({ where: { tenantId: device.tenantId, enabled: true }, orderBy: { updatedAt: "asc" } });
+    const rules = policies.flatMap((policy) => JSON.parse(policy.rulesJson) as unknown[]);
+    const version = policies.length ? policies.map((policy) => policy.version).join(":") : "empty";
+    return reply.send({ ok: true, data: { version, rules } });
+  });
+
+  app.post("/monitor/agent/network-policy/status", async (req, reply) => {
+    const body = networkPolicyStatusSchema.parse(req.body);
+    const device = await prisma.monitorDevice.findUnique({ where: { id: body.device_id } });
+    if (!device || !agentAuthorized(req, device.agentTokenHash)) return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
+    await prisma.monitorDevice.update({ where: { id: device.id }, data: { status: "online", lastSeenAt: new Date(), networkPolicyVersion: body.version, networkPolicyRuleCount: body.rule_count, networkPolicyAppliedAt: new Date(), networkPolicyError: body.status === "failed" ? (body.last_error ?? "apply_failed") : null } });
+    return reply.send({ ok: true, data: { status: "ok" } });
+  });
+
+  app.get("/monitor/network-policies", { preHandler: [requireAuth, requirePermission("MONITOR_READ")] }, async (req, reply) => {
+    const rows = await prisma.monitorNetworkPolicy.findMany({ where: { tenantId: req.user!.tenant_id }, orderBy: { updatedAt: "desc" } });
+    return reply.send({ ok: true, data: rows.map(toNetworkPolicyDto) });
+  });
+
+  app.post("/monitor/network-policies", { preHandler: [requireAuth, requirePermission("MONITOR_NETWORK_POLICY_WRITE")] }, async (req, reply) => {
+    const body = networkPolicySchema.parse(req.body); const u = req.user!;
+    const created = await prisma.monitorNetworkPolicy.create({ data: { tenantId: u.tenant_id, name: body.name, description: body.description, enabled: body.enabled, version: randomUUID(), rulesJson: JSON.stringify(body.rules), createdBy: u.sub } });
+    await writeAudit(prisma, { tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "MONITOR_NETWORK_POLICY_CREATE", resourceType: "monitor_network_policy", resourceId: created.id, metadata: { success: true, rule_count: body.rules.length }, ip: req.ip, userAgent: String(req.headers["user-agent"] ?? "") });
+    return reply.status(201).send({ ok: true, data: toNetworkPolicyDto(created) });
+  });
+
+  app.patch<{ Params: { id: string } }>("/monitor/network-policies/:id", { preHandler: [requireAuth, requirePermission("MONITOR_NETWORK_POLICY_WRITE")] }, async (req, reply) => {
+    const body = networkPolicyUpdateSchema.parse(req.body); const u = req.user!;
+    const existing = await prisma.monitorNetworkPolicy.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!existing) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    const updated = await prisma.monitorNetworkPolicy.update({ where: { id: existing.id }, data: { ...(body.name !== undefined ? { name: body.name } : {}), ...(body.description !== undefined ? { description: body.description } : {}), ...(body.enabled !== undefined ? { enabled: body.enabled } : {}), ...(body.rules !== undefined ? { rulesJson: JSON.stringify(body.rules) } : {}), version: randomUUID() } });
+    await writeAudit(prisma, { tenantId: u.tenant_id, userId: u.sub, role: u.role, actionType: "MONITOR_NETWORK_POLICY_UPDATE", resourceType: "monitor_network_policy", resourceId: updated.id, metadata: { success: true }, ip: req.ip, userAgent: String(req.headers["user-agent"] ?? "") });
+    return reply.send({ ok: true, data: toNetworkPolicyDto(updated) });
   });
 
   app.get<{ Querystring: { device_id?: string } }>("/monitor/agent/commands/pending", async (req, reply) => {
@@ -233,7 +286,7 @@ export async function monitorRoutes(app: FastifyInstance): Promise<void> {
       ...(status ? { status } : {})
     };
     const [total, rows] = await Promise.all([prisma.monitorDevice.count({ where }), prisma.monitorDevice.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize })]);
-    return reply.send({ ok: true, data: rows.map((d) => ({ id: d.id, machine_id: d.machineId, name: d.name, os: d.os, version: d.version, ip_address: d.ipAddress, status: d.status, last_seen_at: d.lastSeenAt.toISOString(), created_at: d.createdAt.toISOString() })), pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total } });
+    return reply.send({ ok: true, data: rows.map((d) => ({ id: d.id, machine_id: d.machineId, name: d.name, os: d.os, version: d.version, ip_address: d.ipAddress, status: d.status, last_seen_at: d.lastSeenAt.toISOString(), created_at: d.createdAt.toISOString(), network_policy_version: d.networkPolicyVersion, network_policy_rule_count: d.networkPolicyRuleCount, network_policy_applied_at: d.networkPolicyAppliedAt?.toISOString() ?? null, network_policy_error: d.networkPolicyError })), pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total } });
   });
 
   app.delete<{ Params: { id: string } }>("/monitor/devices/:id", { preHandler: [requireAuth, requirePermission("MONITOR_DEVICE_DELETE")] }, async (req, reply) => {
