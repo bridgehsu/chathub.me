@@ -1,6 +1,6 @@
 import { Button, Badge } from "@hx/ui";
 import type { Role } from "../../api/types";
-import { isDevOpen, isFptOpen } from "../../config/desktopUiConfig";
+import { isDevOpen, isDevToolsOpen, isDiagOpen, isFptOpen, isFptProbeOpen } from "../../config/desktopUiConfig";
 import type { FingerprintRuntimeStatus, WaStatus } from "./types";
 import { STATE_LABEL, STATE_TONE, WEBRTC_LABEL, formatAppliedAt } from "./helpers";
 
@@ -9,6 +9,7 @@ export interface WaTopBarProps {
   role: Role;
   probeLoading: boolean;
   probeReady: boolean;
+  showDiag: boolean;
   waReady: boolean;
   /** 正在上传云端快照并准备展示协议号 */
   protocolSyncing?: boolean;
@@ -18,6 +19,8 @@ export interface WaTopBarProps {
   onExportBundle: () => void;
   onReload: () => void;
   onProbe: () => void;
+  onToggleDiag: () => void;
+  onOpenDevTools: () => void;
   onClearSession: () => void;
 }
 
@@ -26,6 +29,7 @@ export const WaTopBar = ({
   role,
   probeLoading,
   probeReady,
+  showDiag,
   waReady,
   protocolSyncing = false,
   exportBusy = false,
@@ -33,6 +37,8 @@ export const WaTopBar = ({
   onExportBundle,
   onReload,
   onProbe,
+  onToggleDiag,
+  onOpenDevTools,
   onClearSession
 }: WaTopBarProps) => {
   const fpRuntime: FingerprintRuntimeStatus | null | undefined = status.fingerprint_runtime;
@@ -83,7 +89,7 @@ export const WaTopBar = ({
       <Button variant="secondary" onClick={onReload}>
         重新加载
       </Button>
-      {isFptOpen() ? (
+      {isFptProbeOpen() ? (
         <Button
           variant="secondary"
           onClick={onProbe}
@@ -99,6 +105,16 @@ export const WaTopBar = ({
           }
         >
           {probeLoading ? "检测中…" : "指纹检测"}
+        </Button>
+      ) : null}
+      {isDiagOpen() ? (
+        <Button variant={showDiag ? "primary" : "ghost"} onClick={onToggleDiag}>
+          {showDiag ? "关闭诊断" : "运行诊断"}
+        </Button>
+      ) : null}
+      {isDevToolsOpen() ? (
+        <Button variant="ghost" onClick={onOpenDevTools}>
+          DevTools
         </Button>
       ) : null}
       <Button variant="ghost" onClick={onClearSession}>

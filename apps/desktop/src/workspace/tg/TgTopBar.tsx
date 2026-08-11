@@ -1,5 +1,5 @@
 import { Button, Badge } from "@hx/ui";
-import { isDevOpen } from "../../config/desktopUiConfig";
+import { isDevOpen, isDevToolsOpen } from "../../config/desktopUiConfig";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
 import { STATE_LABEL, STATE_TONE } from "./helpers";
 
@@ -15,6 +15,7 @@ export interface TgTopBarProps {
   onReload: () => void;
   onViewProtocol: () => void;
   onExportBundle: () => void;
+  onOpenDevTools?: () => void;
 }
 
 export const TgTopBar = ({
@@ -28,7 +29,8 @@ export const TgTopBar = ({
   onExitExpand,
   onReload,
   onViewProtocol,
-  onExportBundle
+  onExportBundle,
+  onOpenDevTools
 }: TgTopBarProps) => (
   <div className="hx-wa__bar">
     <Badge tone={STATE_TONE[status.state] || "neutral"}>{STATE_LABEL[status.state] || status.state}</Badge>
@@ -58,6 +60,11 @@ export const TgTopBar = ({
     {expanded && onExitExpand ? (
       <Button variant="secondary" onClick={onExitExpand}>
         退出全屏
+      </Button>
+    ) : null}
+    {isDevToolsOpen() && onOpenDevTools ? (
+      <Button variant="ghost" disabled={!tgReady} onClick={onOpenDevTools} title="打开 Telegram Web DevTools">
+        DevTools
       </Button>
     ) : null}
     <Button variant="secondary" onClick={onReload}>

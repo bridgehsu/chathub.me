@@ -368,6 +368,7 @@ export const WhatsAppHost = ({
             role={role}
             probeLoading={probeLoading}
             probeReady={probeReady}
+            showDiag={showDiag}
             waReady={Boolean(wa)}
             protocolSyncing={protocolSyncing}
             exportBusy={exportBusy}
@@ -375,6 +376,8 @@ export const WhatsAppHost = ({
             onExportBundle={() => void exportPartitionSnapshotNow()}
             onReload={reloadWa}
             onProbe={() => void runFingerprintProbe()}
+            onToggleDiag={() => (showDiag ? setShowDiag(false) : void runDiagnostic())}
+            onOpenDevTools={() => wa?.openDevTools()}
             onClearSession={() => void clearSession()}
           />
           <WaToolsPanel
