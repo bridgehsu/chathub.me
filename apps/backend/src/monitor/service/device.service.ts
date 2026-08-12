@@ -1,0 +1,60 @@
+import { randomBytes } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { writeAudit } from "../../audit/write.js";
+import { hashForLookup } from "../../crypto/encryption.js";
+import { getPrisma } from "../../db.js";
+
+const PAGE_SIZE_MAX = 100;
+const pageNumber = (value: unknown, fallback: number): number => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+
+const toDeviceDto = (device: { id: string; machineId: string; name: string; os: string | null; version: string | null; ipAddress: string | null; status: string; lastSeenAt: Date; createdAt: Date; networkPolicyVersion: string | null; networkPolicyRuleCount: number | null; networkPolicyAppliedAt: Date | null; networkPolicyError: string | null }) => ({
+  id: device.id, machine_id: device.machineId, name: device.name, os: device.os, version: device.version,
+  ip_address: device.ipAddress, status: device.status, last_seen_at: device.lastSeenAt.toISOString(),
+  created_at: device.createdAt.toISOString(), network_policy_version: device.networkPolicyVersion,
+  network_policy_rule_count: device.networkPolicyRuleCount,
+  network_policy_applied_at: device.networkPolicyAppliedAt?.toISOString() ?? null,
+  network_policy_error: device.networkPolicyError
+});
+
+export const createDeviceService = (prisma: PrismaClient = getPrisma()) => ({
+  list: async (tenantId: string, query: { page?: string; page_size?: string; keyword?: string; status?: string }) => {
+    const page = pageNumber(query.page, 1);
+    const pageSize = Math.min(pageNumber(query.page_size, 20), PAGE_SIZE_MAX);
+    const keyword = query.keyword?.trim();
+    const status = query.status === "online" || query.status === "offline" ? query.status : undefined;
+    const where = { tenantId, ...(keyword ? { name: { contains: keyword, mode: "insensitive" as const } } : {}), ...(status ? { status } : {}) };
+    const [total, rows] = await Promise.all([prisma.monitorDevice.count({ where }), prisma.monitorDevice.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize })]);
+    return { data: rows.map(toDeviceDto), pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total } };
+  },
+  remove: async (tenantId: string, user: { sub: string; role: string }, id: string, audit: { ip: string; userAgent: string }) => {
+    const device = await prisma.monitorDevice.findFirst({ where: { id, tenantId } });
+    if (!device) return null;
+    await prisma.monitorDevice.delete({ where: { id: device.id } });
+    await writeAudit(prisma, { tenantId, userId: user.sub, role: user.role, actionType: "MONITOR_DEVICE_DELETED", resourceType: "monitor_device", resourceId: device.id, metadata: { success: true }, ip: audit.ip, userAgent: audit.userAgent });
+    return { id: device.id, status: "deleted" };
+  },
+  listOnline: async (tenantId: string) => (await prisma.monitorDevice.findMany({ where: { tenantId, status: "online" }, orderBy: { name: "asc" } })).map((device) => ({ id: device.id, name: device.name, ip_address: device.ipAddress, os: device.os })),
+
+  agentRegister: async (body: { tenant_id: string; machine_id: string; name: string; os?: string; version?: string; ip_address?: string }) => {
+    const tenant = await prisma.tenant.findUnique({ where: { id: body.tenant_id }, select: { id: true } });
+    if (!tenant) return null;
+    const rawToken = randomBytes(32).toString("base64url");
+    const now = new Date();
+    const device = await prisma.monitorDevice.upsert({
+      where: { tenantId_machineId: { tenantId: body.tenant_id, machineId: body.machine_id } },
+      create: { tenantId: body.tenant_id, machineId: body.machine_id, name: body.name, os: body.os, version: body.version, ipAddress: body.ip_address, agentTokenHash: hashForLookup(rawToken), status: "online", lastSeenAt: now },
+      update: { name: body.name, os: body.os, version: body.version, ipAddress: body.ip_address, agentTokenHash: hashForLookup(rawToken), status: "online", lastSeenAt: now }
+    });
+    return { id: device.id, agent_token: rawToken };
+  },
+
+  agentHeartbeat: async (deviceId: string, tokenHash: string | null) => {
+    const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
+    if (!device || !tokenHash || tokenHash !== device.agentTokenHash) return false;
+    await prisma.monitorDevice.update({ where: { id: device.id }, data: { status: "online", lastSeenAt: new Date() } });
+    return true;
+  }
+});

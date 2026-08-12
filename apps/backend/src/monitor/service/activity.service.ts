@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { decodeJsonColumn, encodeJsonColumn } from "../db-json.js";
+import { decodeJsonColumn, encodeJsonColumn } from "../../db-json.js";
+import { getPrisma } from "../../db.js";
 
 /** agent 目前上报的事件类型；未知类型整条丢弃（不让脏数据污染聚合）。 */
 export const ACTIVITY_EVENT_TYPES = ["app_focus", "process_start", "process_stop", "user_idle", "user_active"] as const;
@@ -26,13 +27,6 @@ const EVENT_TS_FUTURE_TOLERANCE_MS = 7 * 24 * 60 * 60 * 1000;
 const encodeDetail = encodeJsonColumn;
 export const decodeDetail = decodeJsonColumn;
 
-/**
- * 字段全部可选：agent 空值不发送，一律按可空处理。
- *
- * 刻意**不对字符串长度设上限**：超长一律截断（见 truncate），不能返 400。
- * agent 把非 2xx 当作"重试"，一个永远修不好的 400 会让该设备的缓冲永远排不空。
- * 同理 detail 收 unknown，形状不对就丢 detail 而不是拒收整条事件。
- */
 const activityEventSchema = z.object({
   event_id: z.string().min(1).max(128).optional(),
   event_type: z.string().min(1).max(64),
@@ -55,7 +49,6 @@ export interface ActivityIngestResult {
   accepted: number;
   duplicated: number;
   rejected: number;
-  /** 逐条拒绝原因（脏数据不触发 agent 重试，只回报）；最多 MAX_REPORTED_REJECTIONS 条，rejected 仍是全量计数 */
   rejections: Array<{ index: number; reason_code: string }>;
 }
 
@@ -65,12 +58,10 @@ function truncate(value: string | null | undefined, max: number): string | null 
   if (!trimmed) return null;
   if (trimmed.length <= max) return trimmed;
   const sliced = trimmed.slice(0, max);
-  // 窗口标题常含 emoji：按 UTF-16 码元切会把代理对劈成半个字符，落库变成替换符。
   const lastCode = sliced.charCodeAt(max - 1);
   return lastCode >= 0xd800 && lastCode <= 0xdbff ? sliced.slice(0, max - 1) : sliced;
 }
 
-/** 形状不对或过大都只丢 detail，不丢整条事件——事件本身仍有价值，且拒收会触发 agent 无限重传。 */
 function normalizeDetail(detail: unknown): Record<string, unknown> | null {
   if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
   const record = detail as Record<string, unknown>;
@@ -86,10 +77,6 @@ function normalizeDetail(detail: unknown): Record<string, unknown> | null {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * 把 sha256 摘要摆成 RFC 4122 的形状（版本位 5、变体位 10xx）。
- * PG 的 uuid 列只接受这个格式，所以派生值也必须是合法 UUID。
- */
 function hashToUuid(input: string): string {
   const h = createHash("sha256").update(input).digest("hex").slice(0, 32).split("");
   h[12] = "5";
@@ -98,13 +85,6 @@ function hashToUuid(input: string): string {
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
 }
 
-/**
- * 幂等键。表上只保留 event_id 一个唯一索引，所以这里必须**永远返回一个合法 UUID**：
- *   - agent 传了合法 UUID  → 原样用（大小写/首尾空白归一化）。
- *   - 传了非 UUID 字符串   → 按该字符串派生，仍然幂等（直接塞进 PG 的 uuid 列会抛错 → 500 → agent 无限重传）。
- *   - 没传                 → 按事件内容派生，覆盖"请求成功但响应丢失 → 整批重发"。
- * 派生时带上 device_id：不同设备的同类事件不该互相撞键。
- */
 export function activityEventId(deviceId: string, event: ActivityEventInput): string {
   const raw = event.event_id?.trim().toLowerCase();
   if (raw && UUID_RE.test(raw)) return raw;
@@ -169,11 +149,6 @@ function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: string }).code === "P2002";
 }
 
-/**
- * 单条 SQL 的行数上限。Prisma 不会自动切分 `createMany` / `in`，而绑定参数是有硬上限的
- * （PG 65535，SQLite 32766）。按单批 5000 行 × 9 列已用到 PG 上限的七成，
- * 以后给表加两三个字段就会**只在生产 PG 上**炸、SQLite 单测照样绿。切分掉这个悬崖。
- */
 const DB_CHUNK_ROWS = 500;
 
 function chunked<T>(items: T[], size: number): T[][] {
@@ -182,11 +157,6 @@ function chunked<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-/**
- * 批量落库。**同步写完才返回**：调用方拿到成功即可对 agent 返 2xx，
- * agent 收到 2xx 会清空本地缓冲，任何"先返回后异步写"都会造成永久丢失。
- * 脏数据逐条拒绝并计数（返 2xx，避免 agent 无限重试）；DB 故障向上抛（由路由返 5xx 触发重试）。
- */
 export async function ingestActivityEvents(
   prisma: PrismaClient,
   deviceId: string,
@@ -206,7 +176,6 @@ export async function ingestActivityEvents(
       if (rejections.length < MAX_REPORTED_REJECTIONS) rejections.push(result);
       continue;
     }
-    // 同一批内重复（agent 重传时常见）：保留第一条。
     if (byKey.has(result.eventId)) {
       duplicated += 1;
       continue;
@@ -218,7 +187,6 @@ export async function ingestActivityEvents(
     return { received: events.length, accepted: 0, duplicated, rejected, rejections };
   }
 
-  // event_id 是全局唯一的，查询不按 deviceId 收窄——这样同一 event_id 被换台设备重发也能提前识别出来。
   for (const keys of chunked([...byKey.keys()], DB_CHUNK_ROWS)) {
     const existing = await prisma.deviceActivityEvent.findMany({
       where: { eventId: { in: keys } },
@@ -239,7 +207,6 @@ export async function ingestActivityEvents(
   let accepted = 0;
   for (const batch of chunked(rows, DB_CHUNK_ROWS)) {
     try {
-      // skipDuplicates 在 SQLite 不可用，故先查后插；并发重传仍可能撞唯一约束，走下面的逐条兜底。
       const created = await prisma.deviceActivityEvent.createMany({ data: batch });
       accepted += created.count;
     } catch (error) {
@@ -316,7 +283,6 @@ function timeWhere(from?: Date, to?: Date): { gte?: Date; lte?: Date } | undefin
   return Object.keys(range).length ? range : undefined;
 }
 
-/** 分页在 DB 侧完成（skip/take + count），不做内存过滤——行为事件量级下内存分页会塌方。 */
 export async function listActivityEvents(
   prisma: PrismaClient,
   q: ActivityQuery
@@ -341,7 +307,6 @@ export async function listActivityEvents(
   return { data: rows.map(toView), total };
 }
 
-/** 聚合扫描上限：超过则截断并在响应里置 truncated，让调用方收窄时间范围而不是拿到静默错误的结果。 */
 export const APP_USAGE_SCAN_LIMIT = 50_000;
 
 export interface AppUsageRow {
@@ -350,11 +315,6 @@ export interface AppUsageRow {
   focus_count: number;
 }
 
-/**
- * 应用使用时长聚合：累加 app_focus 事件 detail 里的 previous_duration_secs
- * （agent 在切走时才知道上一个应用停留了多久，故时长挂在"下一条"事件上，按 previous_app 归集）。
- * detail 在两种 provider 下类型不同（jsonb / TEXT），无法用单条 SQL 聚合，故在应用层做。
- */
 export async function aggregateAppUsage(
   prisma: PrismaClient,
   q: { tenantId: string; deviceId?: string; dateFrom?: Date; dateTo?: Date; page: number; pageSize: number }
@@ -395,15 +355,25 @@ export async function aggregateAppUsage(
   return { data, total: all.length, totalSeconds, scanned: scanRows.length, truncated };
 }
 
-/**
- * 按保留期清理超期事件；返回删除条数。
- *
- * 按 `received_at`（服务端时钟）而不是 `event_ts` 判定：event_ts 来自客户端，
- * 一台系统时间被调到两年前的设备，其数据刚落库就会被下一次清理扫掉。
- * received_at 保证"收到之后至少留 retentionDays 天"，且单调可信。
- */
 export async function purgeExpiredActivityEvents(prisma: PrismaClient, retentionDays: number): Promise<number> {
   const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
   const result = await prisma.deviceActivityEvent.deleteMany({ where: { receivedAt: { lt: cutoff } } });
   return result.count;
 }
+
+export const createActivityService = (prisma: PrismaClient = getPrisma()) => ({
+  findDeviceByToken: async (deviceId: string, tokenHash: string | null) => {
+    const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
+    if (!device || !tokenHash || tokenHash !== device.agentTokenHash) return null;
+    return device;
+  },
+  updatePresence: (deviceId: string) =>
+    prisma.monitorDevice.update({ where: { id: deviceId }, data: { status: "online", lastSeenAt: new Date() } }),
+  ingest: (deviceId: string, tenantId: string, events: ActivityEventInput[]) =>
+    ingestActivityEvents(prisma, deviceId, tenantId, events),
+  findDeviceForTenant: (deviceId: string, tenantId: string) =>
+    prisma.monitorDevice.findFirst({ where: { id: deviceId, tenantId }, select: { id: true } }),
+  list: (query: ActivityQuery) => listActivityEvents(prisma, query),
+  aggregate: (query: Parameters<typeof aggregateAppUsage>[1]) => aggregateAppUsage(prisma, query),
+  purgeExpired: (retentionDays: number) => purgeExpiredActivityEvents(prisma, retentionDays)
+});

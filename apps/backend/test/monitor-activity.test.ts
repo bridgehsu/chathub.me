@@ -135,7 +135,7 @@ describe("POST /monitor/agent/activity —— 落库", () => {
     expect(rows[2].processId).toBeNull();
     expect(rows[2].detail).toBeNull();
 
-    const { decodeDetail } = await import("../src/monitor/activity.js");
+    const { decodeDetail } = await import("../src/monitor/service/activity.service.js");
     expect(decodeDetail(rows[0].detail)).toEqual({ previous_app: "WhatsApp", previous_duration_secs: 42 });
   });
 
@@ -571,7 +571,7 @@ describe("GET /monitor/activity/app-usage", () => {
 
 describe("保留期清理", () => {
   it("删除接收时间超过保留天数的事件，保留期内的不动", async () => {
-    const { purgeExpiredActivityEvents } = await import("../src/monitor/activity.js");
+    const { purgeExpiredActivityEvents } = await import("../src/monitor/service/activity.service.js");
     const old = new Date(Date.now() - 200 * 24 * 60 * 60 * 1000);
     await prisma.deviceActivityEvent.create({
       data: { deviceId, tenantId, eventType: "user_idle", eventTs: old, receivedAt: old, eventId: "bbbb1111-2222-4333-8444-555566667777" }
@@ -583,7 +583,7 @@ describe("保留期清理", () => {
   });
 
   it("时钟漂移的设备：event_ts 很旧但刚收到 → 不能被立刻清掉", async () => {
-    const { purgeExpiredActivityEvents } = await import("../src/monitor/activity.js");
+    const { purgeExpiredActivityEvents } = await import("../src/monitor/service/activity.service.js");
     const drifted = Date.UTC(2021, 0, 1); // 系统时间被调回 2021 的机器
     const r = await postActivity(deviceToken, {
       device_id: deviceId,
