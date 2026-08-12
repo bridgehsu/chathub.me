@@ -18,7 +18,7 @@ const POP_GAP = 8;
  * 弹层走主进程 WebContentsView（仅菜单尺寸），叠在 WA/TG 之上；不隐藏、不右移聊天。
  */
 export function ThemeSettings() {
-  const [theme, setTheme] = useState<HxUiTheme>(() => getUiTheme());
+  const [, setTheme] = useState<HxUiTheme>(() => getUiTheme());
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const openRef = useRef(false);
