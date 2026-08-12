@@ -56,6 +56,7 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "materials": "mediaFiles",
   "device-management": "terminalMonitor",
   "device-activity": "terminalMonitor",
+  "network-policies": "terminalMonitor",
   "crash-reports": "crashReports",
   "ws-protocol": "protocolAccounts",
 };
@@ -66,7 +67,6 @@ export function AdminShell() {
   const caps = navCaps(matrix, user?.role ?? null);
 
   const activeItems = adminNavFull.filter((n) => n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
-
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
   // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
   useEffect(() => {

@@ -207,6 +207,7 @@ export const adminNavFull: NavItem[] = [
   { key: "materials", label: "素材管理", status: "active" },
   { key: "device-management", label: "设备管理", status: "active" },
   { key: "device-activity", label: "终端行为", status: "active" },
+  { key: "network-policies", label: "网络监控", status: "active" },
   { key: "crash-reports", label: "崩溃日志", status: "active" },
   { key: "command-management", label: "指令管理", status: "active" },
   { key: "ws-group", label: "WS 群管理", status: "planned" },

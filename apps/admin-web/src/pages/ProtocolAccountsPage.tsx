@@ -3,6 +3,8 @@ import QRCode from "qrcode";
 import { Alert, Badge, Button, Input, Modal, Select, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { AsyncView } from "../components/AsyncView";
+import { MonitorFilterPanel } from "../components/MonitorFilterPanel";
+import { MonitorTablePanel } from "../components/MonitorTablePanel";
 import { useAsync } from "../hooks/useAsync";
 import { connectProtocolAccount, createProtocolAccount, disconnectProtocolAccount, getProtocolQr, listProtocolAccounts, revokeProtocolAccount, startProtocolPairing, startProtocolQr } from "../api/protocolAccountsApi";
 import type { ProtocolAccount } from "../api/types";
@@ -88,21 +90,16 @@ export function ProtocolAccountsPage() {
   return <div>
     <div className="hx-page-title">应用协议号</div>
     {error && <Alert tone="danger">{error}</Alert>}
-    <div className="hx-monitor-filter-panel">
-      <div className="hx-monitor-filters">
+    <MonitorFilterPanel actions={<Button variant="secondary" onClick={() => setOpen(true)}>+ 新建应用协议号</Button>}>
         <Input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="按名称或号码查询" />
         <Select value={status} onChange={(event) => setStatus(event.target.value)} options={[{ value: "", label: "全部状态" }, { value: "pending_authorization", label: "待授权" }, { value: "pairing", label: "配对中" }, { value: "online", label: "在线" }, { value: "offline", label: "离线" }, { value: "revoked", label: "已注销" }, { value: "failed", label: "失败" }]} />
         <Button variant="secondary" disabled={!keyword && !status} onClick={() => { setKeyword(""); setStatus(""); }}>重置</Button>
-        <span className="hx-monitor-config"><Button variant="secondary" onClick={() => setOpen(true)}>+ 新建应用协议号</Button></span>
-      </div>
-    </div>
-    <div className="hx-monitor-table-panel">
-      <div className="hx-monitor-table-panel__body">
+    </MonitorFilterPanel>
+    <MonitorTablePanel>
         <AsyncView loading={records.loading} error={records.error} data={records.data} onRetry={records.reload} isEmpty={() => rows.length === 0} emptyTitle="暂无应用协议号" emptyDescription="新建后由号码持有人完成首次官方关联。">
           {() => <Table columns={columns} rows={rows} rowKey={(row) => row.id} />}
         </AsyncView>
-      </div>
-    </div>
+    </MonitorTablePanel>
     <Modal open={open} title="新建应用协议号" onClose={() => !busy && setOpen(false)}><div className="hx-stack"><Alert tone="info">创建后状态为“待授权”；下一步由号码持有人完成官方配对，不导入或购买第三方账号。</Alert><Input label="应用协议号名称" value={name} placeholder="例如：客服 A" onChange={(event) => setName(event.target.value)} /><Input label="企业自有号码（E.164）" value={phone} placeholder="+8613800138000" onChange={(event) => setPhone(event.target.value)} /><div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}><Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>取消</Button><Button disabled={busy || !name.trim() || !phone.trim()} onClick={() => void create()}>创建</Button></div></div></Modal>
     <Modal open={pairing !== null} title="WhatsApp 配对码" onClose={() => setPairing(null)}><div className="hx-stack"><Alert tone="info">请由该号码持有人在 WhatsApp 官方客户端的“已关联设备”中输入此配对码。完成后刷新列表查看状态。</Alert><div style={{ fontSize: 28, letterSpacing: 4, textAlign: "center" }}>{pairing?.code}</div><div className="hx-page-sub">应用协议号：{pairing?.name}</div><div className="hx-row" style={{ justifyContent: "flex-end" }}><Button onClick={() => { setPairing(null); records.reload(); }}>完成</Button></div></div></Modal>
     <Modal open={qr !== null} title="WhatsApp 扫码关联" onClose={() => setQr(null)}><div className="hx-stack"><Alert tone="info">请由该号码持有人使用 WhatsApp 主手机：设置 → 已关联设备 → 关联设备，扫描此二维码。二维码仅短时有效，关闭后请重新生成。</Alert><div style={{ display: "flex", justifyContent: "center", minHeight: 280 }}>{qrDataUrl ? <img src={qrDataUrl} width={280} height={280} alt="WhatsApp 扫码关联二维码" /> : "正在生成二维码…"}</div><div className="hx-page-sub">应用协议号：{qr?.name}</div><div className="hx-row" style={{ justifyContent: "flex-end" }}><Button onClick={() => { setQr(null); records.reload(); }}>完成</Button></div></div></Modal>

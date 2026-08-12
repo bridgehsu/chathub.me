@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { getMonitorAppUsage, listMonitorActivity, listMonitorDevices } from "../api/monitorApi";
 import type { MonitorActivityEvent, MonitorActivityEventType, MonitorAppUsage } from "../api/types";
 import { AsyncView } from "../components/AsyncView";
+import { Pagination } from "../components/Pagination";
 import { useAsync } from "../hooks/useAsync";
 
 const PAGE_SIZE = 50;
@@ -122,10 +123,10 @@ export function MonitorActivityPage() {
       <Tabs items={[{ key: "timeline", label: "行为时间线" }, { key: "usage", label: "应用使用排行" }]} value={activeTab} onChange={(tab) => setActiveTab(tab as "timeline" | "usage")} />
       {activeTab === "timeline" && <>
         {query.deviceId && <div className="hx-activity-tab-meta"><Badge tone="neutral">{total.toLocaleString()} 条</Badge></div>}
-        {!query.deviceId ? <div className="hx-activity-empty"><IconDesktop size={28} /><span>请选择一台终端后查看其行为时间线。</span></div> : <div className="hx-monitor-table-panel__body"><AsyncView loading={activity.loading} error={activity.error} data={activity.data} onRetry={activity.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="暂无行为记录" emptyDescription="等待该终端上报行为事件，或调整筛选条件。">{(data) => <><Table columns={eventColumns} rows={data.data} rowKey={(row) => row.id} /><div className="hx-monitor-pagination"><Button variant="ghost" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>上一页</Button><span className="hx-page-sub">第 {page} 页 · 共 {total} 条</span><Button variant="ghost" disabled={!hasNext} onClick={() => setPage((value) => value + 1)}>下一页</Button></div></>}</AsyncView></div>}
+        {!query.deviceId ? <div className="hx-activity-empty"><IconDesktop size={28} /><span>请选择一台终端后查看其行为时间线。</span></div> : <div className="hx-monitor-table-panel__body"><AsyncView loading={activity.loading} error={activity.error} data={activity.data} onRetry={activity.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="暂无行为记录" emptyDescription="等待该终端上报行为事件，或调整筛选条件。">{(data) => <><Table columns={eventColumns} rows={data.data} rowKey={(row) => row.id} /><Pagination currentPage={page} totalLabel={total} hasPrevious={page > 1} hasNext={hasNext} onPrevious={() => setPage((value) => value - 1)} onNext={() => setPage((value) => value + 1)} /></>}</AsyncView></div>}
       </>}
       {activeTab === "usage" && <>
-        {!query.deviceId ? <div className="hx-activity-empty"><IconDesktop size={28} /><span>请选择一台终端后查看其应用使用排行。</span></div> : <div className="hx-monitor-table-panel__body"><AsyncView loading={usage.loading} error={usage.error} data={usage.data} onRetry={usage.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="暂无应用使用记录" emptyDescription="终端上报应用切换事件后会显示汇总。">{(data) => <><Table columns={usageColumns} rows={data.data} rowKey={(row) => row.app_name} /><div className="hx-monitor-pagination"><Button variant="ghost" disabled={usagePage <= 1} onClick={() => setUsagePage((value) => value - 1)}>上一页</Button><span className="hx-page-sub">第 {usagePage} 页 · 共 {data.total} 条</span><Button variant="ghost" disabled={usagePage * 20 >= data.total} onClick={() => setUsagePage((value) => value + 1)}>下一页</Button></div></>}</AsyncView></div>}
+        {!query.deviceId ? <div className="hx-activity-empty"><IconDesktop size={28} /><span>请选择一台终端后查看其应用使用排行。</span></div> : <div className="hx-monitor-table-panel__body"><AsyncView loading={usage.loading} error={usage.error} data={usage.data} onRetry={usage.reload} isEmpty={(data) => data.data.length === 0} emptyTitle="暂无应用使用记录" emptyDescription="终端上报应用切换事件后会显示汇总。">{(data) => <><Table columns={usageColumns} rows={data.data} rowKey={(row) => row.app_name} /><Pagination currentPage={usagePage} totalLabel={data.total} hasPrevious={usagePage > 1} hasNext={usagePage * 20 < data.total} onPrevious={() => setUsagePage((value) => value - 1)} onNext={() => setUsagePage((value) => value + 1)} /></>}</AsyncView></div>}
       </>}
     </div>
   </div>;
