@@ -15,6 +15,9 @@ coverage/
 
 # backend secrets
 .env
+apps/admin-web/.env.development
+apps/desktop/.env.development
+apps/desktop/.env.development.local
 apps/backend/dev.db*
 apps/backend/prisma/*.db
 apps/backend/prisma/*.db-journal
