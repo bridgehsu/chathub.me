@@ -491,47 +491,6 @@ body,
 }
 .hx-network-policy-form {
   display: grid;
-  gap: var(--hx-space-5);
-}
-.hx-network-policy-form__section {
-  display: grid;
-  gap: var(--hx-space-3);
-}
-.hx-network-policy-form__section + .hx-network-policy-form__section {
-  margin-top: var(--hx-space-4);
-}
-.hx-network-policy-form__section-title {
-  color: var(--hx-text-primary);
-  font-weight: var(--hx-fw-semibold);
-}
-.hx-network-policy-form__fields {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--hx-space-3);
-}
-.hx-network-policy-rule__fields {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--hx-space-3);
-}
-.hx-network-policy-rule {
-  display: grid;
-  gap: var(--hx-space-3);
-  padding: var(--hx-space-4);
-  background: var(--hx-bg-space-700);
-  border: 1px solid var(--hx-border-subtle);
-  border-radius: var(--hx-radius-md);
-}
-.hx-network-policy-rule + .hx-network-policy-rule {
-  margin-top: var(--hx-space-3);
-}
-.hx-network-policy-form__add-rule {
-  margin-top: var(--hx-space-3);
-}
-.hx-network-policy-rule__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: var(--hx-space-3);
 }
 .hx-network-policy-description {

@@ -22,7 +22,7 @@ const policySchema = z
     name: z.string().min(1).max(128),
     description: z.string().max(500).optional(),
     enabled: z.boolean().default(true),
-    rules: z.array(ruleSchema).min(1).max(200)
+    rules: z.array(ruleSchema).length(1, "a policy must contain exactly one rule")
   })
   .strict();
 const updateSchema = policySchema

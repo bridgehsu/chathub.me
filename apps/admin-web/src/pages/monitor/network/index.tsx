@@ -49,11 +49,11 @@ export function NetworkPoliciesPage() {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [rules, setRules] = useState<MonitorNetworkRule[]>([emptyRule()]);
+  const [rule, setRule] = useState<MonitorNetworkRule>(emptyRule());
   function reset() {
     setName("");
     setDescription("");
-    setRules([emptyRule()]);
+    setRule(emptyRule());
     setError(null);
   }
   function openCreate() {
@@ -65,9 +65,12 @@ export function NetworkPoliciesPage() {
     setEditingPolicy(policy);
     setName(policy.name);
     setDescription(policy.description ?? "");
-    setRules(
-      policy.rules.map((rule) => ({ ...rule, domains: [...rule.domains], ports: [...rule.ports] }))
-    );
+    const existingRule = policy.rules[0] ?? emptyRule();
+    setRule({
+      ...existingRule,
+      domains: [...existingRule.domains],
+      ports: [...existingRule.ports],
+    });
     setError(null);
     setOpen(true);
   }
@@ -83,26 +86,26 @@ export function NetworkPoliciesPage() {
   }
   async function save() {
     try {
-      const normalized = rules.map((r) => ({
-        ...r,
-        application_exe_name: r.application_exe_name?.trim() || undefined,
-        application_path: r.application_path?.trim() || undefined,
-        domains: r.domains.map((d) => d.trim()).filter(Boolean),
-      }));
-      if (!name.trim() || normalized.some((r) => !r.application_exe_name && !r.application_path))
-        throw new Error("请填写策略名称及每条规则对应的应用程序。");
+      const normalized = {
+        ...rule,
+        application_exe_name: rule.application_exe_name?.trim() || undefined,
+        application_path: rule.application_path?.trim() || undefined,
+        domains: rule.domains.map((domain) => domain.trim()).filter(Boolean),
+      };
+      if (!name.trim() || (!normalized.application_exe_name && !normalized.application_path))
+        throw new Error("请填写规则名称及应用软件名称或路径。");
       if (editingPolicy) {
         await updateMonitorNetworkPolicy(editingPolicy.id, {
           name: name.trim(),
           description: description.trim(),
-          rules: normalized,
+          rules: [normalized],
         });
       } else {
         await createMonitorNetworkPolicy({
           name: name.trim(),
           description: description.trim() || undefined,
           enabled: true,
-          rules: normalized,
+          rules: [normalized],
         });
       }
       setOpen(false);
@@ -150,25 +153,35 @@ export function NetworkPoliciesPage() {
     },
     {
       key: "name",
-      header: "策略",
+      header: "规则名称",
       render: (p) => <strong>{p.name}</strong>,
     },
     {
-      key: "description",
-      header: "备注",
+      key: "application_exe_name",
+      header: "应用软件名称",
+      render: (p) => p.rules[0]?.application_exe_name ?? "—",
+    },
+    {
+      key: "application_path",
+      header: "应用软件路径",
+      render: (p) => p.rules[0]?.application_path ?? "—",
+    },
+    {
+      key: "domains",
+      header: "域名",
       render: (p) => {
-        const description = p.description || "—";
+        const domains = p.rules[0]?.domains.join(", ") || "—";
         return (
-          <span className="hx-network-policy-description" title={description}>
-            {description.length > 30 ? `${description.slice(0, 30)}…` : description}
+          <span className="hx-network-policy-description" title={domains}>
+            {domains.length > 30 ? `${domains.slice(0, 30)}…` : domains}
           </span>
         );
       },
     },
     {
-      key: "rules",
-      header: "规则",
-      render: (p) => <span>{p.rules.length} 条</span>,
+      key: "created",
+      header: "创建时间",
+      render: (p) => formatDate(p.created_at),
     },
     {
       key: "enabled",
@@ -179,7 +192,7 @@ export function NetworkPoliciesPage() {
     },
     {
       key: "updated",
-      header: "更新时间",
+      header: "修改时间",
       render: (p) => formatDate(p.updated_at),
     },
     {
@@ -269,93 +282,47 @@ export function NetworkPoliciesPage() {
           style={{ width: "min(780px, calc(100vw - 32px))" }}
         >
           <div className="hx-network-policy-form">
-            <section className="hx-network-policy-form__section">
-              <div className="hx-network-policy-form__section-title">基础信息</div>
-              <div className="hx-network-policy-form__fields">
-                <Input label="策略名称" value={name} onChange={(e) => setName(e.target.value)} />
-                <TextArea
-                  label="说明（可选）"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-            </section>
-            <section className="hx-network-policy-form__section">
-              <div className="hx-network-policy-form__section-title">访问规则</div>
-              {rules.map((rule, index) => (
-                <div className="hx-network-policy-rule" key={rule.id}>
-                  <div className="hx-network-policy-rule__header">
-                    <strong>规则 {index + 1}</strong>
-                    {rules.length > 1 && (
-                      <Button
-                        variant="ghost"
-                        onClick={() => setRules((all) => all.filter((_, i) => i !== index))}
-                      >
-                        删除规则
-                      </Button>
-                    )}
-                  </div>
-                  <div className="hx-network-policy-rule__fields">
-                    <Input
-                      label="应用 EXE 名称或完整路径"
-                      value={rule.application_exe_name ?? rule.application_path ?? ""}
-                      placeholder="例如 chrome.exe"
-                      onChange={(e) =>
-                        setRules((all) =>
-                          all.map((v, i) =>
-                            i === index
-                              ? {
-                                  ...v,
-                                  application_exe_name: e.target.value,
-                                  application_path: undefined,
-                                }
-                              : v
-                          )
-                        )
-                      }
-                    />
-                    <TextArea
-                      label="域名（逗号分隔）"
-                      value={rule.domains.join(", ")}
-                      disabled={rule.block_all_network}
-                      placeholder="例如 example.com, api.example.com"
-                      onChange={(e) =>
-                        setRules((all) =>
-                          all.map((v, i) =>
-                            i === index ? { ...v, domains: e.target.value.split(",") } : v
-                          )
-                        )
-                      }
-                    />
-                  </div>
-                  <Checkbox
-                    checked={rule.block_all_network}
-                    onChange={(e) =>
-                      setRules((all) =>
-                        all.map((v, i) =>
-                          i === index
-                            ? {
-                                ...v,
-                                block_all_network: e.target.checked,
-                                domains: e.target.checked ? [] : v.domains,
-                              }
-                            : v
-                        )
-                      )
-                    }
-                  >
-                    禁止该应用全部联网
-                  </Checkbox>
-                </div>
-              ))}
-            </section>
-            <Button
-              className="hx-network-policy-form__add-rule"
-              variant="secondary"
-              onClick={() => setRules((all) => [...all, emptyRule()])}
+            <Input label="规则名称" value={name} onChange={(e) => setName(e.target.value)} />
+            <TextArea
+              label="说明（可选）"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+            <Input
+              label="应用软件名称"
+              value={rule.application_exe_name ?? ""}
+              placeholder="例如 chrome.exe"
+              onChange={(e) =>
+                setRule((value) => ({ ...value, application_exe_name: e.target.value }))
+              }
+            />
+            <Input
+              label="应用软件路径"
+              value={rule.application_path ?? ""}
+              placeholder="例如 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+              onChange={(e) => setRule((value) => ({ ...value, application_path: e.target.value }))}
+            />
+            <TextArea
+              label="域名（逗号分隔）"
+              value={rule.domains.join(", ")}
+              disabled={rule.block_all_network}
+              placeholder="例如 example.com, api.example.com"
+              onChange={(e) =>
+                setRule((value) => ({ ...value, domains: e.target.value.split(",") }))
+              }
+            />
+            <Checkbox
+              checked={rule.block_all_network}
+              onChange={(e) =>
+                setRule((value) => ({
+                  ...value,
+                  block_all_network: e.target.checked,
+                  domains: e.target.checked ? [] : value.domains,
+                }))
+              }
             >
-              + 添加规则
-            </Button>
+              禁止该应用全部联网
+            </Checkbox>
           </div>
         </Modal>
         <Modal

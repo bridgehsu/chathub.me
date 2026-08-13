@@ -6,6 +6,7 @@
 
 - `GET /monitor/network-policies`：拥有 `MONITOR_READ` 的管理员或主管查看策略。
 - `POST /monitor/network-policies`、`PATCH /monitor/network-policies/:id`、`DELETE /monitor/network-policies/:id`：仅 `MONITOR_NETWORK_POLICY_WRITE`（默认 Admin）可新建、编辑、删除或启停。保存会产生新 `version`。
+- 每条网络策略必须且只能包含一条访问规则。
 
 规则字段：`id`、`action`（`allow|block|audit`）、`application_path` 或 `application_exe_name`、`domains[]`、可选 `ports[]`、`block_all_network`。启用 `block_all_network` 时不应同时依赖域名规则。
 
