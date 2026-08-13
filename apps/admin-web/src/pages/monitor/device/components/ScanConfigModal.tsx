@@ -1,0 +1,99 @@
+import { Button, Input, Modal } from "../../components/AntdUi";
+
+export interface ScanPath {
+  id: string;
+  value: string;
+}
+
+export interface ScanConfigForm {
+  macos_paths: ScanPath[];
+  windows_paths: ScanPath[];
+}
+
+let nextPathId = 0;
+
+export function createScanPath(value = ""): ScanPath {
+  nextPathId += 1;
+  return { id: `scan-path-${nextPathId}`, value };
+}
+
+interface ScanConfigModalProps {
+  open: boolean;
+  value: ScanConfigForm;
+  onChange: (value: ScanConfigForm) => void;
+  onClose: () => void;
+  onSave: () => void;
+}
+
+export function ScanConfigModal({ open, value, onChange, onClose, onSave }: ScanConfigModalProps) {
+  function updatePaths(platform: keyof ScanConfigForm, id: string, path: string) {
+    const paths = [...value[platform]];
+    const index = paths.findIndex((item) => item.id === id);
+    paths[index] = { ...paths[index], value: path };
+    onChange({ ...value, [platform]: paths });
+  }
+
+  function addPath(platform: keyof ScanConfigForm) {
+    onChange({ ...value, [platform]: [...value[platform], createScanPath()] });
+  }
+
+  function removePath(platform: keyof ScanConfigForm, id: string) {
+    onChange({ ...value, [platform]: value[platform].filter((path) => path.id !== id) });
+  }
+
+  function renderPathInputs(platform: keyof ScanConfigForm, label: string, placeholder: string) {
+    return (
+      <section className="hx-scan-config__group" aria-label={label}>
+        <div className="hx-scan-config__label">
+          <span>{label}</span>
+          <span className="hx-scan-config__hint">可添加多个扫描目录</span>
+        </div>
+        {value[platform].map((path, index) => (
+          <div className="hx-scan-config__row" key={path.id}>
+            <Input
+              value={path.value}
+              placeholder={placeholder}
+              aria-label={`${label} ${index + 1}`}
+              onChange={(event) => updatePaths(platform, path.id, event.target.value)}
+            />
+            <Button
+              variant="secondary"
+              aria-label={`新增${label}`}
+              onClick={() => addPath(platform)}
+            >
+              +
+            </Button>
+            {index > 0 && (
+              <Button
+                className="hx-scan-config__remove"
+                variant="secondary"
+                aria-label={`删除${label} ${index + 1}`}
+                onClick={() => removePath(platform, path.id)}
+              >
+                −
+              </Button>
+            )}
+          </div>
+        ))}
+      </section>
+    );
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="扫描目录配置"
+      onClose={onClose}
+      onOk={onSave}
+      okText="保存"
+      cancelText="取消"
+      okButtonProps={{ type: "default" }}
+      style={{ width: "min(720px, calc(100vw - 32px))" }}
+    >
+      <div className="hx-scan-config">
+        {renderPathInputs("macos_paths", "Mac 目录", "例如：/Applications")}
+        {renderPathInputs("windows_paths", "Win 目录", "例如：C:\\Program Files")}
+      </div>
+    </Modal>
+  );
+}

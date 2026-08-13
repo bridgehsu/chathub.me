@@ -130,3 +130,8 @@ export function updateMonitorNetworkPolicy(
 ): Promise<MonitorNetworkPolicy> {
   return client.patch(`/monitor/network-policies/${encodeURIComponent(id)}`, input);
 }
+export function deleteMonitorNetworkPolicy(id: string, client: ApiClient = apiClient) {
+  return client.del<{ id: string; status: "deleted" }>(
+    `/monitor/network-policies/${encodeURIComponent(id)}`
+  );
+}

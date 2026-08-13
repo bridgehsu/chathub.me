@@ -1,0 +1,240 @@
+import type { ReactNode } from "react";
+import {
+  Alert as AntdAlert,
+  Badge as AntdBadge,
+  Button as AntdButton,
+  Input as AntdInput,
+  Modal as AntdModal,
+  Select as AntdSelect,
+  Space,
+  Table as AntdTable,
+  Tabs as AntdTabs,
+  Tag,
+  ConfigProvider,
+} from "antd";
+import type { ThemeConfig } from "antd";
+
+const monitorTheme: ThemeConfig = {
+  cssVar: { key: "monitor" },
+  token: {
+    colorPrimary: "#1fd18e",
+    colorBgBase: "#0a0e1a",
+    colorBgContainer: "#111726",
+    colorBgElevated: "#111726",
+    colorBorder: "#33415c",
+    colorText: "#e6ecf5",
+    colorTextSecondary: "#9aa7bd",
+  },
+};
+
+export function MonitorThemeProvider({ children }: { children: ReactNode }) {
+  return <ConfigProvider theme={monitorTheme}>{children}</ConfigProvider>;
+}
+
+export interface TableColumn<T> {
+  key: string;
+  header: ReactNode;
+  render?: (row: T, index: number) => ReactNode;
+}
+
+export function Button({
+  variant,
+  children,
+  ...props
+}: Omit<React.ComponentProps<typeof AntdButton>, "variant"> & {
+  variant?: "primary" | "secondary" | "danger" | "ghost";
+}) {
+  return (
+    <AntdButton
+      type={variant === "primary" || !variant ? "primary" : "default"}
+      danger={variant === "danger"}
+      {...props}
+    >
+      {children}
+    </AntdButton>
+  );
+}
+
+export function Input({
+  label,
+  ...props
+}: React.ComponentProps<typeof AntdInput> & { label?: string }) {
+  return (
+    <div>
+      {label && <label className="hx-field-label">{label}</label>}
+      <AntdInput {...props} />
+    </div>
+  );
+}
+
+export function TextArea({
+  label,
+  ...props
+}: React.ComponentProps<typeof AntdInput.TextArea> & { label?: string }) {
+  return (
+    <div>
+      {label && <label className="hx-field-label">{label}</label>}
+      <AntdInput.TextArea autoSize={{ minRows: 3, maxRows: 6 }} {...props} />
+    </div>
+  );
+}
+
+export function Select({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (event: { target: { value: string } }) => void;
+  options: Array<{ value: string; label: string }>;
+}) {
+  return (
+    <AntdSelect
+      value={value}
+      options={options}
+      onChange={(next) => onChange({ target: { value: next } })}
+    />
+  );
+}
+
+export function Alert({
+  tone,
+  children,
+}: {
+  tone: "danger" | "warning" | "success" | "info";
+  children: ReactNode;
+}) {
+  return <AntdAlert type={tone === "danger" ? "error" : tone} showIcon message={children} />;
+}
+
+export function Badge({
+  tone,
+  children,
+}: {
+  tone: "success" | "danger" | "neutral" | "info";
+  children: ReactNode;
+}) {
+  const colors = {
+    success: "success",
+    danger: "error",
+    info: "processing",
+    neutral: "default",
+  } as const;
+  const color = colors[tone];
+  return <Tag color={color}>{children}</Tag>;
+}
+
+export function StatusDot({ status }: { status: "online" | "offline" }) {
+  return <AntdBadge status={status === "online" ? "success" : "default"} />;
+}
+
+export function Modal({
+  open,
+  title,
+  onClose,
+  onOk,
+  okText,
+  cancelText,
+  okButtonProps,
+  children,
+  style,
+}: {
+  open: boolean;
+  title: ReactNode;
+  onClose: () => void;
+  onOk?: () => void | Promise<void>;
+  okText?: string;
+  cancelText?: string;
+  okButtonProps?: React.ComponentProps<typeof AntdModal>["okButtonProps"];
+  children: ReactNode;
+  style?: React.CSSProperties;
+}) {
+  return (
+    <AntdModal
+      open={open}
+      title={title}
+      onCancel={onClose}
+      onOk={onOk}
+      closable={false}
+      footer={onOk ? undefined : null}
+      okText={okText}
+      cancelText={cancelText}
+      okButtonProps={okButtonProps}
+      style={style}
+    >
+      {children}
+    </AntdModal>
+  );
+}
+
+export function Table<T extends object>({
+  columns,
+  rows,
+  rowKey,
+}: {
+  columns: TableColumn<T>[];
+  rows: T[];
+  rowKey: (row: T) => string;
+}) {
+  return (
+    <AntdTable<T>
+      pagination={false}
+      columns={columns.map((column) => ({
+        key: column.key,
+        title: column.header,
+        align: "center",
+        render: (_value, row, index) =>
+          column.render
+            ? column.render(row, index)
+            : (row as Record<string, ReactNode>)[column.key],
+      }))}
+      dataSource={rows}
+      rowKey={rowKey}
+    />
+  );
+}
+
+export function Tabs({
+  items,
+  value,
+  onChange,
+}: {
+  items: Array<{ key: string; label: ReactNode }>;
+  value: string;
+  onChange: (key: string) => void;
+}) {
+  return (
+    <AntdTabs
+      items={items.map((item) => ({ key: item.key, label: item.label }))}
+      activeKey={value}
+      onChange={onChange}
+    />
+  );
+}
+
+export function DateRangePicker({
+  start,
+  end,
+  onStartChange,
+  onEndChange,
+}: {
+  start: string;
+  end: string;
+  onStartChange: (event: { target: { value: string } }) => void;
+  onEndChange: (event: { target: { value: string } }) => void;
+}) {
+  return (
+    <Space.Compact>
+      <AntdInput type="date" value={start} onChange={onStartChange} />
+      <AntdInput type="date" value={end} onChange={onEndChange} />
+    </Space.Compact>
+  );
+}
+
+export function IconDesktop({ size }: { size: number }) {
+  return (
+    <span style={{ fontSize: size }} aria-hidden="true">
+      ▣
+    </span>
+  );
+}

@@ -1,10 +1,22 @@
 import { useState } from "react";
-import { Alert, Badge, Button, Input, Modal, Select, Table } from "@hx/ui";
-import type { TableColumn } from "@hx/ui";
+import { Checkbox } from "antd";
+import {
+  Alert,
+  Badge,
+  Button,
+  Input,
+  MonitorThemeProvider,
+  Modal,
+  Select,
+  Table,
+  TextArea,
+  type TableColumn,
+} from "../components/AntdUi";
 import { useAuth } from "../../../auth/AuthContext";
 import { can } from "../../../auth/rbac";
 import {
   createMonitorNetworkPolicy,
+  deleteMonitorNetworkPolicy,
   listMonitorNetworkPolicies,
   updateMonitorNetworkPolicy,
 } from "../../../api/monitorApi";
@@ -32,6 +44,8 @@ export function NetworkPoliciesPage() {
   const [status, setStatus] = useState<"" | "enabled" | "disabled">("");
   const [query, setQuery] = useState({ keyword: "", status: "" as "" | "enabled" | "disabled" });
   const [open, setOpen] = useState(false);
+  const [editingPolicy, setEditingPolicy] = useState<MonitorNetworkPolicy | null>(null);
+  const [deletingPolicy, setDeletingPolicy] = useState<MonitorNetworkPolicy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -41,6 +55,21 @@ export function NetworkPoliciesPage() {
     setDescription("");
     setRules([emptyRule()]);
     setError(null);
+  }
+  function openCreate() {
+    reset();
+    setEditingPolicy(null);
+    setOpen(true);
+  }
+  function openEdit(policy: MonitorNetworkPolicy) {
+    setEditingPolicy(policy);
+    setName(policy.name);
+    setDescription(policy.description ?? "");
+    setRules(
+      policy.rules.map((rule) => ({ ...rule, domains: [...rule.domains], ports: [...rule.ports] }))
+    );
+    setError(null);
+    setOpen(true);
   }
   function applyQuery() {
     const next = { keyword: keyword.trim(), status };
@@ -62,14 +91,23 @@ export function NetworkPoliciesPage() {
       }));
       if (!name.trim() || normalized.some((r) => !r.application_exe_name && !r.application_path))
         throw new Error("请填写策略名称及每条规则对应的应用程序。");
-      await createMonitorNetworkPolicy({
-        name: name.trim(),
-        description: description.trim() || undefined,
-        enabled: true,
-        rules: normalized,
-      });
+      if (editingPolicy) {
+        await updateMonitorNetworkPolicy(editingPolicy.id, {
+          name: name.trim(),
+          description: description.trim(),
+          rules: normalized,
+        });
+      } else {
+        await createMonitorNetworkPolicy({
+          name: name.trim(),
+          description: description.trim() || undefined,
+          enabled: true,
+          rules: normalized,
+        });
+      }
       setOpen(false);
       reset();
+      setEditingPolicy(null);
       policies.reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "策略保存失败，请稍后重试。");
@@ -81,6 +119,17 @@ export function NetworkPoliciesPage() {
       policies.reload();
     } catch {
       setError("策略状态更新失败。");
+    }
+  }
+  async function removePolicy() {
+    if (!deletingPolicy) return;
+    try {
+      await deleteMonitorNetworkPolicy(deletingPolicy.id);
+      policies.reload();
+    } catch {
+      setError("策略删除失败，请稍后重试。");
+    } finally {
+      setDeletingPolicy(null);
     }
   }
   const filteredPolicies = (policies.data ?? []).filter((policy) => {
@@ -102,12 +151,19 @@ export function NetworkPoliciesPage() {
     {
       key: "name",
       header: "策略",
-      render: (p) => (
-        <div>
-          <strong>{p.name}</strong>
-          <div className="hx-page-sub">{p.description || "—"}</div>
-        </div>
-      ),
+      render: (p) => <strong>{p.name}</strong>,
+    },
+    {
+      key: "description",
+      header: "备注",
+      render: (p) => {
+        const description = p.description || "—";
+        return (
+          <span className="hx-network-policy-description" title={description}>
+            {description.length > 30 ? `${description.slice(0, 30)}…` : description}
+          </span>
+        );
+      },
     },
     {
       key: "rules",
@@ -131,157 +187,189 @@ export function NetworkPoliciesPage() {
       header: "操作",
       render: (p) =>
         writable ? (
-          <Button variant="ghost" onClick={() => void toggle(p)}>
-            {p.enabled ? "停用" : "启用"}
-          </Button>
+          <span className="hx-row" style={{ justifyContent: "center", gap: 6 }}>
+            <Button variant="ghost" onClick={() => openEdit(p)}>
+              编辑
+            </Button>
+            <Button variant="ghost" onClick={() => void toggle(p)}>
+              {p.enabled ? "停用" : "启用"}
+            </Button>
+            <Button variant="ghost" onClick={() => setDeletingPolicy(p)}>
+              删除
+            </Button>
+          </span>
         ) : (
           "—"
         ),
     },
   ];
   return (
-    <div>
-      <div className="hx-page-title">网络监控</div>
-      {error && <Alert tone="danger">{error}</Alert>}
-      <MonitorFilterPanel
-        actions={
-          writable ? (
-            <Button
-              onClick={() => {
-                reset();
-                setOpen(true);
-              }}
-            >
-              新建策略
-            </Button>
-          ) : null
-        }
-      >
-        <Input
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="按策略名称查询"
-        />
-        <Select
-          value={status}
-          onChange={(event) => setStatus(event.target.value as "" | "enabled" | "disabled")}
-          options={[
-            { value: "", label: "全部状态" },
-            { value: "enabled", label: "已启用" },
-            { value: "disabled", label: "已停用" },
-          ]}
-        />
-        <Button variant="secondary" onClick={applyQuery}>
-          查询
-        </Button>
-        <Button variant="secondary" disabled={!keyword && !status} onClick={resetQuery}>
-          重置
-        </Button>
-      </MonitorFilterPanel>
-      <MonitorTablePanel>
-        <AsyncView
-          loading={policies.loading}
-          error={policies.error}
-          data={policies.data}
-          onRetry={policies.reload}
-          isEmpty={() => filteredPolicies.length === 0}
-          emptyTitle="尚未配置网络策略"
-          emptyDescription={
-            query.keyword || query.status
-              ? "请调整策略名称或状态查询条件。"
-              : "新建一条策略后，Windows Agent 会在下一次拉取时自动生效。"
+    <MonitorThemeProvider>
+      <div>
+        <div className="hx-page-title">网络监控</div>
+        {error && <Alert tone="danger">{error}</Alert>}
+        <MonitorFilterPanel
+          actions={
+            writable ? (
+              <Button variant="secondary" onClick={openCreate}>
+                新建策略
+              </Button>
+            ) : null
           }
         >
-          {() => <Table columns={columns} rows={filteredPolicies} rowKey={(p) => p.id} />}
-        </AsyncView>
-      </MonitorTablePanel>
-      <Modal open={open} title="新建网络访问策略" onClose={() => setOpen(false)}>
-        <div className="hx-stack">
-          <Input label="策略名称" value={name} onChange={(e) => setName(e.target.value)} />
           <Input
-            label="说明（可选）"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            placeholder="按策略名称查询"
           />
-          {rules.map((rule, index) => (
-            <div
-              className="hx-stack"
-              key={rule.id}
-              style={{ borderTop: "1px solid var(--hx-border, #ddd)", paddingTop: 12 }}
-            >
-              <strong>规则 {index + 1}</strong>
-              <Input
-                label="应用 EXE 名称或完整路径"
-                value={rule.application_exe_name ?? rule.application_path ?? ""}
-                placeholder="例如 chrome.exe"
-                onChange={(e) =>
-                  setRules((all) =>
-                    all.map((v, i) =>
-                      i === index
-                        ? {
-                            ...v,
-                            application_exe_name: e.target.value,
-                            application_path: undefined,
-                          }
-                        : v
-                    )
-                  )
-                }
-              />
-              <Input
-                label="域名（逗号分隔）"
-                value={rule.domains.join(", ")}
-                disabled={rule.block_all_network}
-                placeholder="例如 example.com, api.example.com"
-                onChange={(e) =>
-                  setRules((all) =>
-                    all.map((v, i) =>
-                      i === index ? { ...v, domains: e.target.value.split(",") } : v
-                    )
-                  )
-                }
-              />
-              <label>
-                <input
-                  type="checkbox"
-                  checked={rule.block_all_network}
-                  onChange={(e) =>
-                    setRules((all) =>
-                      all.map((v, i) =>
-                        i === index
-                          ? {
-                              ...v,
-                              block_all_network: e.target.checked,
-                              domains: e.target.checked ? [] : v.domains,
-                            }
-                          : v
-                      )
-                    )
-                  }
-                />{" "}
-                禁止该应用全部联网
-              </label>
-              {rules.length > 1 && (
-                <Button
-                  variant="ghost"
-                  onClick={() => setRules((all) => all.filter((_, i) => i !== index))}
-                >
-                  删除此规则
-                </Button>
-              )}
-            </div>
-          ))}
-          <Button variant="secondary" onClick={() => setRules((all) => [...all, emptyRule()])}>
-            添加规则
+          <Select
+            value={status}
+            onChange={(event) => setStatus(event.target.value as "" | "enabled" | "disabled")}
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "enabled", label: "已启用" },
+              { value: "disabled", label: "已停用" },
+            ]}
+          />
+          <Button variant="secondary" onClick={applyQuery}>
+            查询
           </Button>
-          <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
-            <Button variant="secondary" onClick={() => setOpen(false)}>
-              取消
+          <Button variant="secondary" onClick={resetQuery}>
+            重置
+          </Button>
+        </MonitorFilterPanel>
+        <MonitorTablePanel>
+          <AsyncView
+            loading={policies.loading}
+            error={policies.error}
+            data={policies.data}
+            onRetry={policies.reload}
+            isEmpty={() => filteredPolicies.length === 0}
+            emptyTitle="尚未配置网络策略"
+            emptyDescription={
+              query.keyword || query.status
+                ? "请调整策略名称或状态查询条件。"
+                : "新建一条策略后，Windows Agent 会在下一次拉取时自动生效。"
+            }
+          >
+            {() => <Table columns={columns} rows={filteredPolicies} rowKey={(p) => p.id} />}
+          </AsyncView>
+        </MonitorTablePanel>
+        <Modal
+          open={open}
+          title={editingPolicy ? "编辑网络访问策略" : "新建网络访问策略"}
+          onClose={() => {
+            setOpen(false);
+            setEditingPolicy(null);
+          }}
+          onOk={() => void save()}
+          okText="保存并下发"
+          cancelText="取消"
+          okButtonProps={{ type: "default" }}
+          style={{ width: "min(780px, calc(100vw - 32px))" }}
+        >
+          <div className="hx-network-policy-form">
+            <section className="hx-network-policy-form__section">
+              <div className="hx-network-policy-form__section-title">基础信息</div>
+              <div className="hx-network-policy-form__fields">
+                <Input label="策略名称" value={name} onChange={(e) => setName(e.target.value)} />
+                <TextArea
+                  label="说明（可选）"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+            </section>
+            <section className="hx-network-policy-form__section">
+              <div className="hx-network-policy-form__section-title">访问规则</div>
+              {rules.map((rule, index) => (
+                <div className="hx-network-policy-rule" key={rule.id}>
+                  <div className="hx-network-policy-rule__header">
+                    <strong>规则 {index + 1}</strong>
+                    {rules.length > 1 && (
+                      <Button
+                        variant="ghost"
+                        onClick={() => setRules((all) => all.filter((_, i) => i !== index))}
+                      >
+                        删除规则
+                      </Button>
+                    )}
+                  </div>
+                  <div className="hx-network-policy-rule__fields">
+                    <Input
+                      label="应用 EXE 名称或完整路径"
+                      value={rule.application_exe_name ?? rule.application_path ?? ""}
+                      placeholder="例如 chrome.exe"
+                      onChange={(e) =>
+                        setRules((all) =>
+                          all.map((v, i) =>
+                            i === index
+                              ? {
+                                  ...v,
+                                  application_exe_name: e.target.value,
+                                  application_path: undefined,
+                                }
+                              : v
+                          )
+                        )
+                      }
+                    />
+                    <TextArea
+                      label="域名（逗号分隔）"
+                      value={rule.domains.join(", ")}
+                      disabled={rule.block_all_network}
+                      placeholder="例如 example.com, api.example.com"
+                      onChange={(e) =>
+                        setRules((all) =>
+                          all.map((v, i) =>
+                            i === index ? { ...v, domains: e.target.value.split(",") } : v
+                          )
+                        )
+                      }
+                    />
+                  </div>
+                  <Checkbox
+                    checked={rule.block_all_network}
+                    onChange={(e) =>
+                      setRules((all) =>
+                        all.map((v, i) =>
+                          i === index
+                            ? {
+                                ...v,
+                                block_all_network: e.target.checked,
+                                domains: e.target.checked ? [] : v.domains,
+                              }
+                            : v
+                        )
+                      )
+                    }
+                  >
+                    禁止该应用全部联网
+                  </Checkbox>
+                </div>
+              ))}
+            </section>
+            <Button
+              className="hx-network-policy-form__add-rule"
+              variant="secondary"
+              onClick={() => setRules((all) => [...all, emptyRule()])}
+            >
+              + 添加规则
             </Button>
-            <Button onClick={() => void save()}>保存并下发</Button>
           </div>
-        </div>
-      </Modal>
-    </div>
+        </Modal>
+        <Modal
+          open={deletingPolicy !== null}
+          title="删除网络访问策略"
+          onClose={() => setDeletingPolicy(null)}
+          onOk={() => void removePolicy()}
+          okText="删除"
+          cancelText="取消"
+          okButtonProps={{ type: "default", danger: true }}
+        >
+          确认删除网络策略「{deletingPolicy?.name}」？删除后无法恢复。
+        </Modal>
+      </div>
+    </MonitorThemeProvider>
   );
 }
