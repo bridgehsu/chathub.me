@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { getPrisma } from "../../db.js";
+import { getPrisma } from "../../common/db.js";
 import { buildObjectKey, getObjectStream, publicUrl, uploadObject } from "../../media/minio.js";
 import { getEffectiveGoogleTranslateApiKey } from "../../settings/integrations.js";
 import { getOutboundProxyDispatcher } from "../../http/proxy.js";

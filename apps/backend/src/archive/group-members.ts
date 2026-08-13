@@ -1,5 +1,5 @@
-import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js";
-import { getPrisma } from "../db.js";
+import { encryptJson, decryptJson, hashForLookup } from "../common/utils/encryption.js";
+import { getPrisma } from "../common/db.js";
 
 export type IngestGroupMember = {
   account: string;

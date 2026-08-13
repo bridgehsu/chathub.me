@@ -50,7 +50,9 @@ export function MessageEditHistoryLoader({
   useEffect(() => {
     if (!expanded) return;
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
+     
     setError(null);
     const fetchRevs = mode === "im" ? getImMessageRevisions(messageId) : getMessageRevisions(messageId);
     void fetchRevs
@@ -99,22 +101,26 @@ export function MessageEditHistoryTimeline({
       <div className="hx-page-sub" style={{ fontWeight: 600 }}>
         查看详情（{revisions.length}）
       </div>
-      {revisions.map((r) => (
-        <div
-          key={`${r.revision}-${r.op}-${r.occurred_at}`}
-          style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 10px", fontSize: 12 }}
-        >
-          <span>
-            <Badge tone={r.op === "delete" ? "danger" : r.op === "edit" ? "warning" : "info"}>
-              {OP_LABEL[r.op] ?? r.op}#{r.revision}
-            </Badge>
-          </span>
-          <span className="hx-page-sub">{fmtTime(r.occurred_at)}</span>
-          <span className="hx-page-sub" style={{ gridColumn: "1 / -1", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-            {previewContent(r.content, r.op)}
-          </span>
-        </div>
-      ))}
+      {revisions.map((r) => {
+        const opToneMap: Record<string, "danger" | "warning" | "info"> = { delete: "danger", edit: "warning" };
+        const opTone = opToneMap[r.op] ?? "info";
+        return (
+          <div
+            key={`${r.revision}-${r.op}-${r.occurred_at}`}
+            style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 10px", fontSize: 12 }}
+          >
+            <span>
+              <Badge tone={opTone}>
+                {OP_LABEL[r.op] ?? r.op}#{r.revision}
+              </Badge>
+            </span>
+            <span className="hx-page-sub">{fmtTime(r.occurred_at)}</span>
+            <span className="hx-page-sub" style={{ gridColumn: "1 / -1", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+              {previewContent(r.content, r.op)}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

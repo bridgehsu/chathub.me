@@ -1,4 +1,4 @@
-import { hashForLookup } from "../crypto/encryption.js";
+import { hashForLookup } from "../common/utils/encryption.js";
 import { detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
 
 export type TranslationProvider = "google" | "mock";

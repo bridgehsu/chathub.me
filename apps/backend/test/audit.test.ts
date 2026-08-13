@@ -47,7 +47,7 @@ beforeAll(async () => {
   await mkUser("outsider", "Admin", other.id);
 
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["admin", "manager", "agent", "agent2", "outsider"]) tok[n] = await login(n);
@@ -83,7 +83,7 @@ describe("M4.6 Audit API create + encryption", () => {
     expect(row!.ipHash).not.toBe("127.0.0.1");
     expect(row!.userAgentHash).toBeTruthy();
     expect(row!.userAgentHash).not.toContain(UA);
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const meta = decryptJson<Record<string, unknown>>(row!.metadataEncrypted!);
     expect(meta).toMatchObject({ platform: "whatsapp", severity: "high", no_chat_text_logged: true });
   });

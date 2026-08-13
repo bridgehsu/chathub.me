@@ -2,15 +2,15 @@ import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Input, Modal, Select, StatusDot, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
-import { can } from "../auth/rbac";
-import { AsyncView } from "../components/AsyncView";
-import { MonitorFilterPanel } from "../components/MonitorFilterPanel";
-import { MonitorTablePanel } from "../components/MonitorTablePanel";
-import { Pagination } from "../components/Pagination";
-import { useAsync } from "../hooks/useAsync";
-import { createMonitorCommand, deleteMonitorDevice, getMonitorScanConfig, listMonitorDevices, listMonitorSoftware, saveMonitorScanConfig } from "../api/monitorApi";
-import type { MonitorDevice, MonitorSoftware } from "../api/types";
+import { useAuth } from "../../auth/AuthContext";
+import { can } from "../../auth/rbac";
+import { AsyncView } from "../../components/AsyncView";
+import { MonitorFilterPanel } from "../../components/MonitorFilterPanel";
+import { MonitorTablePanel } from "../../components/MonitorTablePanel";
+import { Pagination } from "../../components/Pagination";
+import { useAsync } from "../../hooks/useAsync";
+import { createMonitorCommand, deleteMonitorDevice, getMonitorScanConfig, listMonitorDevices, listMonitorSoftware, saveMonitorScanConfig } from "../../api/monitorApi";
+import type { MonitorDevice, MonitorSoftware } from "../../api/types";
 
 const formatDate = (value: string) => new Date(value).toLocaleString();
 
@@ -57,6 +57,7 @@ export function TerminalMonitorPage() {
     navigate(`/device-activity?device=${encodeURIComponent(device.id)}`);
   }
   async function removeDevice(device: MonitorDevice) {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认删除终端「${device.name}」？`)) return;
     try { await deleteMonitorDevice(device.id); devices.reload(); } catch { setError("终端删除失败，请稍后重试。"); }
   }
@@ -77,7 +78,14 @@ export function TerminalMonitorPage() {
     { key: "os", header: "系统", render: (device) => <div>{device.os ?? "—"}<div className="hx-monitor-muted">{device.version ?? "未知版本"}</div></div> },
     { key: "ip_address", header: "IP 地址", render: (device) => device.ip_address ?? "—" },
     { key: "status", header: "设备状态", render: (device) => <span className="hx-monitor-status"><StatusDot status={device.status} /><Badge tone={device.status === "online" ? "success" : "neutral"}>{device.status === "online" ? "在线" : "离线"}</Badge></span> },
-    { key: "network_policy", header: "网络策略", render: (device) => device.network_policy_error ? <span title={device.network_policy_error}><Badge tone="danger">下发失败</Badge></span> : device.network_policy_version ? <span title={device.network_policy_applied_at ? `生效于 ${formatDate(device.network_policy_applied_at)}` : undefined}><Badge tone="success">已生效 {device.network_policy_rule_count ?? 0} 条</Badge></span> : <span className="hx-monitor-muted">未上报</span> },
+    { key: "network_policy", header: "网络策略", render: (device) => {
+      if (device.network_policy_error) return <span title={device.network_policy_error}><Badge tone="danger">下发失败</Badge></span>;
+      if (device.network_policy_version) {
+        const appliedTitle = device.network_policy_applied_at ? `生效于 ${formatDate(device.network_policy_applied_at)}` : undefined;
+        return <span title={appliedTitle}><Badge tone="success">已生效 {device.network_policy_rule_count ?? 0} 条</Badge></span>;
+      }
+      return <span className="hx-monitor-muted">未上报</span>;
+    } },
     { key: "last_seen_at", header: "最后在线", render: (device) => formatDate(device.last_seen_at) },
     { key: "ops", header: "操作", render: (device) => <span className="hx-row" style={{ gap: 6 }}><Button variant="ghost" onClick={() => void showSoftware(device)}>软件</Button><Button variant="ghost" onClick={() => showActivity(device)}>行为</Button>{canDelete && <Button variant="ghost" onClick={() => void removeDevice(device)}>删除</Button>}</span> }
   ];

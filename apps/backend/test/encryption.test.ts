@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 process.env.HX_MASTER_KEY = Buffer.alloc(32, 3).toString("base64");
 process.env.HX_LOOKUP_KEY = Buffer.alloc(32, 5).toString("base64");
-const { encryptJson, decryptJson, hashForLookup, assertKeys } = await import("../src/crypto/encryption.js");
+const { encryptJson, decryptJson, hashForLookup, assertKeys } = await import("../src/common/utils/encryption.js");
 
 describe("encryption AES-256-GCM", () => {
   it("encrypt/decrypt round-trip", () => {

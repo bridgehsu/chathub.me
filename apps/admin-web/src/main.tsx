@@ -4,7 +4,7 @@ import "@hx/ui/ui.css";
 import "./app.css";
 import { App } from "./app/App";
 
-createRoot(document.getElementById("root")!).render(
+createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
     <App />
   </StrictMode>

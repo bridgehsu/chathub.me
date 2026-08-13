@@ -12,7 +12,7 @@ let app: FastifyInstance;
 
 beforeAll(async () => {
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
 });
@@ -42,7 +42,7 @@ describe("backend skeleton", () => {
     expect(body.paths["/health"]).toBeDefined();
   });
   it("config fails fast without master key", async () => {
-    const { loadConfig } = await import("../src/config.js");
+    const { loadConfig } = await import("../src/common/config.js");
     expect(() => loadConfig({ HX_LOOKUP_KEY: "x", HX_JWT_SECRET: "x".repeat(16), DATABASE_URL: "file:./x.db" } as NodeJS.ProcessEnv)).toThrow();
   });
 

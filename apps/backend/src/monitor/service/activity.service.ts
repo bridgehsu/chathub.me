@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { decodeJsonColumn, encodeJsonColumn } from "../../db-json.js";
-import { getPrisma } from "../../db.js";
+import { decodeJsonColumn, encodeJsonColumn } from "../../common/db-json.js";
+import { getPrisma } from "../../common/db.js";
 
 /** agent 目前上报的事件类型；未知类型整条丢弃（不让脏数据污染聚合）。 */
 export const ACTIVITY_EVENT_TYPES = ["app_focus", "process_start", "process_stop", "user_idle", "user_active"] as const;

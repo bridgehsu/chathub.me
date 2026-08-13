@@ -94,7 +94,7 @@ beforeAll(async () => {
   await seedPermissions(prisma);
   for (const n of ["a1", "a2"]) await mkUser(n);
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
@@ -162,7 +162,7 @@ describe("MVP15 内部 IM · WebSocket 实时", () => {
   });
 
   it("typing 开关打开：a2 发 typing，a1 收到 im.typing", async () => {
-    const { encryptJson } = await import("../src/crypto/encryption.js");
+    const { encryptJson } = await import("../src/common/utils/encryption.js");
     await prisma.systemSetting.create({
       data: { tenantId, key: "im.typing_enabled", valueEncrypted: encryptJson({ enabled: true }) }
     });

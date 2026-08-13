@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "../../auth/middleware.js";
-import { loadConfig } from "../../config.js";
+import { loadConfig } from "../../common/config.js";
 import { requirePermission } from "../../rbac/middleware.js";
 import { createActivityController } from "../controller/activity.controller.js";
 import { createActivityService } from "../service/activity.service.js";

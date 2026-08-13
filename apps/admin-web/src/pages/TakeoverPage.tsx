@@ -59,14 +59,14 @@ function chatLabel(c: TakeoverWorkspaceChat): string {
     if (raw && /^-?\d+$/.test(raw)) return `用户 · ${maskAccount(raw)}`;
   }
   if (c.peer_account) return maskAccount(c.peer_account);
-  return c.conversation_ref.slice(0, 12) + "…";
+  return `${c.conversation_ref.slice(0, 12)  }…`;
 }
 
 function sessionPeerLabel(r: TakeoverSessionRow): string {
   if (r.peer_name) return r.peer_name;
   if (r.peer_account) return maskAccount(r.peer_account);
   if (r.conversation_id) return maskAccount(r.conversation_id);
-  if (r.conversation_ref) return r.conversation_ref.slice(0, 12) + "…";
+  if (r.conversation_ref) return `${r.conversation_ref.slice(0, 12)  }…`;
   return "—";
 }
 
@@ -285,7 +285,7 @@ function AgentBlock(props: {
                               </Badge>
                             </span>
                             {chat.takeover_session_id && (
-                              <Button variant="ghost" onClick={() => onStop(chat.takeover_session_id!)}>
+                              <Button variant="ghost" onClick={() => onStop(chat.takeover_session_id as string)}>
                                 解除接管
                               </Button>
                             )}
@@ -361,8 +361,11 @@ export function TakeoverPage() {
         }
       }
     }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOpenAgents(agents);
+     
     setOpenWa(was);
+     
     setCollapseSeeded(true);
   }, [workspace, collapseSeeded]);
 

@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { Alert, Badge, Button, DateRangePicker, IconDesktop, Input, Select, Table, Tabs } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { getMonitorAppUsage, listMonitorActivity, listMonitorDevices } from "../api/monitorApi";
-import type { MonitorActivityEvent, MonitorActivityEventType, MonitorAppUsage } from "../api/types";
-import { AsyncView } from "../components/AsyncView";
-import { Pagination } from "../components/Pagination";
-import { useAsync } from "../hooks/useAsync";
+import { getMonitorAppUsage, listMonitorActivity, listMonitorDevices } from "../../api/monitorApi";
+import type { MonitorActivityEvent, MonitorActivityEventType, MonitorAppUsage } from "../../api/types";
+import { AsyncView } from "../../components/AsyncView";
+import { Pagination } from "../../components/Pagination";
+import { useAsync } from "../../hooks/useAsync";
 
 const PAGE_SIZE = 50;
 const EVENT_LABELS: Record<MonitorActivityEventType, string> = {
@@ -28,7 +28,9 @@ function formatDuration(seconds: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
-  return hours ? `${hours}小时${minutes}分` : minutes ? `${minutes}分${rest}秒` : `${rest}秒`;
+  if (hours) return `${hours}小时${minutes}分`;
+  if (minutes) return `${minutes}分${rest}秒`;
+  return `${rest}秒`;
 }
 
 export function MonitorActivityPage() {
@@ -54,7 +56,16 @@ export function MonitorActivityPage() {
     [query, usagePage]
   );
 
-  useEffect(() => { setDeviceId(initialDeviceId); setQuery((value) => ({ ...value, deviceId: initialDeviceId })); setPage(1); setUsagePage(1); }, [initialDeviceId]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDeviceId(initialDeviceId);
+     
+    setQuery((value) => ({ ...value, deviceId: initialDeviceId }));
+     
+    setPage(1);
+     
+    setUsagePage(1);
+  }, [initialDeviceId]);
 
   function runQuery(next: typeof query) {
     setPage(1);
@@ -97,6 +108,8 @@ export function MonitorActivityPage() {
   const deviceOptions = [{ value: "", label: "请选择终端" }, ...(devices.data?.data ?? []).map((device) => ({ value: device.id, label: device.name }))];
   const totalUsageSeconds = usage.data?.total_seconds ?? 0;
   const latestEvent = activity.data?.data[0]?.event_ts;
+  const usageDurationLoaded = usage.loading ? "—" : formatDuration(totalUsageSeconds);
+  const usageDurationDisplay = query.deviceId ? usageDurationLoaded : "—";
 
   return <div>
     <div className="hx-monitor-software-header"><div className="hx-page-title">终端行为</div><Button variant="secondary" onClick={() => navigate("/devices")}>返回设备管理</Button></div>
@@ -113,7 +126,7 @@ export function MonitorActivityPage() {
 
     <div className="hx-activity-summary" aria-label="行为概览">
       <div className="hx-activity-summary__item"><span>活跃应用</span><strong>{query.deviceId ? (usage.data?.total ?? "—") : "—"}</strong></div>
-      <div className="hx-activity-summary__item"><span>累计使用时长</span><strong>{query.deviceId ? (usage.loading ? "—" : formatDuration(totalUsageSeconds)) : "—"}</strong></div>
+      <div className="hx-activity-summary__item"><span>累计使用时长</span><strong>{usageDurationDisplay}</strong></div>
       <div className="hx-activity-summary__item"><span>行为记录</span><strong>{query.deviceId ? total.toLocaleString() : "请选择终端"}</strong></div>
       <div className="hx-activity-summary__item"><span>最近活动</span><strong className="hx-activity-summary__date">{latestEvent ? formatDate(latestEvent) : "—"}</strong></div>
     </div>

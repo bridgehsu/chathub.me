@@ -10,7 +10,13 @@ import { connectProtocolAccount, createProtocolAccount, disconnectProtocolAccoun
 import type { ProtocolAccount } from "../api/types";
 
 const labels: Record<string, string> = { pending_authorization: "待授权", pairing: "配对中", online: "在线", offline: "离线", revoked: "已注销", failed: "失败" };
-const tone = (status: string): "success" | "info" | "warning" | "danger" | "neutral" => status === "online" ? "success" : status === "failed" ? "danger" : status === "pairing" ? "info" : status === "pending_authorization" ? "warning" : "neutral";
+const toneMap: Record<string, "success" | "info" | "warning" | "danger" | "neutral"> = {
+  online: "success",
+  failed: "danger",
+  pairing: "info",
+  pending_authorization: "warning"
+};
+const tone = (status: string): "success" | "info" | "warning" | "danger" | "neutral" => toneMap[status] ?? "neutral";
 
 export function ProtocolAccountsPage() {
   const records = useAsync(() => listProtocolAccounts(), []);
@@ -26,6 +32,7 @@ export function ProtocolAccountsPage() {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!qr) { setQrDataUrl(null); return () => { active = false; }; }
     void QRCode.toDataURL(qr.payload, { width: 280, margin: 2, errorCorrectionLevel: "M" })
       .then((url) => { if (active) setQrDataUrl(url); })
@@ -40,6 +47,8 @@ export function ProtocolAccountsPage() {
       }).catch(() => undefined);
     }, 5_000);
     return () => window.clearInterval(timer);
+  // 故意用 qr?.id 而非 qr：仅在 ID 变化时重建轮询，避免 payload 更新引发循环。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qr?.id]);
   const rows = useMemo(() => (records.data ?? []).filter((item) => {
     const hit = !keyword.trim() || `${item.name} ${item.phone_masked}`.toLowerCase().includes(keyword.trim().toLowerCase());
@@ -53,6 +62,7 @@ export function ProtocolAccountsPage() {
     finally { setBusy(false); }
   };
   const revoke = async (item: ProtocolAccount) => {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认注销应用协议号「${item.name}」？`)) return;
     try { await revokeProtocolAccount(item.id); records.reload(); } catch { setError("注销失败，请稍后重试。"); }
   };
@@ -67,6 +77,7 @@ export function ProtocolAccountsPage() {
     catch { setError("无法生成扫码二维码，请检查后端网络代理后重试。"); }
   };
   const cancelPairing = async (item: ProtocolAccount) => {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认终止「${item.name}」当前的配对吗？`)) return;
     setError(null);
     try { await disconnectProtocolAccount(item.id); setPairing(null); setQr(null); records.reload(); }

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
-import { hashForLookup } from "../crypto/encryption.js";
+import { getPrisma } from "../common/db.js";
+import { hashForLookup } from "../common/utils/encryption.js";
 import { verifyPassword } from "./password.js";
 import { signAccess, generateRefresh, hashRefresh, refreshExpiry } from "./tokens.js";
-import { writeAudit } from "../audit/write.js";
+import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "./middleware.js";
 
 // 用于"用户不存在"分支的恒定时延比较（防枚举/时序）；非真实账号密码。

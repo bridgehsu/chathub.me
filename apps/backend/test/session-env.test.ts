@@ -52,7 +52,7 @@ beforeAll(async () => {
   userId = user.id;
 
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
 

@@ -19,6 +19,10 @@ export function TranslationQualityStatsPage() {
           const lowPct = stats.total_events > 0
             ? Math.round((stats.low_quality_count / stats.total_events) * 100)
             : 0;
+          const lowPctMedium = lowPct > 10 ? "warning" : "success";
+          const lowPctTone = lowPct > 20 ? "danger" : lowPctMedium;
+          const avgScoreLow = stats.avg_score >= 60 ? "warning" : "danger";
+          const avgScoreTone = stats.avg_score >= 80 ? "success" : avgScoreLow;
 
           return (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "var(--hx-space-3)" }}>
@@ -31,7 +35,7 @@ export function TranslationQualityStatsPage() {
                 <div style={{ fontSize: "var(--hx-font-size-xl)", fontWeight: 700 }}>
                   {stats.low_quality_count}
                   <span style={{ marginLeft: "var(--hx-space-1)" }}>
-                    <Badge tone={lowPct > 20 ? "danger" : lowPct > 10 ? "warning" : "success"}>
+                    <Badge tone={lowPctTone}>
                       {lowPct}%
                     </Badge>
                   </span>
@@ -40,7 +44,7 @@ export function TranslationQualityStatsPage() {
               <Card>
                 <div className="hx-page-sub">平均质量分</div>
                 <div style={{ fontSize: "var(--hx-font-size-xl)", fontWeight: 700 }}>
-                  <Badge tone={stats.avg_score >= 80 ? "success" : stats.avg_score >= 60 ? "warning" : "danger"}>
+                  <Badge tone={avgScoreTone}>
                     {stats.avg_score}
                   </Badge>
                 </div>
@@ -63,15 +67,19 @@ export function TranslationQualityStatsPage() {
                   <Card>
                     <div className="hx-page-sub" style={{ marginBottom: "var(--hx-space-2)" }}>Provider 质量对比</div>
                     <div style={{ display: "flex", gap: "var(--hx-space-3)", flexWrap: "wrap" }}>
-                      {Object.entries(stats.provider_breakdown).map(([prov, pb]) => (
-                        <div key={prov} style={{ textAlign: "center" }}>
-                          <div style={{ fontWeight: 600 }}>{prov}</div>
-                          <div className="hx-page-sub">{pb.count} 次</div>
-                          <Badge tone={pb.avg_score >= 80 ? "success" : pb.avg_score >= 60 ? "warning" : "danger"}>
-                            均分 {pb.avg_score}
-                          </Badge>
-                        </div>
-                      ))}
+                      {Object.entries(stats.provider_breakdown).map(([prov, pb]) => {
+                        const provScoreLow = pb.avg_score >= 60 ? "warning" : "danger";
+                        const provScoreTone = pb.avg_score >= 80 ? "success" : provScoreLow;
+                        return (
+                          <div key={prov} style={{ textAlign: "center" }}>
+                            <div style={{ fontWeight: 600 }}>{prov}</div>
+                            <div className="hx-page-sub">{pb.count} 次</div>
+                            <Badge tone={provScoreTone}>
+                              均分 {pb.avg_score}
+                            </Badge>
+                          </div>
+                        );
+                      })}
                     </div>
                   </Card>
                 </div>

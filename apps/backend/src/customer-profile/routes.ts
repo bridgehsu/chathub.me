@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { writeAudit } from "../audit/write.js";
+import { writeAudit } from "../common/audit.js";
 import {
   CUSTOMER_PROFILE_PLATFORMS,
   conversationRefOf,

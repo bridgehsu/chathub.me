@@ -46,10 +46,13 @@ export function TranslationGlossaryPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const glossaryEnabledParam: { enabled?: boolean } = {};
+  if (enabledFilter === "true") glossaryEnabledParam.enabled = true;
+  else if (enabledFilter === "false") glossaryEnabledParam.enabled = false;
   const { data, loading, error, reload } = useAsync(
     () =>
       getGlossaryTerms({
-        ...(enabledFilter === "true" ? { enabled: true } : enabledFilter === "false" ? { enabled: false } : {})
+        ...glossaryEnabledParam
       }),
     [enabledFilter]
   );
@@ -66,7 +69,7 @@ export function TranslationGlossaryPage() {
       setForm({ source_term: "", target_term: "", source_lang: "en", target_lang: "zh-cn", category: "general", priority: 0 });
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "创建失败");
+      setFormError((e instanceof ApiError || e instanceof Error) ? e.message : "创建失败");
     }
   }
 
@@ -86,6 +89,7 @@ export function TranslationGlossaryPage() {
 
   async function handleDelete(row: GlossaryTermRow) {
     if (
+      // eslint-disable-next-line no-alert
       !window.confirm(
         `确认删除该术语？\nHash：${row.source_term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再应用该术语映射。`
       )

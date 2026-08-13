@@ -72,8 +72,11 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   const [exportGroupId, setExportGroupId] = useState<string | null>(null);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPage(1);
+     
     setDetailId(null);
+     
     setFilters({});
   }, [platform]);
 
@@ -202,6 +205,8 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
 
   const total = data?.pagination?.filtered_total ?? 0;
   const hasNext = page * PAGE_SIZE < total;
+  const nonImGroupEmptyTitle = platform === "telegram" ? "暂无 Telegram 群聊留痕" : "暂无 WhatsApp 群聊留痕";
+  const groupEmptyTitle = isIm ? "暂无 IM 群聊留痕" : nonImGroupEmptyTitle;
 
   return (
     <div>
@@ -268,13 +273,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           data={data}
           onRetry={reload}
           isEmpty={(d) => (d.data ?? []).length === 0}
-          emptyTitle={
-            isIm
-              ? "暂无 IM 群聊留痕"
-              : platform === "telegram"
-                ? "暂无 Telegram 群聊留痕"
-                : "暂无 WhatsApp 群聊留痕"
-          }
+          emptyTitle={groupEmptyTitle}
         >
           {(d) => (
             <>

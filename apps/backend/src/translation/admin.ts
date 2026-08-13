@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { decryptJson, encryptJson, hashForLookup } from "../common/utils/encryption.js";
 import { normalizeLang } from "./sanitize.js";
 
 export const TRANSLATION_PROVIDERS = ["mock", "google"] as const;

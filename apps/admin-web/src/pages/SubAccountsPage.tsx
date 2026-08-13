@@ -193,11 +193,8 @@ export function SubAccountsPage() {
         const isSelf = r.id === user?.user_id;
         const peerBlocked = !canManageUserRole(actorRole, r.role);
         const disableBlocked = isSelf || peerBlocked;
-        const title = isSelf
-          ? "不能停用当前登录账号"
-          : peerBlocked
-            ? "不能停用与自己同级或更高职级的账号"
-            : undefined;
+        const peerBlockedTitle = peerBlocked ? "不能停用与自己同级或更高职级的账号" : undefined;
+        const title = isSelf ? "不能停用当前登录账号" : peerBlockedTitle;
         return (
           <Button
             variant="ghost"

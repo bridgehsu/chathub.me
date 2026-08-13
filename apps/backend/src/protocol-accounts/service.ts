@@ -1,5 +1,5 @@
 import type { PrismaClient, ProtocolAccount } from "@prisma/client";
-import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { decryptJson, encryptJson, hashForLookup } from "../common/utils/encryption.js";
 
 export type ProtocolAccountDto = {
   id: string;

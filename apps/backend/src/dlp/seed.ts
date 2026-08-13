@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { encryptJson } from "../crypto/encryption.js";
+import { encryptJson } from "../common/utils/encryption.js";
 
 /*
  * M3.11 默认 DLP seed（7 条，与客户端 DEFAULT_DLP_POLICIES 同 id/语义）。

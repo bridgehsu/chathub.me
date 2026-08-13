@@ -548,16 +548,20 @@ export function TtsSettingsPage() {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!canRead) setTab("templates");
   }, [canRead]);
 
   useEffect(() => {
     if (tab !== "api-keys" || !canRead) return;
     void loadUsage(false);
+  // loadUsage 是内联 async 函数，每次渲染均新建，加入 deps 会导致无限循环，故意排除。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, canRead, data?.apiKeys.length]);
 
   useEffect(() => {
     if (!tplModalOpen || !tplForm.api_key_id || editingTpl?.is_voice_clone) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadVoices(tplForm.api_key_id);
   }, [tplModalOpen, tplForm.api_key_id, editingTpl?.is_voice_clone]);
 
@@ -831,13 +835,11 @@ export function TtsSettingsPage() {
 
       <Modal
         open={tplModalOpen}
-        title={
-          editingTpl?.is_voice_clone
-            ? (canWrite ? "编辑录制专属模板" : "查看录制专属模板")
-            : editingTpl
-              ? (canWrite ? "编辑语音模板" : "查看语音模板")
-              : "新增语音模板"
-        }
+        title={(() => {
+          if (editingTpl?.is_voice_clone) return canWrite ? "编辑录制专属模板" : "查看录制专属模板";
+          if (editingTpl) return canWrite ? "编辑语音模板" : "查看语音模板";
+          return "新增语音模板";
+        })()}
         onClose={() => setTplModalOpen(false)}
         footer={(
           <>

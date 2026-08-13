@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { verifyAccess } from "../auth/tokens.js";
-import { decryptJson } from "../crypto/encryption.js";
+import { decryptJson } from "../common/utils/encryption.js";
 import * as hub from "./hub.js";
 
 /*

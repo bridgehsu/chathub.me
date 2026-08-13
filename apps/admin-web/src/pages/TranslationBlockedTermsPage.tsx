@@ -55,11 +55,14 @@ export function TranslationBlockedTermsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const enabledParam: { enabled?: boolean } = {};
+  if (enabledFilter === "true") enabledParam.enabled = true;
+  else if (enabledFilter === "false") enabledParam.enabled = false;
   const { data, loading, error, reload } = useAsync(
     () =>
       getBlockedTerms({
         ...(severityFilter ? { severity: severityFilter } : {}),
-        ...(enabledFilter === "true" ? { enabled: true } : enabledFilter === "false" ? { enabled: false } : {})
+        ...enabledParam
       }),
     [severityFilter, enabledFilter]
   );
@@ -76,7 +79,7 @@ export function TranslationBlockedTermsPage() {
       setForm({ term: "", match_type: "exact", severity: "medium" });
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "创建失败");
+      setFormError((e instanceof ApiError || e instanceof Error) ? e.message : "创建失败");
     }
   }
 
@@ -110,7 +113,8 @@ export function TranslationBlockedTermsPage() {
   }
 
   async function handleDelete(row: BlockedTermRow) {
-    if (!window.confirm(`确认删除该黑名单词？\n词条：${row.term || row.term_hash.slice(0, 16) + "…"}\n删除后不可恢复，桌面端将不再匹配该词。`)) return;
+    // eslint-disable-next-line no-alert
+    if (!window.confirm(`确认删除该黑名单词？\n词条：${row.term || `${row.term_hash.slice(0, 16)  }…`}\n删除后不可恢复，桌面端将不再匹配该词。`)) return;
     setActionError(null);
     setBusyId(row.id);
     try {

@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
-import { decryptJson, encryptJson } from "../../crypto/encryption.js";
-import { getPrisma } from "../../db.js";
+import { decryptJson, encryptJson } from "../../common/utils/encryption.js";
+import { getPrisma } from "../../common/db.js";
 
 const key = "monitor.scan_config";
 export const defaultScanConfig = { macos_paths: ["/Applications", "/System/Applications"], windows_paths: ["C:\\Program Files", "C:\\Program Files (x86)"] };

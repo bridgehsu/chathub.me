@@ -49,11 +49,14 @@ export function TranslationProtectedTermsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const protectedEnabledParam: { enabled?: boolean } = {};
+  if (enabledFilter === "true") protectedEnabledParam.enabled = true;
+  else if (enabledFilter === "false") protectedEnabledParam.enabled = false;
   const { data, loading, error, reload } = useAsync(
     () =>
       getProtectedTerms({
         ...(categoryFilter ? { category: categoryFilter } : {}),
-        ...(enabledFilter === "true" ? { enabled: true } : enabledFilter === "false" ? { enabled: false } : {})
+        ...protectedEnabledParam
       }),
     [categoryFilter, enabledFilter]
   );
@@ -70,7 +73,7 @@ export function TranslationProtectedTermsPage() {
       setForm({ term: "", match_type: "exact", category: "brand" });
       reload();
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "创建失败";
+      const msg = (e instanceof ApiError || e instanceof Error) ? e.message : "创建失败";
       setFormError(msg.toLowerCase().includes("sensitive") ? "该词条含敏感信息（手机/邮箱等），不能设为保护词" : msg);
     }
   }
@@ -105,11 +108,8 @@ export function TranslationProtectedTermsPage() {
   }
 
   async function handleDelete(row: ProtectedTermRow) {
-    if (
-      !window.confirm(
-        `确认删除该保护词？\n词条：${row.term || row.term_hash.slice(0, 16) + "…"}\n删除后不可恢复，桌面端将不再原样保留该词。`
-      )
-    ) {
+    // eslint-disable-next-line no-alert
+    if (!window.confirm(`确认删除该保护词？\n词条：${row.term || `${row.term_hash.slice(0, 16)  }…`}\n删除后不可恢复，桌面端将不再原样保留该词。`)) {
       return;
     }
     setActionError(null);

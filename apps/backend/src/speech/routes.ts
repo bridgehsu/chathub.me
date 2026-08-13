@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { requireAuth } from "../auth/middleware.js";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { buildObjectKey, publicUrl, uploadObject } from "../media/minio.js";
 import { ALLOWED_AUDIO_MIMES, SPEECH_UPLOAD_LIMITS } from "./constants.js";
 import { publishSpeechEvent, speechEventHub } from "./services/speech-event.service.js";

@@ -63,6 +63,8 @@ function ProfileDetailView({ profile }: { profile: CustomerProfileRecord }) {
         {profile.follow_ups?.length ? (
           <ul style={{ margin: 0, paddingLeft: "var(--hx-space-4)" }}>
             {profile.follow_ups.map((item, i) => (
+              // follow_ups 是纯字符串数组，无稳定唯一 ID，用 index 是唯一可行选择。
+              // eslint-disable-next-line react/no-array-index-key
               <li key={i}>{item}</li>
             ))}
           </ul>
@@ -124,7 +126,8 @@ export function CustomerProfilePage() {
       const fresh = await getCustomerProfile(row.id);
       setDetailProfile(fresh);
     } catch (e) {
-      setDetailError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "加载详情失败");
+      const detailMsg = (e instanceof ApiError || e instanceof Error) ? e.message : "加载详情失败";
+      setDetailError(detailMsg);
     } finally {
       setDetailLoading(false);
     }
@@ -167,6 +170,8 @@ export function CustomerProfilePage() {
       });
     }
     return base;
+  // openDetail 是内联函数，每次渲染均新建，加入 deps 会导致每次重算，故意排除。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canViewDetail]);
 
   return (

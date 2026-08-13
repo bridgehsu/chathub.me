@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { Alert, Badge, Button, Input, Modal, Select, Table } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
-import { useAuth } from "../auth/AuthContext";
-import { can } from "../auth/rbac";
-import { createMonitorNetworkPolicy, listMonitorNetworkPolicies, updateMonitorNetworkPolicy } from "../api/monitorApi";
-import type { MonitorNetworkPolicy, MonitorNetworkRule } from "../api/types";
-import { AsyncView } from "../components/AsyncView";
-import { MonitorFilterPanel } from "../components/MonitorFilterPanel";
-import { MonitorTablePanel } from "../components/MonitorTablePanel";
-import { useAsync } from "../hooks/useAsync";
+import { useAuth } from "../../auth/AuthContext";
+import { can } from "../../auth/rbac";
+import { createMonitorNetworkPolicy, listMonitorNetworkPolicies, updateMonitorNetworkPolicy } from "../../api/monitorApi";
+import type { MonitorNetworkPolicy, MonitorNetworkRule } from "../../api/types";
+import { AsyncView } from "../../components/AsyncView";
+import { MonitorFilterPanel } from "../../components/MonitorFilterPanel";
+import { MonitorTablePanel } from "../../components/MonitorTablePanel";
+import { useAsync } from "../../hooks/useAsync";
 
 const emptyRule = (): MonitorNetworkRule => ({ id: crypto.randomUUID(), action: "block", application_exe_name: "", domains: [], ports: [], block_all_network: false });
 const formatDate = (value: string) => new Date(value).toLocaleString();

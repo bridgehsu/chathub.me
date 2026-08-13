@@ -38,7 +38,7 @@ beforeAll(async () => {
   await seedPermissions(prisma);
   for (const n of ["a1", "a2", "a3", "outsider"]) await mkUser(n);
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["a1", "a2", "a3", "outsider"]) tok[n] = await login(n);

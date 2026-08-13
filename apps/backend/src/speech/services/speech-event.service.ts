@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import { getPrisma } from "../../db.js";
-import { decodeJsonColumn, encodeJsonColumn } from "../../db-json.js";
+import { getPrisma } from "../../common/db.js";
+import { decodeJsonColumn, encodeJsonColumn } from "../../common/db-json.js";
 import type { SpeechEventType } from "../types.js";
 
 type Listener = (eventType: SpeechEventType, payload: Record<string, unknown>) => void;

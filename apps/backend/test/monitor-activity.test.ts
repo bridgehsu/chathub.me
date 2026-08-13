@@ -25,7 +25,7 @@ const agentAuth = (t: string) => ({ "x-monitor-device-token": t });
  * 用动态 import：encryption 模块在导入时就读环境变量，而 env 是在本文件顶部赋值的。
  */
 async function hashToken(raw: string): Promise<string> {
-  const { hashForLookup } = await import("../src/crypto/encryption.js");
+  const { hashForLookup } = await import("../src/common/utils/encryption.js");
   return hashForLookup(raw);
 }
 
@@ -64,7 +64,7 @@ beforeAll(async () => {
   await mkUser("agent", "Agent");
 
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["admin", "manager", "agent"]) tok[n] = await login(n);

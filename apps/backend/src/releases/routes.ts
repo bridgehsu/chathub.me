@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
-import { writeAudit } from "../audit/write.js";
+import { getPrisma } from "../common/db.js";
+import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { computeUpdateCheck, isValidSemver, normalizeReleasePlatform } from "./check.js";

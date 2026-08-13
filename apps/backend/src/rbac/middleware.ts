@@ -1,6 +1,6 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
-import { getPrisma } from "../db.js";
-import { writeAudit } from "../audit/write.js";
+import { getPrisma } from "../common/db.js";
+import { writeAudit } from "../common/audit.js";
 import { hasCapability, type Capability, type Role } from "./matrix.js";
 
 /** requirePermission(capability)：校验 status + permission_version；Admin 取代码矩阵（不可改）；Manager/Agent 取 Permission 表。 */

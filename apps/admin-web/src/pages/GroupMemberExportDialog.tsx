@@ -76,41 +76,44 @@ export function buildGroupMembersCsv(
 ): string {
   const isIm = mode === "im";
   const isTg = !isIm && platform === "telegram";
-  const headers = isIm
-    ? ["IM昵称", "账号", "角色", "进群时间", "状态"]
-    : isTg
-      ? ["Telegram昵称", "账号", "电话", "角色", "进群时间", "状态"]
-      : ["WhatsApp昵称", "电话", "角色", "进群时间", "状态"];
+  let headers: string[];
+  if (isIm) headers = ["IM昵称", "账号", "角色", "进群时间", "状态"];
+  else if (isTg) headers = ["Telegram昵称", "账号", "电话", "角色", "进群时间", "状态"];
+  else headers = ["WhatsApp昵称", "电话", "角色", "进群时间", "状态"];
   const lines = [
     `# 群标题: ${groupTitle || "未命名群"}`,
     headers.join(",")
   ];
   for (const m of members) {
     const joined = fmtMemberTime(m.joined_at);
-    const row = isIm
-      ? [
-          csvEscape(m.display_name?.trim() || ""),
-          csvEscape(m.account?.trim() || ""),
-          csvEscape(roleLabel(m.role, m.is_admin)),
-          csvExcelText(joined),
-          csvEscape(m.status === "left" ? "已退群" : "在群")
-        ]
-      : isTg
-        ? [
-            csvEscape(m.display_name?.trim() || ""),
-            csvEscape(m.account?.trim() || ""),
-            csvExcelText(formatMemberPhone(m.phone)),
-            csvEscape(roleLabel(m.role, m.is_admin)),
-            csvExcelText(joined),
-            csvEscape(m.status === "left" ? "已退群" : "在群")
-          ]
-        : [
-            csvEscape(m.display_name?.trim() || ""),
-            csvExcelText(formatMemberPhone(m.phone)),
-            csvEscape(roleLabel(m.role, m.is_admin)),
-            csvExcelText(joined),
-            csvEscape(m.status === "left" ? "已退群" : "在群")
-          ];
+    const statusLabel = csvEscape(m.status === "left" ? "已退群" : "在群");
+    let row: string[];
+    if (isIm) {
+      row = [
+        csvEscape(m.display_name?.trim() || ""),
+        csvEscape(m.account?.trim() || ""),
+        csvEscape(roleLabel(m.role, m.is_admin)),
+        csvExcelText(joined),
+        statusLabel
+      ];
+    } else if (isTg) {
+      row = [
+        csvEscape(m.display_name?.trim() || ""),
+        csvEscape(m.account?.trim() || ""),
+        csvExcelText(formatMemberPhone(m.phone)),
+        csvEscape(roleLabel(m.role, m.is_admin)),
+        csvExcelText(joined),
+        statusLabel
+      ];
+    } else {
+      row = [
+        csvEscape(m.display_name?.trim() || ""),
+        csvExcelText(formatMemberPhone(m.phone)),
+        csvEscape(roleLabel(m.role, m.is_admin)),
+        csvExcelText(joined),
+        statusLabel
+      ];
+    }
     lines.push(row.join(","));
   }
   return `\uFEFF${lines.join("\n")}`;
@@ -156,12 +159,17 @@ export function GroupMemberExportDialog({
 
   useEffect(() => {
     if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setError(null);
+     
     setGroupId(initialGroupId || "");
+     
     setMembers([]);
+     
     setTitle("");
     exportingRef.current = false;
     let cancelled = false;
+     
     setLoadingGroups(true);
     void (
       isIm
@@ -185,13 +193,18 @@ export function GroupMemberExportDialog({
 
   useEffect(() => {
     if (!open || !groupId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMembers([]);
+       
       setTitle("");
+       
       setLoadingMembers(false);
       return;
     }
     let cancelled = false;
+     
     setLoadingMembers(true);
+     
     setError(null);
     void (isIm ? getImArchivedGroupMembers(groupId) : getArchivedGroupMembers(groupId, platform))
       .then((payload) => {
@@ -266,7 +279,8 @@ export function GroupMemberExportDialog({
     exportingRef.current = true;
     try {
       const safeName = (title || "group").replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
-      const prefix = isIm ? "IM" : isTg ? "TG" : "WA";
+      const prefixMap: Record<string, string> = { im: "IM", telegram: "TG" };
+      const prefix = isIm ? "IM" : (prefixMap[platform] ?? "WA");
       downloadText(
         `${prefix}-群成员-${safeName}.csv`,
         buildGroupMembersCsv(title, members, mode, platform),
@@ -279,11 +293,14 @@ export function GroupMemberExportDialog({
     }
   };
 
+  const modalTitleNonIm = isTg ? "导出 Telegram 群成员" : "导出 WhatsApp 群成员";
+  const modalTitle = isIm ? "导出 IM 群成员" : modalTitleNonIm;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={isIm ? "导出 IM 群成员" : isTg ? "导出 Telegram 群成员" : "导出 WhatsApp 群成员"}
+      title={modalTitle}
       style={{ height: "50vh", width: "min(720px, calc(100vw - 32px))" }}
       footer={
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end", flexWrap: "wrap" }}>

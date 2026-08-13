@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import * as fs from "node:fs";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { listAvailableTemplatesForUser } from "./service/template.service.js";

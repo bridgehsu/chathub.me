@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
-import { encryptJson, hashForLookup, decryptJson } from "../crypto/encryption.js";
-import { writeAudit } from "../audit/write.js";
+import { encryptJson, hashForLookup, decryptJson } from "../common/utils/encryption.js";
+import { writeAudit } from "../common/audit.js";
 
 const createSchema = z.object({
   source_term: z.string().min(1).max(500),

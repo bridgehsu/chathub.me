@@ -25,7 +25,7 @@ beforeAll(async () => {
   await prisma.user.create({ data: { tenantId: tenant.id, username: "admin", role: "Admin", status: "active", passwordHash: await hashPassword(PW) } });
   await prisma.user.create({ data: { tenantId: tenant.id, username: "manager", role: "Manager", status: "active", passwordHash: await hashPassword(PW) } });
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   adminToken = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "admin", password: PW } })).json().data.access;
@@ -365,7 +365,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
 
     const rows = await prisma.archivedMessage.findMany({ where: { fingerprint: "tg:pending-file-1" } });
     expect(rows).toHaveLength(1);
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     expect(decryptJson(rows[0]!.bodyEnc!)).toBe("https://minio.example/hx/HX_TRANSLATOR.pdf");
   });
 
@@ -400,7 +400,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(file.statusCode).toBe(201);
     expect(file.json().data.created).toBe(1);
 
-    const { hashForLookup } = await import("../src/crypto/encryption.js");
+    const { hashForLookup } = await import("../src/common/utils/encryption.js");
     const rows = await prisma.archivedMessage.findMany({
       where: { conversationRef: hashForLookup("tg:1002") },
       orderBy: { fingerprint: "asc" }
@@ -448,7 +448,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(video.json().data.existed).toBe(1);
     expect(video.json().data.created).toBe(0);
 
-    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const { hashForLookup, decryptJson } = await import("../src/common/utils/encryption.js");
     const rows = await prisma.archivedMessage.findMany({
       where: { conversationRef: hashForLookup("tg:1003") }
     });
@@ -500,7 +500,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(txt.statusCode).toBe(201);
     expect(txt.json().data.created).toBe(1);
 
-    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const { hashForLookup, decryptJson } = await import("../src/common/utils/encryption.js");
     const rows = await prisma.archivedMessage.findMany({
       where: { conversationRef: hashForLookup("tg:1004") }
     });
@@ -554,7 +554,7 @@ describe("MVP7 archive media pending + soft-dedupe by type", () => {
     expect(pendingRes.json().data.created).toBe(0);
     expect(pendingRes.json().data.existed).toBe(1);
 
-    const { hashForLookup, decryptJson } = await import("../src/crypto/encryption.js");
+    const { hashForLookup, decryptJson } = await import("../src/common/utils/encryption.js");
     const rows = await prisma.archivedMessage.findMany({
       where: { conversationRef: hashForLookup("tg:1005") }
     });

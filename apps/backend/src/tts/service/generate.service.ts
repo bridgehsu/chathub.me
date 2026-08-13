@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { parseBuffer } from "music-metadata";
-import { hashForLookup } from "../../crypto/encryption.js";
+import { hashForLookup } from "../../common/utils/encryption.js";
 import { createTtsProvider, TTSError } from "../provider/index.js";
 import { resolveDecryptedApiKey } from "./api-key.service.js";
 import { assertTemplateUsable } from "./template.service.js";

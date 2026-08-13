@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 
 export const INTEGRATION_SETTINGS_KEY = "integrations.translation_ai";
 

@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { hashPassword } from "../auth/password.js";
-import { encryptJson, hashForLookup } from "../crypto/encryption.js";
-import { writeAudit } from "../audit/write.js";
+import { encryptJson, hashForLookup } from "../common/utils/encryption.js";
+import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ALL_CAPABILITIES, canManageUserRole, type Capability } from "../rbac/matrix.js";

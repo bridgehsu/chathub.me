@@ -108,13 +108,17 @@ export function TranslationSettingsPage() {
 
   useEffect(() => {
     if (!data) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setGoogleKey("");
+     
     setClearGoogleKey(false);
+     
     setTranslator(normalizeTranslator(data));
   }, [data]);
 
   useEffect(() => {
     if (!adminData?.settings) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPolicy(normalizePolicy(adminData.settings));
   }, [adminData?.settings]);
 
@@ -292,7 +296,12 @@ export function TranslationSettingsPage() {
                           <Switch
                             checked={policy?.media_ocr_enabled ?? admin.settings.media?.image_ocr.enabled ?? false}
                             disabled={!canUpdate}
-                            onChange={(checked) => updatePolicy({ media_ocr_enabled: checked, media_ocr_provider: checked ? (policy?.media_ocr_provider === "none" ? "google_vision" : policy?.media_ocr_provider ?? "google_vision") : "none" })}
+                            onChange={(checked) => {
+                              const existingOcrProvider = policy?.media_ocr_provider;
+                              const defaultOcr = existingOcrProvider === "none" || !existingOcrProvider ? "google_vision" : existingOcrProvider;
+                              const ocrProvider = checked ? defaultOcr : "none";
+                              updatePolicy({ media_ocr_enabled: checked, media_ocr_provider: ocrProvider });
+                            }}
                             label="启用图片 OCR"
                           />
                         </div>
@@ -316,7 +325,12 @@ export function TranslationSettingsPage() {
                           <Switch
                             checked={policy?.media_speech_enabled ?? admin.settings.media?.speech_to_text.enabled ?? false}
                             disabled={!canUpdate}
-                            onChange={(checked) => updatePolicy({ media_speech_enabled: checked, media_speech_provider: checked ? (policy?.media_speech_provider === "none" ? "google_speech" : policy?.media_speech_provider ?? "google_speech") : "none" })}
+                            onChange={(checked) => {
+                              const existingSpeechProvider = policy?.media_speech_provider;
+                              const defaultSpeech = existingSpeechProvider === "none" || !existingSpeechProvider ? "google_speech" : existingSpeechProvider;
+                              const speechProvider = checked ? defaultSpeech : "none";
+                              updatePolicy({ media_speech_enabled: checked, media_speech_provider: speechProvider });
+                            }}
                             label="启用语音转文字"
                           />
                         </div>

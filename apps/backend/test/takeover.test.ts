@@ -70,7 +70,7 @@ beforeAll(async () => {
   await mkUser("admin", "Admin");
   await mkUser("a1", "Agent");
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;

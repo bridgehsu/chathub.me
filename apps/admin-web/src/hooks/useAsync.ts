@@ -19,11 +19,14 @@ export function useAsync<T>(fn: () => Promise<T>, deps: readonly unknown[] = [])
   const [nonce, setNonce] = useState(0);
 
   // fn 故意不入依赖：页面通常内联传入，靠 deps + nonce 控制重跑。
+  // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/use-memo
   const run = useCallback(fn, deps);
 
   useEffect(() => {
     let alive = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
+     
     setError(null);
     run()
       .then((d) => {

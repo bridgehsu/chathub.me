@@ -1,8 +1,8 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
-import { loadConfig, type AppConfig } from "./config.js";
-import { loggerOptions } from "./logger.js";
+import { loadConfig, type AppConfig } from "./common/config.js";
+import { loggerOptions } from "./common/logger.js";
 import { registerOpenApi } from "./openapi/register.js";
 import { healthRoutes } from "./routes/health.js";
 import { authRoutes } from "./auth/routes.js";

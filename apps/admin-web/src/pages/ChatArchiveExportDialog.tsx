@@ -40,7 +40,7 @@ const AVATAR_COLORS = ["#07c160", "#10aeff", "#fa9d3b", "#f85959", "#576b95", "#
 function avatarColor(name: string): string {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return AVATAR_COLORS[h % AVATAR_COLORS.length]!;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length] as string;
 }
 
 function avatarLetter(name: string): string {
@@ -63,9 +63,9 @@ function fmtWxTime(iso: string | null | undefined): string {
 
 function looksLikeUrl(text: string): string | null {
   const atStart = /^(https?:\/\/\S+)/i.exec(text.trim());
-  if (atStart) return atStart[1]!;
+  if (atStart) return atStart[1] as string;
   const anywhere = /(https?:\/\/[^\s<>"']+)/i.exec(text);
-  return anywhere ? anywhere[1]! : null;
+  return anywhere ? anywhere[1] as string : null;
 }
 
 function filenameFromUrl(url: string): string {
@@ -150,7 +150,7 @@ async function translateExportPayload(
   async function worker() {
     while (cursor < toTranslate.length) {
       const i = cursor++;
-      const job = toTranslate[i]!;
+      const job = toTranslate[i] as (typeof toTranslate)[number];
       try {
         const res = await translateReceived({
           redacted_text: job.part.text,
@@ -197,7 +197,7 @@ async function translateExportPayload(
   async function revWorker() {
     while (revCursor < revJobs.length) {
       const i = revCursor++;
-      const job = revJobs[i]!;
+      const job = revJobs[i] as (typeof revJobs)[number];
       try {
         const res = await translateReceived({
           redacted_text: job.text,
@@ -226,7 +226,7 @@ async function translateExportPayload(
     const next = translatedBodies.get(index);
     const revisions = (msg.revisions ?? []).map((rev, revIndex) => {
       const key = `${index}:${revIndex}`;
-      const content = translatedRevs.has(key) ? translatedRevs.get(key)! : rev.content;
+      const content = translatedRevs.has(key) ? translatedRevs.get(key) as string : rev.content;
       return { ...rev, content };
     });
     return {
@@ -251,10 +251,12 @@ function FileCard({
   onPreview: (url: string, kind: MediaKind, name: string) => void;
 }) {
   const name = filenameFromUrl(url);
+  const kindLabelMap: Record<string, string> = { file: "文件", pdf: "PDF", text: "文本", audio: "音频" };
+  const kindLabel = kindLabelMap[kind] ?? "附件";
   return (
     <div className="hx-wx-file">
       <div className="hx-wx-file__name">
-        {kind === "file" ? "文件" : kind === "pdf" ? "PDF" : kind === "text" ? "文本" : kind === "audio" ? "音频" : "附件"}
+        {kindLabel}
         ：{name}
       </div>
       <div className="hx-wx-file__actions">
@@ -480,8 +482,8 @@ function buildExportHtml(payload: ArchiveExportPayload): string {
   <div style="margin-top:8px;padding:8px;border:1px solid #eee;border-radius:6px;background:#fafafa">
     ${revs
       .map((r) => {
-        const op =
-          r.op === "create" ? "发送" : r.op === "edit" ? "编辑" : r.op === "delete" ? "删除" : r.op;
+        const opLabels: Record<string, string> = { create: "发送", edit: "编辑", delete: "删除" };
+        const op = opLabels[r.op] ?? r.op;
         const content =
           r.op === "delete" ? "（已删除）" : escape((r.content || "").trim() || "—");
         return `<div style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #eee">
@@ -564,17 +566,29 @@ export function ChatArchiveExportDialog({
 
   useEffect(() => {
     if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setStep("type");
+       
       setChatType(null);
+       
       setOperators([]);
+       
       setOperatorId(null);
+       
       setConversations([]);
+       
       setConversationRef(null);
+       
       setExportMode("original");
+       
       setTargetLang("zh-cn");
+       
       setPayload(null);
+       
       setError(null);
+       
       setLoading(false);
+       
       setTranslateProgress(null);
     }
   }, [open]);
@@ -663,6 +677,12 @@ export function ChatArchiveExportDialog({
     const order: Step[] = ["type", "operator", "conversation", "options", "preview"];
     return order.indexOf(step) > order.indexOf(s);
   };
+  const stepClass = (s: Step) => {
+    if (step === s) return " is-active";
+    if (stepDoneAfter(s)) return " is-done";
+    return "";
+  };
+  const chatTypeLabel = chatType === "group" ? "群聊" : "会话";
 
   return (
     <div className="hx-archive-export-overlay" onClick={onClose}>
@@ -681,14 +701,14 @@ export function ChatArchiveExportDialog({
 
         {!preview ? (
           <div className="hx-archive-export-steps">
-            <span className={`hx-archive-export-step${step === "type" ? " is-active" : stepDoneAfter("type") ? " is-done" : ""}`}>1. 类型</span>
-            <span className={`hx-archive-export-step${step === "operator" ? " is-active" : stepDoneAfter("operator") ? " is-done" : ""}`}>
+            <span className={`hx-archive-export-step${stepClass("type")}`}>1. 类型</span>
+            <span className={`hx-archive-export-step${stepClass("operator")}`}>
               2. {accountLabel}
             </span>
-            <span className={`hx-archive-export-step${step === "conversation" ? " is-active" : stepDoneAfter("conversation") ? " is-done" : ""}`}>
-              3. {chatType === "group" ? "群聊" : "会话"}
+            <span className={`hx-archive-export-step${stepClass("conversation")}`}>
+              3. {chatTypeLabel}
             </span>
-            <span className={`hx-archive-export-step${step === "options" ? " is-active" : stepDoneAfter("options") ? " is-done" : ""}`}>
+            <span className={`hx-archive-export-step${stepClass("options")}`}>
               4. 导出方式
             </span>
           </div>
@@ -711,63 +731,63 @@ export function ChatArchiveExportDialog({
             </div>
           ) : null}
 
-          {!loading && step === "operator" ? (
-            operators.length === 0 ? (
-              <Alert tone="info">该类型下暂无归档数据</Alert>
-            ) : (
-              <div className="hx-archive-export-list">
-                {operators.map((op) => (
-                  <button
-                    key={op.operator_user_id}
-                    type="button"
-                    className="hx-archive-export-item"
-                    onClick={() => void pickOperator(op.operator_user_id)}
-                  >
-                    <span>
-                      <strong>{op.operator_name?.trim() || `未命名${accountLabel}`}</strong>
-                      <div className="hx-page-sub">{op.operator_user_id}</div>
-                    </span>
-                    <span className="hx-archive-export-item__meta">
-                      {op.conversation_count} 会话 · {op.message_count} 条
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )
-          ) : null}
-
-          {!loading && step === "conversation" ? (
-            conversations.length === 0 ? (
-              <Alert tone="info">该{accountLabel}下暂无{chatType === "group" ? "群聊" : "会话"}</Alert>
-            ) : (
-              <div className="hx-archive-export-list">
-                <div className="hx-page-sub" style={{ marginBottom: 4 }}>
-                  {accountLabel}：{operatorName}
+          {!loading && step === "operator" && (
+            operators.length === 0
+              ? <Alert tone="info">该类型下暂无归档数据</Alert>
+              : (
+                <div className="hx-archive-export-list">
+                  {operators.map((op) => (
+                    <button
+                      key={op.operator_user_id}
+                      type="button"
+                      className="hx-archive-export-item"
+                      onClick={() => void pickOperator(op.operator_user_id)}
+                    >
+                      <span>
+                        <strong>{op.operator_name?.trim() || `未命名${accountLabel}`}</strong>
+                        <div className="hx-page-sub">{op.operator_user_id}</div>
+                      </span>
+                      <span className="hx-archive-export-item__meta">
+                        {op.conversation_count} 会话 · {op.message_count} 条
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                {conversations.map((c) => (
-                  <button
-                    key={c.conversation_ref}
-                    type="button"
-                    className="hx-archive-export-item"
-                    onClick={() => pickConversation(c.conversation_ref)}
-                  >
-                    <span>
-                      <strong>{c.title}</strong>
-                      <div className="hx-page-sub">
-                        {chatType === "group"
-                          ? c.group_name || "群聊"
-                          : `${c.operator_name?.trim() || operatorName || accountLabel} · ${c.peer_name?.trim() || "对方"}`}
-                      </div>
-                    </span>
-                    <span className="hx-archive-export-item__meta">
-                      {c.message_count} 条
-                      {c.last_at ? ` · ${new Date(c.last_at).toLocaleString()}` : ""}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )
-          ) : null}
+              )
+          )}
+
+          {!loading && step === "conversation" && (
+            conversations.length === 0
+              ? <Alert tone="info">该{accountLabel}下暂无{chatTypeLabel}</Alert>
+              : (
+                <div className="hx-archive-export-list">
+                  <div className="hx-page-sub" style={{ marginBottom: 4 }}>
+                    {accountLabel}：{operatorName}
+                  </div>
+                  {conversations.map((c) => (
+                    <button
+                      key={c.conversation_ref}
+                      type="button"
+                      className="hx-archive-export-item"
+                      onClick={() => pickConversation(c.conversation_ref)}
+                    >
+                      <span>
+                        <strong>{c.title}</strong>
+                        <div className="hx-page-sub">
+                          {chatType === "group"
+                            ? c.group_name || "群聊"
+                            : `${c.operator_name?.trim() || operatorName || accountLabel} · ${c.peer_name?.trim() || "对方"}`}
+                        </div>
+                      </span>
+                      <span className="hx-archive-export-item__meta">
+                        {c.message_count} 条
+                        {c.last_at ? ` · ${new Date(c.last_at).toLocaleString()}` : ""}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )
+          )}
 
           {!loading && step === "options" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>

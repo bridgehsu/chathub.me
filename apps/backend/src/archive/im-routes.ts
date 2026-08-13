@@ -3,9 +3,9 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
-import { decryptJson, hashForLookup } from "../crypto/encryption.js";
-import { writeAudit } from "../audit/write.js";
+import { getPrisma } from "../common/db.js";
+import { decryptJson, hashForLookup } from "../common/utils/encryption.js";
+import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";

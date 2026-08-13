@@ -69,8 +69,11 @@ export function AiSettingsPage() {
 
   useEffect(() => {
     if (!data) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setActiveProvider(data.ai.active_provider);
+     
     setProviderForm(emptyProviderForm(data));
+     
     setMultiAgent({
       ...data.ai.multi_agent,
       agents: data.ai.multi_agent.agents.map((agent) => ({ ...agent }))
@@ -194,7 +197,7 @@ export function AiSettingsPage() {
                   </div>
                   <Select label="策略" options={STRATEGIES} value={multiAgent.strategy} disabled={!canUpdate} onChange={(e) => setMultiAgent({ ...multiAgent, strategy: e.target.value as MultiAgentStrategy })} />
                   {multiAgent.agents.map((agent, index) => (
-                    <div key={`${agent.id}-${index}`} style={{ border: "1px solid var(--hx-border)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-3)" }}>
+                    <div key={agent.id || index} style={{ border: "1px solid var(--hx-border)", borderRadius: "var(--hx-radius-md)", padding: "var(--hx-space-3)" }}>
                       <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap", alignItems: "flex-end" }}>
                         <Input label="ID" value={agent.id} disabled={!canUpdate} onChange={(e) => updateAgent(index, { id: e.target.value })} />
                         <Input label="名称" value={agent.name} disabled={!canUpdate} onChange={(e) => updateAgent(index, { name: e.target.value })} />

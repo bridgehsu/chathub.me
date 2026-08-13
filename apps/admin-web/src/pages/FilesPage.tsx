@@ -127,14 +127,20 @@ function useMediaUrl(fileId: string | null): { url: string | null; loading: bool
 
   useEffect(() => {
     if (!fileId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setUrl(null);
+       
       setLoading(false);
+       
       setError(false);
       return;
     }
     let cancelled = false;
+     
     setLoading(true);
+     
     setError(false);
+     
     setUrl(null);
     void getMediaFileUrl(fileId)
       .then((r) => {
@@ -314,12 +320,8 @@ export function FilesPage() {
       });
   }
 
-  const canSubmitUpload =
-    uploadTab === "text"
-      ? textUploadTab === "type"
-        ? uploadText.trim().length > 0
-        : Boolean(uploadFile) && txtPreview.length > 0
-      : Boolean(uploadFile);
+  const canSubmitUploadText = textUploadTab === "type" ? uploadText.trim().length > 0 : Boolean(uploadFile) && txtPreview.length > 0;
+  const canSubmitUpload = uploadTab === "text" ? canSubmitUploadText : Boolean(uploadFile);
 
   async function handleUpload() {
     setUploading(true);
@@ -439,6 +441,7 @@ export function FilesPage() {
   }
 
   async function handleDelete(f: MediaFile) {
+    // eslint-disable-next-line no-alert
     if (!confirm(`确认删除「${truncateText(f.name, 40)}」？此操作不可恢复。`)) return;
     setActionError(null);
     try {
@@ -926,6 +929,8 @@ export function FilesPage() {
                         }}
                       >
                         {txtPreview.map((seg, i) => (
+                          // txtPreview 是文本分段数组，无稳定唯一 ID，用 index 是唯一可行选择。
+                          // eslint-disable-next-line react/no-array-index-key
                           <div key={i} style={{ marginBottom: "var(--hx-space-1)" }}>
                             <Badge tone="neutral">#{i + 1}</Badge> {truncateText(seg, 100)}
                           </div>

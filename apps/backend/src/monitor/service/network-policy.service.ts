@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
-import { writeAudit } from "../../audit/write.js";
-import { getPrisma } from "../../db.js";
+import { writeAudit } from "../../common/audit.js";
+import { getPrisma } from "../../common/db.js";
 
 export type NetworkPolicyInput = {
   name: string;

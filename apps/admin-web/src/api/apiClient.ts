@@ -205,7 +205,7 @@ export class ApiClient {
       const refresh = this.tokens.getRefresh();
       if (!refresh) return false;
       try {
-        const res = await this.fetchFn(this.baseUrl + "/auth/refresh", {
+        const res = await this.fetchFn(`${this.baseUrl  }/auth/refresh`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ refresh })

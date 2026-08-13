@@ -118,16 +118,17 @@ export function PermissionsPage() {
     }
   }
 
+  const readOnlyHint = user?.role === "Agent" ? " 当前角色仅显示自身权限摘要。" : " 当前为只读；仅 Admin 可修改 Manager / Agent 权限。";
+  const permissionsHint = canWrite
+    ? " 点击 Manager / Agent 的「允许」可改为「禁止」（反之亦然）；Admin 列固定不可改。变更后该角色用户需重新登录。"
+    : readOnlyHint;
+
   return (
     <div>
       <div className="hx-page-title">权限管理</div>
       <Alert tone="info">
         角色 × 能力矩阵（来自后端 /permissions）。
-        {canWrite
-          ? " 点击 Manager / Agent 的「允许」可改为「禁止」（反之亦然）；Admin 列固定不可改。变更后该角色用户需重新登录。"
-          : user?.role === "Agent"
-            ? " 当前角色仅显示自身权限摘要。"
-            : " 当前为只读；仅 Admin 可修改 Manager / Agent 权限。"}
+        {permissionsHint}
       </Alert>
 
       <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>

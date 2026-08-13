@@ -1,6 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { hashPassword } from "../src/auth/password.js";
-import { encryptJson, hashForLookup } from "../src/crypto/encryption.js";
+import { encryptJson, hashForLookup } from "../src/common/utils/encryption.js";
 import { seedPermissions } from "../src/rbac/permissions.js";
 import { seedDlpPolicies } from "../src/dlp/seed.js";
 

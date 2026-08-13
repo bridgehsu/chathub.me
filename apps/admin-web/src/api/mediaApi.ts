@@ -1,6 +1,6 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type { MediaFile, MediaFileUrl, MediaSizeConfig } from "./types.js";
-import { TokenStore } from "./tokenStore.js";
+import type { TokenStore } from "./tokenStore.js";
 
 export interface ListMediaFilesParams {
   type?: string;

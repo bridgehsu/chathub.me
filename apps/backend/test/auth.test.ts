@@ -22,7 +22,7 @@ beforeAll(async () => {
   await prisma.user.create({ data: { tenantId: t.id, username: "bob", role: "Agent", status: "disabled", passwordHash: await hashPassword(PW) } });
 
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
 });
@@ -89,7 +89,7 @@ describe("auth API", () => {
     expect(types).toContain("AUTH_REFRESH");
     expect(types).toContain("AUTH_LOGOUT");
     // decrypt one metadata -> only whitelist keys, no password/token/plaintext username
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const one = await prisma.auditLog.findFirst({ where: { actionType: "AUTH_LOGIN" } });
     const meta = decryptJson<Record<string, unknown>>(one!.metadataEncrypted!);
     expect(Object.keys(meta).every((k) => ["success", "username_hash", "reason_code"].includes(k))).toBe(true);

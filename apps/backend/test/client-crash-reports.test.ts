@@ -37,7 +37,7 @@ beforeAll(async () => {
   const user = await prisma.user.create({ data: { tenantId, username: "crash-user", passwordHash: await hashPassword("Secret123!pass") } });
   userId = user.id;
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   token = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "crash-user", password: "Secret123!pass" } })).json().data.access;

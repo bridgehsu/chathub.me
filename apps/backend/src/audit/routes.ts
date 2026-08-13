@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
-import { decryptJson, hashForLookup } from "../crypto/encryption.js";
+import { getPrisma } from "../common/db.js";
+import { decryptJson, hashForLookup } from "../common/utils/encryption.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import {
@@ -9,7 +9,7 @@ import {
   isSupportedAuditActionType,
   sanitizeAuditMetadata,
   writeAudit
-} from "./write.js";
+} from "../common/audit.js";
 
 const auditEventSchema = z.object({
   action_type: z.string().min(1).max(96),

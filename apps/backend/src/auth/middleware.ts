@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { verifyAccess, type AccessPayload } from "./tokens.js";
 
 declare module "fastify" {

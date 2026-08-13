@@ -41,7 +41,7 @@ beforeAll(async () => {
   otherAgentId = otherAgent.id;
 
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   token = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "agent", password: PW } })).json().data.access;
@@ -136,7 +136,7 @@ describe("M5.1 received message translation API", () => {
     expect(row?.metadataEncrypted).toBeTruthy();
     expect(row!.metadataEncrypted!).not.toContain("hello [PHONE]");
     expect(row!.metadataEncrypted!).not.toContain("你好 [PHONE]");
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const meta = decryptJson<Record<string, unknown>>(row!.metadataEncrypted!);
     expect(meta).toMatchObject({
       platform: "whatsapp",
@@ -166,7 +166,7 @@ describe("M5.1 received message translation API", () => {
   it("uses the tenant encrypted Google key from backend settings before env fallback", async () => {
     delete process.env.GOOGLE_TRANSLATE_API_KEY;
     const tenantGoogleKey = "fake-tenant-google-key-for-tests";
-    const { encryptJson } = await import("../src/crypto/encryption.js");
+    const { encryptJson } = await import("../src/common/utils/encryption.js");
     await prisma.systemSetting.upsert({
       where: { tenantId_key: { tenantId, key: "integrations.translation_ai" } },
       update: {
@@ -440,7 +440,7 @@ describe("M5.5 translation admin configuration, usage and quota", () => {
     const row = await prisma.translationSetting.findFirstOrThrow({ where: { tenantId, provider: "google" } });
     expect(row.configEncrypted).toBeTruthy();
     expect(row.configEncrypted!).not.toContain("provider_secret_storage");
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const config = decryptJson<Record<string, unknown>>(row.configEncrypted!);
     expect(config.no_provider_secret_plaintext).toBe(true);
   });
@@ -523,7 +523,7 @@ describe("M5.5 translation admin configuration, usage and quota", () => {
     const audit = await prisma.auditLog.findFirst({ where: { actionType: "TRANSLATION_MEDIA_PREFLIGHT_REQUESTED" }, orderBy: { createdAt: "desc" } });
     expect(audit?.metadataEncrypted).toBeTruthy();
     expect(audit!.metadataEncrypted!).not.toMatch(/image_bytes|audio_bytes|media_base64|screenshot_path|screenshot_base64|chat text/i);
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const meta = decryptJson<Record<string, unknown>>(audit!.metadataEncrypted!);
     expect(meta).toMatchObject({
       media_kind: "audio",

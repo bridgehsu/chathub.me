@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { getPrisma } from "../../db.js";
+import { getPrisma } from "../../common/db.js";
 
 type InventoryItem = {
   name: string;

@@ -1,6 +1,6 @@
 import type { PrismaClient, SessionEnvGroup, AccountEnv } from "@prisma/client";
 import { createHash } from "node:crypto";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 import {
   findActiveSourceEnv,
   hashProtocolCode,

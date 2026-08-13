@@ -1,7 +1,7 @@
 import makeWASocket, { BufferJSON, fetchLatestBaileysVersion, initAuthCreds, type AuthenticationState, type SignalDataSet, type SignalKeyStore, type WASocket } from "@whiskeysockets/baileys";
 import type { PrismaClient } from "@prisma/client";
 import { HttpsProxyAgent } from "https-proxy-agent";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 
 type StoredAuth = { serialized: string };
 type MemoryKeys = Record<string, Record<string, unknown>>;

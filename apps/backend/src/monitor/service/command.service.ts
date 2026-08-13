@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
-import { writeAudit } from "../../audit/write.js";
-import { getPrisma } from "../../db.js";
+import { writeAudit } from "../../common/audit.js";
+import { getPrisma } from "../../common/db.js";
 
 const PAGE_SIZE_MAX = 100;
 const pageNumber = (value: unknown, fallback: number): number => {

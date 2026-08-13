@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
-import { encryptJson, decryptJson, hashForLookup } from "../crypto/encryption.js";
-import { writeAudit } from "../audit/write.js";
+import { getPrisma } from "../common/db.js";
+import { encryptJson, decryptJson, hashForLookup } from "../common/utils/encryption.js";
+import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import * as hub from "../im/hub.js";

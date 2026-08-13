@@ -1,5 +1,5 @@
 import type { CustomerProfile } from "@prisma/client";
-import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { decryptJson, encryptJson, hashForLookup } from "../common/utils/encryption.js";
 
 export const CUSTOMER_PROFILE_PLATFORMS = ["whatsapp", "telegram"] as const;
 export type CustomerProfilePlatform = (typeof CUSTOMER_PROFILE_PLATFORMS)[number];

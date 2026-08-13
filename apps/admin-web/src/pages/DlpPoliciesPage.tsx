@@ -73,7 +73,7 @@ function summarizeConditions(ruleType: string, conditions: Record<string, unknow
   }
   if (ruleType === "REGEX") {
     const regex = typeof conditions.regex === "string" ? conditions.regex : "";
-    return regex ? `正则：${regex.length > 24 ? regex.slice(0, 24) + "…" : regex}` : "正则：—";
+    return regex ? `正则：${regex.length > 24 ? `${regex.slice(0, 24)  }…` : regex}` : "正则：—";
   }
   if (ruleType === "RECENT_10_WINDOW") {
     const th = typeof conditions.digit_unit_threshold === "number" ? conditions.digit_unit_threshold : 9;
@@ -137,6 +137,7 @@ export function DlpPoliciesPage() {
   }
 
   async function handleDelete(policy: DlpPolicy) {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认删除规则「${policy.name}」？删除后桌面端将不再使用该规则。`)) return;
     setBusyId(policy.id);
     try {
@@ -187,7 +188,7 @@ export function DlpPoliciesPage() {
     { key: "created_at", header: "时间", render: (r) => new Date(r.created_at).toLocaleString() },
     { key: "role", header: "角色", render: (r) => r.role ?? "—" },
     { key: "platform", header: "平台", render: (r) => r.platform ?? "—" },
-    { key: "conversation_hash", header: "会话 hash", render: (r) => (r.conversation_hash ? r.conversation_hash.slice(0, 10) + "…" : "—") },
+    { key: "conversation_hash", header: "会话 hash", render: (r) => (r.conversation_hash ? `${r.conversation_hash.slice(0, 10)  }…` : "—") },
     {
       key: "rule_ids",
       header: "命中规则",
@@ -413,7 +414,8 @@ function PolicyFormModal({
       else if (policy) await updatePolicy(policy.id, payload);
       onSaved();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : mode === "create" ? "创建失败。" : "保存失败。");
+      const fallbackMsg = mode === "create" ? "创建失败。" : "保存失败。";
+      setErr(e instanceof ApiError ? e.message : fallbackMsg);
     } finally {
       setBusy(false);
     }

@@ -41,7 +41,7 @@ beforeAll(async () => {
   await mkUser("manager", "Manager");
   for (const n of ["a1", "a2", "a3"]) await mkUser(n, "Agent"); // 创建序 = 轮询序
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["admin", "manager", "a1", "a2", "a3"]) tok[n] = await login(n);

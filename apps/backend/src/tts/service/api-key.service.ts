@@ -1,5 +1,5 @@
 import type { PrismaClient, TtsApiKey } from "@prisma/client";
-import { decryptJson, encryptJson } from "../../crypto/encryption.js";
+import { decryptJson, encryptJson } from "../../common/utils/encryption.js";
 import { maskApiKey } from "../utils/constants.js";
 
 interface StoredApiKey {

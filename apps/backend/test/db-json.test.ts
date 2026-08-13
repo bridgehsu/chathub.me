@@ -23,7 +23,7 @@ afterAll(async () => { await prisma?.$disconnect(); });
  */
 describe("db-json 编解码", () => {
   it("decodeJsonColumn 兼容两种 provider 的读出形态", async () => {
-    const { decodeJsonColumn } = await import("../src/db-json.js");
+    const { decodeJsonColumn } = await import("../src/common/db-json.js");
     // SQLite：字符串
     expect(decodeJsonColumn('{"a":1}')).toEqual({ a: 1 });
     // PG：已经是对象
@@ -54,7 +54,7 @@ describe("db-json 编解码", () => {
     // 落库形态：SQLite 下是字符串，PG 下是对象——两边都必须能解回同一个对象
     const row = await prisma.speechTaskEvent.findFirst({ where: { taskId } });
     expect(row).not.toBeNull();
-    const { decodeJsonColumn } = await import("../src/db-json.js");
+    const { decodeJsonColumn } = await import("../src/common/db-json.js");
     expect(decodeJsonColumn(row!.payload)).toMatchObject({ status: "queued", progress: 0 });
 
     // 重放路径（SSE 断线续传用的就是它）

@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { requireAuth } from "../auth/middleware.js";
-import { hashForLookup } from "../crypto/encryption.js";
-import { writeAudit } from "../audit/write.js";
+import { hashForLookup } from "../common/utils/encryption.js";
+import { writeAudit } from "../common/audit.js";
 import { getEffectiveGoogleTranslateApiKey } from "../settings/integrations.js";
 import { containsForbiddenTranslationField, detectSensitiveTranslationInput, normalizeLang } from "./sanitize.js";
 import { translateWithGoogle } from "./google.js";

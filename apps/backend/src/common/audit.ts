@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { encryptJson, hashForLookup } from "./utils/encryption.js";
 
 export const AUDIT_ACTION_TYPES = [
   "AUTH_LOGIN",

@@ -3,7 +3,7 @@
  */
 import type { AccountEnv, PrismaClient, ProtocolEnvRegistry } from "@prisma/client";
 import { createHash } from "node:crypto";
-import { decryptJson, encryptJson } from "../crypto/encryption.js";
+import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 import type { FingerprintConfig, ProxyConfig } from "./service.js";
 
 export type PartitionSnapshotIndex = {

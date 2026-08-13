@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { computeUpdateCheck, isValidSemver, normalizeReleasePlatform } from "./check.js";
 import { registerUpdateWatch, unregisterUpdateWatch, type UpdateWatchConn } from "./hub.js";
 

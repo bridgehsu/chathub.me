@@ -23,9 +23,9 @@ import { CustomerProfilePage } from "../pages/CustomerProfilePage";
 import { TakeoverPage } from "../pages/TakeoverPage";
 import { ReleasesPage } from "../pages/ReleasesPage";
 import { FilesPage } from "../pages/FilesPage";
-import { TerminalMonitorPage } from "../pages/TerminalMonitorPage";
-import { MonitorActivityPage } from "../pages/MonitorActivityPage";
-import { NetworkPoliciesPage } from "../pages/NetworkPoliciesPage";
+import { TerminalMonitorPage } from "../pages/monitor/device";
+import { MonitorActivityPage } from "../pages/monitor/activity";
+import { NetworkPoliciesPage } from "../pages/monitor/network";
 import { CrashReportsPage } from "../pages/CrashReportsPage";
 import { ProtocolAccountsPage } from "../pages/ProtocolAccountsPage";
 

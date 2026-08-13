@@ -94,7 +94,8 @@ export function ReleasesPage() {
       setUploadSuccess(`已上传 ${created.filename}，SHA256 已保存`);
       reloadArtifacts();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "上传失败");
+      const uploadErrMsg = (e instanceof ApiError || e instanceof Error) ? e.message : "上传失败";
+      setActionError(uploadErrMsg);
     } finally {
       setUploading(false);
       setUploadProgress(0);
@@ -112,6 +113,7 @@ export function ReleasesPage() {
   }
 
   async function handleDeleteRelease(id: string, version: string) {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认删除已回滚版本 ${version}？删除后不可恢复。`)) return;
     setActionError(null);
     try {
@@ -119,18 +121,21 @@ export function ReleasesPage() {
       reload();
       reloadArtifacts();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "删除失败");
+      const deleteReleaseErrMsg = (e instanceof ApiError || e instanceof Error) ? e.message : "删除失败";
+      setActionError(deleteReleaseErrMsg);
     }
   }
 
   async function handleDeleteArtifact(id: string, filename: string) {
+    // eslint-disable-next-line no-alert
     if (!window.confirm(`确认删除安装包「${filename}」？将同时从对象存储移除。`)) return;
     setActionError(null);
     try {
       await deleteReleaseArtifact(id);
       reloadArtifacts();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "删除失败");
+      const deleteArtifactErrMsg = (e instanceof ApiError || e instanceof Error) ? e.message : "删除失败";
+      setActionError(deleteArtifactErrMsg);
     }
   }
 
@@ -394,7 +399,7 @@ export function ReleasesPage() {
             <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
               从已上传的安装包中选择（按目标平台筛选）。macOS（M/Intel）支持 .dmg / .zip；Windows（64 位）支持 .exe / .msi / .zip。
               {platformArtifacts.length === 0 && (artifacts?.length ?? 0) > 0
-                ? ` 当前选中平台暂无匹配包（已上传 ${artifacts!.length} 个，请确认上传时的目标平台一致）。`
+                ? ` 当前选中平台暂无匹配包（已上传 ${artifacts?.length ?? 0} 个，请确认上传时的目标平台一致）。`
                 : ""}
             </div>
           </label>

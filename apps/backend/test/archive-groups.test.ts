@@ -38,7 +38,7 @@ beforeAll(async () => {
   await mkUser("admin", "Admin");
   await mkUser("agent", "Agent");
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["admin", "agent"]) tok[n] = await login(n);

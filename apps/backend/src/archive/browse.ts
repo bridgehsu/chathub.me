@@ -2,8 +2,8 @@
  * 聊天归档浏览（ARCHIVE_READ）：客服卡片 → 会话列表 → 会话消息（向上滚动分页）。
  * 与 /archive/export* 数据形态接近，但不写 ARCHIVE_EXPORTED 审计。
  */
-import { getPrisma } from "../db.js";
-import { decryptJson } from "../crypto/encryption.js";
+import { getPrisma } from "../common/db.js";
+import { decryptJson } from "../common/utils/encryption.js";
 import { mergeBrowseConversations, pickBestPeerAccount, pickBestPeerName } from "./browse-merge.js";
 
 const dec = (v: string | null): string | null => {

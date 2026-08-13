@@ -35,7 +35,7 @@ beforeAll(async () => {
   await mkUser("agent", "Agent");
   await mkUser("agent2", "Agent");
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const n of ["admin", "manager", "agent", "agent2"]) tok[n] = await login(n);
@@ -205,7 +205,7 @@ describe("RBAC + users", () => {
     const r = await app.inject({ method: "GET", url: "/users", headers: auth(tok.admin) });
     expect(r.body).not.toContain("token_hash");
     expect(r.body).not.toContain("passwordHash");
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const ev = await prisma.auditLog.findFirst({ where: { actionType: "USER_CREATE" } });
     const meta = decryptJson<Record<string, unknown>>(ev!.metadataEncrypted!);
     expect(JSON.stringify(meta)).not.toContain("Secret123");

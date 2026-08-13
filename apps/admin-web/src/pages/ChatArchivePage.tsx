@@ -2,7 +2,7 @@
  * 聊天归档浏览：客服卡片 → 同窗左右分栏（左会话列表 / 右气泡）+ 向上滚动加载更早消息。
  * 外联归档按 WhatsApp / Telegram 分栏；IM 归档独立入口。
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type UIEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type UIEvent } from "react";
 import { Alert, Badge, Button, Modal, Tabs } from "@hx/ui";
 import { useAsync } from "../hooks/useAsync";
 import { AsyncView } from "../components/AsyncView";
@@ -120,13 +120,13 @@ function forcedMediaKind(type: MsgType | undefined, kindFromMime: MediaKind): Me
 function extractHttpUrl(text: string): { url: string; caption?: string } | null {
   const atStart = /^(https?:\/\/\S+)/i.exec(text);
   if (atStart) {
-    const url = atStart[1]!;
+    const url = atStart[1] as string;
     const caption = text.slice(url.length).trim() || undefined;
     return { url, caption };
   }
   const anywhere = /(https?:\/\/[^\s<>"']+)/i.exec(text);
   if (!anywhere) return null;
-  const url = anywhere[1]!;
+  const url = anywhere[1] as string;
   const caption = text.replace(url, "").trim() || undefined;
   return { url, caption };
 }
@@ -148,12 +148,12 @@ function filenameFromUrl(url: string): string {
 
 function pendingDiskLabel(type?: MsgType, filename?: string): string {
   const name = (filename || "").trim();
-  const base =
-    type === "image" || type === "sticker" ? "图片正在落盘"
-    : type === "video" ? "视频正在落盘"
-    : type === "voice" ? "语音正在落盘"
-    : type === "file" ? "文件正在落盘"
-    : "附件正在落盘";
+  let base: string;
+  if (type === "image" || type === "sticker") base = "图片正在落盘";
+  else if (type === "video") base = "视频正在落盘";
+  else if (type === "voice") base = "语音正在落盘";
+  else if (type === "file") base = "文件正在落盘";
+  else base = "附件正在落盘";
   return name ? `[${base} · ${name}]` : `[${base}]`;
 }
 
@@ -246,9 +246,9 @@ function parseMessageBody(body: string | null | undefined, type?: MsgType): Body
 
   // 桌面端上传排队中：先占位，避免管理端完全看不到该条消息
   if (/^__pending_disk__(:|\n|$)/i.test(text) || text === "__pending_upload__" || text === "__pending_media__" || text === "__media_pending__") {
-    const name = text.includes("\n")
-      ? text.split(/\r?\n/).slice(1).join(" ").trim()
-      : (text.startsWith("__pending_disk__:") ? text.slice("__pending_disk__:".length).trim() : "");
+    let name: string;
+    if (text.includes("\n")) name = text.split(/\r?\n/).slice(1).join(" ").trim();
+    else name = text.startsWith("__pending_disk__:") ? text.slice("__pending_disk__:".length).trim() : "";
     return { kind: "text", text: pendingDiskLabel(type, name) };
   }
 
@@ -420,14 +420,14 @@ function BubbleBody({
   const history = hasEditHistory(msg);
   const showOriginal = mode !== "im" && hasReplacedPreSend(msg);
 
-  return (
-    <div>
-      {msg.deleted ? (
-        <span style={{ opacity: 0.65 }}>[已删除]</span>
-      ) : media.kind === "text" ? (
-        <div className="hx-wa-bubble__body">{media.text}</div>
-      ) : (
-        <div className="hx-wa-bubble__body">
+  let msgBody: ReactNode;
+  if (msg.deleted) {
+    msgBody = <span style={{ opacity: 0.65 }}>[已删除]</span>;
+  } else if (media.kind === "text") {
+    msgBody = <div className="hx-wa-bubble__body">{media.text}</div>;
+  } else {
+    msgBody = (
+      <div className="hx-wa-bubble__body">
           {media.kind === "image" ? (
             <img
               src={media.src}
@@ -466,7 +466,12 @@ function BubbleBody({
           ) : null}
           {media.caption ? <div style={{ marginTop: 4 }}>{media.caption}</div> : null}
         </div>
-      )}
+    );
+  }
+
+  return (
+    <div>
+      {msgBody}
       <div className="hx-wa-bubble__meta">
         <span className="hx-wa-bubble__flags">
           {msg.deleted ? <Badge tone="danger">已删除</Badge> : null}
@@ -534,10 +539,15 @@ function ConversationChat({
 
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
+     
     setError(null);
+     
     setMessages([]);
+     
     setCursor(null);
+     
     setHasMore(false);
     stickBottomRef.current = true;
     (async () => {
@@ -736,6 +746,7 @@ function SessionsPanel({
   );
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setActive(null);
   }, [chatType, operator.operator_user_id, platform]);
 
@@ -828,8 +839,12 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
   );
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSelected(null);
   }, [platform]);
+
+  const nonImEmptyTitle = platform === "telegram" ? "暂无 Telegram 归档客服" : "暂无 WhatsApp 归档客服";
+  const operatorEmptyTitle = isIm ? "暂无 IM 归档账号" : nonImEmptyTitle;
 
   return (
     <div className="hx-archive-browse-page">
@@ -868,13 +883,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
           data={data}
           onRetry={reload}
           isEmpty={(d) => (d ?? []).length === 0}
-          emptyTitle={
-            isIm
-              ? "暂无 IM 归档账号"
-              : platform === "telegram"
-                ? "暂无 Telegram 归档客服"
-                : "暂无 WhatsApp 归档客服"
-          }
+          emptyTitle={operatorEmptyTitle}
         >
           {(ops) => (
             <div className="hx-archive-browse-workspace">

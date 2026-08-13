@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { getPrisma } from "../db.js";
+import { getPrisma } from "../common/db.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { buildImObjectKey, detectFileType, getObjectStream, uploadObject } from "../media/minio.js";

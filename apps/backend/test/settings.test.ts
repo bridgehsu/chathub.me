@@ -35,7 +35,7 @@ beforeAll(async () => {
   await mkUser("manager", "Manager");
   await mkUser("agent", "Agent");
   const { buildServer } = await import("../src/server.js");
-  const { loadConfig } = await import("../src/config.js");
+  const { loadConfig } = await import("../src/common/config.js");
   app = await buildServer(loadConfig());
   await app.ready();
   for (const name of ["admin", "manager", "agent"]) tok[name] = await login(name);
@@ -99,7 +99,7 @@ describe("integration settings API", () => {
     expect(row?.valueEncrypted).toBeTruthy();
     expect(row!.valueEncrypted).not.toContain(googleKey);
     expect(row!.valueEncrypted).not.toContain(openAiKey);
-    const { decryptJson } = await import("../src/crypto/encryption.js");
+    const { decryptJson } = await import("../src/common/utils/encryption.js");
     const decrypted = decryptJson<Record<string, unknown>>(row!.valueEncrypted);
     expect(JSON.stringify(decrypted)).toContain(googleKey);
     expect(JSON.stringify(decrypted)).toContain(openAiKey);

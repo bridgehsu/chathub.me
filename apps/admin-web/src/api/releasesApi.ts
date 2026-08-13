@@ -1,7 +1,7 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type { AppRelease, ReleaseArtifact } from "./types.js";
 import type { ReleasePlatform } from "./releasePlatforms.js";
-import { TokenStore } from "./tokenStore.js";
+import type { TokenStore } from "./tokenStore.js";
 
 export function listReleases(
   filters: { platform?: ReleasePlatform; channel?: string } = {},

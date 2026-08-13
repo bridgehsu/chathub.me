@@ -2,8 +2,8 @@
  * 内部 IM → 归档表镜像写入（platform=im）。
  * 失败只打日志，不阻断 IM 主流程。
  */
-import { getPrisma } from "../db.js";
-import { decryptJson, encryptJson, hashForLookup } from "../crypto/encryption.js";
+import { getPrisma } from "../common/db.js";
+import { decryptJson, encryptJson, hashForLookup } from "../common/utils/encryption.js";
 import { publicUrl } from "../media/minio.js";
 import { ARCHIVE_PLATFORM_IM } from "./platform.js";
 import { resolveIncomingGroupTitle } from "./group-title.js";
