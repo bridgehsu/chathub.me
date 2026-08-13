@@ -3,6 +3,7 @@ import { BrowserRouter } from "react-router-dom";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
 import { AdminShell } from "../shell/AdminShell";
 import { LoginPage } from "../components/LoginPage";
+import { AdminThemeSwitcher } from "../components/AdminThemeSwitcher";
 
 const showGallery = new URLSearchParams(window.location.search).has("gallery");
 
@@ -27,6 +28,7 @@ export function App() {
     <BrowserRouter>
       <AuthProvider>
         <Gate />
+        <AdminThemeSwitcher />
       </AuthProvider>
     </BrowserRouter>
   );
