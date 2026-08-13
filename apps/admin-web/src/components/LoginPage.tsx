@@ -46,7 +46,12 @@ export function LoginPage() {
             disabled={submitting}
           />
           {error && <Alert tone="danger">{error}</Alert>}
-          <Button type="submit" variant="primary" loading={submitting} disabled={!username || !password}>
+          <Button
+            type="submit"
+            variant="primary"
+            loading={submitting}
+            disabled={!username || !password}
+          >
             登录
           </Button>
         </form>

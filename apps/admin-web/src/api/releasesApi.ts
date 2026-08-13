@@ -23,7 +23,9 @@ export interface UploadReleaseArtifactParams {
   onProgress?: (percent: number) => void;
 }
 
-export async function uploadReleaseArtifact(params: UploadReleaseArtifactParams): Promise<ReleaseArtifact> {
+export async function uploadReleaseArtifact(
+  params: UploadReleaseArtifactParams
+): Promise<ReleaseArtifact> {
   const form = new FormData();
   form.append("platform", params.platform);
   form.append("file", params.file, params.file.name);
@@ -80,18 +82,12 @@ export function publishRelease(
   return client.post<AppRelease>("/releases", body);
 }
 
-export function rollbackRelease(
-  id: string,
-  client: ApiClient = apiClient
-): Promise<AppRelease> {
+export function rollbackRelease(id: string, client: ApiClient = apiClient): Promise<AppRelease> {
   return client.post<AppRelease>(`/releases/${id}/rollback`);
 }
 
 /** 仅已回滚版本可删 */
-export function deleteRelease(
-  id: string,
-  client: ApiClient = apiClient
-): Promise<{ id: string }> {
+export function deleteRelease(id: string, client: ApiClient = apiClient): Promise<{ id: string }> {
   return client.del<{ id: string }>(`/releases/${id}`);
 }
 

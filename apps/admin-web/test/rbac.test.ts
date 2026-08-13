@@ -15,28 +15,50 @@ const MATRIX: CapabilityMatrix = {
   DLP_POLICY_READ: { Admin: true, Manager: true, Agent: false },
   DLP_POLICY_WRITE: { Admin: true, Manager: false, Agent: false },
   DLP_ALERT_READ: { Admin: true, Manager: true, Agent: false },
-  DLP_ALERT_ACK: { Admin: true, Manager: true, Agent: false }
+  DLP_ALERT_ACK: { Admin: true, Manager: true, Agent: false },
 };
 
 describe("users UI capabilities", () => {
   it("6. Admin sees create / update / disable", () => {
-    expect(usersUiCaps(MATRIX, "Admin")).toEqual({ canCreate: true, canUpdate: true, canDisable: true });
+    expect(usersUiCaps(MATRIX, "Admin")).toEqual({
+      canCreate: true,
+      canUpdate: true,
+      canDisable: true,
+    });
   });
 
   it("Manager is read-only", () => {
-    expect(usersUiCaps(MATRIX, "Manager")).toEqual({ canCreate: false, canUpdate: false, canDisable: false });
+    expect(usersUiCaps(MATRIX, "Manager")).toEqual({
+      canCreate: false,
+      canUpdate: false,
+      canDisable: false,
+    });
   });
 
   it("7. Agent sees no management buttons", () => {
-    expect(usersUiCaps(MATRIX, "Agent")).toEqual({ canCreate: false, canUpdate: false, canDisable: false });
+    expect(usersUiCaps(MATRIX, "Agent")).toEqual({
+      canCreate: false,
+      canUpdate: false,
+      canDisable: false,
+    });
   });
 });
 
 describe("DLP UI capabilities", () => {
   it("Admin manages, Manager read-only, Agent invisible", () => {
-    expect(dlpUiCaps(MATRIX, "Admin")).toMatchObject({ canManagePolicies: true, canSeePolicies: true });
-    expect(dlpUiCaps(MATRIX, "Manager")).toMatchObject({ canManagePolicies: false, canSeePolicies: true, canAckAlerts: true });
-    expect(dlpUiCaps(MATRIX, "Agent")).toMatchObject({ canSeePolicies: false, canManagePolicies: false });
+    expect(dlpUiCaps(MATRIX, "Admin")).toMatchObject({
+      canManagePolicies: true,
+      canSeePolicies: true,
+    });
+    expect(dlpUiCaps(MATRIX, "Manager")).toMatchObject({
+      canManagePolicies: false,
+      canSeePolicies: true,
+      canAckAlerts: true,
+    });
+    expect(dlpUiCaps(MATRIX, "Agent")).toMatchObject({
+      canSeePolicies: false,
+      canManagePolicies: false,
+    });
   });
 });
 

@@ -11,7 +11,7 @@ import {
   getTranslationSettings,
   getTranslationStats,
   getTranslationUsage,
-  updateTranslationSettings
+  updateTranslationSettings,
 } from "../src/api/translationAdminApi.js";
 import { ApiError } from "../src/api/errors.js";
 
@@ -23,7 +23,18 @@ const PASSWORD = "Sup3rSecret!pw";
 
 const loginOk = {
   ok: true,
-  data: { access: ACCESS, refresh: REFRESH, user: { id: "u1", username: "admin", role: "Admin", tenant_id: "t1", status: "active", permission_version: 1 } }
+  data: {
+    access: ACCESS,
+    refresh: REFRESH,
+    user: {
+      id: "u1",
+      username: "admin",
+      role: "Admin",
+      tenant_id: "t1",
+      status: "active",
+      permission_version: 1,
+    },
+  },
 };
 
 describe("auth flow", () => {
@@ -40,8 +51,13 @@ describe("auth flow", () => {
   });
 
   it("2. login failure → ApiError invalid_credentials, no tokens", async () => {
-    const { client, tokens } = makeClient(() => ({ status: 401, body: { ok: false, error: "invalid_credentials" } }));
-    await expect(authApi.login("admin", "wrong", client)).rejects.toMatchObject({ code: "invalid_credentials" });
+    const { client, tokens } = makeClient(() => ({
+      status: 401,
+      body: { ok: false, error: "invalid_credentials" },
+    }));
+    await expect(authApi.login("admin", "wrong", client)).rejects.toMatchObject({
+      code: "invalid_credentials",
+    });
     expect(tokens.getAccess()).toBeNull();
   });
 
@@ -49,7 +65,20 @@ describe("auth flow", () => {
     const { client, calls } = makeClient(
       (req) => {
         expect(req.headers["authorization"]).toBe(`Bearer ${ACCESS}`);
-        return { status: 200, body: { ok: true, data: { user_id: "u1", username: "admin", role: "Admin", tenant_id: "t1", status: "active", permission_version: 1 } } };
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            data: {
+              user_id: "u1",
+              username: "admin",
+              role: "Admin",
+              tenant_id: "t1",
+              status: "active",
+              permission_version: 1,
+            },
+          },
+        };
       },
       { initialTokens: { access: ACCESS, refresh: REFRESH } }
     );
@@ -59,7 +88,9 @@ describe("auth flow", () => {
   });
 
   it("4. logout clears tokens", async () => {
-    const { client, tokens } = makeClient(() => ({ status: 200, body: { ok: true } }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const { client, tokens } = makeClient(() => ({ status: 200, body: { ok: true } }), {
+      initialTokens: { access: ACCESS, refresh: REFRESH },
+    });
     await authApi.logout(client);
     expect(tokens.getAccess()).toBeNull();
     expect(tokens.getRefresh()).toBeNull();
@@ -68,12 +99,18 @@ describe("auth flow", () => {
 
 describe("error mapping", () => {
   it("12. 403 → forbidden", async () => {
-    const { client } = makeClient(() => ({ status: 403, body: { ok: false, error: "forbidden" } }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const { client } = makeClient(
+      () => ({ status: 403, body: { ok: false, error: "forbidden" } }),
+      { initialTokens: { access: ACCESS, refresh: REFRESH } }
+    );
     await expect(listUsers(client)).rejects.toMatchObject({ code: "forbidden" });
   });
 
   it("5xx → server_error", async () => {
-    const { client } = makeClient(() => ({ status: 500, body: { ok: false, error: "internal_error" } }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const { client } = makeClient(
+      () => ({ status: 500, body: { ok: false, error: "internal_error" } }),
+      { initialTokens: { access: ACCESS, refresh: REFRESH } }
+    );
     await expect(listUsers(client)).rejects.toMatchObject({ code: "server_error" });
   });
 
@@ -95,7 +132,10 @@ describe("401 → refresh flow", () => {
           return { status: 200, body: { ok: true, data: [] } };
         }
         if (req.url.endsWith("/auth/refresh")) {
-          return { status: 200, body: { ok: true, data: { access: NEW_ACCESS, refresh: NEW_REFRESH } } };
+          return {
+            status: 200,
+            body: { ok: true, data: { access: NEW_ACCESS, refresh: NEW_REFRESH } },
+          };
         }
         return { status: 404, body: { ok: false } };
       },
@@ -110,7 +150,8 @@ describe("401 → refresh flow", () => {
   it("refresh fails → onUnauthorized fired, tokens cleared, ApiError unauthorized", async () => {
     const { client, tokens, getUnauthorizedCount } = makeClient(
       (req) => {
-        if (req.url.endsWith("/auth/refresh")) return { status: 401, body: { ok: false, error: "invalid_token" } };
+        if (req.url.endsWith("/auth/refresh"))
+          return { status: 401, body: { ok: false, error: "invalid_token" } };
         return { status: 401, body: { ok: false, error: "unauthorized" } };
       },
       { initialTokens: { access: ACCESS, refresh: REFRESH } }
@@ -123,8 +164,21 @@ describe("401 → refresh flow", () => {
 
 describe("data pages", () => {
   it("5. users page loads list", async () => {
-    const users = [{ id: "u1", username: "admin", role: "Admin", status: "active", tenant_id: "t1", permission_version: 1, last_login_at: null, created_at: "2026-06-30T00:00:00Z" }];
-    const { client } = makeClient(() => ({ status: 200, body: { ok: true, data: users } }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const users = [
+      {
+        id: "u1",
+        username: "admin",
+        role: "Admin",
+        status: "active",
+        tenant_id: "t1",
+        permission_version: 1,
+        last_login_at: null,
+        created_at: "2026-06-30T00:00:00Z",
+      },
+    ];
+    const { client } = makeClient(() => ({ status: 200, body: { ok: true, data: users } }), {
+      initialTokens: { access: ACCESS, refresh: REFRESH },
+    });
     const rows = await listUsers(client);
     expect(rows).toHaveLength(1);
     // SafeUser 绝不含 password_hash / email_encrypted
@@ -149,12 +203,14 @@ describe("data pages", () => {
           platform: "whatsapp",
           metadata_summary: { success: true, platform: "whatsapp", no_chat_text_logged: true },
           ip_hash: "abcd1234",
-          user_agent_hash: "ef567890"
-        }
+          user_agent_hash: "ef567890",
+        },
       ],
-      pagination: { page: 1, page_size: 20, returned: 1, filtered_total: 1 }
+      pagination: { page: 1, page_size: 20, returned: 1, filtered_total: 1 },
     };
-    const { client } = makeClient(() => ({ status: 200, body: env }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const { client } = makeClient(() => ({ status: 200, body: env }), {
+      initialTokens: { access: ACCESS, refresh: REFRESH },
+    });
     const res = await listAuditLogs({ page: 1 }, client);
     expect(res.rows).toHaveLength(1);
     expect(res.pagination?.filtered_total).toBe(1);
@@ -168,7 +224,9 @@ describe("data pages", () => {
 
   it("11. permissions matrix loads", async () => {
     const matrix = { USERS_CREATE: { Admin: true, Manager: false, Agent: false } };
-    const { client } = makeClient(() => ({ status: 200, body: { ok: true, data: { matrix } } }), { initialTokens: { access: ACCESS, refresh: REFRESH } });
+    const { client } = makeClient(() => ({ status: 200, body: { ok: true, data: { matrix } } }), {
+      initialTokens: { access: ACCESS, refresh: REFRESH },
+    });
     const m = await getPermissionMatrix(client);
     expect(m.USERS_CREATE.Admin).toBe(true);
     expect(m.USERS_CREATE.Agent).toBe(false);
@@ -183,9 +241,14 @@ describe("data pages", () => {
           configured: true,
           effective_configured: true,
           env_fallback_configured: false,
-          updated_at: "2026-07-01T00:00:00.000Z"
+          updated_at: "2026-07-01T00:00:00.000Z",
         },
-        ai_translator: { enabled: true, provider: "openai", model: "gpt-test", model_version: "stable" }
+        ai_translator: {
+          enabled: true,
+          provider: "openai",
+          model: "gpt-test",
+          model_version: "stable",
+        },
       },
       ai: {
         active_provider: "openai",
@@ -193,22 +256,39 @@ describe("data pages", () => {
           openai: { configured: true, model: "gpt-test" },
           claude_code: { configured: false, model: "claude-code", command: "claude" },
           anthropic: { configured: false, model: "claude-test" },
-          custom: { configured: false, model: "custom-model", base_url: null }
+          custom: { configured: false, model: "custom-model", base_url: null },
         },
-        multi_agent: { enabled: true, strategy: "supervisor", agents: [{ id: "a1", name: "Safety", provider: "claude_code", model: "claude-code", role: "safety_review", enabled: true }] }
+        multi_agent: {
+          enabled: true,
+          strategy: "supervisor",
+          agents: [
+            {
+              id: "a1",
+              name: "Safety",
+              provider: "claude_code",
+              model: "claude-code",
+              role: "safety_review",
+              enabled: true,
+            },
+          ],
+        },
       },
-      safety: { no_key_plaintext_returned: true, encrypted_at_rest: true }
+      safety: { no_key_plaintext_returned: true, encrypted_at_rest: true },
     };
     const { client, calls } = makeClient(
       (req) => {
-        if (req.url.endsWith("/settings/integrations") && req.method === "PATCH") return { status: 200, body: { ok: true, data: settings } };
+        if (req.url.endsWith("/settings/integrations") && req.method === "PATCH")
+          return { status: 200, body: { ok: true, data: settings } };
         return { status: 200, body: { ok: true, data: settings } };
       },
       { initialTokens: { access: ACCESS, refresh: REFRESH } }
     );
     const loaded = await getIntegrationSettings(client);
     expect(loaded.translation.google.configured).toBe(true);
-    const saved = await updateIntegrationSettings({ translation: { google: { api_key: key } } }, client);
+    const saved = await updateIntegrationSettings(
+      { translation: { google: { api_key: key } } },
+      client
+    );
     expect(saved.safety.no_key_plaintext_returned).toBe(true);
     expect(JSON.stringify(saved)).not.toContain(key);
     expect(JSON.stringify(calls.at(-1)?.body)).toContain(key);
@@ -234,7 +314,7 @@ describe("data pages", () => {
         daily_quota_exceeded: false,
         monthly_quota_exceeded: false,
         rate_limit_exceeded: false,
-        quota_exceeded: false
+        quota_exceeded: false,
       },
       role_scope: "tenant",
       can_update: true,
@@ -243,35 +323,37 @@ describe("data pages", () => {
         image_ocr: { enabled: true, provider: "google_vision" },
         speech_to_text: { enabled: true, provider: "google_speech" },
         no_media_payload_uploaded: true,
-        no_screenshot_uploaded: true
+        no_screenshot_uploaded: true,
       },
       safety: {
         no_key_plaintext_returned: true,
         provider_key_encrypted_or_env_only: true,
         no_chat_text_logged: true,
-        no_sensitive_value_logged: true
-      }
+        no_sensitive_value_logged: true,
+      },
     };
-    const usage = [{
-      id: "tu1",
-      created_at: "2026-07-02T00:00:00.000Z",
-      user_id: "u1",
-      role: "Admin",
-      platform: "whatsapp",
-      account_env_id: "env1",
-      provider: "google",
-      direction: "inbound",
-      source_lang: "auto",
-      target_lang: "zh-cn",
-      char_count: 42,
-      request_count: 1,
-      cache_hit: false,
-      safe_payload_confirmed: true,
-      status: "success",
-      trace_id_hash: "trace_hash_safe",
-      message_fingerprint_hash: "msg_hash_safe",
-      conversation_fingerprint_hash: "conv_hash_safe"
-    }];
+    const usage = [
+      {
+        id: "tu1",
+        created_at: "2026-07-02T00:00:00.000Z",
+        user_id: "u1",
+        role: "Admin",
+        platform: "whatsapp",
+        account_env_id: "env1",
+        provider: "google",
+        direction: "inbound",
+        source_lang: "auto",
+        target_lang: "zh-cn",
+        char_count: 42,
+        request_count: 1,
+        cache_hit: false,
+        safe_payload_confirmed: true,
+        status: "success",
+        trace_id_hash: "trace_hash_safe",
+        message_fingerprint_hash: "msg_hash_safe",
+        conversation_fingerprint_hash: "conv_hash_safe",
+      },
+    ];
     const stats = {
       total_chars: 42,
       request_count: 1,
@@ -280,48 +362,82 @@ describe("data pages", () => {
       cache_hit_count: 0,
       scope: "tenant",
       no_chat_text_logged: true,
-      no_sensitive_value_logged: true
+      no_sensitive_value_logged: true,
     };
-    const alerts = [{
-      id: "qa1",
-      provider: "google",
-      quota_type: "daily",
-      threshold_percent: 80,
-      used_chars: 900,
-      quota_chars: 1000,
-      status: "open",
-      created_at: "2026-07-02T00:00:00.000Z",
-      acknowledged_by: null,
-      acknowledged_at: null
-    }];
+    const alerts = [
+      {
+        id: "qa1",
+        provider: "google",
+        quota_type: "daily",
+        threshold_percent: 80,
+        used_chars: 900,
+        quota_chars: 1000,
+        status: "open",
+        created_at: "2026-07-02T00:00:00.000Z",
+        acknowledged_by: null,
+        acknowledged_at: null,
+      },
+    ];
     const { client, calls } = makeClient(
       (req) => {
         const body = (req.body ?? {}) as { provider?: string };
-        if (req.url.endsWith("/translation/settings") && req.method === "PATCH") return { status: 200, body: { ok: true, data: { ...translationSettings, provider: body.provider } } };
-        if (req.url.endsWith("/translation/settings")) return { status: 200, body: { ok: true, data: translationSettings } };
-        if (req.url.includes("/translation/usage")) return { status: 200, body: { ok: true, data: usage, pagination: { page: 1, page_size: 20, returned: 1, filtered_total: 1 } } };
-        if (req.url.endsWith("/translation/stats")) return { status: 200, body: { ok: true, data: stats } };
-        if (req.url.endsWith("/translation/quota-alerts/qa1/ack")) return { status: 200, body: { ok: true, data: { id: "qa1", status: "acked", acknowledged_at: "2026-07-02T00:01:00.000Z" } } };
-        if (req.url.endsWith("/translation/quota-alerts")) return { status: 200, body: { ok: true, data: alerts } };
+        if (req.url.endsWith("/translation/settings") && req.method === "PATCH")
+          return {
+            status: 200,
+            body: { ok: true, data: { ...translationSettings, provider: body.provider } },
+          };
+        if (req.url.endsWith("/translation/settings"))
+          return { status: 200, body: { ok: true, data: translationSettings } };
+        if (req.url.includes("/translation/usage"))
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              data: usage,
+              pagination: { page: 1, page_size: 20, returned: 1, filtered_total: 1 },
+            },
+          };
+        if (req.url.endsWith("/translation/stats"))
+          return { status: 200, body: { ok: true, data: stats } };
+        if (req.url.endsWith("/translation/quota-alerts/qa1/ack"))
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              data: { id: "qa1", status: "acked", acknowledged_at: "2026-07-02T00:01:00.000Z" },
+            },
+          };
+        if (req.url.endsWith("/translation/quota-alerts"))
+          return { status: 200, body: { ok: true, data: alerts } };
         return { status: 404, body: { ok: false, error: "not_found" } };
       },
       { initialTokens: { access: ACCESS, refresh: REFRESH } }
     );
 
     const loadedSettings = await getTranslationSettings(client);
-    const updated = await updateTranslationSettings({
-      provider: "mock",
-      fallback_enabled: false,
-      media_ocr_enabled: true,
-      media_ocr_provider: "google_vision",
-      media_speech_enabled: true,
-      media_speech_provider: "google_speech"
-    }, client);
+    const updated = await updateTranslationSettings(
+      {
+        provider: "mock",
+        fallback_enabled: false,
+        media_ocr_enabled: true,
+        media_ocr_provider: "google_vision",
+        media_speech_enabled: true,
+        media_speech_provider: "google_speech",
+      },
+      client
+    );
     const usageRows = await getTranslationUsage(client);
     const loadedStats = await getTranslationStats(client);
     const loadedAlerts = await getTranslationQuotaAlerts(client);
     const acked = await ackTranslationQuotaAlert("qa1", client);
-    const raw = JSON.stringify({ loadedSettings, updated, usageRows, loadedStats, loadedAlerts, acked });
+    const raw = JSON.stringify({
+      loadedSettings,
+      updated,
+      usageRows,
+      loadedStats,
+      loadedAlerts,
+      acked,
+    });
 
     expect(loadedSettings.safety.no_key_plaintext_returned).toBe(true);
     expect(loadedSettings.media?.image_ocr.provider).toBe("google_vision");
@@ -331,8 +447,12 @@ describe("data pages", () => {
     expect(loadedStats.total_chars).toBe(42);
     expect(loadedAlerts[0].status).toBe("open");
     expect(acked.status).toBe("acked");
-    expect(raw).not.toMatch(/api_key|secret|token|password|raw_text|redacted_text|translated_text|contact_name|dom_html|media_base64|image_bytes|audio_bytes|screenshot_path|screenshot_base64/i);
-    expect(JSON.stringify(calls.at(1)?.body)).not.toMatch(/api_key|secret|raw_text|translated_text|media_base64|image_bytes|audio_bytes|screenshot_path|screenshot_base64/i);
+    expect(raw).not.toMatch(
+      /api_key|secret|token|password|raw_text|redacted_text|translated_text|contact_name|dom_html|media_base64|image_bytes|audio_bytes|screenshot_path|screenshot_base64/i
+    );
+    expect(JSON.stringify(calls.at(1)?.body)).not.toMatch(
+      /api_key|secret|raw_text|translated_text|media_base64|image_bytes|audio_bytes|screenshot_path|screenshot_base64/i
+    );
   });
 });
 
@@ -343,7 +463,7 @@ describe("secrets never logged", () => {
       vi.spyOn(console, "info").mockImplementation(() => undefined),
       vi.spyOn(console, "warn").mockImplementation(() => undefined),
       vi.spyOn(console, "error").mockImplementation(() => undefined),
-      vi.spyOn(console, "debug").mockImplementation(() => undefined)
+      vi.spyOn(console, "debug").mockImplementation(() => undefined),
     ];
     const { client } = makeClient((req) => {
       if (req.url.endsWith("/auth/login")) return { status: 200, body: loginOk };
@@ -353,7 +473,10 @@ describe("secrets never logged", () => {
     await authApi.login("admin", PASSWORD, client);
     await listUsers(client);
 
-    const logged = spies.flatMap((s) => s.mock.calls.flat()).map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+    const logged = spies
+      .flatMap((s) => s.mock.calls.flat())
+      .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
+      .join(" ");
     expect(logged).not.toContain(ACCESS);
     expect(logged).not.toContain(REFRESH);
     expect(logged).not.toContain(PASSWORD);

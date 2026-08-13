@@ -3,7 +3,16 @@
  * refresh 彻底失败时，apiClient 触发 window "hx-admin:unauthorized"，这里监听并回登录页。
  * 红线：不打印 token / 密码 / 用户敏感字段。
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { apiClient } from "../api/apiClient.js";
 import * as authApi from "../api/authApi.js";
 import { getPermissionMatrix } from "../api/permissionsApi.js";
@@ -83,7 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         role: res.user.role,
         tenant_id: res.user.tenant_id,
         status: res.user.status,
-        permission_version: res.user.permission_version
+        permission_version: res.user.permission_version,
       });
     },
     [applyAuthed]
@@ -97,7 +106,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [resetAnon]);
 
-  const value = useMemo<AuthState>(() => ({ status, user, matrix, login, logout }), [status, user, matrix, login, logout]);
+  const value = useMemo<AuthState>(
+    () => ({ status, user, matrix, login, logout }),
+    [status, user, matrix, login, logout]
+  );
   return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>;
 }
 

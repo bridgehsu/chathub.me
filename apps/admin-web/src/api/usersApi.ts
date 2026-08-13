@@ -15,7 +15,10 @@ export interface CreateUserInput {
   role: Role;
   email?: string;
 }
-export function createUser(input: CreateUserInput, client: ApiClient = apiClient): Promise<SafeUser> {
+export function createUser(
+  input: CreateUserInput,
+  client: ApiClient = apiClient
+): Promise<SafeUser> {
   return client.post<SafeUser>("/users", input);
 }
 

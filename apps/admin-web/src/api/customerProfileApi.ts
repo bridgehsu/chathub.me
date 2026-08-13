@@ -12,8 +12,17 @@ export function getCustomerProfile(
 }
 
 export function listCustomerProfiles(
-  query: { platform?: "whatsapp" | "telegram"; env_id?: string; q?: string; page?: number; page_size?: number },
+  query: {
+    platform?: "whatsapp" | "telegram";
+    env_id?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  },
   client: ApiClient = apiClient
-): Promise<{ rows: CustomerProfileRow[]; pagination: { page: number; page_size: number; total: number } }> {
+): Promise<{
+  rows: CustomerProfileRow[];
+  pagination: { page: number; page_size: number; total: number };
+}> {
   return client.get("/customer-profiles", { query });
 }

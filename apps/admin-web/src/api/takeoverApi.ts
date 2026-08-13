@@ -1,15 +1,7 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type {
-  DeviceRow,
-  TakeoverSessionRow,
-  MyTakeoverState,
-  TakeoverWorkspace
-} from "./types.js";
+import type { DeviceRow, TakeoverSessionRow, MyTakeoverState, TakeoverWorkspace } from "./types.js";
 
-export function listDevices(
-  userId?: string,
-  client: ApiClient = apiClient
-): Promise<DeviceRow[]> {
+export function listDevices(userId?: string, client: ApiClient = apiClient): Promise<DeviceRow[]> {
   return client.get<DeviceRow[]>("/devices", { query: userId ? { user_id: userId } : undefined });
 }
 
@@ -21,7 +13,9 @@ export function getTakeoverState(
   targetUserId: string,
   client: ApiClient = apiClient
 ): Promise<MyTakeoverState> {
-  return client.get<MyTakeoverState>("/takeover/state", { query: { target_user_id: targetUserId } });
+  return client.get<MyTakeoverState>("/takeover/state", {
+    query: { target_user_id: targetUserId },
+  });
 }
 
 export function getTakeoverWorkspace(client: ApiClient = apiClient): Promise<TakeoverWorkspace> {

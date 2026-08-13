@@ -5,8 +5,16 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type { AuthUser, LoginResult } from "./types.js";
 
-export async function login(username: string, password: string, client: ApiClient = apiClient): Promise<LoginResult> {
-  const data = await client.post<LoginResult>("/auth/login", { username, password }, { auth: false });
+export async function login(
+  username: string,
+  password: string,
+  client: ApiClient = apiClient
+): Promise<LoginResult> {
+  const data = await client.post<LoginResult>(
+    "/auth/login",
+    { username, password },
+    { auth: false }
+  );
   client.tokens.set(data.access, data.refresh);
   return data;
 }

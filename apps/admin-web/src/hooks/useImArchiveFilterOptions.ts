@@ -13,8 +13,8 @@ export function useImArchiveFilterOptions() {
       { value: "", label: "全部账号" },
       ...(data?.accounts ?? []).map((o) => ({
         value: o.user_id,
-        label: o.name?.trim() || o.user_id
-      }))
+        label: o.name?.trim() || o.user_id,
+      })),
     ],
     [data?.accounts]
   );

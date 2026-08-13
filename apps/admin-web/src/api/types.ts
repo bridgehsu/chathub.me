@@ -84,10 +84,43 @@ export interface AuditLogRow {
 
 export type CapabilityMatrix = Record<string, Record<Role, boolean>>;
 
-export interface MonitorDevice { id: string; machine_id: string; name: string; os: string | null; version: string | null; ip_address: string | null; status: "online" | "offline"; last_seen_at: string; created_at: string; network_policy_version: string | null; network_policy_rule_count: number | null; network_policy_applied_at: string | null; network_policy_error: string | null; }
-export interface MonitorSoftware { id: string; name: string; version: string | null; install_path: string | null; publisher: string | null; source: string | null; process_ids: number[]; updated_at: string; }
-export interface MonitorCommand { id: string; device_id: string; command: string; status: "pending" | "running" | "success" | "failed"; output: string | null; exit_code: number | null; created_at: string; updated_at: string; }
-export type MonitorActivityEventType = "app_focus" | "process_start" | "process_stop" | "user_idle" | "user_active";
+export interface MonitorDevice {
+  id: string;
+  machine_id: string;
+  name: string;
+  os: string | null;
+  version: string | null;
+  ip_address: string | null;
+  status: "online" | "offline";
+  last_seen_at: string;
+  created_at: string;
+  network_policy_version: string | null;
+  network_policy_rule_count: number | null;
+  network_policy_applied_at: string | null;
+  network_policy_error: string | null;
+}
+export interface MonitorSoftware {
+  id: string;
+  name: string;
+  version: string | null;
+  install_path: string | null;
+  publisher: string | null;
+  source: string | null;
+  process_ids: number[];
+  updated_at: string;
+}
+export interface MonitorCommand {
+  id: string;
+  device_id: string;
+  command: string;
+  status: "pending" | "running" | "success" | "failed";
+  output: string | null;
+  exit_code: number | null;
+  created_at: string;
+  updated_at: string;
+}
+export type MonitorActivityEventType =
+  "app_focus" | "process_start" | "process_stop" | "user_idle" | "user_active";
 export interface MonitorActivityEvent {
   id: string;
   event_id: string | null;
@@ -100,10 +133,31 @@ export interface MonitorActivityEvent {
   detail: Record<string, unknown> | null;
   received_at: string;
 }
-export interface MonitorAppUsage { app_name: string; total_seconds: number; focus_count: number; }
+export interface MonitorAppUsage {
+  app_name: string;
+  total_seconds: number;
+  focus_count: number;
+}
 export type MonitorNetworkAction = "allow" | "block" | "audit";
-export interface MonitorNetworkRule { id: string; action: MonitorNetworkAction; application_path?: string; application_exe_name?: string; domains: string[]; ports: number[]; block_all_network: boolean; }
-export interface MonitorNetworkPolicy { id: string; name: string; description: string | null; version: string; enabled: boolean; rules: MonitorNetworkRule[]; created_at: string; updated_at: string; }
+export interface MonitorNetworkRule {
+  id: string;
+  action: MonitorNetworkAction;
+  application_path?: string;
+  application_exe_name?: string;
+  domains: string[];
+  ports: number[];
+  block_all_network: boolean;
+}
+export interface MonitorNetworkPolicy {
+  id: string;
+  name: string;
+  description: string | null;
+  version: string;
+  enabled: boolean;
+  rules: MonitorNetworkRule[];
+  created_at: string;
+  updated_at: string;
+}
 export interface ClientCrashReport {
   id: string;
   occurred_at: string;
@@ -120,7 +174,17 @@ export interface ClientCrashReport {
   platform: string;
   electron_version: string;
 }
-export interface ProtocolAccount { id: string; name: string; protocol_code: string | null; phone_masked: string; status: string; last_error_code: string | null; last_connected_at: string | null; created_at: string; updated_at: string; }
+export interface ProtocolAccount {
+  id: string;
+  name: string;
+  protocol_code: string | null;
+  phone_masked: string;
+  status: string;
+  last_error_code: string | null;
+  last_connected_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface DlpPolicy {
   id: string;
@@ -450,7 +514,8 @@ export interface AppRelease {
 // ─── #2 聊天归档 ──────────────────────────────────────────────────────────────
 export type ChatType = "group" | "direct";
 export type MsgDir = "in" | "out";
-export type MsgType = "text" | "image" | "video" | "file" | "voice" | "emoji" | "sticker" | "system";
+export type MsgType =
+  "text" | "image" | "video" | "file" | "voice" | "emoji" | "sticker" | "system";
 
 export interface ArchiveExportOperator {
   operator_user_id: string;

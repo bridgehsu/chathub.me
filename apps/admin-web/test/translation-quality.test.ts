@@ -5,7 +5,7 @@ import {
   createGlossaryTerm,
   getProtectedTerms,
   getBlockedTerms,
-  getQualityStats
+  getQualityStats,
 } from "../src/api/translationQualityApi.js";
 import { navCaps, can } from "../src/auth/rbac.js";
 import type { CapabilityMatrix } from "../src/api/types.js";
@@ -30,14 +30,21 @@ const MATRIX: CapabilityMatrix = {
   TRANSLATION_GLOSSARY_WRITE: { Admin: true, Manager: false, Agent: false },
   TRANSLATION_TERMS_READ: { Admin: true, Manager: true, Agent: false },
   TRANSLATION_TERMS_WRITE: { Admin: true, Manager: false, Agent: false },
-  TRANSLATION_QUALITY_READ: { Admin: true, Manager: true, Agent: false }
+  TRANSLATION_QUALITY_READ: { Admin: true, Manager: true, Agent: false },
 };
 
 const glossaryRow = {
-  id: "g1", source_lang: "en", target_lang: "zh-cn", category: "brand",
-  priority: 10, enabled: true, source_term_hash: "abc123def456xyz",
-  created_by: "admin", updated_by: "admin",
-  created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z"
+  id: "g1",
+  source_lang: "en",
+  target_lang: "zh-cn",
+  category: "brand",
+  priority: 10,
+  enabled: true,
+  source_term_hash: "abc123def456xyz",
+  created_by: "admin",
+  updated_by: "admin",
+  created_at: "2026-07-02T00:00:00.000Z",
+  updated_at: "2026-07-02T00:00:00.000Z",
 };
 
 describe("MVP5.6 Admin Web RBAC — navCaps", () => {
@@ -79,7 +86,11 @@ describe("MVP5.6 Admin Web API — glossary", () => {
   it("6. getGlossaryTerms 加载成功", async () => {
     const { client } = makeClient(() => ({
       status: 200,
-      body: { ok: true, data: [glossaryRow], pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 } }
+      body: {
+        ok: true,
+        data: [glossaryRow],
+        pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 },
+      },
     }));
     const result = await getGlossaryTerms({}, client);
     expect(result.data).toHaveLength(1);
@@ -90,8 +101,14 @@ describe("MVP5.6 Admin Web API — glossary", () => {
   });
 
   it("7. createGlossaryTerm 调用正确路由", async () => {
-    const { client, calls } = makeClient(() => ({ status: 201, body: { ok: true, data: glossaryRow } }));
-    await createGlossaryTerm({ source_term: "invoice", target_term: "发票", source_lang: "en", target_lang: "zh-cn" }, client);
+    const { client, calls } = makeClient(() => ({
+      status: 201,
+      body: { ok: true, data: glossaryRow },
+    }));
+    await createGlossaryTerm(
+      { source_term: "invoice", target_term: "发票", source_lang: "en", target_lang: "zh-cn" },
+      client
+    );
     expect(calls[0].url).toContain("/translation/glossary");
     expect(calls[0].method).toBe("POST");
   });
@@ -101,9 +118,22 @@ describe("MVP5.6 Admin Web API — glossary", () => {
       status: 200,
       body: {
         ok: true,
-        data: [{ id: "p1", term: "Acme", match_type: "exact", category: "brand", enabled: true, term_hash: "ph123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
-        pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 }
-      }
+        data: [
+          {
+            id: "p1",
+            term: "Acme",
+            match_type: "exact",
+            category: "brand",
+            enabled: true,
+            term_hash: "ph123",
+            created_by: null,
+            updated_by: null,
+            created_at: "2026-07-02T00:00:00.000Z",
+            updated_at: "2026-07-02T00:00:00.000Z",
+          },
+        ],
+        pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 },
+      },
     }));
     const result = await getProtectedTerms({}, client);
     expect(result.data).toHaveLength(1);
@@ -115,9 +145,22 @@ describe("MVP5.6 Admin Web API — glossary", () => {
       status: 200,
       body: {
         ok: true,
-        data: [{ id: "b1", term: "scam", match_type: "exact", severity: "high", enabled: true, term_hash: "bh123", created_by: null, updated_by: null, created_at: "2026-07-02T00:00:00.000Z", updated_at: "2026-07-02T00:00:00.000Z" }],
-        pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 }
-      }
+        data: [
+          {
+            id: "b1",
+            term: "scam",
+            match_type: "exact",
+            severity: "high",
+            enabled: true,
+            term_hash: "bh123",
+            created_by: null,
+            updated_by: null,
+            created_at: "2026-07-02T00:00:00.000Z",
+            updated_at: "2026-07-02T00:00:00.000Z",
+          },
+        ],
+        pagination: { page: 1, page_size: 50, returned: 1, filtered_total: 1 },
+      },
     }));
     const result = await getBlockedTerms({}, client);
     expect(result.data).toHaveLength(1);
@@ -130,13 +173,17 @@ describe("MVP5.6 Admin Web API — glossary", () => {
       body: {
         ok: true,
         data: {
-          total_events: 100, low_quality_count: 10, avg_score: 92,
-          blocked_term_hits: 3, protected_term_missing_count: 1,
+          total_events: 100,
+          low_quality_count: 10,
+          avg_score: 92,
+          blocked_term_hits: 3,
+          protected_term_missing_count: 1,
           provider_breakdown: { google: { count: 80, avg_score: 94 } },
           today_counts: { total: 20, low_quality: 2, blocked_term_hits: 1 },
-          no_chat_text_logged: true, no_translation_text_stored: true
-        }
-      }
+          no_chat_text_logged: true,
+          no_translation_text_stored: true,
+        },
+      },
     }));
     const stats = await getQualityStats({}, client);
     expect(stats.total_events).toBe(100);

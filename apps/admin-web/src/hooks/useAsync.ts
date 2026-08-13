@@ -26,7 +26,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: readonly unknown[] = [])
     let alive = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
-     
+
     setError(null);
     run()
       .then((d) => {

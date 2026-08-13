@@ -84,7 +84,10 @@ export class ApiClient {
     return this.request<T>(path, { ...opts, method: "GET" });
   }
   /** 需要分页等信封顶层字段时使用：返回整个 { ok, data, pagination } 信封。 */
-  getEnvelope<T>(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<ApiEnvelope<T>> {
+  getEnvelope<T>(
+    path: string,
+    opts: Omit<RequestOptions, "method" | "body"> = {}
+  ): Promise<ApiEnvelope<T>> {
     return this.requestEnvelope<T>(path, { ...opts, method: "GET" });
   }
   fetchBlob(path: string, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<Blob> {
@@ -127,7 +130,11 @@ export class ApiClient {
     return env.data as T;
   }
 
-  private async requestEnvelope<T>(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<ApiEnvelope<T>> {
+  private async requestEnvelope<T>(
+    path: string,
+    opts: RequestOptions,
+    isRefreshRetry = false
+  ): Promise<ApiEnvelope<T>> {
     const auth = opts.auth ?? true;
     const headers: Record<string, string> = {};
     if (opts.body !== undefined) headers["content-type"] = "application/json";
@@ -139,7 +146,7 @@ export class ApiClient {
     const res = await this.doFetch(this.buildUrl(path, opts.query), {
       method: opts.method ?? "GET",
       headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
 
     if (res.status === 401 && auth && !isRefreshRetry) {
@@ -152,7 +159,11 @@ export class ApiClient {
     return this.parse<T>(res);
   }
 
-  private async requestBlob(path: string, opts: RequestOptions, isRefreshRetry = false): Promise<Blob> {
+  private async requestBlob(
+    path: string,
+    opts: RequestOptions,
+    isRefreshRetry = false
+  ): Promise<Blob> {
     const auth = opts.auth ?? true;
     const headers: Record<string, string> = {};
     if (auth) {
@@ -162,7 +173,7 @@ export class ApiClient {
 
     const res = await this.doFetch(this.buildUrl(path, opts.query), {
       method: opts.method ?? "GET",
-      headers
+      headers,
     });
 
     if (res.status === 401 && auth && !isRefreshRetry) {
@@ -187,7 +198,8 @@ export class ApiClient {
       json = undefined;
     }
     if (!res.ok || json?.ok === false) {
-      const serverMessage = typeof json?.message === "string" && json.message.trim() ? json.message.trim() : undefined;
+      const serverMessage =
+        typeof json?.message === "string" && json.message.trim() ? json.message.trim() : undefined;
       throw new ApiError(
         codeFromStatus(res.status, json?.error),
         res.status,
@@ -205,10 +217,10 @@ export class ApiClient {
       const refresh = this.tokens.getRefresh();
       if (!refresh) return false;
       try {
-        const res = await this.fetchFn(`${this.baseUrl  }/auth/refresh`, {
+        const res = await this.fetchFn(`${this.baseUrl}/auth/refresh`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ refresh })
+          body: JSON.stringify({ refresh }),
         });
         if (!res.ok) return false;
         const json = (await res.json()) as ApiEnvelope<{ access: string; refresh: string }>;

@@ -9,7 +9,7 @@ import type { ArchiveExportRevision, RevisionRow } from "../api/types";
 const OP_LABEL: Record<string, string> = {
   create: "发送",
   edit: "编辑",
-  delete: "删除"
+  delete: "删除",
 };
 
 function fmtTime(iso: string | null | undefined): string {
@@ -26,7 +26,12 @@ function previewContent(content: string | null | undefined, op: string): string 
   return t;
 }
 
-export function hasEditHistory(row: { edited?: boolean; deleted?: boolean; edit_count?: number; revisions?: unknown[] }): boolean {
+export function hasEditHistory(row: {
+  edited?: boolean;
+  deleted?: boolean;
+  edit_count?: number;
+  revisions?: unknown[];
+}): boolean {
   if (row.edited || row.deleted) return true;
   if ((row.edit_count ?? 0) > 0) return true;
   if (Array.isArray(row.revisions) && row.revisions.length > 0) return true;
@@ -37,7 +42,7 @@ export function hasEditHistory(row: { edited?: boolean; deleted?: boolean; edit_
 export function MessageEditHistoryLoader({
   messageId,
   mode,
-  expanded
+  expanded,
 }: {
   messageId: string;
   mode: "whatsapp" | "im";
@@ -52,9 +57,10 @@ export function MessageEditHistoryLoader({
     let cancelled = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
-     
+
     setError(null);
-    const fetchRevs = mode === "im" ? getImMessageRevisions(messageId) : getMessageRevisions(messageId);
+    const fetchRevs =
+      mode === "im" ? getImMessageRevisions(messageId) : getMessageRevisions(messageId);
     void fetchRevs
       .then((data) => {
         if (!cancelled) setRows(data ?? []);
@@ -71,17 +77,31 @@ export function MessageEditHistoryLoader({
   }, [expanded, messageId, mode]);
 
   if (!expanded) return null;
-  if (loading) return <div className="hx-page-sub" style={{ marginTop: 6 }}>加载详情…</div>;
-  if (error) return <div className="hx-page-sub" style={{ marginTop: 6, color: "var(--hx-danger, #f87171)" }}>{error}</div>;
+  if (loading)
+    return (
+      <div className="hx-page-sub" style={{ marginTop: 6 }}>
+        加载详情…
+      </div>
+    );
+  if (error)
+    return (
+      <div className="hx-page-sub" style={{ marginTop: 6, color: "var(--hx-danger, #f87171)" }}>
+        {error}
+      </div>
+    );
   if (!rows || rows.length === 0) {
-    return <div className="hx-page-sub" style={{ marginTop: 6 }}>暂无修订记录</div>;
+    return (
+      <div className="hx-page-sub" style={{ marginTop: 6 }}>
+        暂无修订记录
+      </div>
+    );
   }
   return <MessageEditHistoryTimeline revisions={rows} />;
 }
 
 /** 导出预览：使用已随 payload 带回的 revisions */
 export function MessageEditHistoryTimeline({
-  revisions
+  revisions,
 }: {
   revisions: Array<RevisionRow | ArchiveExportRevision>;
 }) {
@@ -95,19 +115,27 @@ export function MessageEditHistoryTimeline({
         background: "rgba(255,255,255,0.03)",
         display: "flex",
         flexDirection: "column",
-        gap: 8
+        gap: 8,
       }}
     >
       <div className="hx-page-sub" style={{ fontWeight: 600 }}>
         查看详情（{revisions.length}）
       </div>
       {revisions.map((r) => {
-        const opToneMap: Record<string, "danger" | "warning" | "info"> = { delete: "danger", edit: "warning" };
+        const opToneMap: Record<string, "danger" | "warning" | "info"> = {
+          delete: "danger",
+          edit: "warning",
+        };
         const opTone = opToneMap[r.op] ?? "info";
         return (
           <div
             key={`${r.revision}-${r.op}-${r.occurred_at}`}
-            style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 10px", fontSize: 12 }}
+            style={{
+              display: "grid",
+              gridTemplateColumns: "auto 1fr",
+              gap: "4px 10px",
+              fontSize: 12,
+            }}
           >
             <span>
               <Badge tone={opTone}>
@@ -115,7 +143,10 @@ export function MessageEditHistoryTimeline({
               </Badge>
             </span>
             <span className="hx-page-sub">{fmtTime(r.occurred_at)}</span>
-            <span className="hx-page-sub" style={{ gridColumn: "1 / -1", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            <span
+              className="hx-page-sub"
+              style={{ gridColumn: "1 / -1", whiteSpace: "pre-wrap", wordBreak: "break-word" }}
+            >
               {previewContent(r.content, r.op)}
             </span>
           </div>
@@ -128,7 +159,7 @@ export function MessageEditHistoryTimeline({
 export function EditHistoryToggle({
   expanded,
   onToggle,
-  label = "查看详情"
+  label = "查看详情",
 }: {
   expanded: boolean;
   onToggle: () => void;
@@ -150,7 +181,7 @@ export function EditHistoryToggle({
         cursor: "pointer",
         textDecoration: "underline",
         whiteSpace: "nowrap",
-        font: "inherit"
+        font: "inherit",
       }}
     >
       {expanded ? "收起" : label}

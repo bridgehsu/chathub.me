@@ -36,5 +36,5 @@ export const ARCHIVE_EXPORT_TARGET_LANGS = [
   { value: "en", label: "英语" },
   { value: "ms", label: "马来语" },
   { value: "id", label: "印尼语" },
-  { value: "ja", label: "日语" }
+  { value: "ja", label: "日语" },
 ] as const;

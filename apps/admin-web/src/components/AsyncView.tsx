@@ -29,7 +29,7 @@ export function AsyncView<T>({
   isEmpty = defaultEmpty,
   emptyTitle = "暂无数据",
   emptyDescription,
-  children
+  children,
 }: AsyncViewProps<T>) {
   if (loading && data === null) {
     return (
@@ -42,7 +42,14 @@ export function AsyncView<T>({
   if (error) {
     return (
       <Alert tone="danger">
-        <div className="hx-row" style={{ justifyContent: "space-between", gap: "var(--hx-space-3)", alignItems: "center" }}>
+        <div
+          className="hx-row"
+          style={{
+            justifyContent: "space-between",
+            gap: "var(--hx-space-3)",
+            alignItems: "center",
+          }}
+        >
           <span>{error.message}</span>
           {onRetry && (
             <Button variant="secondary" onClick={onRetry}>

@@ -13,8 +13,8 @@ export function useArchiveFilterOptions() {
       { value: "", label: "全部客服" },
       ...(data?.operators ?? []).map((o) => ({
         value: o.user_id,
-        label: o.name?.trim() || o.user_id
-      }))
+        label: o.name?.trim() || o.user_id,
+      })),
     ],
     [data?.operators]
   );
@@ -22,7 +22,7 @@ export function useArchiveFilterOptions() {
   const envOptions = useMemo(
     () => [
       { value: "", label: "全部环境" },
-      ...(data?.env_ids ?? []).map((id) => ({ value: id, label: id }))
+      ...(data?.env_ids ?? []).map((id) => ({ value: id, label: id })),
     ],
     [data?.env_ids]
   );

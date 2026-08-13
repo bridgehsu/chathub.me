@@ -3,7 +3,7 @@ import {
   buildGroupMembersCsv,
   csvExcelText,
   formatMemberPhone,
-  fmtMemberTime
+  fmtMemberTime,
 } from "../src/pages/GroupMemberExportDialog";
 import type { ArchivedGroupMemberRow } from "../src/api/types";
 
@@ -18,8 +18,8 @@ describe("group member export csv", () => {
         is_admin: true,
         joined_at: "2026-07-16T09:18:00.000Z",
         left_at: null,
-        status: "active"
-      }
+        status: "active",
+      },
     ];
     const csv = buildGroupMembersCsv("导出测试", members, "whatsapp");
     expect(csv.startsWith("\uFEFF")).toBe(true);
@@ -47,8 +47,8 @@ describe("group member export csv", () => {
         is_admin: false,
         joined_at: "2026-07-16T01:00:00.000Z",
         left_at: null,
-        status: "active"
-      }
+        status: "active",
+      },
     ];
     const csv = buildGroupMembersCsv("导出测试", members, "whatsapp");
     const dataLine = csv.replace(/^\uFEFF/, "").split("\n")[2]!;

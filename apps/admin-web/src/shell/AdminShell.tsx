@@ -4,30 +4,30 @@ import { adminNavFull } from "@hx/mock-data";
 import { useAdminNav } from "../state/useAdminNav";
 import { useAuth } from "../auth/AuthContext";
 import { navCaps } from "../auth/rbac";
-import { HomePage } from "../pages/HomePage";
-import { SubAccountsPage } from "../pages/SubAccountsPage";
-import { AuditLogsPage } from "../pages/AuditLogsPage";
-import { PermissionsPage } from "../pages/PermissionsPage";
-import { TranslationSettingsPage } from "../pages/TranslationSettingsPage";
-import { AiSettingsPage } from "../pages/AiSettingsPage";
-import { DlpPoliciesPage } from "../pages/DlpPoliciesPage";
-import { TranslationGlossaryPage } from "../pages/TranslationGlossaryPage";
-import { TranslationProtectedTermsPage } from "../pages/TranslationProtectedTermsPage";
-import { TranslationBlockedTermsPage } from "../pages/TranslationBlockedTermsPage";
-import { TranslationQualityStatsPage } from "../pages/TranslationQualityStatsPage";
-import { TtsSettingsPage } from "../pages/TtsSettingsPage";
-import { ChatArchivePage } from "../pages/ChatArchivePage";
-import { GroupArchivePage } from "../pages/GroupArchivePage";
-import { AssignmentPage } from "../pages/AssignmentPage";
-import { CustomerProfilePage } from "../pages/CustomerProfilePage";
-import { TakeoverPage } from "../pages/TakeoverPage";
-import { ReleasesPage } from "../pages/ReleasesPage";
-import { FilesPage } from "../pages/FilesPage";
+import { HomePage } from "../pages/dashboard/home";
+import { SubAccountsPage } from "../pages/identity/accounts";
+import { PermissionsPage } from "../pages/identity/permissions";
+import { AuditLogsPage } from "../pages/security/audit";
+import { DlpPoliciesPage } from "../pages/security/dlp";
+import { TranslationSettingsPage } from "../pages/translation/settings";
+import { AiSettingsPage } from "../pages/translation/ai";
+import { TranslationGlossaryPage } from "../pages/translation/glossary";
+import { TranslationProtectedTermsPage } from "../pages/translation/protected-terms";
+import { TranslationBlockedTermsPage } from "../pages/translation/blocked-terms";
+import { TranslationQualityStatsPage } from "../pages/translation/quality";
+import { TtsSettingsPage } from "../pages/tts/settings";
+import { ChatArchivePage } from "../pages/archive/chat";
+import { GroupArchivePage } from "../pages/archive/group";
+import { AssignmentPage } from "../pages/operations/assignment";
+import { CustomerProfilePage } from "../pages/operations/customer-profile";
+import { TakeoverPage } from "../pages/operations/takeover";
+import { ProtocolAccountsPage } from "../pages/operations/protocol-accounts";
+import { ReleasesPage } from "../pages/system/releases";
+import { FilesPage } from "../pages/system/files";
 import { TerminalMonitorPage } from "../pages/monitor/device";
 import { MonitorActivityPage } from "../pages/monitor/activity";
 import { NetworkPoliciesPage } from "../pages/monitor/network";
-import { CrashReportsPage } from "../pages/CrashReportsPage";
-import { ProtocolAccountsPage } from "../pages/ProtocolAccountsPage";
+import { CrashReportsPage } from "../pages/system/crash-reports";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
@@ -49,11 +49,11 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "group-archive": "groupArchive",
   "im-chat-archive": "imChatArchive",
   "im-group-archive": "imGroupArchive",
-  "assignment": "assignment",
+  assignment: "assignment",
   "customer-profiles": "customerProfiles",
-  "takeover": "takeover",
-  "releases": "releases",
-  "materials": "mediaFiles",
+  takeover: "takeover",
+  releases: "releases",
+  materials: "mediaFiles",
   "device-management": "terminalMonitor",
   "device-activity": "terminalMonitor",
   "network-policies": "terminalMonitor",
@@ -66,7 +66,10 @@ export function AdminShell() {
   const { user, matrix, logout } = useAuth();
   const caps = navCaps(matrix, user?.role ?? null);
 
-  const activeItems = adminNavFull.filter((n) => n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]);
+  const activeItems = adminNavFull.filter(
+    (n) =>
+      n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]
+  );
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
   // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
   useEffect(() => {
@@ -80,12 +83,19 @@ export function AdminShell() {
     <div className="hx-root hx-starfield hx-admin">
       <aside className="hx-admin__nav">
         <div className="hx-admin__brand">
-          <span className="hx-admin__brand-logo" aria-hidden>HX</span>
+          <span className="hx-admin__brand-logo" aria-hidden>
+            HX
+          </span>
           HX 后台
         </div>
         <div className="hx-admin__navlist">
           {activeItems.map((n) => (
-            <SidebarItem key={n.key} label={n.label} selected={nav.active === n.key} onClick={() => nav.setActive(n.key)} />
+            <SidebarItem
+              key={n.key}
+              label={n.label}
+              selected={nav.active === n.key}
+              onClick={() => nav.setActive(n.key)}
+            />
           ))}
         </div>
       </aside>
@@ -108,18 +118,30 @@ export function AdminShell() {
           {nav.active === "sub-accounts" && caps.subAccounts && <SubAccountsPage />}
           {nav.active === "audit-logs" && caps.auditLogs && <AuditLogsPage />}
           {nav.active === "permissions" && caps.permissions && <PermissionsPage />}
-          {nav.active === "translation-settings" && caps.translationSettings && <TranslationSettingsPage />}
+          {nav.active === "translation-settings" && caps.translationSettings && (
+            <TranslationSettingsPage />
+          )}
           {nav.active === "ai-settings" && caps.aiSettings && <AiSettingsPage />}
           {nav.active === "dlp" && caps.dlp && <DlpPoliciesPage />}
-          {nav.active === "translation-glossary" && caps.translationGlossary && <TranslationGlossaryPage />}
-          {nav.active === "translation-protected-terms" && caps.translationTerms && <TranslationProtectedTermsPage />}
-          {nav.active === "translation-blocked-terms" && caps.translationTerms && <TranslationBlockedTermsPage />}
-          {nav.active === "translation-quality-stats" && caps.translationQualityStats && <TranslationQualityStatsPage />}
+          {nav.active === "translation-glossary" && caps.translationGlossary && (
+            <TranslationGlossaryPage />
+          )}
+          {nav.active === "translation-protected-terms" && caps.translationTerms && (
+            <TranslationProtectedTermsPage />
+          )}
+          {nav.active === "translation-blocked-terms" && caps.translationTerms && (
+            <TranslationBlockedTermsPage />
+          )}
+          {nav.active === "translation-quality-stats" && caps.translationQualityStats && (
+            <TranslationQualityStatsPage />
+          )}
           {nav.active === "tts-settings" && caps.ttsSettings && <TtsSettingsPage />}
           {nav.active === "chat-archive" && caps.chatArchive && <ChatArchivePage />}
           {nav.active === "group-archive" && caps.groupArchive && <GroupArchivePage />}
           {nav.active === "im-chat-archive" && caps.imChatArchive && <ChatArchivePage mode="im" />}
-          {nav.active === "im-group-archive" && caps.imGroupArchive && <GroupArchivePage mode="im" />}
+          {nav.active === "im-group-archive" && caps.imGroupArchive && (
+            <GroupArchivePage mode="im" />
+          )}
           {nav.active === "assignment" && caps.assignment && <AssignmentPage />}
           {nav.active === "customer-profiles" && caps.customerProfiles && <CustomerProfilePage />}
           {nav.active === "takeover" && caps.takeover && <TakeoverPage />}

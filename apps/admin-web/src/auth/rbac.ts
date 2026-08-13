@@ -7,7 +7,11 @@ import type { CapabilityMatrix, Role } from "../api/types.js";
 
 export type Capability = string;
 
-export function can(matrix: CapabilityMatrix | null, role: Role | null, capability: Capability): boolean {
+export function can(
+  matrix: CapabilityMatrix | null,
+  role: Role | null,
+  capability: Capability
+): boolean {
   if (!matrix || !role) return false;
   return matrix[capability]?.[role] ?? false;
 }
@@ -17,7 +21,10 @@ export function can(matrix: CapabilityMatrix | null, role: Role | null, capabili
  * 旧后端尚未下发该能力时，默认 Admin/Manager 可用（与 matrix 默认值一致）。
  * Admin 始终可用（与后端 Admin 列不可被 DB 篡改一致）。
  */
-export function canViewCustomerProfileDetail(matrix: CapabilityMatrix | null, role: Role | null): boolean {
+export function canViewCustomerProfileDetail(
+  matrix: CapabilityMatrix | null,
+  role: Role | null
+): boolean {
   if (!role) return false;
   if (role === "Admin") return true;
   if (matrix && Object.prototype.hasOwnProperty.call(matrix, "CUSTOMER_PROFILE_DETAIL_READ")) {
@@ -29,7 +36,10 @@ export function canViewCustomerProfileDetail(matrix: CapabilityMatrix | null, ro
 /** 职级：仅可管理严格低于自己的账号（Admin 不能停用/改角色同级 Admin）。 */
 const ROLE_RANK: Record<Role, number> = { Admin: 3, Manager: 2, Agent: 1 };
 
-export function canManageUserRole(actorRole: Role | null | undefined, targetRole: Role | string | null | undefined): boolean {
+export function canManageUserRole(
+  actorRole: Role | null | undefined,
+  targetRole: Role | string | null | undefined
+): boolean {
   if (!actorRole || !targetRole) return false;
   if (targetRole !== "Admin" && targetRole !== "Manager" && targetRole !== "Agent") return false;
   return ROLE_RANK[actorRole] > ROLE_RANK[targetRole];
@@ -45,7 +55,7 @@ export function usersUiCaps(matrix: CapabilityMatrix | null, role: Role | null):
   return {
     canCreate: can(matrix, role, "USERS_CREATE"),
     canUpdate: can(matrix, role, "USERS_UPDATE"),
-    canDisable: can(matrix, role, "USERS_DISABLE")
+    canDisable: can(matrix, role, "USERS_DISABLE"),
   };
 }
 
@@ -61,7 +71,7 @@ export function dlpUiCaps(matrix: CapabilityMatrix | null, role: Role | null): D
     canSeePolicies: can(matrix, role, "DLP_POLICY_READ"),
     canManagePolicies: can(matrix, role, "DLP_POLICY_WRITE"),
     canSeeAlerts: can(matrix, role, "DLP_ALERT_READ"),
-    canAckAlerts: can(matrix, role, "DLP_ALERT_ACK")
+    canAckAlerts: can(matrix, role, "DLP_ALERT_ACK"),
   };
 }
 
@@ -123,6 +133,6 @@ export function navCaps(matrix: CapabilityMatrix | null, role: Role | null): Nav
     // 崩溃日志与设备管理一样，在旧后端未返回完整权限矩阵、或矩阵加载失败时，
     // Admin/Manager 仍保留入口；服务端查询接口继续强制 AUDIT_READ。
     crashReports: can(matrix, role, "AUDIT_READ") || role === "Admin" || role === "Manager",
-    protocolAccounts: role === "Admin" || role === "Manager"
+    protocolAccounts: role === "Admin" || role === "Manager",
   };
 }

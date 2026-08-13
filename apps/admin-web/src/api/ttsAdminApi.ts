@@ -141,33 +141,61 @@ export function listTtsApiKeys(client: ApiClient = apiClient): Promise<TtsApiKey
   return client.get<TtsApiKey[]>("/admin/tts/api-keys");
 }
 
-export function listTtsApiKeysUsage(includePlatform = false, client: ApiClient = apiClient): Promise<TtsApiKeyUsage[]> {
+export function listTtsApiKeysUsage(
+  includePlatform = false,
+  client: ApiClient = apiClient
+): Promise<TtsApiKeyUsage[]> {
   const query = includePlatform ? "?include_platform=true" : "";
   return client.get<TtsApiKeyUsage[]>(`/admin/tts/api-keys/usage${query}`);
 }
 
-export function getTtsApiKeyUsage(id: string, includePlatform = true, client: ApiClient = apiClient): Promise<TtsApiKeyUsage> {
+export function getTtsApiKeyUsage(
+  id: string,
+  includePlatform = true,
+  client: ApiClient = apiClient
+): Promise<TtsApiKeyUsage> {
   const query = includePlatform ? "?include_platform=true" : "?include_platform=false";
   return client.get<TtsApiKeyUsage>(`/admin/tts/api-keys/${encodeURIComponent(id)}/usage${query}`);
 }
 
-export function createTtsApiKey(input: CreateTtsApiKeyInput, client: ApiClient = apiClient): Promise<TtsApiKey> {
+export function createTtsApiKey(
+  input: CreateTtsApiKeyInput,
+  client: ApiClient = apiClient
+): Promise<TtsApiKey> {
   return client.post<TtsApiKey>("/admin/tts/api-keys", input);
 }
 
-export function updateTtsApiKey(id: string, input: UpdateTtsApiKeyInput, client: ApiClient = apiClient): Promise<TtsApiKey> {
+export function updateTtsApiKey(
+  id: string,
+  input: UpdateTtsApiKeyInput,
+  client: ApiClient = apiClient
+): Promise<TtsApiKey> {
   return client.put<TtsApiKey>(`/admin/tts/api-keys/${encodeURIComponent(id)}`, input);
 }
 
-export function deleteTtsApiKey(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
-  return client.del<{ id: string; deleted: boolean }>(`/admin/tts/api-keys/${encodeURIComponent(id)}`);
+export function deleteTtsApiKey(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(
+    `/admin/tts/api-keys/${encodeURIComponent(id)}`
+  );
 }
 
-export function setTtsApiKeyStatus(id: string, enabled: boolean, client: ApiClient = apiClient): Promise<TtsApiKey> {
-  return client.patch<TtsApiKey>(`/admin/tts/api-keys/${encodeURIComponent(id)}/status`, { enabled });
+export function setTtsApiKeyStatus(
+  id: string,
+  enabled: boolean,
+  client: ApiClient = apiClient
+): Promise<TtsApiKey> {
+  return client.patch<TtsApiKey>(`/admin/tts/api-keys/${encodeURIComponent(id)}/status`, {
+    enabled,
+  });
 }
 
-export function listTtsVoices(apiKeyId: string, client: ApiClient = apiClient): Promise<TtsVoiceOption[]> {
+export function listTtsVoices(
+  apiKeyId: string,
+  client: ApiClient = apiClient
+): Promise<TtsVoiceOption[]> {
   return client.get<TtsVoiceOption[]>(`/admin/tts/api-keys/${encodeURIComponent(apiKeyId)}/voices`);
 }
 
@@ -175,28 +203,53 @@ export function listTtsTemplates(client: ApiClient = apiClient): Promise<TtsTemp
   return client.get<TtsTemplate[]>("/admin/tts/templates");
 }
 
-export function createTtsTemplate(input: TtsTemplateInput, client: ApiClient = apiClient): Promise<TtsTemplate> {
+export function createTtsTemplate(
+  input: TtsTemplateInput,
+  client: ApiClient = apiClient
+): Promise<TtsTemplate> {
   return client.post<TtsTemplate>("/admin/tts/templates", input);
 }
 
-export function updateTtsTemplate(id: string, input: Partial<TtsTemplateInput>, client: ApiClient = apiClient): Promise<TtsTemplate> {
+export function updateTtsTemplate(
+  id: string,
+  input: Partial<TtsTemplateInput>,
+  client: ApiClient = apiClient
+): Promise<TtsTemplate> {
   return client.put<TtsTemplate>(`/admin/tts/templates/${encodeURIComponent(id)}`, input);
 }
 
-export function deleteTtsTemplate(id: string, client: ApiClient = apiClient): Promise<{ id: string; deleted: boolean }> {
-  return client.del<{ id: string; deleted: boolean }>(`/admin/tts/templates/${encodeURIComponent(id)}`);
+export function deleteTtsTemplate(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<{ id: string; deleted: boolean }> {
+  return client.del<{ id: string; deleted: boolean }>(
+    `/admin/tts/templates/${encodeURIComponent(id)}`
+  );
 }
 
-export function setTtsTemplateStatus(id: string, enabled: boolean, client: ApiClient = apiClient): Promise<TtsTemplate> {
-  return client.patch<TtsTemplate>(`/admin/tts/templates/${encodeURIComponent(id)}/status`, { enabled });
+export function setTtsTemplateStatus(
+  id: string,
+  enabled: boolean,
+  client: ApiClient = apiClient
+): Promise<TtsTemplate> {
+  return client.patch<TtsTemplate>(`/admin/tts/templates/${encodeURIComponent(id)}/status`, {
+    enabled,
+  });
 }
 
-export function listTtsBindableAccounts(client: ApiClient = apiClient): Promise<TtsBindableAccount[]> {
+export function listTtsBindableAccounts(
+  client: ApiClient = apiClient
+): Promise<TtsBindableAccount[]> {
   return client.get<TtsBindableAccount[]>("/admin/tts/accounts");
 }
 
-export function listTtsTemplateAccounts(templateId: string, client: ApiClient = apiClient): Promise<TtsTemplateAccount[]> {
-  return client.get<TtsTemplateAccount[]>(`/admin/tts/templates/${encodeURIComponent(templateId)}/accounts`);
+export function listTtsTemplateAccounts(
+  templateId: string,
+  client: ApiClient = apiClient
+): Promise<TtsTemplateAccount[]> {
+  return client.get<TtsTemplateAccount[]>(
+    `/admin/tts/templates/${encodeURIComponent(templateId)}/accounts`
+  );
 }
 
 export function saveTtsTemplateAccounts(
@@ -204,7 +257,10 @@ export function saveTtsTemplateAccounts(
   accounts: Array<{ account_id: string; enabled?: boolean }>,
   client: ApiClient = apiClient
 ): Promise<TtsTemplateAccount[]> {
-  return client.post<TtsTemplateAccount[]>(`/admin/tts/templates/${encodeURIComponent(templateId)}/accounts`, { accounts });
+  return client.post<TtsTemplateAccount[]>(
+    `/admin/tts/templates/${encodeURIComponent(templateId)}/accounts`,
+    { accounts }
+  );
 }
 
 export function testTtsTemplate(
@@ -212,7 +268,10 @@ export function testTtsTemplate(
   input: { text: string; language?: TtsLanguage },
   client: ApiClient = apiClient
 ): Promise<TtsTestResult> {
-  return client.post<TtsTestResult>(`/admin/tts/templates/${encodeURIComponent(templateId)}/test`, input);
+  return client.post<TtsTestResult>(
+    `/admin/tts/templates/${encodeURIComponent(templateId)}/test`,
+    input
+  );
 }
 
 export function cleanupTtsTestAudio(client: ApiClient = apiClient): Promise<{ removed: number }> {

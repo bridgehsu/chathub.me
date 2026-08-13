@@ -19,14 +19,19 @@ export function memoryStore(initial: Record<string, string> = {}): KeyValueStore
   return {
     getItem: (k) => m.get(k) ?? null,
     setItem: (k, v) => void m.set(k, v),
-    removeItem: (k) => void m.delete(k)
+    removeItem: (k) => void m.delete(k),
   };
 }
 
-export function makeClient(handler: FetchHandler, opts: { initialTokens?: { access: string; refresh: string } } = {}) {
+export function makeClient(
+  handler: FetchHandler,
+  opts: { initialTokens?: { access: string; refresh: string } } = {}
+) {
   const calls: RecordedRequest[] = [];
   const kv = memoryStore(
-    opts.initialTokens ? { hx_admin_access: opts.initialTokens.access, hx_admin_refresh: opts.initialTokens.refresh } : {}
+    opts.initialTokens
+      ? { hx_admin_access: opts.initialTokens.access, hx_admin_refresh: opts.initialTokens.refresh }
+      : {}
   );
   const tokens = new TokenStore(kv);
   let unauthorizedCount = 0;
@@ -39,11 +44,14 @@ export function makeClient(handler: FetchHandler, opts: { initialTokens?: { acce
       url: input,
       method: init?.method ?? "GET",
       headers,
-      body: init?.body ? JSON.parse(init.body as string) : undefined
+      body: init?.body ? JSON.parse(init.body as string) : undefined,
     };
     calls.push(req);
     const { status, body } = handler(req);
-    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
   };
 
   const client = new ApiClient({
@@ -52,7 +60,7 @@ export function makeClient(handler: FetchHandler, opts: { initialTokens?: { acce
     tokens,
     onUnauthorized: () => {
       unauthorizedCount += 1;
-    }
+    },
   });
 
   return { client, tokens, calls, getUnauthorizedCount: () => unauthorizedCount };
@@ -65,7 +73,7 @@ export function networkFailClient() {
     baseUrl: "http://test.local",
     fetchFn: () => Promise.reject(new Error("ECONNREFUSED")),
     tokens,
-    onUnauthorized: () => undefined
+    onUnauthorized: () => undefined,
   });
   return { client };
 }

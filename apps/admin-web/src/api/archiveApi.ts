@@ -11,7 +11,7 @@ import type {
   ArchivedGroupRow,
   ArchivedMessageRow,
   GroupArchiveStatus,
-  RevisionRow
+  RevisionRow,
 } from "./types.js";
 
 /** 外联归档平台：WhatsApp / Telegram */
@@ -44,7 +44,9 @@ export interface ArchiveFilterOptions {
   env_ids: string[];
 }
 
-export function getArchiveFilterOptions(client: ApiClient = apiClient): Promise<ArchiveFilterOptions> {
+export function getArchiveFilterOptions(
+  client: ApiClient = apiClient
+): Promise<ArchiveFilterOptions> {
   return client.get<ArchiveFilterOptions>("/archive/filter-options");
 }
 
@@ -52,7 +54,9 @@ export interface ImArchiveFilterOptions {
   accounts: Array<{ user_id: string; name: string; status?: string }>;
 }
 
-export function getImArchiveFilterOptions(client: ApiClient = apiClient): Promise<ImArchiveFilterOptions> {
+export function getImArchiveFilterOptions(
+  client: ApiClient = apiClient
+): Promise<ImArchiveFilterOptions> {
   return client.get<ImArchiveFilterOptions>("/archive/im/filter-options");
 }
 
@@ -63,7 +67,8 @@ export function listImArchivedMessages(
   const query: Record<string, string | number | undefined> = {
     ...filters,
     env_id: undefined,
-    deleted: filters.deleted !== undefined ? (String(filters.deleted) as unknown as string) : undefined
+    deleted:
+      filters.deleted !== undefined ? (String(filters.deleted) as unknown as string) : undefined,
   };
   return client.getEnvelope<ArchivedMessageRow[]>("/archive/im/messages", { query });
 }
@@ -73,7 +78,7 @@ export function listImArchivedGroups(
   client: ApiClient = apiClient
 ) {
   return client.getEnvelope<ArchivedGroupRow[]>("/archive/im/groups", {
-    query: { ...filters, env_id: undefined }
+    query: { ...filters, env_id: undefined },
   });
 }
 
@@ -91,13 +96,11 @@ export function getImArchivedGroupEvents(
   return client.get<ArchivedGroupEventRow[]>(`/archive/im/groups/${id}/events`);
 }
 
-export function listArchivedMessages(
-  filters: ArchiveFilters = {},
-  client: ApiClient = apiClient
-) {
+export function listArchivedMessages(filters: ArchiveFilters = {}, client: ApiClient = apiClient) {
   const query: Record<string, string | number | undefined> = {
     ...filters,
-    deleted: filters.deleted !== undefined ? String(filters.deleted) as unknown as string : undefined
+    deleted:
+      filters.deleted !== undefined ? (String(filters.deleted) as unknown as string) : undefined,
   };
   return client.getEnvelope<ArchivedMessageRow[]>("/archive/messages", { query });
 }
@@ -128,7 +131,7 @@ export function listArchivedGroups(
   client: ApiClient = apiClient
 ) {
   return client.getEnvelope<ArchivedGroupRow[]>("/archive/groups", {
-    query: { ...filters, platform: filters.platform ?? "whatsapp" }
+    query: { ...filters, platform: filters.platform ?? "whatsapp" },
   });
 }
 
@@ -145,7 +148,9 @@ export function getArchivedGroupEvents(
   platform: ExternalArchivePlatform = "whatsapp",
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupEventRow[]> {
-  return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`, { query: { platform } });
+  return client.get<ArchivedGroupEventRow[]>(`/archive/groups/${id}/events`, {
+    query: { platform },
+  });
 }
 
 export function getArchivedGroupMembers(
@@ -154,7 +159,7 @@ export function getArchivedGroupMembers(
   client: ApiClient = apiClient
 ): Promise<ArchivedGroupMembersPayload> {
   return client.get<ArchivedGroupMembersPayload>(`/archive/groups/${id}/members`, {
-    query: { platform }
+    query: { platform },
   });
 }
 
@@ -170,7 +175,7 @@ export function listArchiveExportOperators(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportOperator[]> {
   return client.get<ArchiveExportOperator[]>("/archive/export/operators", {
-    query: { chat_type: chatType }
+    query: { chat_type: chatType },
   });
 }
 
@@ -180,7 +185,7 @@ export function listArchiveExportConversations(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportConversation[]> {
   return client.get<ArchiveExportConversation[]>("/archive/export/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId }
+    query: { chat_type: chatType, operator_user_id: operatorUserId },
   });
 }
 
@@ -197,7 +202,7 @@ export function listImArchiveExportOperators(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportOperator[]> {
   return client.get<ArchiveExportOperator[]>("/archive/im/export/operators", {
-    query: { chat_type: chatType }
+    query: { chat_type: chatType },
   });
 }
 
@@ -207,7 +212,7 @@ export function listImArchiveExportConversations(
   client: ApiClient = apiClient
 ): Promise<ArchiveExportConversation[]> {
   return client.get<ArchiveExportConversation[]>("/archive/im/export/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId }
+    query: { chat_type: chatType, operator_user_id: operatorUserId },
   });
 }
 
@@ -224,7 +229,7 @@ export function listArchiveBrowseOperators(
   client: ApiClient = apiClient
 ): Promise<ArchiveBrowseOperator[]> {
   return client.get<ArchiveBrowseOperator[]>("/archive/browse/operators", {
-    query: { platform }
+    query: { platform },
   });
 }
 
@@ -235,7 +240,7 @@ export function listArchiveBrowseConversations(
   client: ApiClient = apiClient
 ): Promise<ArchiveBrowseConversation[]> {
   return client.get<ArchiveBrowseConversation[]>("/archive/browse/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId, platform }
+    query: { chat_type: chatType, operator_user_id: operatorUserId, platform },
   });
 }
 
@@ -261,12 +266,14 @@ export function listArchiveBrowseMessages(
       platform: input.platform ?? "whatsapp",
       limit: input.limit,
       before_sent_at: input.before_sent_at,
-      before_id: input.before_id
-    }
+      before_id: input.before_id,
+    },
   });
 }
 
-export function listImArchiveBrowseOperators(client: ApiClient = apiClient): Promise<ArchiveBrowseOperator[]> {
+export function listImArchiveBrowseOperators(
+  client: ApiClient = apiClient
+): Promise<ArchiveBrowseOperator[]> {
   return client.get<ArchiveBrowseOperator[]>("/archive/im/browse/operators");
 }
 
@@ -276,7 +283,7 @@ export function listImArchiveBrowseConversations(
   client: ApiClient = apiClient
 ): Promise<ArchiveBrowseConversation[]> {
   return client.get<ArchiveBrowseConversation[]>("/archive/im/browse/conversations", {
-    query: { chat_type: chatType, operator_user_id: operatorUserId }
+    query: { chat_type: chatType, operator_user_id: operatorUserId },
   });
 }
 
@@ -300,7 +307,7 @@ export function listImArchiveBrowseMessages(
         : undefined,
       limit: input.limit,
       before_sent_at: input.before_sent_at,
-      before_id: input.before_id
-    }
+      before_id: input.before_id,
+    },
   });
 }

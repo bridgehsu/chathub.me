@@ -20,11 +20,10 @@ export interface CustomerFilters {
   page_size?: number;
 }
 
-export function listCustomers(
-  filters: CustomerFilters = {},
-  client: ApiClient = apiClient
-) {
-  return client.getEnvelope<CustomerRow[]>("/customers", { query: filters as Record<string, string | number | undefined> });
+export function listCustomers(filters: CustomerFilters = {}, client: ApiClient = apiClient) {
+  return client.getEnvelope<CustomerRow[]>("/customers", {
+    query: filters as Record<string, string | number | undefined>,
+  });
 }
 
 export function reassignCustomer(

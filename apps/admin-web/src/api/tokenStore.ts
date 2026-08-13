@@ -25,7 +25,7 @@ function memoryStore(): KeyValueStore {
   return {
     getItem: (k) => m.get(k) ?? null,
     setItem: (k, v) => void m.set(k, v),
-    removeItem: (k) => void m.delete(k)
+    removeItem: (k) => void m.delete(k),
   };
 }
 

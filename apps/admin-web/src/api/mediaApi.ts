@@ -23,12 +23,13 @@ export async function listMediaFiles(
       type: params.type,
       keyword: params.keyword,
       page: params.page,
-      page_size: params.page_size
-    }
+      page_size: params.page_size,
+    },
   });
   return {
     data: env.data ?? [],
-    pagination: (env as unknown as { pagination: ListMediaFilesResult["pagination"] }).pagination ?? { page: 1, page_size: 10, returned: 0, total: 0 }
+    pagination: (env as unknown as { pagination: ListMediaFilesResult["pagination"] })
+      .pagination ?? { page: 1, page_size: 10, returned: 0, total: 0 },
   };
 }
 
@@ -50,7 +51,9 @@ export interface UploadMediaFileResult {
 }
 
 /** 上传文件（multipart），直接用 fetch 发送 FormData，不经过 apiClient（不支持 FormData）*/
-export async function uploadMediaFile(params: UploadMediaFileParams): Promise<UploadMediaFileResult> {
+export async function uploadMediaFile(
+  params: UploadMediaFileParams
+): Promise<UploadMediaFileResult> {
   const form = new FormData();
   form.append("file", params.file, params.file.name);
   form.append("access_mode", params.accessMode);
@@ -65,10 +68,10 @@ export async function uploadMediaFile(params: UploadMediaFileParams): Promise<Up
   const res = await fetch(`${baseUrl}/media-files/upload`, {
     method: "POST",
     headers: access ? { authorization: `Bearer ${access}` } : {},
-    body: form
+    body: form,
   });
 
-  const json = await res.json() as {
+  const json = (await res.json()) as {
     ok: boolean;
     data?: MediaFile | MediaFile[];
     batch?: boolean;
@@ -94,7 +97,10 @@ export interface PatchMediaFileParams {
   content?: string;
 }
 
-export async function fetchMediaFileText(id: string, client: ApiClient = apiClient): Promise<string> {
+export async function fetchMediaFileText(
+  id: string,
+  client: ApiClient = apiClient
+): Promise<string> {
   const blob = await client.fetchBlob(`/media-files/${encodeURIComponent(id)}/content`);
   const { readFileAsDecodedText } = await import("../textEncoding.js");
   return readFileAsDecodedText(blob);
@@ -108,23 +114,15 @@ export function patchMediaFile(
   return client.patch<MediaFile>(`/media-files/${id}`, body);
 }
 
-export function deleteMediaFile(
-  id: string,
-  client: ApiClient = apiClient
-): Promise<void> {
+export function deleteMediaFile(id: string, client: ApiClient = apiClient): Promise<void> {
   return client.del(`/media-files/${id}`);
 }
 
-export function getMediaFileUrl(
-  id: string,
-  client: ApiClient = apiClient
-): Promise<MediaFileUrl> {
+export function getMediaFileUrl(id: string, client: ApiClient = apiClient): Promise<MediaFileUrl> {
   return client.get<MediaFileUrl>(`/media-files/${id}/url`);
 }
 
-export function getSizeConfig(
-  client: ApiClient = apiClient
-): Promise<MediaSizeConfig> {
+export function getSizeConfig(client: ApiClient = apiClient): Promise<MediaSizeConfig> {
   return client.get<MediaSizeConfig>("/media-files/size-config");
 }
 

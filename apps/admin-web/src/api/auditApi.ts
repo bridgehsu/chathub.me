@@ -21,7 +21,10 @@ export interface AuditLogsResult {
   pagination?: Pagination;
 }
 
-export async function listAuditLogs(filters: AuditFilters = {}, client: ApiClient = apiClient): Promise<AuditLogsResult> {
+export async function listAuditLogs(
+  filters: AuditFilters = {},
+  client: ApiClient = apiClient
+): Promise<AuditLogsResult> {
   // pagination 在信封顶层，需 getEnvelope 才能取到。
   const env = await client.getEnvelope<AuditLogRow[]>("/audit/logs", { query: { ...filters } });
   return { rows: env.data ?? [], pagination: env.pagination };

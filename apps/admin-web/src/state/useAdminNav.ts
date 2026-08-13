@@ -29,7 +29,7 @@ const PATH_BY_NAV_KEY: Record<string, string> = {
   "device-activity": "/device-activity",
   "network-policies": "/network-policies",
   "crash-reports": "/crash-reports",
-  "command-management": "/commands"
+  "command-management": "/commands",
 };
 
 const NAV_KEY_BY_PATH = new Map(Object.entries(PATH_BY_NAV_KEY).map(([key, path]) => [path, key]));
@@ -44,9 +44,12 @@ export function useAdminNav() {
   const navigate = useNavigate();
   const active = navKeyFromPathname(location.pathname);
 
-  const setActive = useCallback((key: string) => {
-    navigate(PATH_BY_NAV_KEY[key] ?? PATH_BY_NAV_KEY.home);
-  }, [navigate]);
+  const setActive = useCallback(
+    (key: string) => {
+      navigate(PATH_BY_NAV_KEY[key] ?? PATH_BY_NAV_KEY.home);
+    },
+    [navigate]
+  );
 
   return { active, setActive };
 }

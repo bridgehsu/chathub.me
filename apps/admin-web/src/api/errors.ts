@@ -22,7 +22,7 @@ const FRIENDLY: Record<ApiErrorCode, string> = {
   bad_request: "请求参数不合法。",
   server_error: "服务异常，请稍后重试。",
   network: "无法连接服务，请检查后端是否已启动。",
-  unknown: "发生未知错误。"
+  unknown: "发生未知错误。",
 };
 
 export class ApiError extends Error {
@@ -42,7 +42,8 @@ export class ApiError extends Error {
 /** HTTP status → 稳定的错误 code。 */
 export function codeFromStatus(status: number, serverError?: string): ApiErrorCode {
   if (status === 400) return "bad_request";
-  if (status === 401) return serverError === "invalid_credentials" ? "invalid_credentials" : "unauthorized";
+  if (status === 401)
+    return serverError === "invalid_credentials" ? "invalid_credentials" : "unauthorized";
   if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
   if (status === 409) return "conflict";
