@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
 import { EnvSidebar } from "./EnvSidebar";
+import { SettingsSidebar } from "./SettingsSidebar";
 import { ConversationList } from "./ConversationList";
 import { ChatArea } from "./ChatArea";
 import { WhatsAppHost } from "./wa";
@@ -130,6 +131,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [imOpen, setImOpen] = useState(false);
   const [envSidebarCollapsed, setEnvSidebarCollapsed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const envCollapsedBeforeSettingsRef = useRef(false);
   const [waExpanded, setWaExpanded] = useState(false);
   const [fingerprintConfigs, setFingerprintConfigs] = useState(() => loadFingerprintConfigs(user));
   const [proxyConfigs, setProxyConfigs] = useState(() => loadProxyConfigs(user));
@@ -1636,6 +1639,25 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, ws.selectedEnvId, backendOnline, activePlatform]);
 
+  const openSettings = () => {
+    if (settingsOpen) {
+      closeSettings();
+      return;
+    }
+    envCollapsedBeforeSettingsRef.current = envSidebarCollapsed;
+    if (envSidebarCollapsed) setEnvSidebarCollapsed(false);
+    setSettingsOpen(true);
+  };
+
+  const closeSettings = () => {
+    setSettingsOpen(false);
+    // 返回会话环境：若进入设置前侧栏被收起，则再次展开
+    if (envCollapsedBeforeSettingsRef.current) {
+      setEnvSidebarCollapsed(false);
+    }
+    envCollapsedBeforeSettingsRef.current = false;
+  };
+
   const exitWaExpand = () => setWaExpanded(false);
   const toggleWaExpand = () => {
     setWaExpanded((v) => {
@@ -1692,9 +1714,17 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         )}
       >
         <div className="hx-shell__col" aria-label="平台栏">
-          <PlatformRail selected={ws.selectedPlatform} onSelect={ws.setSelectedPlatform} />
+          <PlatformRail
+            selected={ws.selectedPlatform}
+            onSelect={ws.setSelectedPlatform}
+            settingsActive={settingsOpen}
+            onOpenSettings={openSettings}
+          />
         </div>
-        <div className={cls("hx-shell__col", envSidebarCollapsed && "hx-shell__col--env-rail")} aria-label="会话环境栏">
+        <div className={cls("hx-shell__col", envSidebarCollapsed && !settingsOpen && "hx-shell__col--env-rail")} aria-label="会话环境栏">
+          {settingsOpen ? (
+            <SettingsSidebar onBack={closeSettings} />
+          ) : (
           <EnvSidebar
             sessionEnvs={platformEnvs}
             groups={envGroups}
@@ -1714,6 +1744,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             collapsed={envSidebarCollapsed}
             onCollapsedChange={setEnvSidebarCollapsed}
           />
+          )}
         </div>
         {waMode ? (
           <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>

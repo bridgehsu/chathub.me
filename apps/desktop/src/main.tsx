@@ -3,11 +3,12 @@ import { createRoot } from "react-dom/client";
 import "@hx/ui/ui.css";
 import "./app.css";
 import { App } from "./app/App";
+import { applyChromeTheme, getChromeTheme } from "./theme/chromeThemePreference";
 import { applyUiTheme, getUiTheme } from "./theme/themePreference";
 
-// 首屏前应用主题，避免深色闪一下
+// 首屏前应用主题：内容区仍用深色 token；外壳配色单独应用。
 applyUiTheme(getUiTheme());
-void window.hx?.ui?.setTheme?.(getUiTheme());
+applyChromeTheme(getChromeTheme());
 
 function reportRendererFailure(type: "renderer_exception" | "renderer_rejection", value: unknown): void {
   const error = value instanceof Error ? value : undefined;

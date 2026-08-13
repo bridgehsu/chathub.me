@@ -22,9 +22,11 @@ const NOTE: Partial<Record<Platform, string>> = {
 export interface PlatformRailProps {
   selected: Platform;
   onSelect: (p: Platform) => void;
+  settingsActive?: boolean;
+  onOpenSettings?: () => void;
 }
 
-export function PlatformRail({ selected, onSelect }: PlatformRailProps) {
+export function PlatformRail({ selected, onSelect, settingsActive = false, onOpenSettings }: PlatformRailProps) {
   return (
     <div className="hx-rail">
       <div className="hx-rail__platforms">
@@ -40,7 +42,7 @@ export function PlatformRail({ selected, onSelect }: PlatformRailProps) {
           />
         ))}
       </div>
-      <ThemeSettings />
+      <ThemeSettings active={settingsActive} onOpen={() => onOpenSettings?.()} />
     </div>
   );
 }
