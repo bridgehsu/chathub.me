@@ -24,8 +24,8 @@ body,
   background-image: none;
 }
 .hx-admin__nav {
-  background: var(--hx-admin-secondary, #F0F9F4);
-  border-right: 1px solid var(--hx-border-subtle, #CBD5E1);
+  background: var(--hx-bg-space-900, #F8FAFC);
+  border-right: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -38,14 +38,17 @@ body,
   padding: var(--hx-space-4);
   font-size: var(--hx-fs-16);
   font-weight: var(--hx-fw-semibold);
-  border-bottom: 1px solid var(--hx-border-subtle, #CBD5E1);
-  color: var(--hx-text-primary, #0F172A);
+  /* 与顶栏同色：主色底 + 白字；无右边框，与顶栏连成一体 */
+  background: var(--hx-admin-primary, #087D46);
+  border-bottom: 1px solid color-mix(in srgb, #000 12%, transparent);
+  border-right: none;
+  color: #fff;
 }
 .hx-admin__brand-logo {
   width: 28px;
   height: 28px;
   border-radius: var(--hx-radius-sm);
-  background: var(--hx-admin-primary, var(--hx-accent-green-500));
+  background: rgba(255, 255, 255, 0.18);
   color: #fff;
   display: flex;
   align-items: center;
@@ -59,6 +62,9 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 与内容区同色 */
+  background: var(--hx-bg-space-900, #F8FAFC);
+  border-right: 1px solid var(--hx-border-subtle, #CBD5E1);
 }
 .hx-admin__nav .hx-sidebar-item {
   color: var(--hx-text-secondary, #334155);
