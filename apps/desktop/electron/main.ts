@@ -164,6 +164,7 @@ import {
   buildSendGuardPolicyInstallInjection,
   buildOutboundTranslationConfigInjection,
   buildOutboundTranslationRequestDrainInjection,
+  buildOutboundTranslationReadyInjection,
   buildOutboundTranslationSendInjection,
   buildOutboundTranslationFailedInjection,
   naturalizeOutboundChatTranslation,
@@ -4592,7 +4593,24 @@ function registerIpc(): void {
     } catch {
       /* ignore */
     }
-    return tgSendTranslatedText(text);
+    const first = (await tgSendTranslatedText(text)) as Record<string, unknown> | null;
+    if (first && first.ok === true) return first;
+    const wc = getActiveTelegramWebContents();
+    if (!wc || wc.isDestroyed()) return first || { ok: false, error: "tg_view_not_ready" };
+    try {
+      wc.focus();
+    } catch {
+      /* ignore */
+    }
+    const selectAllModifier: "meta" | "control" = process.platform === "darwin" ? "meta" : "control";
+    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [selectAllModifier] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [selectAllModifier] });
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    await wc.insertText(text);
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+    return { ok: true, native_fallback: true, previous_reason: String(first?.error || first?.reason || "replace_failed") };
   });
 
   ipcMain.handle("hx:tg:archive-trace-start", async (_e, payload: unknown) => {
@@ -6783,17 +6801,23 @@ function registerIpc(): void {
       }
 
       let result = (await execWA(buildOutboundTranslationSendInjection(text))) as Record<string, unknown> | null;
-      const ok = Boolean(result && result.ok === true);
-      if (ok) {
+      const domOk = Boolean(result && result.ok === true);
+      if (!domOk && result?.reason === "replace_failed") {
+        await nativeReplaceComposerText(false, text);
+        await delay(200);
+        result = (await execWA(buildOutboundTranslationSendInjection(text))) as Record<string, unknown> | null;
+      }
+      if (result && result.ok === true) {
         diagLog("translation_outbound_sent", { via: "dom", no_chat_text_logged: true });
-        return { ok: true, ...(result || {}) };
+        return { ok: true, ...result };
       }
 
       const reason = String(result?.reason || result?.error || "replace_failed");
       diagLog("translation_outbound_dom_failed", { reason, no_chat_text_logged: true });
-      // Lexical / 视图刚显示时 DOM 写常失败 → 原生选中清空 + insertText + Enter
+      await execWA(buildOutboundTranslationReadyInjection(text));
       await nativeReplaceComposerText(true, text);
-      diagLog("translation_outbound_sent", { via: "native_fallback", no_chat_text_logged: true });
+      await delay(220);
+      diagLog("translation_outbound_sent", { via: "native_enter_fallback", previous_reason: reason, no_chat_text_logged: true });
       return { ok: true, native_fallback: true, previous_reason: reason };
     } catch (e) {
       return { ok: false, error: String(e) };

@@ -131,6 +131,13 @@ const LOCK_SOURCE_LABEL: Record<string, string> = {
   send_guard: "发送策略 DLP",
 };
 
+const TELEGRAM_NOTIFY_LABEL: Record<string, { label: string; tone: "success" | "danger" | "neutral" | "warning" }> = {
+  sent: { label: "已推送", tone: "success" },
+  failed: { label: "推送失败", tone: "danger" },
+  disabled: { label: "未启用", tone: "neutral" },
+  not_configured: { label: "未配置", tone: "warning" },
+};
+
 function buildPolicyMap(policies: DlpPolicy[] | undefined): Map<string, DlpPolicy> {
   return new Map((policies ?? []).map((p) => [p.id, p]));
 }
@@ -230,7 +237,7 @@ export function DlpPoliciesPage() {
   const [tab, setTab] = useState("rules");
   const [lockPage, setLockPage] = useState(1);
   const [alertPage, setAlertPage] = useState(1);
-  const [lockStatus, setLockStatus] = useState<"locked" | "unlocked" | "all">("locked");
+  const [lockStatus, setLockStatus] = useState<"locked" | "unlocked" | "all">("all");
   const [alertStatus, setAlertStatus] = useState<"open" | "acknowledged" | "all">("all");
   const [detailLockId, setDetailLockId] = useState<string | null>(null);
   const [detailAlertId, setDetailAlertId] = useState<string | null>(null);
@@ -390,6 +397,16 @@ export function DlpPoliciesPage() {
           {r.status === "open" ? "待处理" : "已处理"}
         </Badge>
       ),
+    },
+    {
+      key: "telegram_notify",
+      header: "TG 推送",
+      render: (r) => {
+        const st = r.telegram_notify_status;
+        if (!st) return "—";
+        const info = TELEGRAM_NOTIFY_LABEL[st];
+        return info ? <Badge tone={info.tone}>{info.label}</Badge> : st;
+      },
     },
     {
       key: "ops",
@@ -751,6 +768,15 @@ export function DlpPoliciesPage() {
                 <div>动作：{alert.action_taken ?? "—"}</div>
                 <div>严重度：{alert.severity}</div>
                 <div>状态：{alert.status === "open" ? "待处理" : "已处理"}</div>
+                <div>
+                  TG 推送：
+                  {alert.telegram_notify_status
+                    ? (TELEGRAM_NOTIFY_LABEL[alert.telegram_notify_status]?.label ?? alert.telegram_notify_status)
+                    : "—"}
+                  {alert.telegram_notify_at
+                    ? `（${new Date(alert.telegram_notify_at).toLocaleString()}）`
+                    : ""}
+                </div>
                 {metaDetailLines(alert.metadata).map((line) => (
                   <div key={line} className="hx-page-sub">
                     {line}

@@ -28,6 +28,8 @@ export interface TranslateConfirmModalProps {
   /** 确认发送前调用：用于先露出 IM 视图 */
   onBeforeSend?: () => void;
   onSent: () => void;
+  /** 发送失败或取消进行中状态时通知壳层（用于恢复译发预览抑制） */
+  onSendSettled?: () => void;
 }
 
 /**
@@ -41,7 +43,8 @@ export function TranslateConfirmModal({
   platform = "whatsapp",
   onCancel,
   onBeforeSend,
-  onSent
+  onSent,
+  onSendSettled
 }: TranslateConfirmModalProps) {
   const langs = readGlobalLanguageSettings();
   const sendLang = langs.send_target_lang;
@@ -52,6 +55,8 @@ export function TranslateConfirmModal({
   const sourceLangRef = useRef(defaultOutboundSourceLang(langs.source_lang));
   /** 弹窗打开世代：effect 重跑时递增，用于作废进行中的自动翻译链。 */
   const openGenRef = useRef(0);
+  /** 发送进行中：避免 original 抖动时重置翻译链 */
+  const sendingRef = useRef(false);
   /** 本次打开是否已自动触发「发送语 → 原文语」第三跳。 */
   const autoThirdHopDoneRef = useRef(false);
 
@@ -181,7 +186,13 @@ export function TranslateConfirmModal({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      hopsRef.current = [];
+      return;
+    }
+    if (sendingRef.current) return;
+    // 多跳过程中 original 抖动（Send Guard 再次上报）不得重建链路
+    if (hopsRef.current.length > 1) return;
     const gen = ++openGenRef.current;
     autoThirdHopDoneRef.current = false;
     const initialSource = defaultOutboundSourceLang(langs.source_lang);
@@ -214,7 +225,9 @@ export function TranslateConfirmModal({
       return;
     }
     setSending(true);
+    sendingRef.current = true;
     setBannerError(null);
+    let sentOk = false;
     try {
       onBeforeSend?.();
       await new Promise((r) => setTimeout(r, 180));
@@ -226,11 +239,14 @@ export function TranslateConfirmModal({
         setBannerError(failed?.error || failed?.reason || "发送失败");
         return;
       }
+      sentOk = true;
       onSent();
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : "发送失败");
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      if (!sentOk) onSendSettled?.();
     }
   }
 
@@ -346,7 +362,7 @@ export function TranslateConfirmModal({
           })}
         </div>
         <SafetyNotice>
-          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。仅发送语可发送；敏感内容会被拦截。
+          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。任意「发送语」均可发送；敏感内容会被拦截。
         </SafetyNotice>
       </div>
     </Modal>

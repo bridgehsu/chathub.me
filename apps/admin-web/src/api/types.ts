@@ -225,6 +225,8 @@ export interface DlpAlert {
   acknowledged_by: string | null;
   acknowledged_at: string | null;
   created_at: string;
+  telegram_notify_status?: string | null;
+  telegram_notify_at?: string | null;
 }
 
 export interface DlpSessionLock {

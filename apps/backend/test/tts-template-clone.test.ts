@@ -2,6 +2,8 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { resetSqliteDatabase } from "./helpers/sqlite-migrate.js";
 import {
+  assertTemplateUsable,
+  listAvailableTemplatesForUser,
   saveTemplateAccounts,
   setTemplateStatus,
   updateTemplate,
@@ -159,5 +161,91 @@ describe("voice clone template locks", () => {
     expect(result?.enabled).toBe(true);
     expect(result?.is_voice_clone).toBe(true);
     expect(result?.binding_locked).toBe(false);
+  });
+});
+
+describe("desktop template availability", () => {
+  let sharedTemplateId = "";
+  let agent2Id = "";
+
+  beforeAll(async () => {
+    const agent2 = await prisma.user.create({
+      data: { tenantId, username: "agent2_avail", role: "Agent", status: "active", passwordHash: "x" }
+    });
+    agent2Id = agent2.id;
+
+    const admin = await prisma.user.create({
+      data: { tenantId, username: "admin_avail", role: "Admin", status: "active", passwordHash: "x" }
+    });
+
+    const shared = await prisma.ttsTemplate.create({
+      data: {
+        tenantId,
+        templateName: "Shared Voice",
+        provider: "elevenlabs",
+        apiKeyId,
+        modelId: "eleven_multilingual_v2",
+        voiceId: "voice-shared",
+        voiceName: "Shared Voice",
+        language: "zh",
+        enabled: true,
+        createdBy: admin.id
+      }
+    });
+    sharedTemplateId = shared.id;
+
+    await prisma.ttsTemplateAccount.create({
+      data: {
+        templateId: sharedTemplateId,
+        accountId: userId,
+        accountRole: "Agent",
+        enabled: true
+      }
+    });
+  });
+
+  it("lists only templates bound to the current user", async () => {
+    const bound = await listAvailableTemplatesForUser(prisma, tenantId, userId, "Agent");
+    expect(bound.some((t) => t.id === sharedTemplateId)).toBe(true);
+
+    const unbound = await listAvailableTemplatesForUser(prisma, tenantId, agent2Id, "Agent");
+    expect(unbound.some((t) => t.id === sharedTemplateId)).toBe(false);
+  });
+
+  it("does not bypass binding for Admin on desktop list", async () => {
+    const admin = await prisma.user.findFirst({ where: { tenantId, username: "admin_avail" } });
+    expect(admin).toBeTruthy();
+    const items = await listAvailableTemplatesForUser(prisma, tenantId, admin!.id, "Admin");
+    expect(items.some((t) => t.id === sharedTemplateId)).toBe(false);
+  });
+
+  it("does not list personal clone templates for owner without binding", async () => {
+    const ownerOnly = await prisma.ttsTemplate.create({
+      data: {
+        tenantId,
+        templateName: "Owner Only Voice",
+        provider: "elevenlabs",
+        apiKeyId,
+        modelId: "eleven_multilingual_v2",
+        voiceId: "voice-owner-only",
+        voiceName: "Owner Only Voice",
+        language: "zh",
+        enabled: true,
+        isVoiceClone: true,
+        ownerAccountId: agent2Id,
+        createdBy: agent2Id
+      }
+    });
+
+    const items = await listAvailableTemplatesForUser(prisma, tenantId, agent2Id, "Agent");
+    expect(items.some((t) => t.id === ownerOnly.id)).toBe(false);
+  });
+
+  it("rejects unbound templates for Admin without admin preview", async () => {
+    const admin = await prisma.user.findFirst({ where: { tenantId, username: "admin_avail" } });
+    expect(admin).toBeTruthy();
+    const access = await assertTemplateUsable(prisma, tenantId, admin!.id, "Admin", sharedTemplateId);
+    expect(access.ok).toBe(false);
+    if (!access.ok) expect(access.code).toBe("template_not_bound");
   });
 });

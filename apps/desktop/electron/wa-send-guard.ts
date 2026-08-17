@@ -464,6 +464,17 @@ export function readComposeText(el: Element | null): string {
   return v || "";
 }
 
+/** Lexical / IM 输入框常夹零宽字符或尾换行，严格等值会导致 replace_failed。 */
+function normalizeOutboundComposeText(text: string): string {
+  return String(text || "")
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n+$/g, "")
+    .trim();
+}
+
 /** 硬门禁：compose 内容是否「只含占位符」（严格等值 + DLP 复检零命中）。 */
 export function composeIsPlaceholderOnly(el: Element | null): boolean {
   if (!el) return false;
@@ -554,7 +565,7 @@ function replaceComposeWithSafeText(el: Element | null, value: string): boolean 
   const text = String(value || "").trim();
   if (!text) return false;
   if (detectOutboundSensitiveTypes(text).anyHit) return false;
-  const matches = (): boolean => readComposeText(el).trim() === text;
+  const matches = (): boolean => normalizeOutboundComposeText(readComposeText(el)) === text;
   const isLexical = composeLooksLexical(el);
   const textLen = (): number => readComposeText(el).trim().length;
   if (matches()) return true;
@@ -1201,6 +1212,15 @@ export function naturalizeOutboundChatTranslation(translatedText: string, target
   return out || original;
 }
 
+function outboundReadyHashMatches(store: SendGuardStore, text: string): boolean {
+  const ready = store.outboundTranslationReadyHash;
+  if (!ready) return false;
+  const trimmed = normalizeOutboundComposeText(text);
+  if (!trimmed) return false;
+  if (ready === hashStr(trimmed)) return true;
+  const natural = naturalizeOutboundChatTranslation(trimmed, store.outboundTranslationTargetLang || "auto");
+  return !!natural && ready === hashStr(natural);
+}
 
 /** 「译发」按钮：固定悬浮在 WA 发送按钮正上方（body + fixed），避免插入 footer 被重排乱跳。 */
 function removeOutboundTranslateButton(): void {
@@ -1404,14 +1424,14 @@ export function sendOutboundTranslatedText(translatedText: string, requestHash?:
     /* */
   }
   let replaced = replaceComposeWithSafeText(composeEl, trimmed);
-  let currentText = readComposeText(composeEl).trim();
+  let currentText = normalizeOutboundComposeText(readComposeText(composeEl));
   // Lexical 偶发首轮写不进：立刻再试一次
   if (!replaced || currentText !== trimmed) {
     replaced = replaceComposeWithSafeText(composeEl, trimmed);
-    currentText = readComposeText(composeEl).trim();
+    currentText = normalizeOutboundComposeText(readComposeText(composeEl));
   }
   if (!replaced || currentText !== trimmed) {
-    store.outboundTranslationReadyHash = null;
+    // 保留 readyHash：主进程会走原生输入兜底，随后 Enter 必须仍能放行
     store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
     return { ok: false, reason: "replace_failed", no_chat_text_logged: true, no_sensitive_value_logged: true };
   }
@@ -1619,7 +1639,7 @@ function tryInterceptOutboundTranslatePreview(
   const trimmedText = (text || "").trim();
   if (!trimmedText) return false;
   if (trimmedText === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return false;
-  if (store.outboundTranslationReadyHash && store.outboundTranslationReadyHash === hashStr(trimmedText)) {
+  if (outboundReadyHashMatches(store, trimmedText)) {
     store.outboundTranslationReadyHash = null;
     return false;
   }
@@ -1887,7 +1907,7 @@ export function handleSendAttempt(e: Event): void {
       pushTrace(store, trace);
       return;
     }
-    if (trimmedText && store.outboundTranslationReadyHash && store.outboundTranslationReadyHash === hashStr(trimmedText)) {
+    if (trimmedText && outboundReadyHashMatches(store, trimmedText)) {
       store.outboundTranslationReadyHash = null;
       trace.outcome = "outbound_translation_ready_passthrough";
       pushTrace(store, trace);
@@ -2519,6 +2539,7 @@ function buildSendGuardDefs(): string {
     "var findSendWithSelector=" + findSendWithSelector.toString() + ";",
     "var getSendButton=" + getSendButton.toString() + ";",
     "var readComposeText=" + readComposeText.toString() + ";",
+    "var normalizeOutboundComposeText=" + normalizeOutboundComposeText.toString() + ";",
     "var composeIsPlaceholderOnly=" + composeIsPlaceholderOnly.toString() + ";",
     "var composeLooksLexical=" + composeLooksLexical.toString() + ";",
     "var replaceComposeWithPlaceholder=" + replaceComposeWithPlaceholder.toString() + ";",
@@ -2553,6 +2574,7 @@ function buildSendGuardDefs(): string {
     "var applyEnglishChatContractions=" + applyEnglishChatContractions.toString() + ";",
     "var isAsciiChatText=" + isAsciiChatText.toString() + ";",
     "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
+    "var outboundReadyHashMatches=" + outboundReadyHashMatches.toString() + ";",
     "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
     "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
     "var tryInterceptOutboundTranslatePreview=" + tryInterceptOutboundTranslatePreview.toString() + ";",

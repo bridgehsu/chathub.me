@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import * as hub from "../im/hub.js";
+import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 import { outboundFetch } from "../http/proxy.js";
 import { readDlpNotifySettings, resolveNotifyEndpoint } from "./notify-settings.js";
 
@@ -91,6 +92,31 @@ async function countPendingAlerts(prisma: PrismaClient, tenantId: string): Promi
   return prisma.dlpAlert.count({ where: { tenantId, status: "open" } });
 }
 
+export type TelegramNotifyStatus = "sent" | "failed" | "disabled" | "not_configured";
+
+async function persistAlertTelegramNotifyStatus(
+  prisma: PrismaClient,
+  tenantId: string,
+  alertId: string,
+  status: TelegramNotifyStatus,
+  error?: string
+): Promise<void> {
+  if (!alertId || alertId === "test") return;
+  const row = await prisma.dlpAlert.findFirst({ where: { id: alertId, tenantId } });
+  if (!row) return;
+  const meta = decryptJson<Record<string, unknown>>(row.metadataEncrypted);
+  const next: Record<string, unknown> = {
+    ...meta,
+    telegram_notify_status: status,
+    telegram_notify_at: new Date().toISOString()
+  };
+  if (error) next.telegram_notify_error = error.slice(0, 160);
+  await prisma.dlpAlert.update({
+    where: { id: alertId },
+    data: { metadataEncrypted: encryptJson(next) }
+  });
+}
+
 async function sendTelegramNotify(
   settings: Awaited<ReturnType<typeof readDlpNotifySettings>>,
   ctx: DlpNotifyContext,
@@ -144,10 +170,27 @@ export async function dispatchDlpAlertNotification(
   });
 
   const settings = await readDlpNotifySettings(prisma, ctx.tenantId);
-  if (!settings.enabled) return;
-  void sendTelegramNotify(settings, ctx, reason).catch(() => {
-    /* 不阻塞主流程；失败仅丢弃 */
-  });
+  if (!settings.enabled) {
+    await persistAlertTelegramNotifyStatus(prisma, ctx.tenantId, ctx.eventId, "disabled");
+    return;
+  }
+  const endpoint = resolveNotifyEndpoint(settings);
+  if (!endpoint) {
+    await persistAlertTelegramNotifyStatus(prisma, ctx.tenantId, ctx.eventId, "not_configured");
+    return;
+  }
+  try {
+    await sendTelegramNotify(settings, ctx, reason);
+    await persistAlertTelegramNotifyStatus(prisma, ctx.tenantId, ctx.eventId, "sent");
+  } catch (e) {
+    await persistAlertTelegramNotifyStatus(
+      prisma,
+      ctx.tenantId,
+      ctx.eventId,
+      "failed",
+      e instanceof Error ? e.message : String(e)
+    );
+  }
 }
 
 /** 管理员测试推送（同步，返回 HTTP 状态）。 */

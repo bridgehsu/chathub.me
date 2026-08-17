@@ -148,6 +148,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const [outboundSending, setOutboundSending] = useState(false);
+  const outboundPreviewSuppressRef = useRef(false);
   const autoReceiveTranslationRunningRef = useRef(false);
   const autoReceiveTgTranslationRunningRef = useRef(false);
   const mediaTranslationRunningRef = useRef(false);
@@ -798,12 +799,14 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     if (!waMode) return;
     const offWa = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
       if (activePlatform !== "whatsapp") return;
+      if (outboundPreviewSuppressRef.current) return;
       const text = String(payload?.text || "").trim();
       if (!text) return;
       setOutboundPreview({ original: text });
     });
     const offTg = window.hx?.tg?.onOutboundTranslatePreview?.((payload) => {
       if (activePlatform !== "telegram") return;
+      if (outboundPreviewSuppressRef.current) return;
       const text = String(payload?.text || "").trim();
       if (!text) return;
       setOutboundPreview({ original: text });
@@ -1965,18 +1968,29 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         accountEnvId={selectedAccountEnvId}
         platform={activePlatform}
         onCancel={() => {
+          outboundPreviewSuppressRef.current = false;
           setOutboundSending(false);
           setOutboundPreview(null);
           ws.closeTranslateConfirm();
         }}
         onBeforeSend={() => {
-          // 先露出对应平台 WebContentsView，再写回译文
+          outboundPreviewSuppressRef.current = true;
           setOutboundSending(true);
         }}
         onSent={() => {
+          outboundPreviewSuppressRef.current = true;
           setOutboundSending(false);
           setOutboundPreview(null);
           ws.closeTranslateConfirm();
+          window.setTimeout(() => {
+            outboundPreviewSuppressRef.current = false;
+          }, 1600);
+        }}
+        onSendSettled={() => {
+          window.setTimeout(() => {
+            outboundPreviewSuppressRef.current = false;
+            setOutboundSending(false);
+          }, 800);
         }}
       />
 

@@ -362,8 +362,16 @@ export async function listBindableAccounts(prisma: PrismaClient, tenantId: strin
   });
 }
 
-/** 当前用户可用模板（模板启用 + API Key 启用 + 账号绑定启用）。Admin 未绑定时默认可用全部启用模板。 */
-export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenantId: string, userId: string, role: string) {
+/** 桌面端可用：须账号绑定启用。专属声纹同样需管理员绑定后才可选用。 */
+export function isTtsTemplateBoundToUser(
+  template: { ownerAccountId: string | null; accounts: Array<{ accountId: string }> },
+  _userId: string
+): boolean {
+  return template.accounts.length > 0;
+}
+
+/** 当前用户可用模板（模板启用 + API Key 启用 + 绑定/owner 过滤）。 */
+export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenantId: string, userId: string, _role: string) {
   const templates = await prisma.ttsTemplate.findMany({
     where: { tenantId, enabled: true, apiKey: { enabled: true } },
     include: {
@@ -372,10 +380,7 @@ export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenant
     },
     orderBy: { templateName: "asc" }
   });
-  const filtered = templates.filter((t) => {
-    if (role === "Admin") return true;
-    return t.accounts.length > 0;
-  });
+  const filtered = templates.filter((t) => isTtsTemplateBoundToUser(t, userId));
   return filtered.map((t) => ({
     id: t.id,
     template_name: t.templateName,
@@ -419,7 +424,7 @@ export async function assertTemplateUsable(
   if (!template) return { ok: false as const, code: "template_not_found" };
   if (!template.enabled && !adminPreview) return { ok: false as const, code: "template_disabled" };
   if (!template.apiKey.enabled) return { ok: false as const, code: "api_key_disabled" };
-  if (role !== "Admin" && template.accounts.length === 0 && !adminPreview) {
+  if (!isTtsTemplateBoundToUser(template, userId) && !adminPreview) {
     return { ok: false as const, code: "template_not_bound" };
   }
   return { ok: true as const, template };

@@ -134,10 +134,18 @@ function toAlertDto(r: {
   platform: string | null; conversationHash: string | null; ruleIds: string | null; actionTaken: string | null;
   metadataEncrypted: string; acknowledgedBy: string | null; acknowledgedAt: Date | null; createdAt: Date;
 }): Record<string, unknown> {
+  const metadata = decryptJson<Record<string, unknown>>(r.metadataEncrypted);
+  const telegramStatus =
+    typeof metadata.telegram_notify_status === "string" ? metadata.telegram_notify_status : null;
+  const telegramAt =
+    typeof metadata.telegram_notify_at === "string" ? metadata.telegram_notify_at : null;
   return {
     id: r.id, severity: r.severity, status: r.status, source: r.source, user_id: r.userId, role: r.role, platform: r.platform,
     conversation_hash: r.conversationHash, rule_ids: r.ruleIds ? JSON.parse(r.ruleIds) : [], action_taken: r.actionTaken,
-    metadata: decryptJson(r.metadataEncrypted), acknowledged_by: r.acknowledgedBy, acknowledged_at: r.acknowledgedAt, created_at: r.createdAt
+    metadata,
+    telegram_notify_status: telegramStatus,
+    telegram_notify_at: telegramAt,
+    acknowledged_by: r.acknowledgedBy, acknowledged_at: r.acknowledgedAt, created_at: r.createdAt
   };
 }
 

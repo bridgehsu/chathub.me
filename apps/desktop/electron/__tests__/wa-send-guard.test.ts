@@ -218,6 +218,16 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(document.getElementById("hx-outbound-translate-btn")).toBeNull();
   });
 
+  it("does not intercept Enter when outbound ready hash matches compose with zero-width chars", () => {
+    const fx = buildComposeFixture("hello\u200b");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+    const ready = markOutboundTranslationReady("hello");
+    expect(ready.ok).toBe(true);
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(false);
+  });
+
   it("does not intercept Enter when translation permission is off", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();
