@@ -54,8 +54,10 @@ echo "Syncing source to ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}"
 sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${BACKEND_DIR}'"
 
 echo "Building local image ${IMAGE_NAME}"
+# 服务器是 linux/amd64；本机若为 Apple Silicon，必须显式交叉构建，否则远端会 exec format error。
 # BuildKit 里默认解析不了 host.docker.internal；若 Docker Desktop 代理指向它，需要注入 host-gateway。
 docker build \
+  --platform "${DOCKER_PLATFORM:-linux/amd64}" \
   --add-host=host.docker.internal:host-gateway \
   -t "${IMAGE_NAME}" \
   -f "${ROOT_DIR}/apps/backend/Dockerfile" \

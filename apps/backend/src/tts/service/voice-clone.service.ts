@@ -94,6 +94,19 @@ async function resolveDefaultCloneApiKey(prisma: PrismaClient, tenantId: string)
   return row;
 }
 
+async function resolveCloneApiKey(prisma: PrismaClient, tenantId: string, apiKeyId?: string) {
+  if (apiKeyId) {
+    const row = await prisma.ttsApiKey.findFirst({
+      where: { id: apiKeyId, tenantId, enabled: true, provider: "elevenlabs" }
+    });
+    if (!row) {
+      throw new TTSError("指定的 API Key 不可用", "api_key_unavailable", 403);
+    }
+    return row;
+  }
+  return resolveDefaultCloneApiKey(prisma, tenantId);
+}
+
 async function assertCloneAllowed(apiKey: string): Promise<void> {
   const allowed = await canUseInstantVoiceCloning(apiKey);
   if (allowed === false) {
@@ -108,11 +121,12 @@ async function assertCloneAllowed(apiKey: string): Promise<void> {
 async function createElevenLabsInstantClone(
   apiKey: string,
   voiceName: string,
-  samples: VoiceCloneSampleInput[]
+  samples: VoiceCloneSampleInput[],
+  description = "HX Translator voice clone"
 ): Promise<string> {
   const form = new FormData();
   form.append("name", voiceName.slice(0, 100));
-  form.append("description", "HX Translator desktop voice clone");
+  form.append("description", description);
   for (const sample of samples) {
     const mime = (sample.mimetype || "audio/webm").split(";")[0]?.trim() || "audio/webm";
     const blob = new Blob([new Uint8Array(sample.buffer)], { type: mime });
@@ -169,6 +183,8 @@ export async function createVoiceCloneFromSamples(
     consentConfirmed: boolean;
     durationSec?: number;
     samples: VoiceCloneSampleInput[];
+    apiKeyId?: string;
+    source?: "desktop" | "admin";
   }
 ): Promise<VoiceCloneResult> {
   if (!opts.consentConfirmed) {
@@ -187,7 +203,7 @@ export async function createVoiceCloneFromSamples(
     throw new TTSError(`录音时长建议至少 ${TTS_CLONE_MIN_DURATION_SEC} 秒`, "sample_too_short", 400);
   }
 
-  const apiKeyRow = await resolveDefaultCloneApiKey(prisma, opts.tenantId);
+  const apiKeyRow = await resolveCloneApiKey(prisma, opts.tenantId, opts.apiKeyId);
   const apiKey = await resolveDecryptedApiKey(prisma, opts.tenantId, apiKeyRow.id);
   if (!apiKey) {
     throw new TTSError("API Key 不可用", "api_key_unavailable", 403);
@@ -202,6 +218,10 @@ export async function createVoiceCloneFromSamples(
   if (!user) {
     throw new TTSError("账号不存在", "account_not_found", 404);
   }
+
+  const cloneSource = opts.source ?? "desktop";
+  const cloneDescription =
+    cloneSource === "admin" ? "HX Translator admin voice clone" : "HX Translator desktop voice clone";
 
   const clone = await prisma.ttsVoiceClone.create({
     data: {
@@ -223,8 +243,15 @@ export async function createVoiceCloneFromSamples(
       savedPaths.push(saved.absPath);
     }
 
-    const elevenlabsVoiceId = await createElevenLabsInstantClone(apiKey, voiceName, opts.samples);
-    const templateName = `${voiceName} · 我的声音`;
+    const elevenlabsVoiceId = await createElevenLabsInstantClone(
+      apiKey,
+      voiceName,
+      opts.samples,
+      cloneDescription
+    );
+    const templateName =
+      cloneSource === "admin" ? `${voiceName} · 录制专属` : `${voiceName} · 我的声音`;
+    const remarkPrefix = cloneSource === "admin" ? "admin_voice_clone" : "desktop_voice_clone";
     const synth = ttsSynthesisProfile("voice_clone", opts.language as TtsLanguage);
 
     const result = await prisma.$transaction(async (tx) => {
@@ -246,17 +273,8 @@ export async function createVoiceCloneFromSamples(
           enabled: false,
           isVoiceClone: true,
           ownerAccountId: opts.userId,
-          remark: `desktop_voice_clone:${clone.id}`,
+          remark: `${remarkPrefix}:${clone.id}`,
           createdBy: opts.userId
-        }
-      });
-
-      await tx.ttsTemplateAccount.create({
-        data: {
-          templateId: template.id,
-          accountId: opts.userId,
-          accountRole: user.role,
-          enabled: true
         }
       });
 

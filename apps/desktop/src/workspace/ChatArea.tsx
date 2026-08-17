@@ -1,4 +1,4 @@
-import { Textarea, Badge, EmptyState, Tooltip, Button } from "@hx/ui";
+import { Textarea, Badge, EmptyState, Tooltip } from "@hx/ui";
 import { conversationItems, conversationBubbles, defaultTranslationSettings } from "@hx/mock-data";
 import { ChatBubble } from "./ChatBubble";
 
@@ -9,15 +9,12 @@ export interface ChatAreaProps {
   composer: string;
   onComposer: (v: string) => void;
   onEnter: () => void;
-  onOpenTts?: () => void;
-  onOpenVoiceSample?: () => void;
-  ttsAvailable?: boolean;
 }
 
 /** 外语预览：mock，不接真实翻译 API（MVP 3 才接入）。 */
 const mockPreview = (zh: string): string => (zh.trim() ? `[EN · mock] ${zh}` : "");
 
-export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComposer, onEnter, onOpenTts, onOpenVoiceSample, ttsAvailable }: ChatAreaProps) {
+export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComposer, onEnter }: ChatAreaProps) {
   const conv = conversationItems.find((c) => c.id === conversationId && c.envId === envId);
   const ts = defaultTranslationSettings;
 
@@ -82,18 +79,6 @@ export function ChatArea({ conversationId, envId, envLoggedOut, composer, onComp
             }
           }}
         />
-        <div className="hx-composer__actions">
-          {onOpenTts && (
-            <Button variant="secondary" disabled={!ttsAvailable} onClick={onOpenTts}>
-              文字转语音
-            </Button>
-          )}
-          {onOpenVoiceSample && (
-            <Button variant="secondary" disabled={!ttsAvailable} onClick={onOpenVoiceSample}>
-              录制我的声音
-            </Button>
-          )}
-        </div>
         <div className="hx-composer__hint">Enter 将打开确认弹窗 · Esc 取消 · 确认前不会发送</div>
       </div>
     </div>

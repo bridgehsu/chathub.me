@@ -10,6 +10,8 @@ export type Capability =
   | "TRANSLATION_QUALITY_READ"
   // TTS 文字转语音
   | "TTS_SETTINGS_READ" | "TTS_SETTINGS_WRITE" | "TTS_USE"
+  // 桌面端 WA/TG「工具与安全」面板
+  | "DESKTOP_SAFETY_TOOLS_READ"
   // MVP15 内部 IM：全员可用（会话内 owner/admin/member 在会话层判定，不在此）
   | "IM_ACCESS"
   // MVP10 客服顺序分配 · 来源追踪
@@ -50,10 +52,12 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   TRANSLATION_TERMS_READ:    { Admin: true,  Manager: true,  Agent: false },
   TRANSLATION_TERMS_WRITE:   { Admin: true,  Manager: false, Agent: false },
   TRANSLATION_QUALITY_READ:  { Admin: true,  Manager: true,  Agent: false },
-  // TTS：Admin 全权；Manager 只读+绑定；Agent 仅使用（handler 内校验模板绑定）
+  // TTS：Admin / Manager 可配置；Agent 仅使用（handler 内校验模板绑定）
   TTS_SETTINGS_READ:         { Admin: true,  Manager: true,  Agent: false },
-  TTS_SETTINGS_WRITE:        { Admin: true,  Manager: false, Agent: false },
+  TTS_SETTINGS_WRITE:        { Admin: true,  Manager: true,  Agent: false },
   TTS_USE:                   { Admin: true,  Manager: true,  Agent: true },
+  // 桌面端：Admin / Manager 可见「工具与安全」；Agent 不可见
+  DESKTOP_SAFETY_TOOLS_READ: { Admin: true,  Manager: true,  Agent: false },
   // MVP15 内部 IM：三角色皆可用
   IM_ACCESS:                 { Admin: true,  Manager: true,  Agent: true },
   // MVP10 分配 · 来源：Agent 只读自己的客户，不能配置/改派

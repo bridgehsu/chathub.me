@@ -15,6 +15,7 @@ describe("desktop role-gated UI capabilities", () => {
     expect(caps.canDisableSendGuard).toBe(false);
     expect(caps.canAdminUnlock).toBe(false);
     expect(caps.canManageDlpRules).toBe(false);
+    expect(caps.canSeeDesktopSafetyTools).toBe(false);
   });
 
   it("allows Admin to see full dev safety controls", () => {
@@ -23,6 +24,15 @@ describe("desktop role-gated UI capabilities", () => {
     expect(caps.canDisableSendGuard).toBe(true);
     expect(caps.canAdminUnlock).toBe(true);
     expect(caps.canManageDlpRules).toBe(true);
+    expect(caps.canSeeDesktopSafetyTools).toBe(true);
+  });
+
+  it("reads desktop safety tools from permission matrix", () => {
+    const matrix = {
+      DESKTOP_SAFETY_TOOLS_READ: { Admin: true, Manager: true, Agent: false }
+    };
+    expect(desktopCapabilities("Agent", matrix).canSeeDesktopSafetyTools).toBe(false);
+    expect(desktopCapabilities("Manager", matrix).canSeeDesktopSafetyTools).toBe(true);
   });
 
   it("keeps WhatsApp session independent from HX logout API", async () => {

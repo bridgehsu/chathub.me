@@ -42,6 +42,8 @@ model User {
   passwordHash      String    @map("password_hash")   // Argon2id
   role              String    @default("Agent")       // Admin|Manager|Agent
   status            String    @default("active")      // active|disabled
+  /// 子账号是否开启翻译/译发确认（发送前弹窗）；默认开启
+  translationEnabled Boolean  @default(true) @map("translation_enabled")
   permissionVersion Int       @default(1) @map("permission_version")
   lastLoginAt       DateTime? @map("last_login_at")
   createdAt         DateTime  @default(now()) @map("created_at")

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
+import { desktopCapabilities } from "../../auth/rbac";
 import { apiClient } from "../../api/apiClient";
 import { resolveBackendPartitionRandomKey } from "../../api/sessionEnvApi";
 import type { FingerprintConfig, FingerprintSnapshot, ProxyConfig, ProtocolConfig } from "../../api/sessionEnvApi";
@@ -39,8 +41,6 @@ export interface WhatsAppHostProps {
   /** 本机 partition 绑定（创建/环境包恢复后固定；open 只认此字段）。 */
   partitionPersistKey?: string;
   backendOnline: boolean;
-  onOpenTts: () => void;
-  onOpenVoiceSample?: () => void;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
   onFingerprintSnapshot?: (snapshot: FingerprintSnapshot) => void;
 }
@@ -58,11 +58,11 @@ export const WhatsAppHost = ({
   protocol: _protocol,
   partitionPersistKey,
   backendOnline,
-  onOpenTts,
-  onOpenVoiceSample,
   onPermissionDenied,
   onFingerprintSnapshot
 }: WhatsAppHostProps) => {
+  const { matrix } = useAuth();
+  const safetyCaps = desktopCapabilities(role, matrix);
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<WaStatus>({ state: "loading", urlHost: "", title: "" });
   const [diag, setDiag] = useState<unknown>(null);
@@ -380,6 +380,7 @@ export const WhatsAppHost = ({
             onOpenDevTools={() => wa?.openDevTools()}
             onClearSession={() => void clearSession()}
           />
+          {safetyCaps.canSeeDesktopSafetyTools ? (
           <WaToolsPanel
             toolsOpen={toolsOpen}
             onToggleTools={() => setToolsOpen((v) => !v)}
@@ -402,9 +403,8 @@ export const WhatsAppHost = ({
             onDisableDlp={() => void safety.disableDlp()}
             onRefreshDlp={() => void safety.refreshDlp()}
             onAdminUnlockDlp={() => void safety.adminUnlockDlp()}
-            onOpenTts={onOpenTts}
-            onOpenVoiceSample={onOpenVoiceSample}
           />
+          ) : null}
           {status.state === "error" ? (
             <Alert tone="danger">
               无法打开 WhatsApp Web

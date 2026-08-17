@@ -26,8 +26,6 @@ export interface WaToolsPanelProps {
   onDisableDlp: () => void;
   onRefreshDlp: () => void;
   onAdminUnlockDlp: () => void;
-  onOpenTts: () => void;
-  onOpenVoiceSample?: () => void;
 }
 
 export const WaToolsPanel = ({
@@ -51,9 +49,7 @@ export const WaToolsPanel = ({
   onEnableDlp,
   onDisableDlp,
   onRefreshDlp,
-  onAdminUnlockDlp,
-  onOpenTts,
-  onOpenVoiceSample
+  onAdminUnlockDlp
 }: WaToolsPanelProps) => (
   <div className="hx-wa__accordion">
     <button type="button" className="hx-wa__accordion-trigger" aria-expanded={toolsOpen} onClick={onToggleTools}>
@@ -118,6 +114,17 @@ export const WaToolsPanel = ({
             <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
               当前角色不可关闭隐私脱敏
             </span>
+          )}
+          <div className="hx-wa__spacer" />
+          {guard?.enabled ? (
+            <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+              🛡 发送保护 开 · 输入消毒{guard.input_sanitized_count ?? 0}
+              {" · "}手势{guard.send_gesture_count ?? 0}
+              {" · "}拦截{guard.blocked_count ?? 0}
+              {" · "}占位符已发{guard.placeholder_sent_count ?? 0}
+            </span>
+          ) : (
+            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
           )}
         </div>
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
@@ -247,28 +254,6 @@ export const WaToolsPanel = ({
             ）。已暂停输入与发送，解锁请联系 Manager / Admin。
           </Alert>
         ) : null}
-        <div className="hx-wa__tts-bar">
-          <Button variant="primary" disabled={!backendOnline} onClick={onOpenTts}>
-            文字转语音
-          </Button>
-          {onOpenVoiceSample ? (
-            <Button variant="secondary" disabled={!backendOnline} onClick={onOpenVoiceSample}>
-              录制我的声音
-            </Button>
-          ) : null}
-          <span className="hx-page-sub">采样后自动创建仅您可用的专属语音模板</span>
-          <div className="hx-wa__spacer" />
-          {guard?.enabled ? (
-            <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
-              🛡 发送保护 开 · 输入消毒{guard.input_sanitized_count ?? 0}
-              {" · "}手势{guard.send_gesture_count ?? 0}
-              {" · "}拦截{guard.blocked_count ?? 0}
-              {" · "}占位符已发{guard.placeholder_sent_count ?? 0}
-            </span>
-          ) : (
-            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
-          )}
-        </div>
       </div>
     ) : null}
   </div>

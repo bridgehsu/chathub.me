@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import {
-  IconExpand, IconProxy, IconTranslate, IconProfile,
+  IconExpand, IconProxy, IconTranslate, IconProfile, IconMic,
   IconSession, IconBroadcast, IconMaterial, IconAi
 } from "@hx/ui";
 import type { ToolPanel } from "../state/useWorkspace";
@@ -12,6 +12,7 @@ type Tool =
   | { key: string; label: string; Icon: IconC; kind: "placeholder" }
   | { key: "expand"; label: string; Icon: IconC; kind: "expand" }
   | { key: "proxy"; label: string; Icon: IconC; kind: "proxy" }
+  | { key: "tts"; label: string; Icon: IconC; kind: "tts" }
   | { key: ToolPanel; label: string; Icon: IconC; kind: "panel" }
   | { kind: "divider" };
 
@@ -21,6 +22,7 @@ const TOOLS: Tool[] = [
   { kind: "divider" },
   { key: "translation", label: "翻译", Icon: IconTranslate, kind: "panel" },
   { key: "profile", label: "画像", Icon: IconProfile, kind: "panel" },
+  { key: "tts", label: "文字转语音", Icon: IconMic, kind: "tts" },
   { key: "session", label: "会话", Icon: IconSession, kind: "panel" },
   { key: "ai", label: "AI 助手", Icon: IconAi, kind: "panel" },
   { kind: "divider" },
@@ -37,6 +39,8 @@ export interface ToolbarProps {
   /** 打开当前会话的代理配置（复用 SessionConfigModal） */
   onOpenProxy?: () => void;
   proxyDisabledReason?: string;
+  onOpenTts?: () => void;
+  ttsDisabledReason?: string;
   onPermissionDenied: (reasonCode: string) => Promise<void>;
   onOpenInternalChat: () => void;
 }
@@ -49,6 +53,8 @@ export function Toolbar({
   onOpen,
   onOpenProxy,
   proxyDisabledReason,
+  onOpenTts,
+  ttsDisabledReason,
   onPermissionDenied,
   onOpenInternalChat
 }: ToolbarProps) {
@@ -88,6 +94,22 @@ export function Toolbar({
               disabled={disabled}
               onClick={() => onOpenProxy?.()}
               title={proxyDisabledReason || "配置当前会话代理"}
+            >
+              <span className="hx-tool__glyph"><Icon size={18} /></span>
+              {t.label}
+            </button>
+          );
+        }
+        if (t.kind === "tts") {
+          const disabled = Boolean(ttsDisabledReason) || !onOpenTts;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              className={["hx-tool", disabled ? "hx-tool--placeholder" : ""].filter(Boolean).join(" ")}
+              disabled={disabled}
+              onClick={() => onOpenTts?.()}
+              title={ttsDisabledReason || t.label}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
               {t.label}

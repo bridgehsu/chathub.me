@@ -140,7 +140,8 @@ export function TranslationPanel({
     let cancelled = false;
     void (async () => {
       try {
-        // Send Guard 仅做敏感拦截；发送翻译改为输入框旁「译发」按钮
+        // Send Guard 敏感拦截；翻译权限开启时发送拦截弹译发确认
+        const outboundEnabled = user?.translation_enabled !== false;
         if (platform === "telegram") {
           await window.hx?.tg?.sendGuard?.enable?.({
             target_lang: sendTargetLang,
@@ -148,7 +149,7 @@ export function TranslationPanel({
           });
           if (cancelled) return;
           await window.hx?.tg?.translation?.configureOutbound?.({
-            enabled: false,
+            enabled: outboundEnabled,
             target_lang: sendTargetLang,
             source_lang: sourceLang,
             access_token: apiClient.tokens.getAccess()
@@ -157,7 +158,7 @@ export function TranslationPanel({
           await window.hx?.wa?.sendGuard?.enable?.();
           if (cancelled) return;
           await window.hx?.wa?.translation?.configureOutbound?.({
-            enabled: false,
+            enabled: outboundEnabled,
             target_lang: sendTargetLang,
             source_lang: sourceLang,
             access_token: apiClient.tokens.getAccess()
@@ -168,7 +169,7 @@ export function TranslationPanel({
       }
     })();
     return () => { cancelled = true; };
-  }, [platform, policyState.policy, sendTargetLang, sourceLang]);
+  }, [platform, policyState.policy, sendTargetLang, sourceLang, user?.translation_enabled]);
 
   const prepareGoogleTranslationSurface = useCallback(async () => {
     if (platform === "telegram") {
@@ -455,7 +456,7 @@ export function TranslationPanel({
       </div>
       <div className="hx-panel-row">
         <span>发送翻译</span>
-        <span className="hx-page-sub">输入框旁「译发」按钮 · 预览后发送</span>
+        <span className="hx-page-sub">发送时译发确认（子账号权限可关）</span>
       </div>
       <div className="hx-panel-section">
         <div className="hx-panel-label">翻译通道</div>
@@ -519,7 +520,7 @@ export function TranslationPanel({
       </div>
       {operationResult && <Alert tone={operationResult.includes("失败") || operationResult.includes("不能") ? "warning" : "success"}>{operationResult}</Alert>}
       {checkResult && <Alert tone={checkResult.tone}>{checkResult.text}</Alert>}
-      <Alert tone="info">接收翻译可自动扫描可见消息；发送请用输入框旁「译发」预览确认。敏感内容会被拦截，不会发送原文。</Alert>
+      <Alert tone="info">接收翻译可自动扫描可见消息；发送时若账号开启翻译预览功能，会弹出译发确认框。敏感内容会被拦截，不会发送原文。</Alert>
     </div>
   );
 }

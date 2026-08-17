@@ -3,7 +3,7 @@
  * 选择器对齐 tweb：`.bubble[data-mid]`、`.message` / `.text-content`、`.is-out`。
  */
 
-export const TG_ADAPTER_VERSION = "tg-adapter-1.3.7";
+export const TG_ADAPTER_VERSION = "tg-adapter-1.3.8";
 
 /** 会话消息列表根 */
 export const TG_CONV_ROOT_SELS = [
@@ -170,6 +170,89 @@ export function isTgOutgoingBubble(bubble: Element): boolean {
     bubble.classList.contains("out") ||
     !!bubble.closest(".is-out, .bubble.is-out")
   );
+}
+
+/**
+ * 从当前聊天气泡采样底色 / 文字色（入站与出站不同）。
+ * 注入到 TG 页时须自包含（只依赖已序列化的 isTgOutgoingBubble / getTgBubbleTextContainer）。
+ */
+export function sampleTgBubbleColors(bubble?: Element | null): { bg: string; color: string } {
+  function opaque(color: string): boolean {
+    const c = String(color || "").trim().toLowerCase();
+    if (!c || c === "transparent" || c === "inherit" || c === "initial" || c === "none") return false;
+    if (c.charAt(0) === "#" && c.length >= 4) return true;
+    const m = c.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)/);
+    if (m) {
+      if (m[4] == null || m[4] === "") return true;
+      const raw = m[4];
+      const a = raw.charAt(raw.length - 1) === "%" ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+      return !(a < 0.2);
+    }
+    if (c.indexOf("hsl") === 0) return true;
+    if (c.indexOf("var(") === 0) return false;
+    return c.length > 0;
+  }
+  function cssVar(el: Element | null, name: string): string {
+    if (!el) return "";
+    try {
+      return (window.getComputedStyle(el).getPropertyValue(name) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+  const night =
+    document.documentElement.classList.contains("night") ||
+    document.documentElement.classList.contains("dark");
+  const fallbackBg = night ? "#212121" : "#ffffff";
+  const fallbackColor = night ? "#ffffff" : "#000000";
+  const host = bubble && bubble.nodeType === 1 ? bubble : document.documentElement;
+  const outgoing = !!(host.classList && isTgOutgoingBubble(host));
+  const chat = (host.closest && host.closest(".chat")) || document.documentElement;
+  const html = document.documentElement;
+  const bgVar = outgoing ? "--message-out-background-color" : "--message-background-color";
+  const textVar = outgoing ? "--message-out-primary-color" : "--primary-text-color";
+  let bg = "";
+  let color = "";
+  const textEl = getTgBubbleTextContainer(host);
+  if (textEl) {
+    try {
+      const tc = window.getComputedStyle(textEl).color;
+      if (opaque(tc)) color = tc;
+    } catch {
+      /* */
+    }
+  }
+  let n: Element | null = host.querySelector(".bubble-content") || host;
+  while (n && n !== document.documentElement) {
+    const skip =
+      n.hasAttribute("data-hx-tg-translation") ||
+      n.hasAttribute("data-hx-tg-media-result") ||
+      n.hasAttribute("data-hx-tg-media-img-btn") ||
+      n.hasAttribute("data-hx-tg-media-audio-btn") ||
+      n.getAttribute("data-hx-ui") === "1";
+    if (!skip) {
+      try {
+        const fill = window.getComputedStyle(n).backgroundColor;
+        if (opaque(fill)) {
+          bg = fill;
+          break;
+        }
+      } catch {
+        /* */
+      }
+    }
+    n = n.parentElement;
+  }
+  if (!opaque(bg)) {
+    bg = cssVar(host, "--message-background-color") || cssVar(host, bgVar) || cssVar(chat, bgVar) || cssVar(html, bgVar);
+  }
+  if (!opaque(color)) {
+    color =
+      cssVar(host, "--primary-text-color") || cssVar(host, textVar) || cssVar(chat, textVar) || cssVar(html, textVar);
+  }
+  if (!opaque(bg)) bg = fallbackBg;
+  if (!opaque(color)) color = fallbackColor;
+  return { bg, color };
 }
 
 /**

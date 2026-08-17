@@ -1277,89 +1277,15 @@ function positionOutboundTranslateButton(btn: HTMLElement): void {
 }
 
 function ensureOutboundTranslateButton(store: SendGuardStore): void {
-  try {
-    if (typeof document === "undefined" || !document.body) return;
-    const s = store as SendGuardStore & { outboundBtnTimer?: ReturnType<typeof setInterval> | null };
-    if (!store.enabled) {
-      removeOutboundTranslateButton();
-      return;
-    }
-    let btn = document.getElementById("hx-outbound-translate-btn") as HTMLButtonElement | null;
-    const created = !btn;
-    if (!btn) {
-      btn = document.createElement("button");
-      btn.id = "hx-outbound-translate-btn";
-      btn.type = "button";
-      btn.setAttribute("data-hx-ui", "1");
-      btn.setAttribute("data-hx-outbound-translate-btn", "1");
-      btn.title = "翻译后发送（先预览再确认）";
-      btn.addEventListener(
-        "click",
-        (ev) => {
-          try {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (typeof (ev as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
-              (ev as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
-            }
-          } catch {
-            /* */
-          }
-          try {
-            const bridge = (window as unknown as { hxWaBridge?: { requestOutboundTranslate?: () => void } }).hxWaBridge;
-            if (bridge && typeof bridge.requestOutboundTranslate === "function") {
-              bridge.requestOutboundTranslate();
-            }
-          } catch {
-            /* */
-          }
-        },
-        true
-      );
-      document.body.appendChild(btn);
-    }
-    const lang = store.outboundTranslationTargetLang || "en";
-    btn.textContent = "译发·" + String(lang).toUpperCase();
-    // 创建或主题切换时写完整样式；日常 tick 只刷新文案与坐标
-    if (created) {
-      applyOutboundTranslateButtonBaseStyle(btn);
-      try {
-        if (!(window as unknown as { __hxWaOutboundThemeHook?: boolean }).__hxWaOutboundThemeHook) {
-          (window as unknown as { __hxWaOutboundThemeHook?: boolean }).__hxWaOutboundThemeHook = true;
-          window.addEventListener("hx-theme-change", () => {
-            const el = document.getElementById("hx-outbound-translate-btn") as HTMLElement | null;
-            if (el) applyOutboundTranslateButtonBaseStyle(el);
-          });
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-    positionOutboundTranslateButton(btn);
-    if (!s.outboundBtnTimer) {
-      s.outboundBtnTimer = setInterval(() => {
-        try {
-          const el = document.getElementById("hx-outbound-translate-btn") as HTMLElement | null;
-          if (!el || !ensureSendGuardStore().enabled) return;
-          const st = ensureSendGuardStore();
-          const nextLang = st.outboundTranslationTargetLang || "en";
-          const label = "译发·" + String(nextLang).toUpperCase();
-          if (el.textContent !== label) el.textContent = label;
-          positionOutboundTranslateButton(el);
-        } catch {
-          /* */
-        }
-      }, 250);
-    }
-  } catch {
-    /* 按钮异常不影响守卫 */
-  }
+  // 产品：取消输入区「译发」按钮；改由发送手势 + 权限开关触发预览弹窗。
+  void store;
+  removeOutboundTranslateButton();
 }
 
 export function configureOutboundTranslationGuard(opts?: { enabled?: boolean; target_lang?: string; source_lang?: string }): Record<string, unknown> {
   const store = ensureSendGuardStore();
-  // enabled 保留字段兼容；自动拦截发送翻译已取消，按钮始终可按目标语配置展示。
-  store.outboundTranslationEnabled = false;
+  // enabled=true：发送/Enter 拦截并打开译发预览弹窗；按钮已取消。
+  store.outboundTranslationEnabled = opts?.enabled === true;
   store.outboundTranslationTargetLang = safeOutboundLangCode(opts?.target_lang, "en");
   store.outboundTranslationSourceLang = safeOutboundLangCode(opts?.source_lang, "auto");
   store.outboundTranslationRequests = [];
@@ -1662,6 +1588,45 @@ function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPo
 }
 
 /* ----------------------- 发送拦截核心 ----------------------- */
+/** 权限开启时：拦截发送手势，打开译发预览弹窗（确认发送后由 readyHash 放行一次）。 */
+function tryInterceptOutboundTranslatePreview(
+  store: SendGuardStore,
+  e: Event,
+  text: string,
+  trace: SendGuardTraceEntry
+): boolean {
+  if (!store.outboundTranslationEnabled) return false;
+  const trimmedText = (text || "").trim();
+  if (!trimmedText) return false;
+  if (trimmedText === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return false;
+  if (store.outboundTranslationReadyHash && store.outboundTranslationReadyHash === hashStr(trimmedText)) {
+    store.outboundTranslationReadyHash = null;
+    return false;
+  }
+  try {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+      (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+    }
+  } catch {
+    /* */
+  }
+  try {
+    const bridge = (window as unknown as { hxWaBridge?: { requestOutboundTranslate?: () => void } }).hxWaBridge;
+    if (bridge && typeof bridge.requestOutboundTranslate === "function") {
+      bridge.requestOutboundTranslate();
+    }
+  } catch {
+    /* */
+  }
+  store.lastGestureBlocked = true;
+  trace.blocked = true;
+  trace.outcome = "outbound_translation_preview_requested";
+  pushTrace(store, trace);
+  return true;
+}
+
 /** 该事件是否「发送触发」，并返回触发它的 compose 编辑器（找不到则 null）。 */
 function classifySendGesture(e: Event): { isSend: boolean; compose: Element | null } {
   // 同一动作会依次产生 keydown/keypress/beforeinput 或 pointerdown/mousedown/click。
@@ -1878,9 +1843,11 @@ export function handleSendAttempt(e: Event): void {
     if (trimmedText && store.keywordMaskedReadyHash === hashStr(trimmedText)) {
       store.keywordMaskedReadyHash = null;
       trace.outcome = "policy_keyword_mask_ready_passthrough";
-    } else {
-      trace.outcome = "configured_policy_no_match_passthrough";
+      pushTrace(store, trace);
+      return;
     }
+    if (tryInterceptOutboundTranslatePreview(store, e, text, trace)) return;
+    trace.outcome = "configured_policy_no_match_passthrough";
     pushTrace(store, trace);
     return;
   }
@@ -1906,8 +1873,8 @@ export function handleSendAttempt(e: Event): void {
       pushTrace(store, trace);
       return;
     }
-    // 发送翻译改为输入框旁按钮 + 预览确认，不再根据 outboundTranslationEnabled 自动拦截发送。
-    trace.outcome = "no_sensitive_passthrough"; // 放行：普通发送绝不干预
+    if (tryInterceptOutboundTranslatePreview(store, e, text, trace)) return;
+    trace.outcome = "no_sensitive_passthrough";
     pushTrace(store, trace);
     return;
   }
@@ -2566,6 +2533,7 @@ function buildSendGuardDefs(): string {
     "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
     "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
     "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
+    "var tryInterceptOutboundTranslatePreview=" + tryInterceptOutboundTranslatePreview.toString() + ";",
     "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
     "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",
     "var ensureOutboundTranslateButton=" + ensureOutboundTranslateButton.toString() + ";",

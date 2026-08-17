@@ -14,6 +14,13 @@ import type { CapabilityMatrix, Role } from "../../api/types";
 const ALL_ROLES: Role[] = ["Admin", "Manager", "Agent"];
 const EDITABLE_ROLES: Array<Exclude<Role, "Admin">> = ["Manager", "Agent"];
 
+/** Agent 列不可改（固定禁止 TTS 管理 / 桌面安全工具等）。 */
+const AGENT_LOCKED_DENY = new Set([
+  "TTS_SETTINGS_READ",
+  "TTS_SETTINGS_WRITE",
+  "DESKTOP_SAFETY_TOOLS_READ"
+]);
+
 const CAP_LABELS: Record<string, string> = {
   USERS_READ: "查看用户",
   USERS_CREATE: "创建用户",
@@ -36,9 +43,10 @@ const CAP_LABELS: Record<string, string> = {
   TRANSLATION_TERMS_READ: "查看保护/黑名单词",
   TRANSLATION_TERMS_WRITE: "配置保护/黑名单词",
   TRANSLATION_QUALITY_READ: "查看翻译质量",
-  TTS_SETTINGS_READ: "查看 TTS 设置",
-  TTS_SETTINGS_WRITE: "配置 TTS 设置",
-  TTS_USE: "使用 TTS",
+  TTS_SETTINGS_READ: "查看 TTS 设置（Admin / Manager）",
+  TTS_SETTINGS_WRITE: "配置 TTS 设置（Admin / Manager）",
+  TTS_USE: "使用 TTS（桌面端合成/录制）",
+  DESKTOP_SAFETY_TOOLS_READ: "桌面端工具与安全（Admin / Manager）",
   IM_ACCESS: "内部 IM",
   ASSIGNMENT_READ: "查看分配",
   ASSIGNMENT_WRITE: "配置分配",
@@ -188,7 +196,9 @@ export function PermissionsPage() {
                     {visibleRoles.map((r) => {
                       const allowed = m[cap]?.[r] ?? false;
                       const editable =
-                        canWrite && EDITABLE_ROLES.includes(r as Exclude<Role, "Admin">);
+                        canWrite &&
+                        EDITABLE_ROLES.includes(r as Exclude<Role, "Admin">) &&
+                        !(r === "Agent" && AGENT_LOCKED_DENY.has(cap));
                       if (!editable) {
                         return <td key={r}>{cellBadge(allowed)}</td>;
                       }

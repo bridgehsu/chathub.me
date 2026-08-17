@@ -277,3 +277,35 @@ export function testTtsTemplate(
 export function cleanupTtsTestAudio(client: ApiClient = apiClient): Promise<{ removed: number }> {
   return client.post<{ removed: number }>("/admin/tts/cleanup-test-audio", {});
 }
+
+export interface TtsVoiceCloneResult {
+  clone_id: string;
+  template_id: string;
+  template_name: string;
+  voice_id: string;
+  voice_name: string;
+  language: string;
+}
+
+export function cloneTtsVoiceAdmin(
+  input: {
+    voiceName: string;
+    language: TtsLanguage;
+    apiKeyId: string;
+    consentConfirmed: boolean;
+    durationSec: number;
+    samples: File[];
+  },
+  client: ApiClient = apiClient
+): Promise<TtsVoiceCloneResult> {
+  const form = new FormData();
+  form.append("voice_name", input.voiceName);
+  form.append("language", input.language);
+  form.append("consent_confirmed", String(input.consentConfirmed));
+  form.append("duration_sec", String(input.durationSec));
+  form.append("api_key_id", input.apiKeyId);
+  for (const file of input.samples) {
+    form.append("samples", file, file.name);
+  }
+  return client.postForm<TtsVoiceCloneResult>("/admin/tts/voice-clone", form);
+}

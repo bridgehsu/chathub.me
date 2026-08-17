@@ -222,19 +222,25 @@ let tgViewDesiredVisible = false;
 /** TTS 发送期间强制露出 TG，避免弹层 setVisible(false) 打断 sendFile */
 let tgTtsSendForceVisible = false;
 
-/** 与 WA sendGuardDesired 同模式：登录/重载后自动重注入 译发 */
+/** 与 WA sendGuardDesired 同模式：登录/重载后自动重注入 Send Guard + 译发权限 */
 let tgSafetyDesired: {
   enabled: boolean;
+  /** 子账号翻译权限：发送时是否弹译发确认 */
+  outbound_enabled: boolean;
   target_lang: string;
   source_lang: string;
-} = { enabled: false, target_lang: "en", source_lang: "auto" };
+} = { enabled: false, outbound_enabled: false, target_lang: "en", source_lang: "auto" };
 
 export function setTgSafetyDesired(opts: {
   enabled: boolean;
+  outbound_enabled?: boolean;
   target_lang?: string;
   source_lang?: string;
 }): void {
   tgSafetyDesired.enabled = opts.enabled;
+  if (typeof opts.outbound_enabled === "boolean") {
+    tgSafetyDesired.outbound_enabled = opts.outbound_enabled;
+  }
   if (typeof opts.target_lang === "string" && opts.target_lang.trim()) {
     tgSafetyDesired.target_lang = opts.target_lang.trim();
   }
@@ -2126,13 +2132,24 @@ export async function tgDisableSendGuard(): Promise<unknown> {
   return execTg(buildTgSendGuardDisableInjection());
 }
 
-export async function tgConfigureOutbound(opts: { target_lang?: string; source_lang?: string }): Promise<unknown> {
+export async function tgConfigureOutbound(opts: {
+  enabled?: boolean;
+  target_lang?: string;
+  source_lang?: string;
+}): Promise<unknown> {
   setTgSafetyDesired({
     enabled: tgSafetyDesired.enabled,
+    outbound_enabled: typeof opts.enabled === "boolean" ? opts.enabled : tgSafetyDesired.outbound_enabled,
     target_lang: opts.target_lang,
     source_lang: opts.source_lang
   });
-  return execTg(buildTgOutboundConfigInjection(opts));
+  return execTg(
+    buildTgOutboundConfigInjection({
+      enabled: tgSafetyDesired.outbound_enabled,
+      target_lang: opts.target_lang || tgSafetyDesired.target_lang,
+      source_lang: opts.source_lang || tgSafetyDesired.source_lang
+    })
+  );
 }
 
 export async function tgReadCompose(): Promise<unknown> {
@@ -2222,6 +2239,7 @@ export async function tgEnablePostLoginSafety(opts?: {
     policyRules: opts?.policyRules
   });
   await tgConfigureOutbound({
+    enabled: tgSafetyDesired.outbound_enabled,
     target_lang: opts?.target_lang || "en",
     source_lang: opts?.source_lang || "auto"
   });

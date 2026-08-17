@@ -208,13 +208,22 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(getSendGuardStatus().blocked_count).toBe(0);
   });
 
-  it("does not auto-queue outbound translation on Enter (译发按钮预览流程)", () => {
+  it("intercepts Enter for outbound translate preview when permission enabled", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();
     configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
     const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(getSendGuardStatus().outbound_translation_enabled).toBe(true);
+    expect(document.getElementById("hx-outbound-translate-btn")).toBeNull();
+  });
+
+  it("does not intercept Enter when translation permission is off", () => {
+    const fx = buildComposeFixture("你好啊");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
+    const ev = pressEnter(fx.compose);
     expect(ev.defaultPrevented).toBe(false);
-    expect(drainOutboundTranslationRequests()).toHaveLength(0);
     expect(getSendGuardStatus().outbound_translation_enabled).toBe(false);
   });
 

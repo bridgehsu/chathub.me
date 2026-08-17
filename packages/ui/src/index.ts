@@ -44,7 +44,28 @@ export type { DrawerProps } from "./components/Drawer";
 export { Table } from "./components/Table";
 export type { TableProps, TableColumn } from "./components/Table";
 
-export * from "./components/icons";
+export {
+  IconInfo,
+  IconCheck,
+  IconWarning,
+  IconDanger,
+  IconShield,
+  IconSparkle,
+  IconEye,
+  IconEyeOff,
+  IconSparkleEmpty,
+  IconExpand,
+  IconProxy,
+  IconTranslate,
+  IconMic,
+  IconProfile,
+  IconSession,
+  IconBroadcast,
+  IconMaterial,
+  IconDesktop,
+  IconCalendar,
+  IconAi
+} from "./components/icons";
 
 export { Gallery } from "./gallery/Gallery";
 export type { GalleryProps } from "./gallery/Gallery";

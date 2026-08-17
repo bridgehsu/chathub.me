@@ -96,6 +96,9 @@ export class ApiClient {
   post<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "POST", body });
   }
+  postForm<T>(path: string, form: FormData, opts: Omit<RequestOptions, "method" | "body"> = {}): Promise<T> {
+    return this.requestForm<T>(path, form, opts);
+  }
   patch<T>(path: string, body?: unknown, opts: Omit<RequestOptions, "method"> = {}): Promise<T> {
     return this.request<T>(path, { ...opts, method: "PATCH", body });
   }
@@ -188,6 +191,36 @@ export class ApiClient {
     }
 
     return res.blob();
+  }
+
+  private async requestForm<T>(
+    path: string,
+    form: FormData,
+    opts: Omit<RequestOptions, "method" | "body">,
+    isRefreshRetry = false
+  ): Promise<T> {
+    const auth = opts.auth ?? true;
+    const headers: Record<string, string> = {};
+    if (auth) {
+      const access = this.tokens.getAccess();
+      if (access) headers["authorization"] = `Bearer ${access}`;
+    }
+
+    const res = await this.doFetch(this.baseUrl + path, {
+      method: "POST",
+      headers,
+      body: form,
+    });
+
+    if (res.status === 401 && auth && !isRefreshRetry) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) return this.requestForm<T>(path, form, opts, true);
+      this.handleUnauthorized();
+      throw new ApiError("unauthorized", 401);
+    }
+
+    const env = await this.parse<T>(res);
+    return env.data as T;
   }
 
   private async parse<T>(res: Response): Promise<ApiEnvelope<T>> {

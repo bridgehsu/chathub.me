@@ -26,8 +26,6 @@ export interface TgToolsPanelProps {
   onEnableDlp: () => void;
   onDisableDlp: () => void;
   onAdminUnlockDlp: () => void;
-  onOpenTts: () => void;
-  onOpenVoiceSample?: () => void;
 }
 
 export const TgToolsPanel = ({
@@ -48,9 +46,7 @@ export const TgToolsPanel = ({
   onRefreshSafety,
   onEnableDlp,
   onDisableDlp,
-  onAdminUnlockDlp,
-  onOpenTts,
-  onOpenVoiceSample
+  onAdminUnlockDlp
 }: TgToolsPanelProps) => (
   <div className="hx-wa__accordion">
     <button type="button" className="hx-wa__accordion-trigger" aria-expanded={toolsOpen} onClick={onToggleTools}>
@@ -105,12 +101,19 @@ export const TgToolsPanel = ({
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
           <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>可见脱敏（电话/邮箱）</span>
           <Badge tone="success">登录后自动开启</Badge>
-          <div className="hx-wa__spacer" />
           {typeof redaction?.redacted_nodes === "number" ? (
             <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
               已处理节点 {redaction.redacted_nodes}
             </span>
           ) : null}
+          <div className="hx-wa__spacer" />
+          {guard?.enabled ? (
+            <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+              🛡 发送保护 开 · 拦截{guard.blocked_count ?? 0}
+            </span>
+          ) : (
+            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
+          )}
         </div>
 
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
@@ -143,9 +146,9 @@ export const TgToolsPanel = ({
               <Badge tone={guard.enabled ? "success" : "neutral"}>
                 {guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : "未开启"}
               </Badge>
-              <Badge tone={guard.button_mounted ? "success" : "warning"}>
-                译发按钮 {guard.button_mounted ? "已挂" : "未挂"}
-              </Badge>
+                <Badge tone={guard.outbound_translation_enabled ? "success" : "neutral"}>
+                  译发确认 {guard.outbound_translation_enabled ? "开" : "关"}
+                </Badge>
               <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
                 规则 {guard.policy_rule_count ?? guard.backend_policy_count ?? 0}
                 {typeof guard.policy_rule_count === "number" &&
@@ -208,35 +211,6 @@ export const TgToolsPanel = ({
             当前会话已被安全锁定：最近消息检测到疑似敏感数字序列。已暂停输入与发送，解锁请联系 Manager / Admin。
           </Alert>
         ) : null}
-
-        <div className="hx-wa__tts-bar">
-          <Button variant="primary" disabled={!backendOnline} onClick={onOpenTts}>
-            文字转语音
-          </Button>
-          {onOpenVoiceSample ? (
-            <Button variant="secondary" disabled={!backendOnline} onClick={onOpenVoiceSample}>
-              录制我的声音
-            </Button>
-          ) : null}
-          <span className="hx-page-sub">
-            {backendOnline ? "合成后以音频附件发到当前 Telegram 会话" : "后端离线，暂不可用"}
-          </span>
-          <div className="hx-wa__spacer" />
-          {guard?.enabled ? (
-            <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
-              🛡 发送保护 开 · 拦截{guard.blocked_count ?? 0}
-            </span>
-          ) : (
-            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
-          )}
-        </div>
-
-        <div style={{ padding: "8px 12px 12px" }}>
-          <Alert tone="info">
-            TG 已对齐 WhatsApp：后台 DLP 规则热刷新、发送保护报警（/dlp/alerts）、最近消息锁定审计、Admin
-            解锁确认；另含文字转语音与宽屏布局。登录后自动注入发送保护 / 脱敏 / 数字 DLP。文件/视频消息不提供点译与译文条。
-          </Alert>
-        </div>
 
         {archiveHint?.message ? <Alert tone="warning">{archiveHint.message}</Alert> : null}
       </div>

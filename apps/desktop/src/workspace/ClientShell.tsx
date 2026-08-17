@@ -18,7 +18,6 @@ import { SessionConfigModal } from "./modals/SessionConfigModal";
 import { createFingerprintSnapshot, resolveFingerprintInstance } from "./modals/tabs/FingerprintTab";
 import { TranslateConfirmModal } from "./modals/TranslateConfirmModal";
 import { TtsGenerateModal } from "./modals/TtsGenerateModal";
-import { TtsVoiceSampleModal } from "./modals/TtsVoiceSampleModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import { TranslationSettingsBadge } from "./TranslationSettingsBadge";
 import { QaCrashTestPanel } from "./QaCrashTestPanel";
@@ -662,8 +661,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     ws.translateConfirmOpen ||
     // 译发预览弹窗期间隐藏 WA；确认发送前会先露出 WA，避免 replace_failed
     (Boolean(outboundPreview) && !outboundSending) ||
-    ws.ttsGenerateOpen ||
-    ws.ttsVoiceSampleOpen;
+    ws.ttsGenerateOpen;
 
   // Mac：抽屉一开就同步藏原生 IM 视图（setVisible + 移出屏外，避免仍盖住设置/TTS）
   useLayoutEffect(() => {
@@ -729,11 +727,11 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       const bridge = window.hx?.wa;
       const settings = readGlobalLanguageSettings();
       try {
-        // 始终启用 Send Guard（敏感拦截）；发送翻译改走「译发」按钮
+        // 始终启用 Send Guard（敏感拦截）；翻译权限开启时发送拦截弹译发框
         await bridge?.sendGuard?.enable?.();
         if (cancelled) return;
         await bridge?.translation?.configureOutbound?.({
-          enabled: false,
+          enabled: user.translation_enabled !== false,
           target_lang: settings.send_target_lang,
           source_lang: settings.source_lang,
           access_token: apiClient.tokens.getAccess()
@@ -743,7 +741,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+  }, [user.user_id, user.translation_enabled, waMode, ws.selectedEnvId, activePlatform]);
 
   // Telegram Phase 2：Send Guard + 译发配置
   useEffect(() => {
@@ -759,7 +757,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         });
         if (cancelled) return;
         await bridge?.translation?.configureOutbound?.({
-          enabled: false,
+          enabled: user.translation_enabled !== false,
           target_lang: settings.send_target_lang,
           source_lang: settings.source_lang,
           access_token: apiClient.tokens.getAccess()
@@ -771,7 +769,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, waMode, ws.selectedEnvId, activePlatform]);
+  }, [user.user_id, user.translation_enabled, waMode, ws.selectedEnvId, activePlatform]);
 
   // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
   useEffect(() => {
@@ -792,7 +790,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     };
   }, [waMode, user.user_id]);
 
-  // WA / TG「译发」按钮 → 打开预览弹窗
+  // WA / TG 发送拦截 → 打开译发预览弹窗（权限开启时）
   useEffect(() => {
     if (!waMode) return;
     const offWa = window.hx?.wa?.onOutboundTranslatePreview?.((payload) => {
@@ -1771,8 +1769,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 protocol={selectedProtocol}
                 partitionPersistKey={selectedPartitionPersistKey}
                 backendOnline={backendOnline}
-                onOpenTts={ws.openTtsGenerate}
-                onOpenVoiceSample={ws.openTtsVoiceSample}
               />
             ) : (
             <WhatsAppHost
@@ -1786,8 +1782,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 protocol={selectedProtocol}
                 partitionPersistKey={selectedPartitionPersistKey}
               backendOnline={backendOnline}
-              onOpenTts={ws.openTtsGenerate}
-              onOpenVoiceSample={ws.openTtsVoiceSample}
               onPermissionDenied={onPermissionDenied}
                 onFingerprintSnapshot={(snapshot) => {
                   const current = fingerprintConfigs[selectedAccountEnvId];
@@ -1815,9 +1809,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 composer={ws.composer}
                 onComposer={ws.setComposer}
                 onEnter={ws.openTranslateConfirm}
-                onOpenTts={ws.openTtsGenerate}
-                onOpenVoiceSample={ws.openTtsVoiceSample}
-                ttsAvailable={backendOnline}
               />
             </div>
           </>
@@ -1831,6 +1822,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             onOpen={ws.togglePanel}
             onOpenProxy={openProxyConfig}
             proxyDisabledReason={hasSelectedSession ? undefined : "请先选择会话环境"}
+            onOpenTts={backendOnline && hasSelectedSession ? ws.openTtsGenerate : undefined}
+            ttsDisabledReason={
+              !hasSelectedSession ? "请先选择会话环境" : !backendOnline ? "后端离线" : undefined
+            }
             onPermissionDenied={onPermissionDenied}
             onOpenInternalChat={() => setImOpen(true)}
           />
@@ -1993,13 +1988,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           setPresetTtsTemplateId(undefined);
           ws.closeTtsGenerate();
         }}
-      />
-
-      <TtsVoiceSampleModal
-        open={ws.ttsVoiceSampleOpen}
-        accountEnvId={ws.selectedEnvId}
-        backendOnline={backendOnline}
-        onClose={ws.closeTtsVoiceSample}
       />
     </div>
   );

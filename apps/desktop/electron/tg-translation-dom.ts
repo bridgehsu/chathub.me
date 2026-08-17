@@ -16,6 +16,7 @@ import {
   isTgVoiceOrAudioBubble,
   readTgBubbleText,
   resolveTgMessageId,
+  sampleTgBubbleColors,
   sanitizeTgMessagePlainText,
   stripTgTextTranslationUi,
   stripTgTranslationUi
@@ -157,17 +158,35 @@ function findBubbleByMid(mid: string): HTMLElement | null {
 const TG_RETRANSLATE_ICON_SVG =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 
-function panelStyleForTone(tone: TgPaintTone): string {
-  if (tone === "same_lang") {
-    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:#f3fbf7;border:1px dashed rgba(22,196,127,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#16c47f;";
-  }
+function panelStyleForTone(tone: TgPaintTone, colors?: { bg: string; color: string }): string {
+  const bg = colors && colors.bg ? colors.bg : "#ffffff";
+  const fg = colors && colors.color ? colors.color : "#000000";
+  // 原文与译文之间用顶部分隔线；线色跟随气泡文字色，避免日夜主题看不清
+  const base =
+    "margin-top:8px;padding:8px 0 2px 8px;border-radius:0;font:13px/1.45 system-ui,-apple-system,sans-serif;" +
+    "border-top:1px solid color-mix(in srgb, " +
+    fg +
+    " 45%, transparent);";
   if (tone === "blocked") {
-    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(127,29,29,0.08);border:1px solid rgba(220,38,38,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b91c1c;";
+    return (
+      base +
+      "background:" +
+      bg +
+      ";border:1px solid rgba(220,38,38,0.45);border-top:1px solid rgba(220,38,38,0.7);color:#b91c1c;padding:8px;"
+    );
   }
   if (tone === "failed") {
-    return "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(120,53,15,0.08);border:1px solid rgba(217,119,6,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;color:#b45309;";
+    return (
+      base +
+      "background:" +
+      bg +
+      ";border:1px solid rgba(217,119,6,0.45);border-top:1px solid rgba(217,119,6,0.7);color:#b45309;padding:8px;"
+    );
   }
-  return "margin-top:6px;padding:6px 8px;border-radius:8px;background:#ffffff;border:1px solid #e4e7ec;font:13px/1.45 system-ui,-apple-system,sans-serif;color:#16c47f;";
+  if (tone === "same_lang") {
+    return base + "background:" + bg + ";border-top:1px dashed " + fg + ";color:" + fg + ";";
+  }
+  return base + "background:" + bg + ";color:" + fg + ";";
 }
 
 function paintInBubblePanel(bubble: Element, text: string, sameLang = false, tone: TgPaintTone = "ok"): void {
@@ -200,8 +219,10 @@ function paintInBubblePanel(bubble: Element, text: string, sameLang = false, ton
   }
   const resolved: TgPaintTone = sameLang ? "same_lang" : tone;
   panel.setAttribute("data-hx-tg-translation-state", resolved);
+  const colors = sampleTgBubbleColors(bubble);
   panel.style.cssText =
-    panelStyleForTone(resolved) + "display:flex;align-items:flex-start;gap:8px;white-space:normal;pointer-events:auto;";
+    panelStyleForTone(resolved, colors) +
+    "display:flex;align-items:flex-start;gap:8px;white-space:normal;pointer-events:auto;";
 
   let textEl = panel.querySelector("[data-hx-tg-translation-text]") as HTMLElement | null;
   if (!textEl) {
@@ -681,6 +702,7 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     var stripTgTranslationUi=${stripTgTranslationUi.toString()};
     var resolveTgMessageId=${resolveTgMessageId.toString()};
     var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
+    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
     var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
     var readTgBubbleText=${readTgBubbleText.toString()};
     var djb2=${djb2.toString()};
@@ -711,6 +733,7 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
       stripTgTranslationUi:stripTgTranslationUi,
       resolveTgMessageId:resolveTgMessageId,
       getTgBubbleTextContainer:getTgBubbleTextContainer,
+      sampleTgBubbleColors:sampleTgBubbleColors,
       sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
       readTgBubbleText:readTgBubbleText
     };
@@ -734,6 +757,8 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     var TG_TEXT_SELS=${JSON.stringify(TG_TEXT_SELS)};
     var firstHit=${firstHit.toString()};
     var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
+    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
+    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
     var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
     var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
     var isTgVoiceOrAudioBubble=${isTgVoiceOrAudioBubble.toString()};
@@ -757,6 +782,8 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
       TG_TEXT_SELS:TG_TEXT_SELS,
       firstHit:firstHit,
       getTgBubbleTextContainer:getTgBubbleTextContainer,
+      isTgOutgoingBubble:isTgOutgoingBubble,
+      sampleTgBubbleColors:sampleTgBubbleColors,
       sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
       isTgFileOrVideoBubble:isTgFileOrVideoBubble,
       isTgVoiceOrAudioBubble:isTgVoiceOrAudioBubble,

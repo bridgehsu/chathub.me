@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
+import { desktopCapabilities } from "../../auth/rbac";
 import { apiClient } from "../../api/apiClient";
 import { resolveBackendPartitionRandomKey } from "../../api/sessionEnvApi";
 import type { FingerprintConfig, ProxyConfig, ProtocolConfig } from "../../api/sessionEnvApi";
@@ -33,8 +35,6 @@ export interface TelegramHostProps {
   /** 本机 partition 绑定（创建/环境包恢复后固定；open 只认此字段）。 */
   partitionPersistKey?: string;
   backendOnline: boolean;
-  onOpenTts: () => void;
-  onOpenVoiceSample?: () => void;
 }
 
 /**
@@ -51,10 +51,10 @@ export const TelegramHost = ({
   proxy,
   protocol: _protocol,
   partitionPersistKey,
-  backendOnline,
-  onOpenTts,
-  onOpenVoiceSample
+  backendOnline
 }: TelegramHostProps) => {
+  const { matrix } = useAuth();
+  const canSeeSafetyTools = desktopCapabilities(user.role, matrix).canSeeDesktopSafetyTools;
   const regionRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<TgStatus>({ state: "loading", urlHost: "", title: "" });
   const [archiveTrace, setArchiveTrace] = useState<ArchiveTraceStatus | null>(null);
@@ -490,7 +490,10 @@ export const TelegramHost = ({
               Telegram 加载失败{status.errorDesc ? `：${status.errorDesc}` : ""}。可点「重新加载」或检查网络/代理。
             </Alert>
           ) : null}
-          {archiveHint?.message && !toolsOpen ? <Alert tone="warning">{archiveHint.message}</Alert> : null}
+          {archiveHint?.message && !toolsOpen && canSeeSafetyTools ? (
+            <Alert tone="warning">{archiveHint.message}</Alert>
+          ) : null}
+          {canSeeSafetyTools ? (
           <TgToolsPanel
             toolsOpen={toolsOpen}
             onToggleTools={() => {
@@ -514,9 +517,8 @@ export const TelegramHost = ({
             onEnableDlp={() => void safety.enableDlp()}
             onDisableDlp={() => void safety.disableDlp()}
             onAdminUnlockDlp={() => void safety.adminUnlockDlp()}
-            onOpenTts={onOpenTts}
-            onOpenVoiceSample={onOpenVoiceSample}
           />
+          ) : null}
         </>
       ) : (
         <TgTopBar

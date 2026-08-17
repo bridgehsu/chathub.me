@@ -383,6 +383,12 @@ const crashReportQueue = new CrashReportQueue({
   electronVersion: process.versions.electron || "unknown"
 });
 let outboundTranslationAccessToken: string | null = null;
+/** 译发确认期望态：扫码/reload 后按子账号权限重注入 */
+let outboundTranslationDesired: {
+  enabled: boolean;
+  target_lang: string;
+  source_lang: string;
+} = { enabled: false, target_lang: "en", source_lang: "auto" };
 let backendAccessTokenAt = 0;
 let sendGuardTimer: ReturnType<typeof setInterval> | null = null;
 let sendGuardNativeTimer: ReturnType<typeof setInterval> | null = null;
@@ -2977,6 +2983,7 @@ function closeAllWhatsAppViews(reason: string): void {
   void stopWaPresenceHeartbeatAndFlush("wa_environments_closed", { flush: true });
   sendGuardDesired = false;
   recentDlpDesired = false;
+  outboundTranslationDesired = { enabled: false, target_lang: "en", source_lang: "auto" };
   const count = cachedWaViews.size;
   // 先快照 values，避免 destroyCachedWaView 内删除 Map 条目导致迭代器跳项
   for (const entry of [...cachedWaViews.values()]) destroyCachedWaView(entry);
@@ -3123,7 +3130,21 @@ async function createWhatsAppView(
     }
     if (sendGuardDesired) {
       wc.executeJavaScript(buildSendGuardEnableInjection({ ctx: auditCtx, policyRules: sendGuardPolicyCache }), true)
-        .then(() => diagLog("sendguard_reenabled_after_load"))
+        .then(() => {
+          diagLog("sendguard_reenabled_after_load");
+          return wc.executeJavaScript(
+            buildOutboundTranslationConfigInjection({
+              enabled: outboundTranslationDesired.enabled,
+              target_lang: outboundTranslationDesired.target_lang,
+              source_lang: outboundTranslationDesired.source_lang
+            }),
+            true
+          );
+        })
+        .then(() => diagLog("outbound_translation_reconfigured_after_load", {
+          enabled: outboundTranslationDesired.enabled,
+          no_chat_text_logged: true
+        }))
         .catch((e: unknown) => diagLog("sendguard_reenable_error", { error: String(e) }));
     }
     if (recentDlpDesired) {
@@ -4221,6 +4242,7 @@ function registerIpc(): void {
   ipcMain.handle("hx:tg:configure-outbound", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     return tgConfigureOutbound({
+      enabled: p.enabled === true,
       target_lang: typeof p.target_lang === "string" ? p.target_lang : "en",
       source_lang: typeof p.source_lang === "string" ? p.source_lang : "auto"
     });
@@ -5673,6 +5695,7 @@ function registerIpc(): void {
     const enabled = p.enabled === true;
     const targetLang = typeof p.target_lang === "string" ? p.target_lang : "en";
     const sourceLang = typeof p.source_lang === "string" ? p.source_lang : "auto";
+    outboundTranslationDesired = { enabled, target_lang: targetLang, source_lang: sourceLang };
     outboundTranslationAccessToken = typeof p.access_token === "string" && p.access_token ? p.access_token : null;
     if (outboundTranslationAccessToken) mainProcessAccessToken = outboundTranslationAccessToken;
     diagLog("translation_configure_outbound", {

@@ -26,7 +26,7 @@ export function templateDto(
     is_voice_clone: row.isVoiceClone,
     owner_account_id: row.ownerAccountId,
     owner_account_name: ownerAccountName ?? null,
-    binding_locked: row.isVoiceClone,
+    binding_locked: false,
     remark: row.remark,
     bound_account_count: row._count?.accounts ?? 0,
     created_by: row.createdBy,
@@ -294,26 +294,26 @@ export async function saveTemplateAccounts(
 ) {
   const template = await prisma.ttsTemplate.findFirst({ where: { id: templateId, tenantId } });
   if (!template) return null;
-  if (template.isVoiceClone) {
-    throw new VoiceCloneTemplateError("voice_clone_template_locked", "录制专属模板不允许修改账号绑定");
+  if (template.isVoiceClone && !template.enabled) {
+    throw new VoiceCloneTemplateError("voice_clone_not_approved", "录制专属模板须审核启用后方可绑定账号");
   }
   const userIds = accounts.map((a) => a.account_id);
   const users = await prisma.user.findMany({ where: { id: { in: userIds }, tenantId } });
   const userMap = new Map(users.map((u) => [u.id, u]));
+  const validAccounts = accounts.filter((a) => userMap.has(a.account_id));
+
   await prisma.$transaction([
     prisma.ttsTemplateAccount.deleteMany({ where: { templateId } }),
-    ...accounts
-      .filter((a) => userMap.has(a.account_id))
-      .map((a) =>
-        prisma.ttsTemplateAccount.create({
-          data: {
-            templateId,
-            accountId: a.account_id,
-            accountRole: userMap.get(a.account_id)!.role,
-            enabled: a.enabled !== false
-          }
-        })
-      )
+    ...validAccounts.map((a) =>
+      prisma.ttsTemplateAccount.create({
+        data: {
+          templateId,
+          accountId: a.account_id,
+          accountRole: userMap.get(a.account_id)!.role,
+          enabled: a.enabled !== false
+        }
+      })
+    )
   ]);
   return listTemplateAccounts(prisma, tenantId, templateId);
 }
@@ -321,9 +321,6 @@ export async function saveTemplateAccounts(
 export async function removeTemplateAccount(prisma: PrismaClient, tenantId: string, templateId: string, accountId: string) {
   const template = await prisma.ttsTemplate.findFirst({ where: { id: templateId, tenantId } });
   if (!template) return false;
-  if (template.isVoiceClone) {
-    throw new VoiceCloneTemplateError("voice_clone_template_locked", "录制专属模板不允许修改账号绑定");
-  }
   await prisma.ttsTemplateAccount.deleteMany({ where: { templateId, accountId } });
   return true;
 }
@@ -376,7 +373,6 @@ export async function listAvailableTemplatesForUser(prisma: PrismaClient, tenant
     orderBy: { templateName: "asc" }
   });
   const filtered = templates.filter((t) => {
-    if (t.ownerAccountId) return t.ownerAccountId === userId;
     if (role === "Admin") return true;
     return t.accounts.length > 0;
   });
@@ -423,10 +419,7 @@ export async function assertTemplateUsable(
   if (!template) return { ok: false as const, code: "template_not_found" };
   if (!template.enabled && !adminPreview) return { ok: false as const, code: "template_disabled" };
   if (!template.apiKey.enabled) return { ok: false as const, code: "api_key_disabled" };
-  if (template.ownerAccountId && template.ownerAccountId !== userId && !adminPreview) {
-    return { ok: false as const, code: "template_not_owned" };
-  }
-  if (role !== "Admin" && !template.ownerAccountId && template.accounts.length === 0) {
+  if (role !== "Admin" && template.accounts.length === 0 && !adminPreview) {
     return { ok: false as const, code: "template_not_bound" };
   }
   return { ok: true as const, template };

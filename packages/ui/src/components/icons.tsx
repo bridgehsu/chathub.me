@@ -54,6 +54,15 @@ export function IconProxy({ size = 18, ...p }: IconProps) {
 export function IconTranslate({ size = 18, ...p }: IconProps) {
   return (<svg {...base(size)} {...p}><path d="M4 5h7M7.5 5v2c0 3-1.8 5.5-4 6.5M5 9c.5 2 2.4 3.7 4.5 4.3" /><path d="M12 20l3.5-9 3.5 9M13.2 17h4.6" /></svg>);
 }
+export function IconMic({ size = 18, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect x="9" y="3" width="6" height="10" rx="3" />
+      <path d="M6 10a6 6 0 0012 0" />
+      <path d="M12 16v4M9 20h6" />
+    </svg>
+  );
+}
 export function IconProfile({ size = 18, ...p }: IconProps) {
   return (<svg {...base(size)} {...p}><circle cx="12" cy="8" r="3.4" /><path d="M5.5 20a6.5 6.5 0 0113 0" /></svg>);
 }

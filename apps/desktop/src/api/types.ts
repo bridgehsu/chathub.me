@@ -58,6 +58,8 @@ export interface AuthUser {
   tenant_id: string;
   status: UserStatus;
   permission_version: number;
+  /** 是否开启翻译/译发确认；默认 true */
+  translation_enabled: boolean;
 }
 
 /** /auth/login 返回的 user 形态（字段名 id，与 /auth/me 的 user_id 不同）。 */
@@ -69,6 +71,7 @@ export interface LoginUser {
   tenant_id: string;
   status: UserStatus;
   permission_version: number;
+  translation_enabled: boolean;
 }
 
 export interface LoginResult {

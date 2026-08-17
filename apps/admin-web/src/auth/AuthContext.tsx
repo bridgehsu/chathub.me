@@ -93,6 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         tenant_id: res.user.tenant_id,
         status: res.user.status,
         permission_version: res.user.permission_version,
+        translation_enabled: res.user.translation_enabled !== false,
       });
     },
     [applyAuthed]

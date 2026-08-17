@@ -24,6 +24,7 @@ type SafeUser = {
   status: string;
   tenant_id: string;
   permission_version: number;
+  translation_enabled: boolean;
   last_login_at: Date | null;
   created_at: Date;
 };
@@ -35,6 +36,7 @@ function toSafe(u: {
   status: string;
   tenantId: string;
   permissionVersion: number;
+  translationEnabled: boolean;
   lastLoginAt: Date | null;
   createdAt: Date;
 }): SafeUser {
@@ -46,6 +48,7 @@ function toSafe(u: {
     status: u.status,
     tenant_id: u.tenantId,
     permission_version: u.permissionVersion,
+    translation_enabled: u.translationEnabled !== false,
     last_login_at: u.lastLoginAt,
     created_at: u.createdAt
   };
@@ -58,6 +61,7 @@ const SAFE_SELECT = {
   status: true,
   tenantId: true,
   permissionVersion: true,
+  translationEnabled: true,
   lastLoginAt: true,
   createdAt: true
 } as const;
@@ -72,7 +76,8 @@ const createSchema = z.object({
 const patchSchema = z.object({
   role: z.enum(["Admin", "Manager", "Agent"]).optional(),
   status: z.enum(["active", "disabled"]).optional(),
-  nickname: nicknameSchema.optional()
+  nickname: nicknameSchema.optional(),
+  translation_enabled: z.boolean().optional()
 });
 
 function peerRoleForbidden(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, reqId: string) {
@@ -155,14 +160,18 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const willDisable = parsed.data.status === "disabled" && target.status !== "disabled";
+    const translationTouched =
+      parsed.data.translation_enabled !== undefined &&
+      parsed.data.translation_enabled !== target.translationEnabled;
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: {
         role: parsed.data.role ?? undefined,
         status: parsed.data.status ?? undefined,
         nickname: parsed.data.nickname ?? undefined,
+        translationEnabled: parsed.data.translation_enabled ?? undefined,
         permissionVersion:
-          parsed.data.role || willDisable ? target.permissionVersion + 1 : undefined
+          parsed.data.role || willDisable || translationTouched ? target.permissionVersion + 1 : undefined
       },
       select: SAFE_SELECT
     });

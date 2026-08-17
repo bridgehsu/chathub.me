@@ -7,13 +7,15 @@ import {
   recordDesktopAudit,
   type AuditSyncStatus
 } from "../api/auditApi.js";
-import type { AuthUser, LoginUser } from "../api/types.js";
+import type { AuthUser, LoginUser, CapabilityMatrix } from "../api/types.js";
+import { getPermissionMatrix } from "../api/permissionsApi.js";
 
 export type AuthStatus = "booting" | "anonymous" | "authenticated";
 
 export interface AuthContextValue {
   status: AuthStatus;
   user: AuthUser | null;
+  matrix: CapabilityMatrix | null;
   backendOnline: boolean;
   auditStatus: AuditSyncStatus | null;
   error: string | null;
@@ -33,14 +35,16 @@ function normalizeLoginUser(user: LoginUser): AuthUser {
     role: user.role,
     tenant_id: user.tenant_id,
     status: user.status,
-    permission_version: user.permission_version
+    permission_version: user.permission_version,
+    translation_enabled: user.translation_enabled !== false
   };
 }
 
 function normalizeAuthUser(user: AuthUser): AuthUser {
   return {
     ...user,
-    nickname: (user.nickname || "").trim().slice(0, 8)
+    nickname: (user.nickname || "").trim().slice(0, 8),
+    translation_enabled: user.translation_enabled !== false
   };
 }
 
@@ -66,21 +70,36 @@ async function closeNativeImEnvironments(reason: string): Promise<void> {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("booting");
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [matrix, setMatrix] = useState<CapabilityMatrix | null>(null);
   const [backendOnline, setBackendOnline] = useState(true);
   const [auditStatus, setAuditStatus] = useState<AuditSyncStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastBackendOnline = useRef(true);
+
+  const loadMatrix = useCallback(async () => {
+    try {
+      const m = await getPermissionMatrix();
+      setMatrix(m);
+    } catch {
+      setMatrix(null);
+    }
+  }, []);
+
+  const clearSession = useCallback(() => {
+    setUser(null);
+    setMatrix(null);
+    setStatus("anonymous");
+  }, []);
 
   useEffect(() => {
     apiClient.onNetworkStatus = setBackendOnline;
     apiClient.onUnauthorized = () => {
       apiClient.tokens.clear();
       void closeNativeImEnvironments("auth_unauthorized");
-      setUser(null);
-      setStatus("anonymous");
+      clearSession();
       setError("登录态已失效，请重新登录。");
     };
-  }, []);
+  }, [clearSession]);
 
   useEffect(() => {
     let alive = true;
@@ -123,8 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (me.status && me.status !== "active") {
           apiClient.tokens.clear();
           void closeNativeImEnvironments("account_disabled");
-          setUser(null);
-          setStatus("anonymous");
+          clearSession();
           setError("账号已停用，请联系管理员。");
         }
       } catch (err) {
@@ -134,8 +152,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof ApiError && (err.code === "unauthorized" || err.status === 401)) {
           apiClient.tokens.clear();
           void closeNativeImEnvironments("account_disabled");
-          setUser(null);
-          setStatus("anonymous");
+          clearSession();
           setError(err.message || "账号已停用，请重新登录。");
         }
       }
@@ -146,7 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       alive = false;
       window.clearInterval(id);
     };
-  }, [status]);
+  }, [status, clearSession]);
 
   useEffect(() => {
     let alive = true;
@@ -162,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!alive) return;
         setUser(normalizeAuthUser(me));
         setStatus("authenticated");
+        void loadMatrix();
         const sync = await recordDesktopAudit({
           action_type: "DESKTOP_ROLE_LOADED",
           metadata: { ...desktopAuditMetadataForUser(normalizeAuthUser(me)), status: "restored" }
@@ -187,7 +205,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     void restore();
     return () => { alive = false; };
-  }, []);
+  }, [loadMatrix]);
 
   const login = useCallback(async (username: string, password: string) => {
     setError(null);
@@ -198,6 +216,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const nextUser = normalizeLoginUser(result.user);
       setUser(nextUser);
       setStatus("authenticated");
+      void loadMatrix();
       const sync = await recordDesktopAudit({
         action_type: "DESKTOP_LOGIN_SUCCESS",
         metadata: { ...desktopAuditMetadataForUser(nextUser), status: "success" }
@@ -227,7 +246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return false;
     }
-  }, []);
+  }, [loadMatrix]);
 
   const logout = useCallback(async () => {
     const current = user;
@@ -245,9 +264,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     await closeNativeImEnvironments("hx_logout");
     apiClient.tokens.clear();
-    setUser(null);
-    setStatus("anonymous");
-  }, [user]);
+    clearSession();
+  }, [user, clearSession]);
 
   const reportPermissionDenied = useCallback(async (reasonCode: string) => {
     if (!user) return;
@@ -262,6 +280,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     status,
     user,
+    matrix,
     backendOnline,
     auditStatus,
     error,
@@ -269,7 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     logout,
     clearError: () => setError(null),
     reportPermissionDenied
-  }), [auditStatus, backendOnline, error, login, logout, reportPermissionDenied, status, user]);
+  }), [auditStatus, backendOnline, error, login, logout, matrix, reportPermissionDenied, status, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

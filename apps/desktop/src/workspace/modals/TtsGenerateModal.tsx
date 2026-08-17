@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Modal, Select, Textarea } from "@hx/ui";
+import { Alert, Button, Modal, Select, Tabs, Textarea } from "@hx/ui";
 import { ApiError } from "../../api/errors";
 import { generateTts, listTtsTemplates, type TtsLanguage, type TtsTemplateOption } from "../../api/ttsApi";
 import { recordDesktopAudit } from "../../api/auditApi";
@@ -12,6 +12,7 @@ import {
 } from "../../api/translationLang";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
 import { apiClient } from "../../api/apiClient";
+import { TtsVoiceSampleSection } from "./TtsVoiceSampleSection";
 
 const LANGUAGE_OPTS = [
   { value: "zh", label: "中文" },
@@ -49,6 +50,7 @@ type ProgressPhase =
   | "done";
 
 type Step = "compose" | "confirm";
+type ComposeTab = "speak" | "record";
 
 const PHASE_LABELS: Record<ProgressPhase, string> = {
   idle: "",
@@ -116,6 +118,7 @@ export function TtsGenerateModal({
   const [text, setText] = useState(initialText);
   const [translateToTemplate, setTranslateToTemplate] = useState(readTranslatePref);
   const [step, setStep] = useState<Step>("compose");
+  const [composeTab, setComposeTab] = useState<ComposeTab>("speak");
   const [translating, setTranslating] = useState(false);
   const [translatedText, setTranslatedText] = useState("");
   const [sameLang, setSameLang] = useState(false);
@@ -129,6 +132,32 @@ export function TtsGenerateModal({
   /** 发送/生成成功：停在结果页等用户点「完成」，避免 0.9s 闪关后立刻露出 TG */
   const [successDone, setSuccessDone] = useState(false);
 
+  const reloadTemplates = async (preferredId?: string) => {
+    setLoadingTemplates(true);
+    try {
+      const items = await listTtsTemplates();
+      setTemplates(items);
+      const preferred =
+        preferredId && items.some((t) => t.id === preferredId)
+          ? preferredId
+          : templateId && items.some((t) => t.id === templateId)
+            ? templateId
+            : items[0]?.id;
+      if (preferred) {
+        const picked = items.find((t) => t.id === preferred)!;
+        setTemplateId(picked.id);
+        setLanguage(picked.language);
+      } else {
+        setTemplateId("");
+      }
+    } catch (e) {
+      setTemplates([]);
+      setError(e instanceof ApiError ? e.message : "加载模板失败");
+    } finally {
+      setLoadingTemplates(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setText(initialText);
@@ -138,6 +167,7 @@ export function TtsGenerateModal({
     setProgress(0);
     setPhase("idle");
     setStep("compose");
+    setComposeTab("speak");
     setTranslatedText("");
     setSameLang(false);
     setDetectedLang(null);
@@ -546,6 +576,26 @@ export function TtsGenerateModal({
 
             {step === "compose" && (
               <>
+                <Tabs
+                  items={[
+                    { key: "speak", label: "合成语音" },
+                    { key: "record", label: "录制我的声音" }
+                  ]}
+                  value={composeTab}
+                  onChange={(key) => setComposeTab(key as ComposeTab)}
+                />
+
+                {composeTab === "record" ? (
+                  <TtsVoiceSampleSection
+                    accountEnvId={accountEnvId}
+                    backendOnline={backendOnline}
+                    onCompleted={(templateIdCreated) => {
+                      void reloadTemplates(templateIdCreated);
+                      setComposeTab("speak");
+                    }}
+                  />
+                ) : (
+                  <>
                 <Select
                   label="语音模板"
                   options={templates.map((t) => ({
@@ -594,6 +644,8 @@ export function TtsGenerateModal({
                   <Button variant="secondary" disabled={busy} onClick={() => void readFromWhatsApp()}>
                     从 WhatsApp 输入框读取
                   </Button>
+                )}
+                  </>
                 )}
               </>
             )}

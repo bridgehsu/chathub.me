@@ -12,6 +12,7 @@ import {
   isTgOutgoingBubble,
   isTgFileOrVideoBubble,
   readTgBubbleText,
+  sampleTgBubbleColors,
   sanitizeTgMessagePlainText,
   stripTgTranslationUi
 } from "./tg-adapter";
@@ -28,11 +29,12 @@ export function buildTgEnsureMediaButtonsInjection(): string {
     var TG_MSG_SELS=${JSON.stringify(TG_MSG_SELS)};
     var TG_TEXT_SELS=${JSON.stringify(TG_TEXT_SELS)};
     var firstHit=${firstHit.toString()};
+    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
     var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
+    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
     var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
     var readTgBubbleText=${readTgBubbleText.toString()};
     var resolveTgMessageId=${resolveTgMessageId.toString()};
-    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
     var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
     var stripTgTranslationUi=${stripTgTranslationUi.toString()};
     var djb2=${djb2.toString()};
@@ -43,6 +45,7 @@ export function buildTgEnsureMediaButtonsInjection(): string {
       TG_MSG_SELS:TG_MSG_SELS,
       firstHit:firstHit,
       getTgBubbleTextContainer:getTgBubbleTextContainer,
+      sampleTgBubbleColors:sampleTgBubbleColors,
       sanitizeTgMessagePlainText:sanitizeTgMessagePlainText,
       readTgBubbleText:readTgBubbleText,
       resolveTgMessageId:resolveTgMessageId,
@@ -58,35 +61,28 @@ export function buildTgEnsureMediaButtonsInjection(): string {
       results: {}
     });
     if (!store.results) store.results = {};
-    function hxTgUiDark(){
-      try {
-        var t = localStorage.getItem("hx_ui_theme");
-        if (t === "light") return false;
-        if (t === "dark") return true;
-      } catch (e) {}
-      try {
-        return document.documentElement.classList.contains("night") || document.documentElement.classList.contains("dark");
-      } catch (e2) { return true; }
+    function hxTgMediaBtnCss(bubble){
+      var c = sampleTgBubbleColors(bubble);
+      return "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid "+c.color+";background:"+c.bg+";color:"+c.color+";font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;";
     }
-    function hxTgMediaBtnCss(){
-      return hxTgUiDark()
-        ? "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;"
-        : "display:inline-block;margin-top:6px;padding:4px 8px;border-radius:8px;border:1px solid #16c47f;background:#e8f7f1;color:#0ba15f;font:12px/1.3 system-ui,-apple-system,sans-serif;cursor:pointer;";
+    function hxTgMediaPanelCss(bubble){
+      var c = sampleTgBubbleColors(bubble);
+      return "margin-top:6px;padding:8px 10px;border-radius:8px;background:"+c.bg+";color:"+c.color+";border:0;";
     }
-    function hxTgMediaPanelCss(){
-      return hxTgUiDark()
-        ? "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.35);border:1px solid rgba(31,209,142,0.35);"
-        : "margin-top:6px;padding:8px 10px;border-radius:8px;background:#ffffff;border:1px solid #e4e7ec;box-shadow:0 4px 12px rgba(29,33,41,0.06);";
-    }
-    function hxTgBodyColor(){ return hxTgUiDark() ? "#e2e8f0" : "#2d3642"; }
-    function hxTgLabelColor(){ return hxTgUiDark() ? "rgba(226,232,240,0.65)" : "#697586"; }
-    function hxTgAccent(){ return hxTgUiDark() ? "#0f9f6e" : "#16c47f"; }
+    function hxTgBubbleFg(bubble){ return sampleTgBubbleColors(bubble).color; }
     function restyleHxTgMediaUi(){
       document.querySelectorAll("[data-hx-tg-media-img-btn],[data-hx-tg-media-audio-btn]").forEach(function(btn){
-        try { btn.style.cssText = hxTgMediaBtnCss(); } catch (e) {}
+        try { btn.style.cssText = hxTgMediaBtnCss(btn.closest ? btn.closest(".bubble") : null); } catch (e) {}
       });
       document.querySelectorAll("[data-hx-tg-media-result]").forEach(function(panel){
-        try { panel.style.cssText = hxTgMediaPanelCss(); } catch (e) {}
+        try {
+          var bubble = panel.closest ? panel.closest(".bubble") : null;
+          panel.style.cssText = hxTgMediaPanelCss(bubble);
+          var fg = hxTgBubbleFg(bubble);
+          panel.querySelectorAll("div,button").forEach(function(el){
+            try { el.style.color = fg; } catch (e2) {}
+          });
+        } catch (e) {}
       });
     }
     try {
@@ -95,9 +91,9 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         window.addEventListener("hx-theme-change", restyleHxTgMediaUi);
       }
     } catch (e) {}
-    function mkLabel(text){
+    function mkLabel(text, color){
       var el = document.createElement("div");
-      el.style.cssText = "color:"+hxTgLabelColor()+";font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
+      el.style.cssText = "color:"+(color||"#697586")+";font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
       el.textContent = text;
       return el;
     }
@@ -110,22 +106,23 @@ export function buildTgEnsureMediaButtonsInjection(): string {
     function mountCachedResult(bubble, mid, r){
       if (!r || bubble.querySelector("[data-hx-tg-media-result]")) return;
       bubble.querySelectorAll("[data-hx-tg-translation]").forEach(function(n){ n.remove(); });
+      var c = sampleTgBubbleColors(bubble);
       var panel = document.createElement("div");
       panel.setAttribute("data-hx-tg-media-result", "1");
       panel.setAttribute("data-hx-ui", "1");
-      panel.style.cssText = hxTgMediaPanelCss();
+      panel.style.cssText = hxTgMediaPanelCss(bubble);
       if (!r.ok) {
-        panel.style.borderColor = "rgba(248,113,113,0.45)";
-        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#f87171"));
+        panel.style.border = "1px solid rgba(220,38,38,0.45)";
+        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#b91c1c"));
       } else {
         var kind = r.kind === "image" ? "image" : "audio";
-        panel.appendChild(mkLabel(kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）"));
-        panel.appendChild(mkBody(String(r.recognized_text || "").trim() || "—", hxTgBodyColor()));
-        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文"));
-        panel.appendChild(mkBody(String(r.translated_text || r.recognized_text || "").trim() || "—", hxTgAccent()));
+        panel.appendChild(mkLabel(kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）", c.color));
+        panel.appendChild(mkBody(String(r.recognized_text || "").trim() || "—", c.color));
+        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文", c.color));
+        panel.appendChild(mkBody(String(r.translated_text || r.recognized_text || "").trim() || "—", c.color));
         if (r.skipped_same_language) {
           var tip = document.createElement("div");
-          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:"+hxTgAccent()+";";
+          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:"+c.color+";";
           tip.textContent = "已是目标语言，未调用翻译";
           panel.appendChild(tip);
         }
@@ -188,7 +185,7 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         btn.type = "button";
         btn.setAttribute(attr, "1");
         btn.setAttribute("data-hx-ui", "1");
-        btn.style.cssText = hxTgMediaBtnCss();
+        btn.style.cssText = hxTgMediaBtnCss(bubble);
         btn.addEventListener("click", function(ev){
           try { ev.preventDefault(); ev.stopPropagation(); } catch(e){}
           // 关键时重新解析 mid：新发图临时 mid 会变，不能用创建按钮时的闭包 id
@@ -213,7 +210,7 @@ export function buildTgEnsureMediaButtonsInjection(): string {
         existing = btn;
       }
       // 恢复 busy / 常态文案（勿每秒重建按钮）；顺带同步主题色
-      try { existing.style.cssText = hxTgMediaBtnCss(); } catch (e) {}
+      try { existing.style.cssText = hxTgMediaBtnCss(bubble); } catch (e) {}
       if (store.busy[mid] === kind) {
         existing.disabled = true;
         existing.textContent = "识别翻译中…";
@@ -677,8 +674,7 @@ export function buildTgDrainMediaTranslationRequestsInjection(): string {
       var panel = document.createElement("div");
       panel.setAttribute("data-hx-tg-media-result", "1");
       panel.setAttribute("data-hx-ui", "1");
-      panel.style.cssText =
-        "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.06);border:1px solid rgba(248,113,113,0.45);";
+      panel.style.cssText = hxTgMediaPanelCss(bubble) + "border:1px solid rgba(220,38,38,0.45);";
       var body = document.createElement("div");
       body.style.cssText = "color:#f87171;font:13px/1.45 system-ui,-apple-system,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;";
       body.textContent = safeMsg || "识别失败";
@@ -797,27 +793,18 @@ export function buildTgApplyMediaResultsInjection(
   return `(function(){
     var results=${JSON.stringify(results)};
     var applied = 0, skipped = 0, deferred = 0;
-    function hxTgUiDark(){
-      try {
-        var t = localStorage.getItem("hx_ui_theme");
-        if (t === "light") return false;
-        if (t === "dark") return true;
-      } catch (e) {}
-      try {
-        return document.documentElement.classList.contains("night") || document.documentElement.classList.contains("dark");
-      } catch (e2) { return true; }
+    var TG_TEXT_SELS=${JSON.stringify(TG_TEXT_SELS)};
+    var firstHit=${firstHit.toString()};
+    var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
+    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
+    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
+    function hxTgMediaPanelCss(bubble){
+      var c = sampleTgBubbleColors(bubble);
+      return "margin-top:6px;padding:8px 10px;border-radius:8px;background:"+c.bg+";color:"+c.color+";border:0;";
     }
-    function hxTgMediaPanelCss(){
-      return hxTgUiDark()
-        ? "margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.35);border:1px solid rgba(31,209,142,0.35);"
-        : "margin-top:6px;padding:8px 10px;border-radius:8px;background:#ffffff;border:1px solid #e4e7ec;box-shadow:0 4px 12px rgba(29,33,41,0.06);";
-    }
-    function hxTgBodyColor(){ return hxTgUiDark() ? "#e2e8f0" : "#2d3642"; }
-    function hxTgLabelColor(){ return hxTgUiDark() ? "rgba(226,232,240,0.65)" : "#697586"; }
-    function hxTgAccent(){ return hxTgUiDark() ? "#0f9f6e" : "#16c47f"; }
-    function mkLabel(text){
+    function mkLabel(text, color){
       var el = document.createElement("div");
-      el.style.cssText = "color:"+hxTgLabelColor()+";font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
+      el.style.cssText = "color:"+(color||"#697586")+";font:12px/1.35 system-ui,-apple-system,sans-serif;margin:0 0 4px;";
       el.textContent = text;
       return el;
     }
@@ -879,25 +866,26 @@ export function buildTgApplyMediaResultsInjection(
           });
         }
       } catch (e) {}
+      var c = sampleTgBubbleColors(bubble);
       var panel = document.createElement("div");
       panel.setAttribute("data-hx-tg-media-result", "1");
       panel.setAttribute("data-hx-ui", "1");
-      panel.style.cssText = hxTgMediaPanelCss();
+      panel.style.cssText = hxTgMediaPanelCss(bubble);
       if (!r.ok) {
-        panel.style.borderColor = "rgba(248,113,113,0.45)";
-        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#f87171"));
+        panel.style.border = "1px solid rgba(220,38,38,0.45)";
+        panel.appendChild(mkBody(r.error_safe_message || "识别失败", "#b91c1c"));
       } else {
         var kind = r.kind === "image" ? "image" : "audio";
         var recLabel = kind === "image" ? "识别文本（OCR）" : "识别文本（语音转写）";
         var recText = String(r.recognized_text || "").trim() || "—";
         var trText = String(r.translated_text || r.recognized_text || "").trim() || "—";
-        panel.appendChild(mkLabel(recLabel));
-        panel.appendChild(mkBody(recText, hxTgBodyColor()));
-        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文"));
-        panel.appendChild(mkBody(trText, hxTgAccent()));
+        panel.appendChild(mkLabel(recLabel, c.color));
+        panel.appendChild(mkBody(recText, c.color));
+        panel.appendChild(mkLabel(r.skipped_same_language ? "译文（已是目标语言）" : "译文", c.color));
+        panel.appendChild(mkBody(trText, c.color));
         if (r.skipped_same_language) {
           var tip = document.createElement("div");
-          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:"+hxTgAccent()+";";
+          tip.style.cssText = "margin-top:2px;font:12px/1.35 system-ui,-apple-system,sans-serif;color:"+c.color+";";
           tip.textContent = "已是目标语言，未调用翻译";
           panel.appendChild(tip);
         }
@@ -910,7 +898,7 @@ export function buildTgApplyMediaResultsInjection(
         retry.setAttribute("aria-label", "重新识别翻译");
         retry.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
         retry.style.cssText =
-          "border:0;background:transparent;padding:2px;cursor:pointer;color:"+hxTgAccent()+";display:inline-flex;align-items:center;line-height:1;";
+          "border:0;background:transparent;padding:2px;cursor:pointer;color:"+c.color+";display:inline-flex;align-items:center;line-height:1;";
         retry.addEventListener("click", function(ev){
           try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
           try { delete store.results[mid]; } catch (e) {}

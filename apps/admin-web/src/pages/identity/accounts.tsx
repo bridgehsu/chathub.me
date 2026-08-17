@@ -14,6 +14,7 @@ import {
   PasswordInput,
   Select,
   Alert,
+  Switch,
 } from "@hx/ui";
 import type { TableColumn, DotStatus } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
@@ -189,6 +190,23 @@ export function SubAccountsPage() {
           {r.status === "active" ? "启用" : "已停用"}
         </span>
       ),
+    },
+    {
+      key: "translation_enabled",
+      header: "翻译预览功能",
+      render: (r) => {
+        const enabled = r.translation_enabled !== false;
+        if (!caps.canUpdate) {
+          return <Badge tone={enabled ? "success" : "neutral"}>{enabled ? "开启" : "关闭"}</Badge>;
+        }
+        return (
+          <Switch
+            checked={enabled}
+            label={enabled ? "开启" : "关闭"}
+            onChange={(next) => void runMutation(() => updateUser(r.id, { translation_enabled: next }))}
+          />
+        );
+      },
     },
     {
       key: "last_login_at",

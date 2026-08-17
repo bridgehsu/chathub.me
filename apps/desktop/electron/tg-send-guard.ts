@@ -1,5 +1,5 @@
 /**
- * Telegram Phase 2 — Send Guard + 出站「译发」按钮。
+ * Telegram Phase 2 — Send Guard + 出站译发预览（权限开启时拦截发送）。
  * 红线：敏感出站拦截；原文不进日志；译发走预览弹窗后写回输入框（可点发送）。
  * 对齐 WA：策略引擎评估 + metadata 事件队列（主进程 drain → audit / dlp alerts）。
  * 自包含 Function.toString 注入。
@@ -10,7 +10,7 @@ import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPol
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.0.5";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.0";
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -50,6 +50,8 @@ type TgSendGuardStore = {
   blockedCount: number;
   targetLang: string;
   sourceLang: string;
+  /** 子账号翻译权限：开启时发送拦截并弹译发预览 */
+  outboundTranslationEnabled: boolean;
   handler: ((e: Event) => void) | null;
   btnTimer: ReturnType<typeof setInterval> | null;
   ctx: TgSendGuardCtx;
@@ -72,6 +74,7 @@ function ensureTgSendGuardStore(): TgSendGuardStore {
       blockedCount: 0,
       targetLang: "en",
       sourceLang: "auto",
+      outboundTranslationEnabled: false,
       handler: null,
       btnTimer: null,
       ctx: {},
@@ -83,6 +86,9 @@ function ensureTgSendGuardStore(): TgSendGuardStore {
     };
   }
   if (!Array.isArray(w.__hxTgSendGuard.policyEventDedup)) w.__hxTgSendGuard.policyEventDedup = [];
+  if (typeof w.__hxTgSendGuard.outboundTranslationEnabled !== "boolean") {
+    w.__hxTgSendGuard.outboundTranslationEnabled = false;
+  }
   return w.__hxTgSendGuard;
 }
 
@@ -537,7 +543,7 @@ function handleTgSendAttempt(e: Event): void {
     /* */
   }
 
-  // L3 仅报警：发送手势强制记事件（dedup=false），立刻 drain → /dlp/alerts；无内置敏感则放行
+  // L3 仅报警：发送手势强制记事件（dedup=false），立刻 drain → /dlp/alerts；无内置敏感则继续译发拦截/放行
   if (policy.matched && policy.action === "alert_only") {
     const recorded = recordTgLevel3Alert(store, policy, text, {
       reason_code: policy.reason_code || "policy_alert_only",
@@ -545,14 +551,48 @@ function handleTgSendAttempt(e: Event): void {
       dedup: false
     });
     if (recorded) showTgGuardToast("三级规则已报警（原文已放行）");
-    if (!builtinHit) return;
+    if (!builtinHit) {
+      if (store.outboundTranslationEnabled && trimmed) {
+        try {
+          e.preventDefault();
+          e.stopPropagation();
+          (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+        } catch {
+          /* */
+        }
+        try {
+          const bridge = (window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge;
+          bridge?.requestOutboundTranslate?.();
+        } catch {
+          /* */
+        }
+      }
+      return;
+    }
     // 同时命中内置敏感类型时继续走替换拦截
   }
 
   const shouldBlock =
     (policy.matched && (policy.action === "lock_chat" || policy.action === "replace_with_placeholder")) ||
     builtinHit;
-  if (!shouldBlock) return;
+  if (!shouldBlock) {
+    if (store.outboundTranslationEnabled && trimmed) {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      } catch {
+        /* */
+      }
+      try {
+        const bridge = (window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge;
+        bridge?.requestOutboundTranslate?.();
+      } catch {
+        /* */
+      }
+    }
+    return;
+  }
 
   try {
     e.preventDefault();
@@ -781,54 +821,12 @@ function positionTgOutboundButton(btn: HTMLElement): void {
 }
 
 function ensureTgOutboundButton(store: TgSendGuardStore): void {
-  if (!store.enabled || !document.body) {
-    removeTgOutboundButton();
-    return;
+  // 产品：取消「译发」按钮；改由发送手势 + 权限开关触发预览弹窗。
+  if (store.btnTimer) {
+    clearInterval(store.btnTimer);
+    store.btnTimer = null;
   }
-  let btn = document.getElementById("hx-tg-outbound-translate-btn") as HTMLButtonElement | null;
-  if (!btn) {
-    btn = document.createElement("button");
-    btn.id = "hx-tg-outbound-translate-btn";
-    btn.type = "button";
-    btn.setAttribute("data-hx-ui", "1");
-    btn.title = "翻译后发送（先预览再确认）";
-    applyTgOutboundButtonBaseStyle(btn);
-    btn.addEventListener(
-      "click",
-      (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        try {
-          const bridge = (window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge;
-          bridge?.requestOutboundTranslate?.();
-        } catch {
-          /* */
-        }
-      },
-      true
-    );
-  }
-  btn.textContent = "译发·" + String(store.targetLang || "en").toUpperCase();
-  applyTgOutboundButtonBaseStyle(btn);
-  positionTgOutboundButton(btn);
-  try {
-    if (!(window as unknown as { __hxTgOutboundThemeHook?: boolean }).__hxTgOutboundThemeHook) {
-      (window as unknown as { __hxTgOutboundThemeHook?: boolean }).__hxTgOutboundThemeHook = true;
-      window.addEventListener("hx-theme-change", () => {
-        const el = document.getElementById("hx-tg-outbound-translate-btn") as HTMLElement | null;
-        if (el) applyTgOutboundButtonBaseStyle(el);
-      });
-    }
-  } catch {
-    /* ignore */
-  }
-  if (!store.btnTimer) {
-    store.btnTimer = setInterval(() => {
-      const st = ensureTgSendGuardStore();
-      if (!st.enabled) return;
-      ensureTgOutboundButton(st);
-    }, 600);
-  }
+  removeTgOutboundButton();
 }
 
 export function installTgSendGuard(opts?: {
@@ -904,12 +902,22 @@ export function uninstallTgSendGuard(): Record<string, unknown> {
   return { ok: true, enabled: false };
 }
 
-export function configureTgOutbound(opts?: { target_lang?: string; source_lang?: string }): Record<string, unknown> {
+export function configureTgOutbound(opts?: {
+  enabled?: boolean;
+  target_lang?: string;
+  source_lang?: string;
+}): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
+  store.outboundTranslationEnabled = opts?.enabled === true;
   if (opts?.target_lang) store.targetLang = opts.target_lang;
   if (opts?.source_lang) store.sourceLang = opts.source_lang;
   ensureTgOutboundButton(store);
-  return { ok: true, target_lang: store.targetLang, source_lang: store.sourceLang };
+  return {
+    ok: true,
+    enabled: !!store.outboundTranslationEnabled,
+    target_lang: store.targetLang,
+    source_lang: store.sourceLang
+  };
 }
 
 export function readTgCompose(): { ok: boolean; text?: string; error?: string } {
@@ -993,6 +1001,8 @@ export function getTgSendGuardStatus(): Record<string, unknown> {
     blocked_count: s.blockedCount,
     target_lang: s.targetLang,
     platform: "telegram",
+    outbound_translation_enabled: !!s.outboundTranslationEnabled,
+    button_mounted: false,
     policy_rule_count: (s.policyRules || []).length,
     pending_alert_count: s.pendingAlertCount || 0,
     buffered_event_count: s.events ? s.events.length : 0,
@@ -1066,7 +1076,11 @@ export function buildTgSendGuardDisableInjection(): string {
   return "(function(){" + buildTgSendGuardDefs() + "\nreturn uninstallTgSendGuard();})()";
 }
 
-export function buildTgOutboundConfigInjection(opts: { target_lang?: string; source_lang?: string }): string {
+export function buildTgOutboundConfigInjection(opts: {
+  enabled?: boolean;
+  target_lang?: string;
+  source_lang?: string;
+}): string {
   return "(function(){" + buildTgSendGuardDefs() + "\nreturn configureTgOutbound(" + JSON.stringify(opts) + ");})()";
 }
 

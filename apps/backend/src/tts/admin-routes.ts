@@ -31,6 +31,7 @@ import { cleanupTestAudio } from "./utils/storage.js";
 import { listApiKeysUsageSummary, getApiKeyUsage } from "./service/usage.service.js";
 import { TTS_LANGUAGES, TTS_PROVIDERS, TTS_DEFAULT_MODEL_ID, TTS_DEFAULT_OUTPUT_FORMAT } from "./utils/constants.js";
 import { TTSError } from "./provider/index.js";
+import { createVoiceCloneFromSamples } from "./service/voice-clone.service.js";
 import { requestPublicBaseUrl } from "./utils/public-url.js";
 
 const providerSchema = z.enum(TTS_PROVIDERS);
@@ -82,7 +83,7 @@ const testGenerateSchema = z.object({
 
 function templateServiceErrorReply(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, err: unknown) {
   if (err instanceof VoiceCloneTemplateError) {
-    const status = err.code === "voice_clone_template_locked" || err.code === "voice_clone_field_locked" ? 403
+    const status = err.code === "voice_clone_template_locked" || err.code === "voice_clone_field_locked" || err.code === "voice_clone_not_approved" ? 403
       : err.code === "api_key_not_found" || err.code === "api_key_disabled" ? 400
         : 400;
     return reply.status(status).send({ ok: false, error: err.code, message: err.message });
@@ -320,5 +321,76 @@ export async function ttsAdminRoutes(app: FastifyInstance): Promise<void> {
   app.post("/admin/tts/cleanup-test-audio", { preHandler: [...writeGuard] }, async (_req, reply) => {
     const removed = cleanupTestAudio(24);
     return reply.send({ ok: true, data: { removed } });
+  });
+
+  app.post("/admin/tts/voice-clone", { preHandler: [...writeGuard] }, async (req, reply) => {
+    const prisma = getPrisma();
+    const samples: Array<{ buffer: Buffer; filename: string; mimetype: string }> = [];
+    let voiceName = "";
+    let language: "zh" | "en" = "zh";
+    let consentConfirmed = false;
+    let durationSec: number | undefined;
+    let apiKeyId: string | undefined;
+
+    try {
+      for await (const part of req.parts()) {
+        if (part.type === "file") {
+          const buffer = await part.toBuffer();
+          samples.push({
+            buffer,
+            filename: part.filename || "sample.webm",
+            mimetype: part.mimetype || "audio/webm"
+          });
+        } else if (part.fieldname === "voice_name") {
+          voiceName = String(part.value ?? "");
+        } else if (part.fieldname === "language") {
+          const lang = String(part.value ?? "zh");
+          if (lang === "zh" || lang === "en") language = lang;
+        } else if (part.fieldname === "consent_confirmed") {
+          consentConfirmed = String(part.value ?? "") === "true";
+        } else if (part.fieldname === "duration_sec") {
+          const n = Number(part.value);
+          if (Number.isFinite(n) && n > 0) durationSec = n;
+        } else if (part.fieldname === "api_key_id") {
+          const id = String(part.value ?? "").trim();
+          if (id) apiKeyId = id;
+        }
+      }
+
+      const result = await createVoiceCloneFromSamples(prisma, {
+        tenantId: req.user!.tenant_id,
+        userId: req.user!.sub,
+        role: req.user!.role,
+        voiceName,
+        language,
+        consentConfirmed,
+        durationSec,
+        samples,
+        apiKeyId,
+        source: "admin"
+      });
+
+      await writeAudit(prisma, {
+        tenantId: req.user!.tenant_id,
+        userId: req.user!.sub,
+        role: req.user!.role,
+        actionType: "TTS_VOICE_CLONE_CREATED",
+        resourceType: "tts_template",
+        reasonCode: "admin_record",
+        metadata: {
+          template_id: result.template_id,
+          clone_id: result.clone_id,
+          sample_count: samples.length,
+          no_chat_text_logged: true
+        }
+      });
+
+      return reply.status(201).send({ ok: true, data: result });
+    } catch (e) {
+      if (e instanceof TTSError) {
+        return reply.status(e.statusCode).send({ ok: false, error: e.code, message: e.message });
+      }
+      throw e;
+    }
   });
 }

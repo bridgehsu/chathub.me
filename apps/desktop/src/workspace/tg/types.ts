@@ -37,6 +37,7 @@ export type ArchiveTraceStartResult = {
 export type GuardStatus = {
   enabled?: boolean;
   button_mounted?: boolean;
+  outbound_translation_enabled?: boolean;
   blocked_count?: number;
   placeholder?: string;
   backend_policy_count?: number;

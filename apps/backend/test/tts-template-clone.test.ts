@@ -115,10 +115,26 @@ describe("voice clone template locks", () => {
     expect(result?.enabled).toBe(false);
   });
 
-  it("rejects saveTemplateAccounts for clone templates", async () => {
+  it("rejects saveTemplateAccounts for unapproved clone templates", async () => {
     await expect(
       saveTemplateAccounts(prisma, tenantId, cloneTemplateId, [{ account_id: userId, enabled: true }])
-    ).rejects.toMatchObject({ code: "voice_clone_template_locked" });
+    ).rejects.toMatchObject({ code: "voice_clone_not_approved" });
+  });
+
+  it("allows saveTemplateAccounts for clone templates after approval", async () => {
+    await setTemplateStatus(prisma, tenantId, cloneTemplateId, true);
+    const agent2 = await prisma.user.create({
+      data: { tenantId, username: "agent2", role: "Agent", status: "active", passwordHash: "x" }
+    });
+    const agent3 = await prisma.user.create({
+      data: { tenantId, username: "agent3", role: "Agent", status: "active", passwordHash: "x" }
+    });
+    const rows = await saveTemplateAccounts(prisma, tenantId, cloneTemplateId, [
+      { account_id: userId, enabled: true },
+      { account_id: agent2.id, enabled: true },
+      { account_id: agent3.id, enabled: true }
+    ]);
+    expect(rows).toHaveLength(3);
   });
 
   it("rejects enable when api key is disabled", async () => {
@@ -142,6 +158,6 @@ describe("voice clone template locks", () => {
     const result = await setTemplateStatus(prisma, tenantId, cloneTemplateId, true);
     expect(result?.enabled).toBe(true);
     expect(result?.is_voice_clone).toBe(true);
-    expect(result?.binding_locked).toBe(true);
+    expect(result?.binding_locked).toBe(false);
   });
 });

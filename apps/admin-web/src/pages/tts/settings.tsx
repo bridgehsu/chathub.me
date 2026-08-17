@@ -45,6 +45,7 @@ import {
   type TtsTemplateInput,
   type TtsVoiceOption,
 } from "../../api/ttsAdminApi";
+import { TtsVoiceRecordModal } from "./TtsVoiceRecordModal";
 
 const LANGUAGE_OPTS = [
   { value: "zh", label: "中文 (zh)" },
@@ -241,6 +242,8 @@ export function TtsSettingsPage() {
 
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmTarget | null>(null);
   const [deleteConfirming, setDeleteConfirming] = useState(false);
+
+  const [voiceRecordOpen, setVoiceRecordOpen] = useState(false);
 
   const enabledApiKeys = useMemo(
     () => (data?.apiKeys ?? []).filter((k) => k.enabled),
@@ -564,7 +567,10 @@ export function TtsSettingsPage() {
 
   async function saveBindAccounts() {
     if (!bindTemplate) return;
-    if (bindTemplate.binding_locked) return;
+    if (bindTemplate.is_voice_clone && !bindTemplate.enabled) {
+      setActionError("录制专属模板须审核启用后方可绑定账号。");
+      return;
+    }
     setBindSaving(true);
     setActionError(null);
     try {
@@ -705,7 +711,7 @@ export function TtsSettingsPage() {
     {
       key: "accounts",
       header: "绑定账号",
-      render: (r) => (r.is_voice_clone ? (r.owner_account_name ?? "—") : r.bound_account_count),
+      render: (r) => String(r.bound_account_count ?? 0),
     },
     {
       key: "enabled",
@@ -726,16 +732,21 @@ export function TtsSettingsPage() {
                 <Button variant="ghost" onClick={() => openEditTemplate(r)}>
                   编辑
                 </Button>
-                <Button variant="ghost" onClick={() => void openBindAccounts(r)}>
-                  查看绑定
-                </Button>
                 <Button
                   variant="ghost"
                   disabled={!r.enabled && !canEnableTemplate(r)}
                   title={!r.enabled && !canEnableTemplate(r) ? "请先配置并启用 API Key" : undefined}
                   onClick={() => void toggleTemplateStatus(r)}
                 >
-                  {r.enabled ? "禁用" : "启用"}
+                  {r.enabled ? "禁用" : "审核启用"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={!r.enabled}
+                  title={!r.enabled ? "请先审核启用后再绑定账号" : undefined}
+                  onClick={() => void openBindAccounts(r)}
+                >
+                  绑定账号
                 </Button>
                 <Button variant="ghost" onClick={() => openDeleteTemplateConfirm(r)}>
                   删除
@@ -768,7 +779,12 @@ export function TtsSettingsPage() {
             <Button variant="ghost" onClick={() => openEditTemplate(r)}>
               {canWrite && r.is_voice_clone ? "编辑" : "查看"}
             </Button>
-            <Button variant="ghost" onClick={() => void openBindAccounts(r)}>
+            <Button
+              variant="ghost"
+              disabled={r.is_voice_clone && !r.enabled}
+              title={r.is_voice_clone && !r.enabled ? "请先审核启用后再查看绑定" : undefined}
+              onClick={() => void openBindAccounts(r)}
+            >
               查看绑定
             </Button>
           </div>
@@ -787,12 +803,6 @@ export function TtsSettingsPage() {
       key: "account_role",
       header: "角色",
       render: (r) => <Badge tone="neutral">{r.account_role}</Badge>,
-    },
-    {
-      key: "whatsapp",
-      header: "WhatsApp",
-      render: (r) =>
-        r.whatsapp_accounts.length ? r.whatsapp_accounts.map((w) => w.name).join(", ") : "—",
     },
     {
       key: "tts_enabled",
@@ -882,8 +892,7 @@ export function TtsSettingsPage() {
               <Card title="语音模板">
                 {bundle.templates.some((t) => t.is_voice_clone && !t.enabled) && (
                   <Alert tone="warning">
-                    有客户端录制的专属声音模板待审核启用。录制模板仅创建账号可用，后台不可修改绑定；启用前请确认已配置并启用
-                    ElevenLabs API Key。
+                    有录制专属模板待审核。请先「审核启用」，再在「绑定账号」中为客服分配；录制阶段无需也不支持绑定。
                   </Alert>
                 )}
                 <div className="hx-page-actions">
@@ -895,6 +904,13 @@ export function TtsSettingsPage() {
                         disabled={enabledApiKeys.length === 0}
                       >
                         新增模板
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setVoiceRecordOpen(true)}
+                        disabled={enabledApiKeys.length === 0}
+                      >
+                        录制人声模板
                       </Button>
                       {enabledApiKeys.length === 0 && (
                         <span className="hx-page-sub">请先添加并启用 API Key</span>
@@ -1199,7 +1215,7 @@ export function TtsSettingsPage() {
         open={bindModalOpen}
         title={
           bindTemplate
-            ? `${bindTemplate.binding_locked ? "查看绑定" : "绑定账号"} · ${bindTemplate.template_name}`
+            ? `绑定账号 · ${bindTemplate.template_name}`
             : "绑定账号"
         }
         onClose={() => setBindModalOpen(false)}
@@ -1208,7 +1224,7 @@ export function TtsSettingsPage() {
             <Button variant="ghost" onClick={() => setBindModalOpen(false)}>
               取消
             </Button>
-            {canWrite && !bindTemplate?.binding_locked && (
+            {canWrite && !(bindTemplate?.is_voice_clone && !bindTemplate.enabled) && (
               <Button
                 variant="primary"
                 loading={bindSaving}
@@ -1221,10 +1237,13 @@ export function TtsSettingsPage() {
         }
       >
         <div className="hx-stack">
-          {bindTemplate?.binding_locked ? (
+          {bindTemplate?.is_voice_clone && !bindTemplate.enabled ? (
+            <Alert tone="warning">
+              该模板尚未审核启用，暂不可绑定客服账号。请先返回列表点击「审核启用」。
+            </Alert>
+          ) : bindTemplate?.is_voice_clone ? (
             <Alert tone="info">
-              录制专属模板仅创建账号可用（{bindTemplate.owner_account_name ?? "创建账号"}
-              ），后台不可修改绑定。
+              勾选允许使用该录制专属模板的客服账号（可多选）。未绑定的 Agent 在前端看不到此模板。
             </Alert>
           ) : (
             <Alert tone="info">
@@ -1236,12 +1255,12 @@ export function TtsSettingsPage() {
               <input
                 type="checkbox"
                 checked={bindSelected.has(acc.account_id)}
-                disabled={!canWrite || Boolean(bindTemplate?.binding_locked)}
-                onChange={(e) => {
+                disabled={!canWrite || Boolean(bindTemplate?.is_voice_clone && !bindTemplate.enabled)}
+                onChange={() => {
                   setBindSelected((prev) => {
                     const next = new Set(prev);
-                    if (e.target.checked) next.add(acc.account_id);
-                    else next.delete(acc.account_id);
+                    if (next.has(acc.account_id)) next.delete(acc.account_id);
+                    else next.add(acc.account_id);
                     return next;
                   });
                 }}
@@ -1249,12 +1268,6 @@ export function TtsSettingsPage() {
               <span>
                 <b>{acc.account_name}</b>
                 <Badge tone="neutral">{acc.account_role}</Badge>
-                {acc.whatsapp_accounts.length > 0 && (
-                  <span className="hx-page-sub">
-                    {" "}
-                    · WA: {acc.whatsapp_accounts.map((w) => w.name).join(", ")}
-                  </span>
-                )}
               </span>
             </label>
           ))}
@@ -1311,6 +1324,16 @@ export function TtsSettingsPage() {
           )}
         </div>
       </Modal>
+
+      <TtsVoiceRecordModal
+        open={voiceRecordOpen}
+        apiKeys={data?.apiKeys ?? []}
+        onClose={() => setVoiceRecordOpen(false)}
+        onCompleted={() => {
+          setActionSuccess("录制已提交，待审核启用后方可绑定客服账号。");
+          reload();
+        }}
+      />
     </div>
   );
 }
