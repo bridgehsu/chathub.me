@@ -3,25 +3,37 @@
  * RBAC：Admin 增删改启停；Manager 只读 + 可确认报警；Agent 不可见。
  * 红线：只展示规则名/等级/类型/条件摘要/hash/类型计数；报警 metadata 仅 sensitive_types/counts，无原文。
  */
-import { useState } from "react";
-import { Table, Badge, Alert, Button, Modal, Input, Select } from "@hx/ui";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Table, Badge, Alert, Button, Modal, Input, Select, Tabs } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
 import { dlpUiCaps } from "../../auth/rbac";
 import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
+import { Pagination } from "../../components/Pagination";
 import {
   listPolicies,
   listAlerts,
+  listSessionLocks,
   getDlpStats,
   createPolicy,
   updatePolicy,
   deletePolicy,
   setPolicyEnabled,
   ackAlert,
+  unlockSessionLock,
+  getAlert,
+  getSessionLock,
+  getDlpNotifySettings,
+  updateDlpNotifySettings,
+  testDlpNotifySettings,
 } from "../../api/dlpApi";
+import { useDlpAlertNotify } from "../../state/DlpAlertNotifyContext";
 import { ApiError } from "../../api/errors";
-import type { DlpAlert, DlpPolicy, DlpStats } from "../../api/types";
+import type { DlpAlert, DlpNotifySettings, DlpPolicy, DlpSessionLock, DlpStats } from "../../api/types";
+
+const PAGE_SIZE = 20;
 
 type Level = "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY";
 
@@ -111,8 +123,76 @@ function alertMetaSummary(metadata: Record<string, unknown> | undefined): string
 
 interface DlpBundle {
   policies: DlpPolicy[];
-  alerts: DlpAlert[];
   stats: DlpStats;
+}
+
+const LOCK_SOURCE_LABEL: Record<string, string> = {
+  recent_message_dlp: "最近消息 DLP",
+  send_guard: "发送策略 DLP",
+};
+
+function buildPolicyMap(policies: DlpPolicy[] | undefined): Map<string, DlpPolicy> {
+  return new Map((policies ?? []).map((p) => [p.id, p]));
+}
+
+/** 命中规则：规则类型 · 规则名称；无 rule_ids 时回退 metadata 敏感类型。 */
+function formatRuleHitReason(
+  ruleIds: string[] | undefined,
+  policyById: Map<string, DlpPolicy>,
+  metadata?: Record<string, unknown>
+): string {
+  const ids = ruleIds?.length ? ruleIds : [];
+  if (ids.length) {
+    return ids
+      .map((id) => {
+        const policy = policyById.get(id);
+        if (policy) {
+          const typeLabel = RULE_TYPE_LABEL[policy.rule_type] ?? policy.rule_type;
+          return `${typeLabel} · ${policy.name}`;
+        }
+        return id;
+      })
+      .join("；");
+  }
+  const types = Array.isArray(metadata?.sensitive_types)
+    ? (metadata.sensitive_types as string[])
+    : [];
+  if (types.length) {
+    return `敏感类型 · ${types.join("、")}`;
+  }
+  return "—";
+}
+
+/** 锁定原因：触发的规则类型 + 规则名称；无 rule_ids 时回退 metadata / 来源。 */
+function formatLockReason(lock: DlpSessionLock, policyById: Map<string, DlpPolicy>): string {
+  const fromRules = formatRuleHitReason(lock.rule_ids, policyById, lock.metadata);
+  if (fromRules !== "—") return fromRules;
+  if (lock.lock_reason && lock.lock_reason !== "level1_lock") {
+    return lock.lock_reason;
+  }
+  return LOCK_SOURCE_LABEL[lock.lock_source] ?? lock.lock_reason ?? "—";
+}
+
+function formatAlertReason(alert: DlpAlert, policyById: Map<string, DlpPolicy>): string {
+  return formatRuleHitReason(alert.rule_ids, policyById, alert.metadata);
+}
+
+function metaDetailLines(metadata: Record<string, unknown> | undefined): string[] {
+  if (!metadata) return [];
+  const lines: string[] = [];
+  const types = Array.isArray(metadata.sensitive_types) ? (metadata.sensitive_types as string[]) : [];
+  if (types.length) lines.push(`敏感类型：${types.join(", ")}`);
+  if (metadata.counts && typeof metadata.counts === "object") {
+    lines.push(
+      `计数：${Object.entries(metadata.counts as Record<string, number>)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(" ")}`
+    );
+  }
+  if (typeof metadata.reason_code === "string") lines.push(`原因码：${metadata.reason_code}`);
+  if (typeof metadata.risk_hash === "string") lines.push(`风险 hash：${metadata.risk_hash.slice(0, 16)}…`);
+  if (typeof metadata.level === "string") lines.push(`等级：${metadata.level}`);
+  return lines;
 }
 
 function Stat({
@@ -145,23 +225,55 @@ function Stat({
 export function DlpPoliciesPage() {
   const { user, matrix } = useAuth();
   const caps = dlpUiCaps(matrix, user?.role ?? null);
+  const { refreshPendingCount } = useDlpAlertNotify();
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState("rules");
+  const [lockPage, setLockPage] = useState(1);
+  const [alertPage, setAlertPage] = useState(1);
+  const [lockStatus, setLockStatus] = useState<"locked" | "unlocked" | "all">("locked");
+  const [alertStatus, setAlertStatus] = useState<"open" | "acknowledged" | "all">("all");
+  const [detailLockId, setDetailLockId] = useState<string | null>(null);
+  const [detailAlertId, setDetailAlertId] = useState<string | null>(null);
+
   const { data, loading, error, reload } = useAsync<DlpBundle>(async () => {
-    const [policies, alerts, stats] = await Promise.all([
-      listPolicies(),
-      listAlerts(),
-      getDlpStats(),
-    ]);
-    return {
-      policies,
-      alerts,
-      stats,
-    };
+    const [policies, stats] = await Promise.all([listPolicies(), getDlpStats()]);
+    return { policies, stats };
   }, []);
+
+  const locksQuery = useAsync(
+    () => listSessionLocks({ page: lockPage, page_size: PAGE_SIZE, status: lockStatus }),
+    [lockPage, lockStatus, tab]
+  );
+
+  const alertsQuery = useAsync(
+    () => listAlerts({ page: alertPage, page_size: PAGE_SIZE, status: alertStatus }),
+    [alertPage, alertStatus, tab]
+  );
+
+  const lockDetail = useAsync(async () => {
+    if (!detailLockId) return null;
+    return getSessionLock(detailLockId);
+  }, [detailLockId]);
+
+  const alertDetail = useAsync(async () => {
+    if (!detailAlertId) return null;
+    return getAlert(detailAlertId);
+  }, [detailAlertId]);
 
   const [showCreate, setShowCreate] = useState(false);
   const [editing, setEditing] = useState<DlpPolicy | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = searchParams.get("tab");
+    if (t === "rules" || t === "locks" || t === "alerts" || t === "notify") setTab(t);
+  }, [searchParams]);
+
+  const notifyQuery = useAsync(
+    () => getDlpNotifySettings(),
+    [tab]
+  );
 
   async function runMutation(fn: () => Promise<unknown>) {
     setActionError(null);
@@ -183,6 +295,8 @@ export function DlpPoliciesPage() {
       setBusyId(null);
     }
   }
+
+  const policyById = buildPolicyMap(data?.policies);
 
   const policyCols: TableColumn<DlpPolicy>[] = [
     { key: "name", header: "规则名称" },
@@ -254,18 +368,9 @@ export function DlpPoliciesPage() {
       render: (r) => r.platform ?? "—",
     },
     {
-      key: "conversation_hash",
-      header: "会话 hash",
-      render: (r) => (r.conversation_hash ? `${r.conversation_hash.slice(0, 10)}…` : "—"),
-    },
-    {
-      key: "rule_ids",
-      header: "命中规则",
-      render: (r) =>
-        r.rule_ids?.length
-          ? r.rule_ids.map((id) => id.slice(0, 8)).join(", ") +
-            (r.rule_ids.some((id) => id.length > 8) ? "…" : "")
-          : "—",
+      key: "alert_reason",
+      header: "报警原因",
+      render: (r) => formatAlertReason(r, policyById),
     },
     {
       key: "metadata",
@@ -289,14 +394,94 @@ export function DlpPoliciesPage() {
     {
       key: "ops",
       header: "操作",
-      render: (r) =>
-        caps.canAckAlerts && r.status === "open" ? (
-          <Button variant="ghost" onClick={() => void runMutation(() => ackAlert(r.id))}>
-            确认
+      render: (r) => (
+        <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
+          <Button variant="ghost" onClick={() => setDetailAlertId(r.id)}>
+            详情
           </Button>
-        ) : (
-          <span className="hx-page-sub">—</span>
-        ),
+          {caps.canAckAlerts && r.status === "open" ? (
+            <Button variant="ghost" onClick={() => void runMutation(() => ackAlert(r.id).then(() => {
+              alertsQuery.reload();
+              void refreshPendingCount();
+            }))}>
+              确认
+            </Button>
+          ) : null}
+        </div>
+      ),
+    },
+  ];
+
+  const lockCols: TableColumn<DlpSessionLock>[] = [
+    {
+      key: "locked_at",
+      header: "触发时间",
+      render: (r) => new Date(r.locked_at).toLocaleString(),
+    },
+    {
+      key: "username",
+      header: "账号",
+      render: (r) => r.username ?? r.user_id.slice(0, 8) + "…",
+    },
+    {
+      key: "role",
+      header: "触发角色",
+      render: (r) => r.role ?? "—",
+    },
+    {
+      key: "platform",
+      header: "触发平台",
+      render: (r) => r.platform ?? "—",
+    },
+    {
+      key: "account_env_id",
+      header: "会话环境",
+      render: (r) => (r.account_env_id ? `${r.account_env_id.slice(0, 12)}…` : "—"),
+    },
+    {
+      key: "lock_reason",
+      header: "锁定原因",
+      render: (r) => formatLockReason(r, policyById),
+    },
+    {
+      key: "lock_source",
+      header: "来源",
+      render: (r) => LOCK_SOURCE_LABEL[r.lock_source] ?? r.lock_source,
+    },
+    {
+      key: "status",
+      header: "状态",
+      render: (r) => (
+        <Badge tone={r.status === "locked" ? "danger" : "success"}>
+          {r.status === "locked" ? "锁定中" : "已解除"}
+        </Badge>
+      ),
+    },
+    {
+      key: "ops",
+      header: "操作",
+      render: (r) => (
+        <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
+          <Button variant="ghost" onClick={() => setDetailLockId(r.id)}>
+            详情
+          </Button>
+          {caps.canManagePolicies && r.status === "locked" ? (
+            <Button
+              variant="ghost"
+              onClick={() =>
+                void runMutation(() =>
+                  unlockSessionLock(r.id).then(() => {
+                    locksQuery.reload();
+                    reload();
+                  })
+                )
+              }
+            >
+              解除锁定
+            </Button>
+          ) : null}
+        </div>
+      ),
     },
   ];
 
@@ -393,28 +578,189 @@ export function DlpPoliciesPage() {
               </div>
             ) : null}
 
-            <div style={{ fontWeight: 600, margin: "var(--hx-space-3) 0 var(--hx-space-2)" }}>
-              规则（{bundle.policies.length} 条）
-            </div>
-            {bundle.policies.length ? (
-              <Table columns={policyCols} rows={bundle.policies} rowKey={(r) => r.id} />
-            ) : (
-              <Alert tone="info">
-                暂无规则。可新建关键词/敏感类型/正则规则，或依赖桌面端内置 fallback。
-              </Alert>
-            )}
+            <Tabs
+              value={tab}
+              onChange={setTab}
+              items={[
+                { key: "rules", label: "规则配置" },
+                { key: "locks", label: "锁定会话" },
+                { key: "alerts", label: "报警记录" },
+                ...(caps.canManagePolicies ? [{ key: "notify", label: "报警推送" }] : []),
+              ]}
+            />
 
-            <div style={{ fontWeight: 600, margin: "var(--hx-space-4) 0 var(--hx-space-2)" }}>
-              报警（metadata-only · 无原文）
-            </div>
-            {bundle.alerts.length ? (
-              <Table columns={alertCols} rows={bundle.alerts} rowKey={(r) => r.id} />
-            ) : (
-              <Alert tone="info">暂无报警。</Alert>
-            )}
+            {tab === "rules" ? (
+              <>
+                <div style={{ fontWeight: 600, margin: "var(--hx-space-3) 0 var(--hx-space-2)" }}>
+                  规则（{bundle.policies.length} 条）
+                </div>
+                {bundle.policies.length ? (
+                  <Table columns={policyCols} rows={bundle.policies} rowKey={(r) => r.id} />
+                ) : (
+                  <Alert tone="info">
+                    暂无规则。可新建关键词/敏感类型/正则规则，或依赖桌面端内置 fallback。
+                  </Alert>
+                )}
+              </>
+            ) : null}
+
+            {tab === "locks" ? (
+              <>
+                <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
+                  <Select
+                    label="状态"
+                    options={[
+                      { value: "locked", label: "锁定中" },
+                      { value: "unlocked", label: "已解除" },
+                      { value: "all", label: "全部" },
+                    ]}
+                    value={lockStatus}
+                    onChange={(e) => {
+                      setLockPage(1);
+                      setLockStatus(e.target.value as "locked" | "unlocked" | "all");
+                    }}
+                  />
+                  <Button variant="ghost" onClick={() => void locksQuery.reload()}>
+                    刷新
+                  </Button>
+                </div>
+                <AsyncView
+                  loading={locksQuery.loading}
+                  error={locksQuery.error}
+                  data={locksQuery.data}
+                  onRetry={locksQuery.reload}
+                  isEmpty={(p) => !p.data.length}
+                  emptyTitle="暂无锁定会话"
+                >
+                  {(page) => (
+                    <>
+                      <Table columns={lockCols} rows={page.data} rowKey={(r) => r.id} />
+                      <Pagination
+                        currentPage={lockPage}
+                        totalLabel={page.pagination.filtered_total}
+                        hasPrevious={lockPage > 1}
+                        hasNext={lockPage * PAGE_SIZE < page.pagination.filtered_total}
+                        onPrevious={() => setLockPage((p) => Math.max(1, p - 1))}
+                        onNext={() => setLockPage((p) => p + 1)}
+                      />
+                    </>
+                  )}
+                </AsyncView>
+              </>
+            ) : null}
+
+            {tab === "alerts" ? (
+              <>
+                <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
+                  <Select
+                    label="状态"
+                    options={[
+                      { value: "all", label: "全部" },
+                      { value: "open", label: "待处理" },
+                      { value: "acknowledged", label: "已处理" },
+                    ]}
+                    value={alertStatus}
+                    onChange={(e) => {
+                      setAlertPage(1);
+                      setAlertStatus(e.target.value as "open" | "acknowledged" | "all");
+                    }}
+                  />
+                  <Button variant="ghost" onClick={() => void alertsQuery.reload()}>
+                    刷新
+                  </Button>
+                </div>
+                <AsyncView
+                  loading={alertsQuery.loading}
+                  error={alertsQuery.error}
+                  data={alertsQuery.data}
+                  onRetry={alertsQuery.reload}
+                  isEmpty={(p) => !p.data.length}
+                  emptyTitle="暂无报警"
+                >
+                  {(page) => (
+                    <>
+                      <Table columns={alertCols} rows={page.data} rowKey={(r) => r.id} />
+                      <Pagination
+                        currentPage={alertPage}
+                        totalLabel={page.pagination.filtered_total}
+                        hasPrevious={alertPage > 1}
+                        hasNext={alertPage * PAGE_SIZE < page.pagination.filtered_total}
+                        onPrevious={() => setAlertPage((p) => Math.max(1, p - 1))}
+                        onNext={() => setAlertPage((p) => p + 1)}
+                      />
+                    </>
+                  )}
+                </AsyncView>
+              </>
+            ) : null}
+
+            {tab === "notify" && caps.canManagePolicies ? (
+              <AsyncView
+                loading={notifyQuery.loading}
+                error={notifyQuery.error}
+                data={notifyQuery.data}
+                onRetry={notifyQuery.reload}
+              >
+                {(settings) => (
+                  <DlpNotifySettingsPanel
+                    settings={settings}
+                    onSaved={() => void notifyQuery.reload()}
+                    onError={setActionError}
+                  />
+                )}
+              </AsyncView>
+            ) : null}
           </>
         )}
       </AsyncView>
+
+      {detailLockId ? (
+        <Modal open title="锁定会话详情" onClose={() => setDetailLockId(null)}>
+          <AsyncView loading={lockDetail.loading} error={lockDetail.error} data={lockDetail.data} onRetry={lockDetail.reload}>
+            {(lock) => (
+              <div className="hx-stack">
+                <div>账号：{lock.username ?? lock.user_id}</div>
+                <div>角色：{lock.role ?? "—"}</div>
+                <div>平台：{lock.platform ?? "—"}</div>
+                <div>会话环境：{lock.account_env_id ?? "—"}</div>
+                <div>来源：{LOCK_SOURCE_LABEL[lock.lock_source] ?? lock.lock_source}</div>
+                <div>锁定原因：{formatLockReason(lock, policyById)}</div>
+                <div>触发时间：{new Date(lock.locked_at).toLocaleString()}</div>
+                <div>状态：{lock.status === "locked" ? "锁定中" : "已解除"}</div>
+                {lock.unlocked_at ? <div>解除时间：{new Date(lock.unlocked_at).toLocaleString()}</div> : null}
+                {metaDetailLines(lock.metadata).map((line) => (
+                  <div key={line} className="hx-page-sub">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
+          </AsyncView>
+        </Modal>
+      ) : null}
+
+      {detailAlertId ? (
+        <Modal open title="报警详情" onClose={() => setDetailAlertId(null)}>
+          <AsyncView loading={alertDetail.loading} error={alertDetail.error} data={alertDetail.data} onRetry={alertDetail.reload}>
+            {(alert) => (
+              <div className="hx-stack">
+                <div>时间：{new Date(alert.created_at).toLocaleString()}</div>
+                <div>角色：{alert.role ?? "—"}</div>
+                <div>平台：{alert.platform ?? "—"}</div>
+                <div>报警原因：{formatAlertReason(alert, policyById)}</div>
+                <div>动作：{alert.action_taken ?? "—"}</div>
+                <div>严重度：{alert.severity}</div>
+                <div>状态：{alert.status === "open" ? "待处理" : "已处理"}</div>
+                {metaDetailLines(alert.metadata).map((line) => (
+                  <div key={line} className="hx-page-sub">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
+          </AsyncView>
+        </Modal>
+      ) : null}
 
       {showCreate && caps.canManagePolicies && (
         <PolicyFormModal
@@ -641,5 +987,177 @@ function PolicyFormModal({
         {err && <Alert tone="danger">{err}</Alert>}
       </div>
     </Modal>
+  );
+}
+
+const DEFAULT_NOTIFY_TEXT =
+  "[HX DLP] 账号 {{username}}（{{role}}）于 {{time}} 触发报警\n原因：{{reason}}\n平台：{{platform}}";
+
+/** Telegram 推送模板变量说明（与后端 DLP_NOTIFY_TEMPLATE_VARS 一致） */
+const DLP_NOTIFY_TEMPLATE_VAR_HINTS: Record<string, string> = {
+  username: "触发账号用户名",
+  role: "触发角色（如 Admin / Manager / Agent）",
+  platform: "触发平台（如 whatsapp / telegram）",
+  time: "触发时间（本地格式）",
+  reason: "报警原因（规则类型 · 规则名称）",
+  severity: "严重度（如 critical / high）",
+  action: "执行动作（如 lock_chat / alert_only）",
+  sensitive_types: "命中的敏感类型列表",
+  counts: "各敏感类型的命中次数",
+  alert_id: "报警记录 ID",
+  kind: "事件类型（DLP 报警 / 会话锁定）"
+};
+
+function DlpNotifySettingsPanel({
+  settings,
+  onSaved,
+  onError
+}: {
+  settings: DlpNotifySettings;
+  onSaved: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [enabled, setEnabled] = useState(settings.enabled);
+  const [endpointUrl, setEndpointUrl] = useState(settings.endpoint_url);
+  const [chatId, setChatId] = useState(String(settings.request_body.chat_id ?? ""));
+  const [textTemplate, setTextTemplate] = useState(
+    typeof settings.request_body.text === "string" ? settings.request_body.text : DEFAULT_NOTIFY_TEXT
+  );
+  const [requestBodyJson, setRequestBodyJson] = useState(
+    JSON.stringify({ chat_id: settings.request_body.chat_id ?? "", text: settings.request_body.text ?? DEFAULT_NOTIFY_TEXT }, null, 2)
+  );
+  const [botToken, setBotToken] = useState("");
+  const [advancedJson, setAdvancedJson] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
+  const [savedHint, setSavedHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEnabled(settings.enabled);
+    setEndpointUrl(settings.endpoint_url);
+    setChatId(String(settings.request_body.chat_id ?? ""));
+    setTextTemplate(
+      typeof settings.request_body.text === "string" ? settings.request_body.text : DEFAULT_NOTIFY_TEXT
+    );
+    setRequestBodyJson(JSON.stringify(settings.request_body, null, 2));
+  }, [settings]);
+
+  async function handleSave() {
+    setBusy(true);
+    setSavedHint(null);
+    onError(null);
+    try {
+      let requestBody: Record<string, unknown>;
+      if (advancedJson) {
+        requestBody = JSON.parse(requestBodyJson) as Record<string, unknown>;
+      } else {
+        requestBody = { chat_id: chatId, text: textTemplate };
+      }
+      await updateDlpNotifySettings({
+        enabled,
+        endpoint_url: endpointUrl,
+        ...(botToken.trim() ? { bot_token: botToken.trim() } : {}),
+        request_body: requestBody
+      });
+      setBotToken("");
+      setSavedHint("已保存");
+      onSaved();
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : "保存失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTest() {
+    setTestBusy(true);
+    onError(null);
+    try {
+      await testDlpNotifySettings();
+      setSavedHint("测试消息已发送（使用已保存的配置）");
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : "测试发送失败，请先保存配置并检查 API 与 chat_id");
+    } finally {
+      setTestBusy(false);
+    }
+  }
+
+  return (
+    <div className="hx-stack" style={{ marginTop: "var(--hx-space-3)", maxWidth: 720 }}>
+      <Alert tone="info">
+        报警或会话锁定触发后，可向 Telegram 频道推送通知。支持配置完整 API URL 与 JSON 请求体；文本字段可使用以下模板变量：
+      </Alert>
+      <ul className="hx-page-sub" style={{ margin: 0, paddingLeft: "1.25rem", lineHeight: 1.7 }}>
+        {(settings.template_variables.length
+          ? settings.template_variables
+          : Object.keys(DLP_NOTIFY_TEMPLATE_VAR_HINTS)
+        ).map((v) => (
+          <li key={v}>
+            <code>{`{{${v}}}`}</code>
+            {DLP_NOTIFY_TEMPLATE_VAR_HINTS[v] ? ` — ${DLP_NOTIFY_TEMPLATE_VAR_HINTS[v]}` : ""}
+          </li>
+        ))}
+      </ul>
+      <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        启用 Telegram 报警频道推送
+      </label>
+      <Input
+        label="API 地址（完整 URL）"
+        value={endpointUrl}
+        onChange={(e) => setEndpointUrl(e.target.value)}
+        placeholder="https://api.telegram.org/bot<token>/sendMessage"
+      />
+      <Input
+        label="Bot Token（可选，留空则使用 URL 中的 token；已配置时不回显）"
+        type="password"
+        value={botToken}
+        onChange={(e) => setBotToken(e.target.value)}
+        placeholder={settings.bot_token_configured ? "已配置，输入新值可覆盖" : "8977396461:AAH..."}
+      />
+      <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+        <input type="checkbox" checked={advancedJson} onChange={(e) => setAdvancedJson(e.target.checked)} />
+        高级：直接编辑完整 JSON 请求体
+      </label>
+      {advancedJson ? (
+        <label className="hx-stack" style={{ gap: "var(--hx-space-1)" }}>
+          <span>请求体 JSON</span>
+          <textarea
+            className="hx-input"
+            rows={8}
+            value={requestBodyJson}
+            onChange={(e) => setRequestBodyJson(e.target.value)}
+            style={{ fontFamily: "monospace", fontSize: "var(--hx-fs-12)" }}
+          />
+        </label>
+      ) : (
+        <>
+          <Input
+            label="chat_id"
+            value={chatId}
+            onChange={(e) => setChatId(e.target.value)}
+            placeholder="7353796027"
+          />
+          <label className="hx-stack" style={{ gap: "var(--hx-space-1)" }}>
+            <span>消息模板（text）</span>
+            <textarea
+              className="hx-input"
+              rows={5}
+              value={textTemplate}
+              onChange={(e) => setTextTemplate(e.target.value)}
+            />
+          </label>
+        </>
+      )}
+      <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+        <Button variant="primary" disabled={busy} onClick={() => void handleSave()}>
+          保存配置
+        </Button>
+        <Button variant="ghost" disabled={testBusy} onClick={() => void handleTest()}>
+          发送测试消息
+        </Button>
+      </div>
+      {savedHint ? <Alert tone="success">{savedHint}</Alert> : null}
+    </div>
   );
 }

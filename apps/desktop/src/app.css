@@ -104,6 +104,51 @@ html, body, #root { height: 100%; margin: 0; }
   padding: 4px var(--hx-space-2);
   font-family: inherit;
   cursor: pointer;
+  position: relative;
+  z-index: 10070;
+}
+.hx-dlp-lock-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 40px;
+  bottom: 0;
+  z-index: 10050;
+  background: var(--hx-bg-space-900);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--hx-space-6);
+  pointer-events: auto;
+}
+.hx-shell-wrap--dlp-locked .hx-shell {
+  pointer-events: none;
+  user-select: none;
+}
+.hx-dlp-lock-overlay__panel {
+  max-width: 480px;
+  width: 100%;
+  padding: var(--hx-space-5);
+  border-radius: var(--hx-radius-lg);
+  border: 1px solid rgba(217, 76, 97, 0.45);
+  background: var(--hx-bg-space-800);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.hx-dlp-lock-overlay__title {
+  font-size: var(--hx-fs-18);
+  font-weight: 600;
+  color: #ffd7dd;
+  margin-bottom: var(--hx-space-2);
+}
+.hx-dlp-lock-overlay__desc {
+  margin: 0 0 var(--hx-space-3);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: var(--hx-fs-14);
+  line-height: 1.5;
+}
+.hx-shell-wrap--dlp-locked .hx-authbar {
+  position: relative;
+  z-index: 10060;
 }
 .hx-authbar .hx-translation-settings-badge,
 .hx-authbar .hx-translation-latency {

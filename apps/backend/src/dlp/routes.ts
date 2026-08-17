@@ -5,6 +5,14 @@ import { encryptJson, decryptJson, hashForLookup } from "../common/utils/encrypt
 import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
+import { sessionLockDedupKey, toSessionLockDto, upsertSessionLock } from "./session-locks.js";
+import { dispatchDlpAlertNotification, testDlpTelegramNotify } from "./alert-notify.js";
+import {
+  dlpNotifySettingsDto,
+  mergeDlpNotifySettings,
+  readDlpNotifySettings,
+  saveDlpNotifySettings
+} from "./notify-settings.js";
 
 /*
  * M3.11 DLP API。conditions/action_config/metadata 加密存储；hash 用 HMAC；绝不存原文。
@@ -81,6 +89,57 @@ const alertSchema = z.object({
   counts: z.record(z.number()).default({}),
   reason_code: z.string().optional()
 });
+
+const pageQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(["locked", "unlocked", "all"]).default("all")
+});
+
+const alertPageQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(["open", "acknowledged", "all"]).default("all")
+});
+
+const lockCreateSchema = z.object({
+  lock_source: z.enum(["recent_message_dlp", "send_guard"]),
+  platform: z.string().default("whatsapp"),
+  account_env_id: z.string().optional(),
+  conversation_fingerprint_hash: z.string().optional(),
+  rule_ids: z.array(z.string()).default([]),
+  lock_reason: z.string().optional(),
+  dedup_key: z.string().optional(),
+  alert_id: z.string().optional(),
+  sensitive_types: z.array(z.string()).default([]),
+  counts: z.record(z.number()).default({}),
+  reason_code: z.string().optional(),
+  risk_hash: z.string().optional()
+});
+
+const unlockSchema = z.object({
+  reason: z.string().max(256).optional()
+});
+
+const notifySettingsPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  endpoint_url: z.string().max(512).optional(),
+  bot_token: z.string().max(256).optional(),
+  clear_bot_token: z.boolean().optional(),
+  request_body: z.record(z.unknown()).optional()
+});
+
+function toAlertDto(r: {
+  id: string; severity: string; status: string; source: string | null; userId: string | null; role: string | null;
+  platform: string | null; conversationHash: string | null; ruleIds: string | null; actionTaken: string | null;
+  metadataEncrypted: string; acknowledgedBy: string | null; acknowledgedAt: Date | null; createdAt: Date;
+}): Record<string, unknown> {
+  return {
+    id: r.id, severity: r.severity, status: r.status, source: r.source, user_id: r.userId, role: r.role, platform: r.platform,
+    conversation_hash: r.conversationHash, rule_ids: r.ruleIds ? JSON.parse(r.ruleIds) : [], action_taken: r.actionTaken,
+    metadata: decryptJson(r.metadataEncrypted), acknowledged_by: r.acknowledgedBy, acknowledged_at: r.acknowledgedAt, created_at: r.createdAt
+  };
+}
 
 export async function dlpRoutes(app: FastifyInstance): Promise<void> {
   const prisma = getPrisma();
@@ -286,18 +345,72 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         }
       });
     }
+    if (resolvedLevel === "LEVEL_1_LOCK_CHAT") {
+      const me = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
+      await upsertSessionLock({
+        prisma,
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        username: me?.username ?? null,
+        role: u.role,
+        platform: a.platform,
+        conversationFingerprintHash: a.conversation_fingerprint_hash ?? null,
+        lockSource: a.source === "desktop_send_guard" ? "send_guard" : "send_guard",
+        ruleIds: a.rule_ids,
+        lockReason: a.reason_code ?? a.action_taken ?? "level1_lock",
+        metadata: { sensitive_types: a.sensitive_types, counts: a.counts, risk_hash: a.risk_hash ?? null, level: resolvedLevel },
+        dedupKey: sessionLockDedupKey(u.sub),
+        alertId: created.id
+      });
+    }
+    const alertUser = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
+    void dispatchDlpAlertNotification(prisma, {
+      tenantId: u.tenant_id,
+      eventId: created.id,
+      kind: "alert",
+      username: alertUser?.username ?? null,
+      role: u.role,
+      platform: a.platform,
+      severity: a.severity,
+      ruleIds: a.rule_ids,
+      sensitiveTypes: a.sensitive_types,
+      counts: a.counts,
+      actionTaken: a.action_taken ?? null,
+      createdAt: created.createdAt
+    }).catch(() => undefined);
     return reply.status(201).send({ ok: true, data: { id: created.id, deduped: false } });
   });
 
   app.get("/dlp/alerts", { preHandler: [requireAuth, requirePermission("DLP_ALERT_READ")] }, async (req, reply) => {
+    const parsed = alertPageQuerySchema.safeParse(req.query);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
-    const rows = await prisma.dlpAlert.findMany({ where: { tenantId: u.tenant_id }, orderBy: { createdAt: "desc" }, take: 200 });
-    const data = rows.map((r) => ({
-      id: r.id, severity: r.severity, status: r.status, source: r.source, role: r.role, platform: r.platform,
-      conversation_hash: r.conversationHash, rule_ids: r.ruleIds ? JSON.parse(r.ruleIds) : [], action_taken: r.actionTaken,
-      metadata: decryptJson(r.metadataEncrypted), acknowledged_by: r.acknowledgedBy, acknowledged_at: r.acknowledgedAt, created_at: r.createdAt
-    }));
-    return reply.send({ ok: true, data });
+    const q = parsed.data;
+    const where = {
+      tenantId: u.tenant_id,
+      ...(q.status === "all" ? {} : { status: q.status })
+    };
+    const [total, rows] = await Promise.all([
+      prisma.dlpAlert.count({ where }),
+      prisma.dlpAlert.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (q.page - 1) * q.page_size,
+        take: q.page_size
+      })
+    ]);
+    return reply.send({
+      ok: true,
+      data: rows.map((r) => toAlertDto(r)),
+      pagination: { page: q.page, page_size: q.page_size, returned: rows.length, filtered_total: total }
+    });
+  });
+
+  app.get<{ Params: { id: string } }>("/dlp/alerts/:id", { preHandler: [requireAuth, requirePermission("DLP_ALERT_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const row = await prisma.dlpAlert.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!row) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    return reply.send({ ok: true, data: toAlertDto(row) });
   });
 
   app.post<{ Params: { id: string } }>("/dlp/alerts/:id/ack", { preHandler: [requireAuth, requirePermission("DLP_ALERT_ACK")] }, async (req, reply) => {
@@ -360,5 +473,216 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         no_chat_text_logged: true
       }
     });
+  });
+
+  // ── Session locks（一级 DLP 锁定会话）──
+  app.post("/dlp/locks", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = lockCreateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const body = parsed.data;
+    const me = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
+    const { row, created: lockCreated } = await upsertSessionLock({
+      prisma,
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      username: me?.username ?? null,
+      role: u.role,
+      platform: body.platform,
+      accountEnvId: body.account_env_id ?? null,
+      conversationFingerprintHash: body.conversation_fingerprint_hash ?? null,
+      lockSource: body.lock_source,
+      ruleIds: body.rule_ids,
+      lockReason: body.lock_reason ?? body.reason_code ?? "level1_lock",
+      metadata: {
+        sensitive_types: body.sensitive_types,
+        counts: body.counts,
+        risk_hash: body.risk_hash ?? null,
+        reason_code: body.reason_code ?? null
+      },
+      dedupKey: body.dedup_key ?? sessionLockDedupKey(u.sub),
+      alertId: body.alert_id ?? null
+    });
+    if (lockCreated && !body.alert_id) {
+      const lockMeta = {
+        sensitive_types: body.sensitive_types,
+        counts: body.counts,
+        reason_code: body.reason_code ?? null,
+        level: "LEVEL_1_LOCK_CHAT",
+        risk_hash: body.risk_hash ?? null,
+        no_chat_text_logged: true,
+        no_sensitive_value_logged: true
+      };
+      const alertRow = await prisma.dlpAlert.create({
+        data: {
+          tenantId: u.tenant_id,
+          severity: "critical",
+          status: "open",
+          source: body.lock_source,
+          userId: u.sub,
+          role: u.role,
+          platform: body.platform,
+          conversationHash: body.conversation_fingerprint_hash
+            ? hashForLookup(body.conversation_fingerprint_hash)
+            : null,
+          ruleIds: JSON.stringify(body.rule_ids),
+          actionTaken: "lock_chat",
+          metadataEncrypted: encryptJson(lockMeta),
+          dedupKey: body.dedup_key ?? null
+        }
+      });
+      await prisma.dlpSessionLock.update({
+        where: { id: row.id },
+        data: { alertId: alertRow.id }
+      });
+      void dispatchDlpAlertNotification(prisma, {
+        tenantId: u.tenant_id,
+        eventId: alertRow.id,
+        kind: "lock",
+        username: me?.username ?? null,
+        role: u.role,
+        platform: body.platform,
+        severity: "critical",
+        ruleIds: body.rule_ids,
+        sensitiveTypes: body.sensitive_types,
+        counts: body.counts,
+        actionTaken: "lock_chat",
+        createdAt: alertRow.createdAt
+      }).catch(() => undefined);
+    }
+    return reply.status(201).send({ ok: true, data: toSessionLockDto(row) });
+  });
+
+  app.get("/dlp/locks", { preHandler: [requireAuth, requirePermission("DLP_ALERT_READ")] }, async (req, reply) => {
+    const parsed = pageQuerySchema.safeParse(req.query);
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const q = parsed.data;
+    const where = {
+      tenantId: u.tenant_id,
+      ...(q.status === "all" ? {} : { status: q.status })
+    };
+    const [total, rows] = await Promise.all([
+      prisma.dlpSessionLock.count({ where }),
+      prisma.dlpSessionLock.findMany({
+        where,
+        orderBy: { lockedAt: "desc" },
+        skip: (q.page - 1) * q.page_size,
+        take: q.page_size
+      })
+    ]);
+    return reply.send({
+      ok: true,
+      data: rows.map((r) => toSessionLockDto(r)),
+      pagination: { page: q.page, page_size: q.page_size, returned: rows.length, filtered_total: total }
+    });
+  });
+
+  app.get("/dlp/locks/active", { preHandler: [requireAuth] }, async (req, reply) => {
+    const u = req.user!;
+    const since = new Date(Date.now() - 10 * 60_000);
+    const [locked, recentlyUnlocked] = await Promise.all([
+      prisma.dlpSessionLock.findMany({
+        where: { tenantId: u.tenant_id, userId: u.sub, status: "locked" },
+        orderBy: { lockedAt: "desc" },
+        take: 20
+      }),
+      prisma.dlpSessionLock.findMany({
+        where: { tenantId: u.tenant_id, userId: u.sub, status: "unlocked", unlockedAt: { gte: since } },
+        orderBy: { unlockedAt: "desc" },
+        take: 20
+      })
+    ]);
+    return reply.send({
+      ok: true,
+      data: {
+        locked: locked.map((r) => toSessionLockDto(r)),
+        recently_unlocked: recentlyUnlocked.map((r) => toSessionLockDto(r))
+      }
+    });
+  });
+
+  app.get<{ Params: { id: string } }>("/dlp/locks/:id", { preHandler: [requireAuth, requirePermission("DLP_ALERT_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const row = await prisma.dlpSessionLock.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!row) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    return reply.send({ ok: true, data: toSessionLockDto(row) });
+  });
+
+  app.post<{ Params: { id: string } }>("/dlp/locks/:id/unlock", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
+    const parsed = unlockSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const existing = await prisma.dlpSessionLock.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
+    if (!existing) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    if (existing.status === "unlocked") {
+      return reply.send({ ok: true, data: toSessionLockDto(existing) });
+    }
+    const now = new Date();
+    const unlockReason = parsed.data.reason ?? "admin_unlock";
+    await prisma.dlpSessionLock.updateMany({
+      where: { tenantId: u.tenant_id, userId: existing.userId, status: "locked" },
+      data: {
+        status: "unlocked",
+        unlockedAt: now,
+        unlockedBy: u.sub,
+        unlockReason
+      }
+    });
+    const updated = await prisma.dlpSessionLock.findFirst({ where: { id: existing.id, tenantId: u.tenant_id } });
+    if (!updated) {
+      return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
+    }
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_SESSION_UNLOCK",
+      reasonCode: "DLP_SESSION_UNLOCK",
+      resourceType: "dlp_session_lock",
+      resourceId: existing.id,
+      metadata: { success: true, target_user_id: existing.userId, platform: existing.platform, bulk_unlock: true },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({ ok: true, data: toSessionLockDto(updated) });
+  });
+
+  // ── DLP 报警推送（Telegram 等）──
+  app.get("/dlp/notify-settings", { preHandler: [requireAuth, requirePermission("DLP_POLICY_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const settings = await readDlpNotifySettings(prisma, u.tenant_id);
+    return reply.send({ ok: true, data: dlpNotifySettingsDto(settings) });
+  });
+
+  app.patch("/dlp/notify-settings", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
+    const parsed = notifySettingsPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const current = await readDlpNotifySettings(prisma, u.tenant_id);
+    const next = mergeDlpNotifySettings(current, parsed.data);
+    await saveDlpNotifySettings(prisma, u.tenant_id, u.sub, next);
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_NOTIFY_SETTINGS_UPDATE",
+      reasonCode: "DLP_NOTIFY_SETTINGS_UPDATE",
+      resourceType: "system_setting",
+      resourceId: "dlp.telegram_notify",
+      metadata: { success: true, enabled: next.enabled },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({ ok: true, data: dlpNotifySettingsDto(next) });
+  });
+
+  app.post("/dlp/notify-settings/test", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
+    const u = req.user!;
+    const result = await testDlpTelegramNotify(prisma, u.tenant_id);
+    if (!result.ok) {
+      return reply.status(502).send({ ok: false, error: result.error ?? "notify_test_failed", reqId: req.id });
+    }
+    return reply.send({ ok: true, data: { sent: true } });
   });
 }

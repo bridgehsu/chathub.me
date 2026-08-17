@@ -1,6 +1,7 @@
 import { Gallery } from "@hx/ui";
 import { BrowserRouter } from "react-router-dom";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
+import { DlpAlertNotifyProvider, DlpAlertToastHost } from "../state/DlpAlertNotifyContext";
 import { AdminShell } from "../shell/AdminShell";
 import { LoginPage } from "../components/LoginPage";
 import { AdminThemeSwitcher } from "../components/AdminThemeSwitcher";
@@ -27,8 +28,11 @@ export function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <Gate />
-        <AdminThemeSwitcher />
+        <DlpAlertNotifyProvider>
+          <Gate />
+          <DlpAlertToastHost />
+          <AdminThemeSwitcher />
+        </DlpAlertNotifyProvider>
       </AuthProvider>
     </BrowserRouter>
   );

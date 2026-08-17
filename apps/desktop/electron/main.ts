@@ -99,6 +99,7 @@ import {
   tgEnableRecentDlp,
   tgDisableRecentDlp,
   tgUnlockRecentDlp,
+  tgRestoreRecentDlpLock,
   tgRecentDlpStatus,
   tgDrainRecentDlpEvents,
   tgRecentDlpDiag,
@@ -151,6 +152,8 @@ import {
 } from "./active-conversation.js";
 import {
   buildSendGuardEnableInjection,
+  buildSendGuardPolicyUnlockInjection,
+  buildSendGuardPolicyRestoreLockInjection,
   buildSendGuardDisableInjection,
   buildSendGuardStatusInjection,
   buildSendGuardDiagInjection,
@@ -174,7 +177,8 @@ import {
   buildRecentDlpDiagInjection,
   buildRecentDlpScanInjection,
   buildRecentDlpDrainInjection,
-  buildRecentDlpUnlockInjection
+  buildRecentDlpUnlockInjection,
+  buildRecentDlpRestoreLockInjection
 } from "./recent-message-dlp.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
 import {
@@ -1595,6 +1599,260 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     return true;
   } catch (e) {
     diagLog("backend_policy_alert_post_error", { error: String(e) });
+    return false;
+  }
+}
+
+type DlpActiveLocksSnapshot = {
+  locked: Array<{ id?: string; dedup_key?: string | null }>;
+  recently_unlocked: Array<{ id?: string; dedup_key?: string | null }>;
+};
+
+let dlpActiveLocksCache: { at: number; data: DlpActiveLocksSnapshot | null } = { at: 0, data: null };
+const appliedRemoteUnlockIds = new Set<string>();
+let sessionLockBackendPosted = false;
+let runDlpSessionLockSync: (() => Promise<void>) | null = null;
+
+function invalidateDlpActiveLocksCache(): void {
+  dlpActiveLocksCache = { at: 0, data: null };
+}
+
+async function fetchDlpActiveLocks(force = false): Promise<DlpActiveLocksSnapshot | null> {
+  const now = Date.now();
+  if (!force && dlpActiveLocksCache.data && now - dlpActiveLocksCache.at < 1500) {
+    return dlpActiveLocksCache.data;
+  }
+  const token = await backendPolicyAccessToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(`${backendBaseUrl()}/dlp/locks/active`, {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { data?: DlpActiveLocksSnapshot };
+    const data: DlpActiveLocksSnapshot = {
+      locked: Array.isArray(body.data?.locked) ? body.data!.locked : [],
+      recently_unlocked: Array.isArray(body.data?.recently_unlocked) ? body.data!.recently_unlocked : []
+    };
+    dlpActiveLocksCache = { at: now, data };
+    if (data.locked.length > 0) sessionLockBackendPosted = true;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function shouldSuppressBackendDlpLock(active: DlpActiveLocksSnapshot | null): boolean {
+  if (active?.locked.length) return true;
+  return false;
+}
+
+async function readLocalSessionLockStateGlobal(): Promise<boolean> {
+  if (waView && !waView.webContents.isDestroyed()) {
+    try {
+      const rd = (await waView.webContents.executeJavaScript(buildRecentDlpStatusInjection(), true)) as {
+        locked?: boolean;
+      };
+      if (rd?.locked) return true;
+    } catch {
+      /* WA 未就绪 */
+    }
+    try {
+      const sg = (await waView.webContents.executeJavaScript(buildSendGuardStatusInjection(), true)) as {
+        policy_locked?: boolean;
+      };
+      if (sg?.policy_locked) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    const tgRd = (await tgRecentDlpStatus()) as { locked?: boolean };
+    if (tgRd?.locked) return true;
+  } catch {
+    /* TG 未打开 */
+  }
+  return false;
+}
+
+type SessionLockSyncDeps = {
+  execWA: (code: string) => Promise<unknown>;
+  tgUnlockRecentDlp: (opts?: { role?: string }) => Promise<unknown>;
+  tgRestoreRecentDlpLock: () => Promise<unknown>;
+  tgDrainRecentDlpEvents: () => Promise<unknown>;
+  readLocalLockState: () => Promise<{ waRecentLocked: boolean; waPolicyLocked: boolean; tgRecentLocked: boolean }>;
+};
+
+async function applyRemoteLockFromDesktop(deps: SessionLockSyncDeps): Promise<boolean> {
+  try {
+    await deps.execWA(buildRecentDlpRestoreLockInjection());
+  } catch {
+    /* ignore */
+  }
+  try {
+    await deps.execWA(buildSendGuardPolicyRestoreLockInjection());
+  } catch {
+    /* ignore */
+  }
+  try {
+    await deps.tgRestoreRecentDlpLock();
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+async function applyRemoteUnlockFromDesktop(
+  deps: Pick<SessionLockSyncDeps, "execWA" | "tgUnlockRecentDlp" | "tgDrainRecentDlpEvents">
+): Promise<{ ok: boolean; applied?: boolean; count?: number; reason?: string }> {
+  const token = await backendPolicyAccessToken();
+  if (!token) return { ok: false, reason: "no_token" };
+  try {
+    const active = await fetchDlpActiveLocks(true);
+    const unlocked = (active?.recently_unlocked ?? []).filter(
+      (row): row is { id: string } => typeof row.id === "string" && !appliedRemoteUnlockIds.has(row.id)
+    );
+    if (!unlocked.length) return { ok: true, applied: false };
+    try {
+      await deps.execWA(buildRecentDlpUnlockInjection({ role: "Admin" }));
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deps.execWA(buildSendGuardPolicyUnlockInjection());
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deps.tgUnlockRecentDlp({ role: "Admin" });
+    } catch {
+      /* ignore */
+    }
+    for (const row of unlocked) {
+      appliedRemoteUnlockIds.add(row.id);
+    }
+    if (appliedRemoteUnlockIds.size > 200) {
+      appliedRemoteUnlockIds.clear();
+      for (const row of unlocked) appliedRemoteUnlockIds.add(row.id);
+    }
+    sessionLockBackendPosted = false;
+    invalidateDlpActiveLocksCache();
+    try {
+      await deps.execWA(buildRecentDlpDrainInjection());
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deps.tgDrainRecentDlpEvents();
+    } catch {
+      /* ignore */
+    }
+    return { ok: true, applied: true, count: unlocked.length };
+  } catch (e) {
+    return { ok: false, reason: String(e) };
+  }
+}
+
+async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
+  locked: boolean;
+  wa_recent_dlp_locked: boolean;
+  wa_policy_locked: boolean;
+  tg_recent_dlp_locked: boolean;
+  backend_locked: boolean;
+}> {
+  const active = await fetchDlpActiveLocks(true);
+  const backendLocked = (active?.locked.length ?? 0) > 0;
+  let local = await deps.readLocalLockState();
+  const localAny = local.waRecentLocked || local.waPolicyLocked || local.tgRecentLocked;
+
+  if (backendLocked && !localAny) {
+    await applyRemoteLockFromDesktop(deps);
+    local = await deps.readLocalLockState();
+  } else if (!backendLocked && localAny) {
+    await applyRemoteUnlockFromDesktop(deps);
+    local = await deps.readLocalLockState();
+  }
+
+  const locked =
+    backendLocked ||
+    local.waRecentLocked ||
+    local.waPolicyLocked ||
+    local.tgRecentLocked;
+  return {
+    locked,
+    wa_recent_dlp_locked: local.waRecentLocked,
+    wa_policy_locked: local.waPolicyLocked,
+    tg_recent_dlp_locked: local.tgRecentLocked,
+    backend_locked: backendLocked
+  };
+}
+
+async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean> {
+  const token = await backendPolicyAccessToken();
+  if (!token) return false;
+  const actionType = typeof ev.action_type === "string" ? ev.action_type : "";
+  const lockSource = actionType.includes("RECENT_MESSAGE") ? "recent_message_dlp" : "send_guard";
+  const ruleIds = Array.isArray(ev.policy_rule_ids)
+    ? ev.policy_rule_ids.filter((x): x is string => typeof x === "string")
+    : [];
+  const counts = (ev.policy_counts && typeof ev.policy_counts === "object"
+    ? ev.policy_counts
+    : ev.sensitive_counts && typeof ev.sensitive_counts === "object"
+      ? ev.sensitive_counts
+      : {}) as Record<string, unknown>;
+  const riskHash =
+    typeof ev.risk_hash === "string"
+      ? ev.risk_hash
+      : typeof ev.attempted_message_hash === "string"
+        ? ev.attempted_message_hash
+        : undefined;
+  const payload = {
+    lock_source: lockSource,
+    platform: ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp",
+    account_env_id: typeof ev.account_env_id === "string" ? ev.account_env_id : undefined,
+    conversation_fingerprint_hash:
+      typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
+    rule_ids: ruleIds,
+    lock_reason: typeof ev.reason_code === "string" ? ev.reason_code : actionType || "level1_lock",
+    sensitive_types: Array.isArray(ev.sensitive_types)
+      ? ev.sensitive_types.filter((x): x is string => typeof x === "string")
+      : Array.isArray(ev.lock_risk_types)
+        ? ev.lock_risk_types.filter((x): x is string => typeof x === "string")
+        : [],
+    counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => typeof v === "number")),
+    reason_code: typeof ev.reason_code === "string" ? ev.reason_code : undefined,
+    risk_hash: riskHash
+  };
+  const active = await fetchDlpActiveLocks(true);
+  if (shouldSuppressBackendDlpLock(active)) {
+    diagLog("backend_dlp_lock_post_suppressed", { reason: "backend_already_locked" });
+    return false;
+  }
+  const localLocked = await readLocalSessionLockStateGlobal();
+  if (!localLocked) {
+    diagLog("backend_dlp_lock_post_suppressed", { reason: "local_not_locked" });
+    return false;
+  }
+  if (sessionLockBackendPosted) {
+    diagLog("backend_dlp_lock_post_suppressed", { reason: "already_posted_this_incident" });
+    return false;
+  }
+  try {
+    const res = await fetch(`${backendBaseUrl()}/dlp/locks`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      diagLog("backend_dlp_lock_post_failed", { status: res.status });
+      if (res.status === 401) backendAccessToken = null;
+      return false;
+    }
+    diagLog("backend_dlp_lock_posted", { lock_source: lockSource, no_chat_text_logged: true });
+    sessionLockBackendPosted = true;
+    return true;
+  } catch (e) {
+    diagLog("backend_dlp_lock_post_error", { error: String(e) });
     return false;
   }
 }
@@ -3507,6 +3765,10 @@ function registerIpc(): void {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
+          const actionType = String(ev.action_type ?? "");
+          if (actionType.includes("LOCKED")) {
+            void postBackendDlpLock({ ...ev, platform: "telegram" });
+          }
           const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
           queued.push({ ...ev, backend_synced: auditStatus === "synced", audit_sync_status: auditStatus });
         }
@@ -5284,6 +5546,9 @@ function registerIpc(): void {
     const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
     if (!token) return { ok: false, error: "missing_token" };
     syncMainProcessAccessToken(token, typeof p.reason === "string" ? p.reason : "ipc");
+    invalidateDlpActiveLocksCache();
+    sessionLockBackendPosted = false;
+    void runDlpSessionLockSync?.();
     return { ok: true };
   });
 
@@ -5378,6 +5643,40 @@ function registerIpc(): void {
   const execWA = async (code: string) => {
     if (!waView) return { error: "wa_disabled" };
     try { return await waView.webContents.executeJavaScript(code, true); } catch (e) { return { error: String(e) }; }
+  };
+  const readLocalLockStateForDlp = async () => {
+    let waRecentLocked = false;
+    let waPolicyLocked = false;
+    let tgRecentLocked = false;
+    try {
+      const rd = (await execWA(buildRecentDlpStatusInjection())) as { locked?: boolean };
+      waRecentLocked = !!rd?.locked;
+    } catch {
+      /* WA 未打开 */
+    }
+    try {
+      const sg = (await execWA(buildSendGuardStatusInjection())) as { policy_locked?: boolean };
+      waPolicyLocked = !!sg?.policy_locked;
+    } catch {
+      /* ignore */
+    }
+    try {
+      const tgRd = (await tgRecentDlpStatus()) as { locked?: boolean };
+      tgRecentLocked = !!tgRd?.locked;
+    } catch {
+      /* TG 未打开 */
+    }
+    return { waRecentLocked, waPolicyLocked, tgRecentLocked };
+  };
+  const dlpSessionLockSyncDeps: SessionLockSyncDeps = {
+    execWA,
+    tgUnlockRecentDlp,
+    tgRestoreRecentDlpLock,
+    tgDrainRecentDlpEvents,
+    readLocalLockState: readLocalLockStateForDlp
+  };
+  runDlpSessionLockSync = async () => {
+    await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
   };
   ipcMain.handle("hx:wa:bubble-enable", async (_e, p: unknown) => {
     const pp = p as Record<string, unknown>;
@@ -6105,6 +6404,10 @@ function registerIpc(): void {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
+          const actionType = String(ev.action_type ?? "");
+          if (actionType.includes("LOCKED")) {
+            void postBackendDlpLock(ev);
+          }
           const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
           queued.push({ ...ev, backend_synced: auditStatus === "synced", audit_sync_status: auditStatus });
         }
@@ -6154,6 +6457,28 @@ function registerIpc(): void {
     const r = await execWA(buildRecentDlpUnlockInjection({ role }));
     await drainRecentDlp();
     return r;
+  });
+
+  ipcMain.handle("hx:dlp:session-lock-status", async () => {
+    const st = await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
+    return {
+      locked: st.locked,
+      wa_recent_dlp_locked: st.wa_recent_dlp_locked,
+      wa_policy_locked: st.wa_policy_locked,
+      tg_recent_dlp_locked: st.tg_recent_dlp_locked,
+      backend_locked: st.backend_locked
+    };
+  });
+
+  ipcMain.handle("hx:dlp:apply-remote-unlock", async () => {
+    const unlockResult = await applyRemoteUnlockFromDesktop(dlpSessionLockSyncDeps);
+    const st = await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
+    return {
+      ok: unlockResult.ok,
+      applied: unlockResult.applied,
+      locked: st.locked,
+      backend_locked: st.backend_locked
+    };
   });
 
   ipcMain.handle("hx:wa:run-diagnostic", async () => {

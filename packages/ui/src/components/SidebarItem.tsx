@@ -5,10 +5,11 @@ export interface SidebarItemProps {
   icon?: ReactNode;
   selected?: boolean;
   planned?: boolean;
+  badge?: number;
   onClick?: () => void;
 }
 
-export function SidebarItem({ label, icon, selected, planned, onClick }: SidebarItemProps) {
+export function SidebarItem({ label, icon, selected, planned, badge, onClick }: SidebarItemProps) {
   const classes = [
     "hx-sidebar-item",
     selected ? "hx-sidebar-item--selected" : "",
@@ -26,6 +27,11 @@ export function SidebarItem({ label, icon, selected, planned, onClick }: Sidebar
     >
       {icon && <span aria-hidden>{icon}</span>}
       <span>{label}</span>
+      {typeof badge === "number" && badge > 0 ? (
+        <span className="hx-sidebar-item__badge" aria-label={`${badge} 条待处理`}>
+          {badge > 99 ? "99+" : badge}
+        </span>
+      ) : null}
       {planned && <span style={{ marginLeft: "auto", fontSize: "var(--hx-fs-12)" }}>规划</span>}
     </button>
   );

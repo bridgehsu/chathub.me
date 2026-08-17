@@ -4,7 +4,15 @@
  * 红线：policy/alert/stats 均为 metadata-only（类型/数量/hash），无原文。
  */
 import { apiClient, type ApiClient } from "./apiClient.js";
-import type { DlpAlert, DlpPolicy, DlpStats } from "./types.js";
+import type {
+  DlpAlert,
+  DlpNotifySettings,
+  DlpNotifySettingsPatch,
+  DlpPolicy,
+  DlpSessionLock,
+  DlpStats,
+  Paginated
+} from "./types.js";
 
 export function listPolicies(client: ApiClient = apiClient): Promise<DlpPolicy[]> {
   return client.get<DlpPolicy[]>("/dlp/policies");
@@ -57,8 +65,19 @@ export function setPolicyEnabled(
   );
 }
 
-export function listAlerts(client: ApiClient = apiClient): Promise<DlpAlert[]> {
-  return client.get<DlpAlert[]>("/dlp/alerts");
+export async function listAlerts(
+  query: { page?: number; page_size?: number; status?: "open" | "acknowledged" | "all" } = {},
+  client: ApiClient = apiClient
+): Promise<Paginated<DlpAlert>> {
+  const env = await client.getEnvelope<DlpAlert[]>("/dlp/alerts", { query });
+  return {
+    data: env.data ?? [],
+    pagination: env.pagination ?? { page: 1, page_size: 20, returned: 0, filtered_total: 0 }
+  };
+}
+
+export function getAlert(id: string, client: ApiClient = apiClient): Promise<DlpAlert> {
+  return client.get<DlpAlert>(`/dlp/alerts/${encodeURIComponent(id)}`);
 }
 
 export function ackAlert(
@@ -68,6 +87,46 @@ export function ackAlert(
   return client.post<{ id: string; status: string }>(`/dlp/alerts/${id}/ack`);
 }
 
+export async function listSessionLocks(
+  query: { page?: number; page_size?: number; status?: "locked" | "unlocked" | "all" } = {},
+  client: ApiClient = apiClient
+): Promise<Paginated<DlpSessionLock>> {
+  const env = await client.getEnvelope<DlpSessionLock[]>("/dlp/locks", { query });
+  return {
+    data: env.data ?? [],
+    pagination: env.pagination ?? { page: 1, page_size: 20, returned: 0, filtered_total: 0 }
+  };
+}
+
+export function getSessionLock(id: string, client: ApiClient = apiClient): Promise<DlpSessionLock> {
+  return client.get<DlpSessionLock>(`/dlp/locks/${encodeURIComponent(id)}`);
+}
+
+export function unlockSessionLock(
+  id: string,
+  input: { reason?: string } = {},
+  client: ApiClient = apiClient
+): Promise<DlpSessionLock> {
+  return client.post<DlpSessionLock>(`/dlp/locks/${encodeURIComponent(id)}/unlock`, input);
+}
+
 export function getDlpStats(client: ApiClient = apiClient): Promise<DlpStats> {
   return client.get<DlpStats>("/dlp/stats");
+}
+
+export function getDlpNotifySettings(client: ApiClient = apiClient): Promise<DlpNotifySettings> {
+  return client.get<DlpNotifySettings>("/dlp/notify-settings");
+}
+
+export function updateDlpNotifySettings(
+  input: DlpNotifySettingsPatch,
+  client: ApiClient = apiClient
+): Promise<DlpNotifySettings> {
+  return client.patch<DlpNotifySettings>("/dlp/notify-settings", input);
+}
+
+export function testDlpNotifySettings(
+  client: ApiClient = apiClient
+): Promise<{ sent: boolean }> {
+  return client.post<{ sent: boolean }>("/dlp/notify-settings/test");
 }

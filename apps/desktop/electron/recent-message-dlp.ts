@@ -468,6 +468,16 @@ export function unlockChat(opts?: { role?: string }): Record<string, unknown> {
   };
 }
 
+/** 后台仍有锁定记录时，恢复本地锁定（不重复上报 LOCKED 事件）。 */
+export function restoreRemoteSessionLock(): Record<string, unknown> {
+  const store = ensureRecentDlpStore();
+  store.locked = true;
+  store.lockReason = store.lockReason || "remote_session_lock";
+  installLockGuards();
+  hideLockOverlay();
+  return { restored: true, locked: true, no_chat_text_logged: true };
+}
+
 /* ----------------------- Observer 自动检测 ----------------------- */
 export function startRecentDlpObserver(): boolean {
   const store = ensureRecentDlpStore();
@@ -620,6 +630,7 @@ function buildRecentDlpDefs(): string {
     "var lockChat=" + lockChat.toString() + ";",
     "var scanRecentWindow=" + scanRecentWindow.toString() + ";",
     "var unlockChat=" + unlockChat.toString() + ";",
+    "var restoreRemoteSessionLock=" + restoreRemoteSessionLock.toString() + ";",
     "var startRecentDlpObserver=" + startRecentDlpObserver.toString() + ";",
     "var stopRecentDlpObserver=" + stopRecentDlpObserver.toString() + ";",
     "var installRecentDlp=" + installRecentDlp.toString() + ";",
@@ -653,4 +664,7 @@ export function buildRecentDlpDrainInjection(): string {
 }
 export function buildRecentDlpUnlockInjection(opts?: { role?: string }): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn unlockChat(" + JSON.stringify(opts || {}) + ");})()";
+}
+export function buildRecentDlpRestoreLockInjection(): string {
+  return "(function(){" + buildRecentDlpDefs() + "\nreturn restoreRemoteSessionLock();})()";
 }

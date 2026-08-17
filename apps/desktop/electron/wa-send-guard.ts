@@ -930,6 +930,26 @@ function activatePolicyLock(store: SendGuardStore, policy: SendGuardPolicyEval):
   updatePolicyLockOverlay(store);
 }
 
+/** Admin 远程解锁或本地 dev 解锁：清除一级策略锁定态。 */
+export function unlockPolicyLock(): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  store.policyLocked = false;
+  store.policyLockReason = null;
+  store.policyLockRuleIds = [];
+  store.policyLockLevel = null;
+  updatePolicyLockOverlay(store);
+  return getSendGuardStatus();
+}
+
+/** 后台仍有锁定记录时，恢复本地一级策略锁定。 */
+export function restorePolicySessionLockFromRemote(): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  store.policyLocked = true;
+  store.policyLockReason = store.policyLockReason || "remote_session_lock";
+  updatePolicyLockOverlay(store);
+  return getSendGuardStatus();
+}
+
 function blockPolicyLockedEvent(e: Event): boolean {
   const store = ensureSendGuardStore();
   if (!store.enabled || !store.policyLocked) return false;
@@ -2519,6 +2539,8 @@ function buildSendGuardDefs(): string {
     "var setComposerPolicyLocked=" + setComposerPolicyLocked.toString() + ";",
     "var updatePolicyLockOverlay=" + updatePolicyLockOverlay.toString() + ";",
     "var activatePolicyLock=" + activatePolicyLock.toString() + ";",
+    "var unlockPolicyLock=" + unlockPolicyLock.toString() + ";",
+    "var restorePolicySessionLockFromRemote=" + restorePolicySessionLockFromRemote.toString() + ";",
     "var blockPolicyLockedEvent=" + blockPolicyLockedEvent.toString() + ";",
     "var drainSendGuardEvents=" + drainSendGuardEvents.toString() + ";",
     "var enqueueNativeReplacementRequest=" + enqueueNativeReplacementRequest.toString() + ";",
@@ -2567,6 +2589,14 @@ function buildSendGuardDefs(): string {
     "var redaction_js_1={redactText:redactText};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};"
   ].join("\n");
+}
+
+export function buildSendGuardPolicyUnlockInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn unlockPolicyLock();})()";
+}
+
+export function buildSendGuardPolicyRestoreLockInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn restorePolicySessionLockFromRemote();})()";
 }
 
 export function buildSendGuardEnableInjection(opts?: { placeholder?: string; autoSendPlaceholder?: boolean; ctx?: SendGuardCtx; policyRules?: SendGuardPolicyRule[] }): string {

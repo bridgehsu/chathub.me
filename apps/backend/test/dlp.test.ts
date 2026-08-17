@@ -198,4 +198,141 @@ describe("M3.11 DLP alerts + stats (metadata-only)", () => {
     expect(typeof d.total_level1_locks).toBe("number");
     expect(typeof d.pending_alerts).toBe("number");
   });
+  it("alerts list supports pagination envelope", async () => {
+    const r = await app.inject({ method: "GET", url: "/dlp/alerts?page=1&page_size=5", headers: auth(tok.manager) });
+    expect(r.statusCode).toBe(200);
+    expect(Array.isArray(r.json().data)).toBe(true);
+    expect(r.json().pagination?.page).toBe(1);
+    expect(r.json().pagination?.page_size).toBe(5);
+  });
+});
+
+describe("M3.11 DLP session locks", () => {
+  it("L1 alert creates a session lock row", async () => {
+    const payload = {
+      severity: "critical",
+      level: "LEVEL_1_LOCK_CHAT",
+      action_taken: "lock_chat",
+      rule_ids: ["seed_l1_bankcard"],
+      sensitive_types: ["BANK_CARD"],
+      counts: { BANK_CARD: 1 },
+      risk_hash: "rh_lock_seed",
+      dedup_key: "dk_lock_seed",
+      conversation_fingerprint_hash: "conv_lock_seed"
+    };
+    const r = await app.inject({ method: "POST", url: "/dlp/alerts", headers: auth(tok.agent), payload });
+    expect(r.statusCode).toBe(201);
+    const agent = await prisma.user.findFirst({ where: { username: "agent" } });
+    expect(agent).toBeTruthy();
+    const lock = await prisma.dlpSessionLock.findFirst({ where: { userId: agent!.id, status: "locked" } });
+    expect(lock?.status).toBe("locked");
+    expect(lock?.role).toBe("Agent");
+  });
+  it("Repeated lock posts for same user update one row", async () => {
+    const agent = await prisma.user.findFirst({ where: { username: "agent" } });
+    expect(agent).toBeTruthy();
+    const payload = {
+      lock_source: "recent_message_dlp",
+      platform: "whatsapp",
+      rule_ids: [],
+      lock_reason: "test_lock",
+      sensitive_types: ["NUMERIC_SEQUENCE"],
+      counts: { NUMERIC_SEQUENCE: 1 },
+      risk_hash: "rh_dup"
+    };
+    const r1 = await app.inject({ method: "POST", url: "/dlp/locks", headers: auth(tok.agent), payload });
+    const r2 = await app.inject({ method: "POST", url: "/dlp/locks", headers: auth(tok.agent), payload });
+    expect(r1.statusCode).toBe(201);
+    expect(r2.statusCode).toBe(201);
+    expect(r1.json().data.id).toBe(r2.json().data.id);
+    const rows = await prisma.dlpSessionLock.findMany({ where: { userId: agent!.id, status: "locked" } });
+    expect(rows).toHaveLength(1);
+  });
+  it("Admin lists and unlocks a session lock", async () => {
+    const create = await app.inject({
+      method: "POST",
+      url: "/dlp/locks",
+      headers: auth(tok.agent),
+      payload: {
+        lock_source: "recent_message_dlp",
+        platform: "whatsapp",
+        rule_ids: [],
+        lock_reason: "test_lock",
+        dedup_key: "dk_manual_lock",
+        sensitive_types: ["NUMERIC_SEQUENCE"],
+        counts: { NUMERIC_SEQUENCE: 1 },
+        risk_hash: "rh_manual"
+      }
+    });
+    expect(create.statusCode).toBe(201);
+    const lockId = create.json().data.id as string;
+    const list = await app.inject({ method: "GET", url: "/dlp/locks?status=locked&page=1&page_size=10", headers: auth(tok.admin) });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().data.some((x: { id: string }) => x.id === lockId)).toBe(true);
+    const unlock = await app.inject({
+      method: "POST",
+      url: `/dlp/locks/${lockId}/unlock`,
+      headers: auth(tok.admin),
+      payload: { reason: "test_unlock" }
+    });
+    expect(unlock.statusCode).toBe(200);
+    expect(unlock.json().data.status).toBe("unlocked");
+  });
+  it("Agent can read active locks for remote unlock polling", async () => {
+    const r = await app.inject({ method: "GET", url: "/dlp/locks/active", headers: auth(tok.agent) });
+    expect(r.statusCode).toBe(200);
+    expect(Array.isArray(r.json().data.locked)).toBe(true);
+    expect(Array.isArray(r.json().data.recently_unlocked)).toBe(true);
+  });
+  it("Reposting after admin unlock creates a new locked row", async () => {
+    const agent = await prisma.user.findFirst({ where: { username: "agent" } });
+    expect(agent).toBeTruthy();
+    const create = await app.inject({
+      method: "POST",
+      url: "/dlp/locks",
+      headers: auth(tok.agent),
+      payload: {
+        lock_source: "recent_message_dlp",
+        platform: "whatsapp",
+        rule_ids: [],
+        lock_reason: "test_lock",
+        sensitive_types: ["NUMERIC_SEQUENCE"],
+        counts: { NUMERIC_SEQUENCE: 1 },
+        risk_hash: "rh_repost"
+      }
+    });
+    expect(create.statusCode).toBe(201);
+    const lockId = create.json().data.id as string;
+    const unlock = await app.inject({
+      method: "POST",
+      url: `/dlp/locks/${lockId}/unlock`,
+      headers: auth(tok.admin),
+      payload: { reason: "test_unlock" }
+    });
+    expect(unlock.statusCode).toBe(200);
+    const repost = await app.inject({
+      method: "POST",
+      url: "/dlp/locks",
+      headers: auth(tok.agent),
+      payload: {
+        lock_source: "recent_message_dlp",
+        platform: "whatsapp",
+        rule_ids: [],
+        lock_reason: "test_lock",
+        sensitive_types: ["NUMERIC_SEQUENCE"],
+        counts: { NUMERIC_SEQUENCE: 1 },
+        risk_hash: "rh_repost"
+      }
+    });
+    expect(repost.statusCode).toBe(201);
+    expect(repost.json().data.id).not.toBe(lockId);
+    expect(repost.json().data.status).toBe("locked");
+    const rows = await prisma.dlpSessionLock.findMany({
+      where: { userId: agent!.id },
+      orderBy: { createdAt: "asc" }
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.status).toBe("unlocked");
+    expect(rows[1]?.status).toBe("locked");
+  });
 });

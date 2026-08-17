@@ -18,6 +18,7 @@ CREATE TABLE "users" (
     "password_hash" TEXT NOT NULL,
     "role" TEXT NOT NULL DEFAULT 'Agent',
     "status" TEXT NOT NULL DEFAULT 'active',
+    "translation_enabled" BOOLEAN NOT NULL DEFAULT true,
     "permission_version" INTEGER NOT NULL DEFAULT 1,
     "last_login_at" DATETIME,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -221,6 +222,31 @@ CREATE TABLE "dlp_alerts" (
     "acknowledged_by" TEXT,
     "acknowledged_at" DATETIME,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- CreateTable
+CREATE TABLE "dlp_session_locks" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "username" TEXT,
+    "role" TEXT,
+    "platform" TEXT,
+    "account_env_id" TEXT,
+    "conversation_hash" TEXT,
+    "lock_source" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'locked',
+    "rule_ids" TEXT,
+    "lock_reason" TEXT,
+    "metadata_encrypted" TEXT NOT NULL,
+    "dedup_key" TEXT,
+    "alert_id" TEXT,
+    "locked_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "unlocked_at" DATETIME,
+    "unlocked_by" TEXT,
+    "unlock_reason" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL
 );
 
 -- CreateTable
@@ -1038,6 +1064,15 @@ CREATE INDEX "dlp_policy_hits_tenant_id_policy_id_idx" ON "dlp_policy_hits"("ten
 
 -- CreateIndex
 CREATE INDEX "dlp_alerts_tenant_id_status_created_at_idx" ON "dlp_alerts"("tenant_id", "status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "dlp_session_locks_tenant_id_status_locked_at_idx" ON "dlp_session_locks"("tenant_id", "status", "locked_at");
+
+-- CreateIndex
+CREATE INDEX "dlp_session_locks_tenant_id_user_id_status_idx" ON "dlp_session_locks"("tenant_id", "user_id", "status");
+
+-- CreateIndex
+CREATE INDEX "dlp_session_locks_tenant_id_dedup_key_idx" ON "dlp_session_locks"("tenant_id", "dedup_key");
 
 -- CreateIndex
 CREATE INDEX "ix_translation_setting_tenant_enabled" ON "translation_settings"("tenant_id", "enabled");

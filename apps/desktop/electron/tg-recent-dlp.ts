@@ -502,6 +502,16 @@ export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unkn
   };
 }
 
+/** 后台仍有锁定记录时，恢复 TG 本地锁定。 */
+export function restoreRemoteTgSessionLock(): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  store.locked = true;
+  store.lockReason = store.lockReason || "remote_session_lock";
+  installLockGuards();
+  hideLockOverlay();
+  return { restored: true, locked: true, platform: "telegram", no_chat_text_logged: true };
+}
+
 export function startTgRecentDlpObserver(): boolean {
   const store = ensureTgRecentDlpStore();
   if (store.observer) return true;
@@ -651,6 +661,7 @@ function buildDefs(): string {
     "var lockChat=" + lockChat.toString() + ";",
     "var scanTgRecentWindow=" + scanTgRecentWindow.toString() + ";",
     "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
+    "var restoreRemoteTgSessionLock=" + restoreRemoteTgSessionLock.toString() + ";",
     "var startTgRecentDlpObserver=" + startTgRecentDlpObserver.toString() + ";",
     "var stopTgRecentDlpObserver=" + stopTgRecentDlpObserver.toString() + ";",
     "var installTgRecentDlp=" + installTgRecentDlp.toString() + ";",
@@ -677,6 +688,10 @@ export function buildTgRecentDlpDisableInjection(): string {
 
 export function buildTgRecentDlpUnlockInjection(opts?: { role?: string }): string {
   return "(function(){" + buildDefs() + "\nreturn unlockTgRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
+}
+
+export function buildTgRecentDlpRestoreLockInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn restoreRemoteTgSessionLock();})()";
 }
 
 export function buildTgRecentDlpStatusInjection(): string {

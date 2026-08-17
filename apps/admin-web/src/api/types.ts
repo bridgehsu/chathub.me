@@ -215,6 +215,7 @@ export interface DlpAlert {
   severity: string;
   status: string;
   source: string;
+  user_id?: string | null;
   role: string | null;
   platform: string | null;
   conversation_hash: string | null;
@@ -224,6 +225,38 @@ export interface DlpAlert {
   acknowledged_by: string | null;
   acknowledged_at: string | null;
   created_at: string;
+}
+
+export interface DlpSessionLock {
+  id: string;
+  user_id: string;
+  username: string | null;
+  role: string | null;
+  platform: string | null;
+  account_env_id: string | null;
+  conversation_hash: string | null;
+  lock_source: string;
+  status: string;
+  rule_ids: string[];
+  lock_reason: string | null;
+  metadata: Record<string, unknown>;
+  alert_id: string | null;
+  locked_at: string;
+  unlocked_at: string | null;
+  unlocked_by: string | null;
+  unlock_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Paginated<T> {
+  data: T[];
+  pagination: {
+    page: number;
+    page_size: number;
+    returned: number;
+    filtered_total: number;
+  };
 }
 
 export interface DlpStats {
@@ -239,6 +272,23 @@ export interface DlpStats {
   pending_alerts: number;
   by_policy: { policy_id: string; count: number }[];
   no_chat_text_logged: boolean;
+}
+
+export interface DlpNotifySettings {
+  enabled: boolean;
+  endpoint_url: string;
+  request_body: Record<string, unknown>;
+  bot_token_configured: boolean;
+  template_variables: string[];
+  safety: { no_token_plaintext_returned: boolean; encrypted_at_rest: boolean };
+}
+
+export interface DlpNotifySettingsPatch {
+  enabled?: boolean;
+  endpoint_url?: string;
+  bot_token?: string;
+  clear_bot_token?: boolean;
+  request_body?: Record<string, unknown>;
 }
 
 export type AiProvider = "openai" | "claude_code" | "anthropic" | "custom";

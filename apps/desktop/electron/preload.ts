@@ -362,6 +362,11 @@ const ui = {
   }
 };
 
+const dlp = {
+  sessionLockStatus: () => ipcRenderer.invoke("hx:dlp:session-lock-status"),
+  applyRemoteUnlock: () => ipcRenderer.invoke("hx:dlp:apply-remote-unlock")
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
@@ -376,5 +381,6 @@ contextBridge.exposeInMainWorld("hx", {
   qaCrash,
   takeover,
   presence,
-  ui
+  ui,
+  dlp
 });

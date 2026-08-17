@@ -4,6 +4,7 @@ import { adminNavFull } from "@hx/mock-data";
 import { useAdminNav } from "../state/useAdminNav";
 import { useAuth } from "../auth/AuthContext";
 import { navCaps } from "../auth/rbac";
+import { useDlpAlertNotify } from "../state/DlpAlertNotifyContext";
 import { HomePage } from "../pages/dashboard/home";
 import { SubAccountsPage } from "../pages/identity/accounts";
 import { PermissionsPage } from "../pages/identity/permissions";
@@ -65,6 +66,7 @@ export function AdminShell() {
   const nav = useAdminNav();
   const { user, matrix, logout } = useAuth();
   const caps = navCaps(matrix, user?.role ?? null);
+  const { pendingCount: dlpPendingCount } = useDlpAlertNotify();
 
   const activeItems = adminNavFull.filter(
     (n) =>
@@ -94,6 +96,7 @@ export function AdminShell() {
               key={n.key}
               label={n.label}
               selected={nav.active === n.key}
+              badge={n.key === "dlp" ? dlpPendingCount : undefined}
               onClick={() => nav.setActive(n.key)}
             />
           ))}

@@ -51,6 +51,7 @@ import {
   buildTgRecentDlpEnableInjection,
   buildTgRecentDlpDisableInjection,
   buildTgRecentDlpUnlockInjection,
+  buildTgRecentDlpRestoreLockInjection,
   buildTgRecentDlpStatusInjection,
   buildTgRecentDlpDrainInjection,
   buildTgRecentDlpDiagInjection,
@@ -2192,6 +2193,10 @@ export async function tgDisableRecentDlp(): Promise<unknown> {
 
 export async function tgUnlockRecentDlp(opts?: { role?: string }): Promise<unknown> {
   return execTg(buildTgRecentDlpUnlockInjection(opts));
+}
+
+export async function tgRestoreRecentDlpLock(): Promise<unknown> {
+  return execTg(buildTgRecentDlpRestoreLockInjection());
 }
 
 export async function tgRecentDlpStatus(): Promise<unknown> {

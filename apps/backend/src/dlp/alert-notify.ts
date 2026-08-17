@@ -1,0 +1,186 @@
+import type { PrismaClient } from "@prisma/client";
+import * as hub from "../im/hub.js";
+import { outboundFetch } from "../http/proxy.js";
+import { readDlpNotifySettings, resolveNotifyEndpoint } from "./notify-settings.js";
+
+const RULE_TYPE_LABEL: Record<string, string> = {
+  KEYWORD: "关键词",
+  REGEX: "正则",
+  SENSITIVE_TYPE: "敏感类型",
+  NUMERIC_SEQUENCE: "数字序列",
+  DIGIT_WORD_SEQUENCE: "数字词序列",
+  MIXED_DIGIT_SEQUENCE: "混合数字序列",
+  RECENT_10_WINDOW: "最近10条窗口",
+  CUSTOM: "自定义"
+};
+
+export interface DlpNotifyContext {
+  tenantId: string;
+  eventId: string;
+  kind: "alert" | "lock";
+  username: string | null;
+  role: string | null;
+  platform: string | null;
+  severity: string;
+  ruleIds: string[];
+  sensitiveTypes: string[];
+  counts: Record<string, number>;
+  actionTaken: string | null;
+  createdAt: Date;
+}
+
+function templateVars(ctx: DlpNotifyContext, reason: string): Record<string, string> {
+  const counts =
+    Object.keys(ctx.counts).length > 0
+      ? Object.entries(ctx.counts)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(" ")
+      : "—";
+  return {
+    username: ctx.username ?? "—",
+    role: ctx.role ?? "—",
+    platform: ctx.platform ?? "—",
+    time: ctx.createdAt.toLocaleString("zh-CN", { hour12: false }),
+    reason,
+    severity: ctx.severity,
+    action: ctx.actionTaken ?? "—",
+    sensitive_types: ctx.sensitiveTypes.length ? ctx.sensitiveTypes.join("、") : "—",
+    counts,
+    alert_id: ctx.eventId,
+    kind: ctx.kind === "lock" ? "会话锁定" : "DLP 报警"
+  };
+}
+
+function applyTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? "");
+}
+
+function applyTemplateDeep(value: unknown, vars: Record<string, string>): unknown {
+  if (typeof value === "string") return applyTemplate(value, vars);
+  if (Array.isArray(value)) return value.map((v) => applyTemplateDeep(v, vars));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, applyTemplateDeep(v, vars)])
+    );
+  }
+  return value;
+}
+
+export async function buildRuleSummary(
+  prisma: PrismaClient,
+  tenantId: string,
+  ruleIds: string[]
+): Promise<string> {
+  if (!ruleIds.length) return "—";
+  const policies = await prisma.dlpPolicy.findMany({
+    where: { tenantId, id: { in: ruleIds }, deletedAt: null },
+    select: { id: true, name: true, ruleType: true }
+  });
+  const byId = new Map(policies.map((p) => [p.id, p]));
+  return ruleIds
+    .map((id) => {
+      const p = byId.get(id);
+      if (!p) return id;
+      const typeLabel = RULE_TYPE_LABEL[p.ruleType] ?? p.ruleType;
+      return `${typeLabel} · ${p.name}`;
+    })
+    .join("；");
+}
+
+async function countPendingAlerts(prisma: PrismaClient, tenantId: string): Promise<number> {
+  return prisma.dlpAlert.count({ where: { tenantId, status: "open" } });
+}
+
+async function sendTelegramNotify(
+  settings: Awaited<ReturnType<typeof readDlpNotifySettings>>,
+  ctx: DlpNotifyContext,
+  reason: string
+): Promise<void> {
+  const endpoint = resolveNotifyEndpoint(settings);
+  if (!endpoint) return;
+  const vars = templateVars(ctx, reason);
+  const body = applyTemplateDeep(settings.request_body, vars);
+  let res: Response;
+  try {
+    res = await outboundFetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000)
+    });
+  } catch (e) {
+    const cause = e instanceof Error && "cause" in e ? String((e as Error & { cause?: unknown }).cause) : "";
+    const hint = cause.includes("ECONNREFUSED") || cause.includes("ENOTFOUND") || cause.includes("ETIMEDOUT")
+      ? "（后端无法连接 Telegram，请配置 TRANSLATION_HTTPS_PROXY 出站代理）"
+      : "";
+    throw new Error(`telegram_network_error:${e instanceof Error ? e.message : String(e)}${hint}`);
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`telegram_notify_failed:${res.status}:${errText.slice(0, 120)}`);
+  }
+}
+
+/** WS 实况推送 + 可选 Telegram 频道通知（fire-and-forget）。 */
+export async function dispatchDlpAlertNotification(
+  prisma: PrismaClient,
+  ctx: DlpNotifyContext
+): Promise<void> {
+  const [reason, pendingCount] = await Promise.all([
+    buildRuleSummary(prisma, ctx.tenantId, ctx.ruleIds),
+    countPendingAlerts(prisma, ctx.tenantId)
+  ]);
+
+  hub.sendToTenant(ctx.tenantId, "dlp.alert.created", {
+    id: ctx.eventId,
+    kind: ctx.kind,
+    username: ctx.username,
+    role: ctx.role,
+    platform: ctx.platform,
+    reason,
+    severity: ctx.severity,
+    created_at: ctx.createdAt.toISOString(),
+    pending_count: pendingCount
+  });
+
+  const settings = await readDlpNotifySettings(prisma, ctx.tenantId);
+  if (!settings.enabled) return;
+  void sendTelegramNotify(settings, ctx, reason).catch(() => {
+    /* 不阻塞主流程；失败仅丢弃 */
+  });
+}
+
+/** 管理员测试推送（同步，返回 HTTP 状态）。 */
+export async function testDlpTelegramNotify(
+  prisma: PrismaClient,
+  tenantId: string,
+  sample?: Partial<DlpNotifyContext>
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const settings = await readDlpNotifySettings(prisma, tenantId);
+  const endpoint = resolveNotifyEndpoint(settings);
+  if (!endpoint) return { ok: false, error: "endpoint_not_configured" };
+  const ctx: DlpNotifyContext = {
+    tenantId,
+    eventId: "test",
+    kind: "alert",
+    username: sample?.username ?? "test_user",
+    role: sample?.role ?? "Agent",
+    platform: sample?.platform ?? "whatsapp",
+    severity: sample?.severity ?? "high",
+    ruleIds: sample?.ruleIds ?? [],
+    sensitiveTypes: sample?.sensitiveTypes ?? ["BANK_CARD"],
+    counts: sample?.counts ?? { BANK_CARD: 1 },
+    actionTaken: sample?.actionTaken ?? "alert_only",
+    createdAt: new Date()
+  };
+  const reason =
+    sample?.ruleIds?.length
+      ? await buildRuleSummary(prisma, tenantId, sample.ruleIds)
+      : "敏感类型 · 测试规则";
+  try {
+    await sendTelegramNotify(settings, ctx, reason);
+    return { ok: true, status: 200 };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}

@@ -175,6 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const accessToken = apiClient.tokens.getAccess();
         if (accessToken) void window.hx?.auth?.syncAccessToken?.(accessToken, "restore");
+        void window.hx?.dlp?.sessionLockStatus?.();
         const me = await getMe();
         if (!alive) return;
         setUser(normalizeAuthUser(me));
@@ -213,6 +214,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const result = await loginRequest({ username, password });
       apiClient.tokens.set(result.access, result.refresh);
       void window.hx?.auth?.syncAccessToken?.(result.access, "login");
+      void window.hx?.dlp?.sessionLockStatus?.();
       const nextUser = normalizeLoginUser(result.user);
       setUser(nextUser);
       setStatus("authenticated");
