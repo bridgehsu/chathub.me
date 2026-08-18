@@ -1,5 +1,5 @@
 import { hashStr } from "./wa-visible-redaction.js";
-import { detectNumericRisk, aggregateRecentRisk, RECENT_WINDOW_SIZE, RECENT_DLP_THRESHOLD } from "./numeric-sequence-detector.js";
+import { detectNumericRisk, aggregateRecentRisk, stripRecentDlpTimeNoise, RECENT_WINDOW_SIZE, RECENT_DLP_THRESHOLD } from "./numeric-sequence-detector.js";
 import type { AggregateRisk } from "./numeric-sequence-detector.js";
 
 /*
@@ -163,7 +163,19 @@ function messageTextOf(row: Element): string {
   } catch {
     /* */
   }
-  // 兜底：仅当定位不到正文元素时才用整行文本（可能含时间，尽量不走到这里）。
+  // 兜底：克隆后去掉 meta/时间，再读文本（通话记录、系统消息常无 selectable-text）。
+  try {
+    const clone = row.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll(
+        '[data-testid="msg-meta"], time, [data-pre-plain-text], .msg-meta, [data-icon="msg-time"], [data-testid="msg-status"], span[data-testid="msg-time"]'
+      )
+      .forEach((n) => n.remove());
+    const t = (clone.innerText != null ? clone.innerText : clone.textContent) || "";
+    if (t.trim()) return t;
+  } catch {
+    /* */
+  }
   const hr = row as HTMLElement;
   return (hr.innerText != null ? hr.innerText : row.textContent) || "";
 }
@@ -798,6 +810,7 @@ function buildRecentDlpDefs(): string {
     "var SEND_BLOCK_SELECTORS=" + JSON.stringify(SEND_BLOCK_SELECTORS) + ";",
     "var detectNumericRisk=" + detectNumericRisk.toString() + ";",
     "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
+    "var stripRecentDlpTimeNoise=" + stripRecentDlpTimeNoise.toString() + ";",
     "var ensureRecentDlpStore=" + ensureRecentDlpStore.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
     "var currentConversationKey=" + currentConversationKey.toString() + ";",
@@ -838,9 +851,9 @@ function buildRecentDlpDefs(): string {
     "var getRecentDlpStatus=" + getRecentDlpStatus.toString() + ";",
     "var getRecentDlpDiagnostics=" + getRecentDlpDiagnostics.toString() + ";",
     // CommonJS exports / namespace 别名
-    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
+    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,stripRecentDlpTimeNoise:stripRecentDlpTimeNoise};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};",
-    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};"
+    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,stripRecentDlpTimeNoise:stripRecentDlpTimeNoise,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};"
   ].join("\n");
 }
 

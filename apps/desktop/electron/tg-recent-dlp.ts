@@ -6,12 +6,28 @@ import { hashStr } from "./wa-visible-redaction.js";
 import {
   detectNumericRisk,
   aggregateRecentRisk,
+  stripRecentDlpTimeNoise,
   RECENT_WINDOW_SIZE,
   ENGLISH_NUMBER_WORDS,
   RECENT_DLP_THRESHOLD
 } from "./numeric-sequence-detector.js";
 import type { AggregateRisk } from "./numeric-sequence-detector.js";
-import { TG_CONV_ROOT_SELS, TG_MSG_SELS, TG_TEXT_SELS, TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
+import {
+  TG_CONV_ROOT_SELS,
+  TG_MSG_SELS,
+  TG_TEXT_SELS,
+  TG_COMPOSE_SELS,
+  TG_SEND_SELS,
+  firstHit,
+  getTgConversationRoot,
+  findTgMessageBubbles,
+  getTgBubbleTextContainer,
+  sanitizeTgMessagePlainText,
+  readTgBubbleText
+} from "./tg-adapter.js";
+import { serializeForInjection } from "./injection-serialize.js";
+
+const inj = serializeForInjection;
 
 export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-2.0.0";
 
@@ -160,49 +176,16 @@ export function ensureTgRecentDlpStore(): TgRecentDlpStore {
 }
 
 function getRoot(): Element | null {
-  for (const s of TG_CONV_ROOT_SELS) {
-    const el = document.querySelector(s);
-    if (el) return el;
-  }
-  return document.querySelector("#column-center") || document.body;
+  return getTgConversationRoot(document) || document.querySelector("#column-center") || document.body;
 }
 
 function messageTextOf(bubble: Element): string {
-  for (const ts of TG_TEXT_SELS) {
-    try {
-      const el = bubble.querySelector(ts);
-      if (el?.textContent) {
-        const clone = el.cloneNode(true) as HTMLElement;
-        clone
-          .querySelectorAll(
-            ".time, .time-inner, .message-status, .reactions, [data-hx-tg-translation], [data-hx-ui]"
-          )
-          .forEach((n) => n.remove());
-        const t = (clone.textContent || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim();
-        if (t) return t;
-      }
-    } catch {
-      /* */
-    }
-  }
-  return "";
+  return readTgBubbleText(bubble);
 }
 
 export function readTgRecentMessages(): string[] {
-  const root = getRoot();
-  if (!root) return [];
-  let bubbles: Element[] = [];
-  for (const s of TG_MSG_SELS) {
-    try {
-      const found = Array.from(root.querySelectorAll(s));
-      if (found.length) {
-        bubbles = found;
-        break;
-      }
-    } catch {
-      /* */
-    }
-  }
+  const bubbles = findTgMessageBubbles(document);
+  if (!bubbles.length) return [];
   const store = ensureTgRecentDlpStore();
   const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
   const out: string[] = [];
@@ -276,7 +259,8 @@ function tgRecentDlpWindowSize(): number {
 }
 
 function readTgRecentDlpComposeText(): string {
-  for (const s of TG_COMPOSE_SELS) {
+  const composeSels = TG_COMPOSE_SELS;
+  for (const s of composeSels) {
     try {
       const el = document.querySelector(s);
       if (!el) continue;
@@ -740,7 +724,9 @@ export function installTgRecentDlp(opts?: TgRecentDlpInstallOpts): Record<string
     typeof opts?.threshold === "number" && opts.threshold > 0 ? opts.threshold : RECENT_DLP_THRESHOLD;
   store.dlpWindowSize =
     typeof opts?.windowSize === "number" && opts.windowSize > 0 ? opts.windowSize : RECENT_WINDOW_SIZE;
-  store.recentPolicies = Array.isArray(opts?.recentPolicies) ? opts.recentPolicies.slice() : [];
+  store.recentPolicies = Array.isArray(opts?.recentPolicies)
+    ? opts.recentPolicies.slice()
+    : (store.recentPolicies || []);
   store.enabled = true;
   store.installed = true;
   startTgRecentDlpObserver();
@@ -819,53 +805,56 @@ function buildDefs(): string {
     "var TG_COMPOSE_SELS=" + JSON.stringify(TG_COMPOSE_SELS) + ";",
     "var TG_SEND_SELS=" + JSON.stringify(TG_SEND_SELS) + ";",
     "var LOCK_GUARD_EVENTS=" + JSON.stringify(LOCK_GUARD_EVENTS) + ";",
-    "var hashStr=" + hashStr.toString() + ";",
-    "var detectNumericRisk=" + detectNumericRisk.toString() + ";",
-    "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
-    "var ensureTgRecentDlpStore=" + ensureTgRecentDlpStore.toString() + ";",
-    "var getRoot=" + getRoot.toString() + ";",
-    "var messageTextOf=" + messageTextOf.toString() + ";",
-    "var readTgRecentMessages=" + readTgRecentMessages.toString() + ";",
-    "var currentConversationKey=" + currentConversationKey.toString() + ";",
-    "var riskTypeLabels=" + riskTypeLabels.toString() + ";",
-    "var actionTypeFor=" + actionTypeFor.toString() + ";",
-    "var evaluateTgRecentWindowPolicies=" + evaluateTgRecentWindowPolicies.toString() + ";",
-    "var tgRecentWindowActionType=" + tgRecentWindowActionType.toString() + ";",
-    "var handleTgRecentWindowRisk=" + handleTgRecentWindowRisk.toString() + ";",
-    "var applyTgRecentWindowLock=" + applyTgRecentWindowLock.toString() + ";",
+    "var firstHit=" + inj(firstHit) + ";",
+    "var getTgConversationRoot=" + inj(getTgConversationRoot) + ";",
+    "var findTgMessageBubbles=" + inj(findTgMessageBubbles) + ";",
+    "var getTgBubbleTextContainer=" + inj(getTgBubbleTextContainer) + ";",
+    "var sanitizeTgMessagePlainText=" + inj(sanitizeTgMessagePlainText) + ";",
+    "var readTgBubbleText=" + inj(readTgBubbleText) + ";",
+    "var hashStr=" + inj(hashStr) + ";",
+    "var detectNumericRisk=" + inj(detectNumericRisk) + ";",
+    "var aggregateRecentRisk=" + inj(aggregateRecentRisk) + ";",
+    "var stripRecentDlpTimeNoise=" + inj(stripRecentDlpTimeNoise) + ";",
+    "var ensureTgRecentDlpStore=" + inj(ensureTgRecentDlpStore) + ";",
+    "var getRoot=" + inj(getRoot) + ";",
+    "var messageTextOf=" + inj(messageTextOf) + ";",
+    "var readTgRecentMessages=" + inj(readTgRecentMessages) + ";",
+    "var currentConversationKey=" + inj(currentConversationKey) + ";",
+    "var riskTypeLabels=" + inj(riskTypeLabels) + ";",
+    "var actionTypeFor=" + inj(actionTypeFor) + ";",
+    "var evaluateTgRecentWindowPolicies=" + inj(evaluateTgRecentWindowPolicies) + ";",
+    "var tgRecentWindowActionType=" + inj(tgRecentWindowActionType) + ";",
+    "var handleTgRecentWindowRisk=" + inj(handleTgRecentWindowRisk) + ";",
+    "var applyTgRecentWindowLock=" + inj(applyTgRecentWindowLock) + ";",
     "var TG_RECENT_POLICY_LEVEL_RANK=" + JSON.stringify(TG_RECENT_POLICY_LEVEL_RANK) + ";",
-    "var normalizeTgRecentPolicyLevel=" + normalizeTgRecentPolicyLevel.toString() + ";",
-    "var tgPolicyActionForLevel=" + tgPolicyActionForLevel.toString() + ";",
-    "var matchTgRecentWindowPolicyIds=" + matchTgRecentWindowPolicyIds.toString() + ";",
-    "var readTgRecentDlpComposeText=" + readTgRecentDlpComposeText.toString() + ";",
-    "var collectTgRecentDlpTriggerText=" + collectTgRecentDlpTriggerText.toString() + ";",
-    "var tgRecentDlpThreshold=" + tgRecentDlpThreshold.toString() + ";",
-    "var tgRecentDlpWindowSize=" + tgRecentDlpWindowSize.toString() + ";",
-    "var buildTgRecentDlpMetadata=" + buildTgRecentDlpMetadata.toString() + ";",
-    "var recordDlpEvent=" + recordDlpEvent.toString() + ";",
-    "var drainTgRecentDlpEvents=" + drainTgRecentDlpEvents.toString() + ";",
-    "var tgRecentDlpGuardHandler=" + tgRecentDlpGuardHandler.toString() + ";",
-    "var installLockGuards=" + installLockGuards.toString() + ";",
-    "var uninstallLockGuards=" + uninstallLockGuards.toString() + ";",
-    "var hideLockOverlay=" + hideLockOverlay.toString() + ";",
-    "var showLockOverlay=" + showLockOverlay.toString() + ";",
-    "var ackKeyFor=" + ackKeyFor.toString() + ";",
-    "var isSubsetOf=" + isSubsetOf.toString() + ";",
-    "var isAcknowledgedRisk=" + isAcknowledgedRisk.toString() + ";",
-    "var lockChat=" + lockChat.toString() + ";",
-    "var scanTgRecentWindow=" + scanTgRecentWindow.toString() + ";",
-    "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
-    "var restoreRemoteTgSessionLock=" + restoreRemoteTgSessionLock.toString() + ";",
-    "var startTgRecentDlpObserver=" + startTgRecentDlpObserver.toString() + ";",
-    "var stopTgRecentDlpObserver=" + stopTgRecentDlpObserver.toString() + ";",
-    "var installTgRecentDlp=" + installTgRecentDlp.toString() + ";",
-    "var uninstallTgRecentDlp=" + uninstallTgRecentDlp.toString() + ";",
-    "var getTgRecentDlpStatus=" + getTgRecentDlpStatus.toString() + ";",
-    "var getTgRecentDlpDiagnostics=" + getTgRecentDlpDiagnostics.toString() + ";",
-    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,TG_RECENT_DLP_VERSION:TG_RECENT_DLP_VERSION};",
-    "var wa_visible_redaction_js_1={hashStr:hashStr};",
-    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
-    "var tg_adapter_js_1={TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,TG_MSG_SELS:TG_MSG_SELS,TG_TEXT_SELS:TG_TEXT_SELS,TG_COMPOSE_SELS:TG_COMPOSE_SELS,TG_SEND_SELS:TG_SEND_SELS};"
+    "var normalizeTgRecentPolicyLevel=" + inj(normalizeTgRecentPolicyLevel) + ";",
+    "var tgPolicyActionForLevel=" + inj(tgPolicyActionForLevel) + ";",
+    "var matchTgRecentWindowPolicyIds=" + inj(matchTgRecentWindowPolicyIds) + ";",
+    "var readTgRecentDlpComposeText=" + inj(readTgRecentDlpComposeText) + ";",
+    "var collectTgRecentDlpTriggerText=" + inj(collectTgRecentDlpTriggerText) + ";",
+    "var tgRecentDlpThreshold=" + inj(tgRecentDlpThreshold) + ";",
+    "var tgRecentDlpWindowSize=" + inj(tgRecentDlpWindowSize) + ";",
+    "var buildTgRecentDlpMetadata=" + inj(buildTgRecentDlpMetadata) + ";",
+    "var recordDlpEvent=" + inj(recordDlpEvent) + ";",
+    "var drainTgRecentDlpEvents=" + inj(drainTgRecentDlpEvents) + ";",
+    "var tgRecentDlpGuardHandler=" + inj(tgRecentDlpGuardHandler) + ";",
+    "var installLockGuards=" + inj(installLockGuards) + ";",
+    "var uninstallLockGuards=" + inj(uninstallLockGuards) + ";",
+    "var hideLockOverlay=" + inj(hideLockOverlay) + ";",
+    "var showLockOverlay=" + inj(showLockOverlay) + ";",
+    "var ackKeyFor=" + inj(ackKeyFor) + ";",
+    "var isSubsetOf=" + inj(isSubsetOf) + ";",
+    "var isAcknowledgedRisk=" + inj(isAcknowledgedRisk) + ";",
+    "var lockChat=" + inj(lockChat) + ";",
+    "var scanTgRecentWindow=" + inj(scanTgRecentWindow) + ";",
+    "var unlockTgRecentDlp=" + inj(unlockTgRecentDlp) + ";",
+    "var restoreRemoteTgSessionLock=" + inj(restoreRemoteTgSessionLock) + ";",
+    "var startTgRecentDlpObserver=" + inj(startTgRecentDlpObserver) + ";",
+    "var stopTgRecentDlpObserver=" + inj(stopTgRecentDlpObserver) + ";",
+    "var installTgRecentDlp=" + inj(installTgRecentDlp) + ";",
+    "var uninstallTgRecentDlp=" + inj(uninstallTgRecentDlp) + ";",
+    "var getTgRecentDlpStatus=" + inj(getTgRecentDlpStatus) + ";",
+    "var getTgRecentDlpDiagnostics=" + inj(getTgRecentDlpDiagnostics) + ";"
   ].join("\n");
 }
 

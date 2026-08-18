@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { detectNumericRisk, aggregateRecentRisk } from "../numeric-sequence-detector.js";
+import { detectNumericRisk, aggregateRecentRisk, stripRecentDlpTimeNoise } from "../numeric-sequence-detector.js";
 import {
   installRecentDlp,
   uninstallRecentDlp,
@@ -83,6 +83,13 @@ describe("M3.10.1 detectNumericRisk", () => {
   });
   it("plain text → NOT risk", () => {
     expect(detectNumericRisk("see you tomorrow near the cafe").risk_detected).toBe(false);
+  });
+  it("strips clock times and call durations before counting digits", () => {
+    expect(stripRecentDlpTimeNoise("中午12:00")).toBe("");
+    expect(stripRecentDlpTimeNoise("下午4:22")).toBe("");
+    expect(stripRecentDlpTimeNoise("34秒")).toBe("");
+    expect(detectNumericRisk("中午12:00").digit_unit_count).toBe(0);
+    expect(detectNumericRisk("34秒").digit_unit_count).toBe(0);
   });
   it("does NOT match number words inside other words (money/someone)", () => {
     const d = detectNumericRisk("money for someone tonight please");
@@ -350,6 +357,24 @@ describe("M3.10 reads message body only (timestamps must NOT inflate digit count
     expect(diag.recent_messages_read).toBe(2);
     // body has no digits → each message contributes 0 units (timestamp 15:45 excluded)
     expect((diag.per_message_digit_units as number[]).every((n) => n === 0)).toBe(true);
+  });
+
+  it("WhatsApp call/system logs with embedded times do NOT lock", () => {
+    const msgs = [
+      "语音通话",
+      "已在其他设备上接听",
+      "中午12:00",
+      "语音通话",
+      "34秒",
+      "下午12:30",
+      "你已删除这条消息",
+      "下午4:22",
+      "点开大图后可翻译"
+    ];
+    buildRealisticChat(msgs);
+    installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(aggregateRecentRisk(msgs).risk_detected).toBe(false);
   });
 });
 

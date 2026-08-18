@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildTgRecentDlpEnableInjection } from "../tg-recent-dlp.js";
 
 const src = readFileSync(join(__dirname, "../tg-recent-dlp.ts"), "utf8");
 
@@ -18,5 +19,21 @@ describe("tg-recent-dlp WA parity", () => {
     expect(src).toContain("no_chat_text_logged: true");
     expect(src).toContain("no_sensitive_value_logged: true");
     expect(src).toContain("pendingAlertCount");
+  });
+
+  it("uses serializeForInjection for browser-safe TG recent-dlp bundle", () => {
+    expect(src).toContain("serializeForInjection");
+    expect(src).toContain("inj(firstHit)");
+    const inj = buildTgRecentDlpEnableInjection({
+      autoLock: true,
+      threshold: 9,
+      windowSize: 10,
+      recentPolicies: [{ id: "p1", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }]
+    });
+    expect(inj).not.toMatch(/exports\.TG_/);
+    expect(inj).not.toMatch(/tg_adapter_js_1\./);
+    expect(inj).not.toMatch(/numeric_sequence_detector_js_1\./);
+    expect(inj).toContain("var TG_CONV_ROOT_SELS=");
+    expect(inj).toContain("var getTgConversationRoot=");
   });
 });

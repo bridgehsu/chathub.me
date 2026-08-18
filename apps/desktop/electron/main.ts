@@ -3935,6 +3935,8 @@ function registerIpc(): void {
     diagLog,
     applySessionProxy: (ses, proxy) => applyWaSessionProxy(ses, proxy as EnvProxyConfig | null),
     getSendGuardPolicyRules: () => sendGuardPolicyCache,
+    getRecentDlpInstallConfig: () =>
+      recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache),
     getAuditContext: () => tgAuditContext(),
     ensureTgSafetyDrains: () => {
       tgSendGuardDesired = true;
@@ -6234,6 +6236,24 @@ function registerIpc(): void {
     }
     try {
       await tgEnableRecentDlp({ ...installOpts, ctx: tgAuditContext() });
+      try {
+        const tgStatus = (await tgRecentDlpStatus()) as Record<string, unknown>;
+        const tgDiag = (await tgRecentDlpDiag()) as Record<string, unknown>;
+        const tgScan = (await tgRecentDlpScan()) as Record<string, unknown>;
+        diagLog("tg_recentdlp_sync_status", {
+          enabled: Boolean(tgStatus.enabled),
+          locked: Boolean(tgStatus.locked),
+          observer_running: Boolean(tgStatus.observer_running),
+          recent_policy_count: Number(tgStatus.recent_policy_count ?? 0),
+          recent_messages_read: Number(tgDiag.recent_messages_read ?? 0),
+          per_message_digit_units_json: JSON.stringify(tgDiag.per_message_digit_units ?? []),
+          risk_detected: Boolean(tgScan.risk_detected),
+          digit_unit_count: Number(tgScan.digit_unit_count ?? 0),
+          no_chat_text_logged: true
+        });
+      } catch (e) {
+        diagLog("tg_recentdlp_sync_diag_error", { error: String(e).slice(0, 120) });
+      }
     } catch {
       /* TG 视图未就绪时忽略 */
     }

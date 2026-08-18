@@ -10,6 +10,18 @@ export const ENGLISH_NUMBER_WORDS = ["zero", "one", "two", "three", "four", "fiv
 export const RECENT_DLP_THRESHOLD = 9;
 export const RECENT_WINDOW_SIZE = 10;
 
+/** 去掉通话记录/系统消息里的时钟与时长，避免误计入数字单元。 */
+export function stripRecentDlpTimeNoise(text: string): string {
+  if (!text) return "";
+  let s = String(text);
+  s = s.replace(/(?:上午|中午|下午|晚上|凌晨)\s*\d{1,2}\s*:\s*\d{2}(?::\d{2})?/g, " ");
+  s = s.replace(/\b\d{1,2}\s*:\s*\d{2}(?::\d{2})?\b/g, " ");
+  s = s.replace(/\d+\s*秒/g, " ");
+  s = s.replace(/\d+\s*分(?:钟)?(?:\s*\d+\s*秒)?/g, " ");
+  s = s.replace(/\b\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes)\b/gi, " ");
+  return s.replace(/\s+/g, " ").trim();
+}
+
 export interface NumericRisk {
   risk_detected: boolean;
   risk_types: string[];
@@ -53,23 +65,24 @@ export function detectNumericRisk(text: string, threshold = RECENT_DLP_THRESHOLD
     hash: hashStr(""),
     reason_code: "below_threshold"
   };
-  if (!text || !text.trim()) return empty;
+  const cleaned = stripRecentDlpTimeNoise(text);
+  if (!cleaned) return empty;
 
-  const arabicMatches = text.match(/[0-9]/g);
+  const arabicMatches = cleaned.match(/[0-9]/g);
   const arabic_digit_count = arabicMatches ? arabicMatches.length : 0;
 
   // 数字簇（数字 + 分隔符 空格/横线/括号/加号/点），取最大簇位数
   let max_cluster_digits = 0;
   const clusterRe = /[0-9][0-9 ()+.-]*[0-9]|[0-9]/g;
   let cm: RegExpExecArray | null;
-  while ((cm = clusterRe.exec(text)) !== null) {
+  while ((cm = clusterRe.exec(cleaned)) !== null) {
     const dm = cm[0].match(/[0-9]/g);
     const d = dm ? dm.length : 0;
     if (d > max_cluster_digits) max_cluster_digits = d;
   }
 
   const wordRe = new RegExp("\\b(" + ENGLISH_NUMBER_WORDS.join("|") + ")\\b", "g");
-  const wordMatches = text.toLowerCase().match(wordRe);
+  const wordMatches = cleaned.toLowerCase().match(wordRe);
   const english_digit_word_count = wordMatches ? wordMatches.length : 0;
 
   const digit_unit_count = arabic_digit_count + english_digit_word_count;
