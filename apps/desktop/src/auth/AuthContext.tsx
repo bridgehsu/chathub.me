@@ -269,6 +269,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearSession();
   }, [user, clearSession]);
 
+  useEffect(() => {
+    const off = window.hx?.dlp?.onForceLogout?.(() => {
+      if (!apiClient.tokens.hasSession()) return;
+      setError("管理员已解除锁定，请重新登录。");
+      void logout();
+    });
+    return () => {
+      off?.();
+    };
+  }, [logout]);
+
   const reportPermissionDenied = useCallback(async (reasonCode: string) => {
     if (!user) return;
     const sync = await recordDesktopAudit({

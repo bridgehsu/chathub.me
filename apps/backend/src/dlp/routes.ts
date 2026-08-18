@@ -681,6 +681,15 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         unlockReason
       }
     });
+    // 强制桌面端重新登录：递增 permission_version 使旧 access 立即 401，并吊销 refresh。
+    await prisma.user.update({
+      where: { id: existing.userId },
+      data: { permissionVersion: { increment: 1 } }
+    });
+    await prisma.refreshToken.updateMany({
+      where: { userId: existing.userId, revokedAt: null },
+      data: { revokedAt: now }
+    });
     const updated = await prisma.dlpSessionLock.findFirst({ where: { id: existing.id, tenantId: u.tenant_id } });
     if (!updated) {
       return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
@@ -693,7 +702,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       reasonCode: "DLP_SESSION_UNLOCK",
       resourceType: "dlp_session_lock",
       resourceId: existing.id,
-      metadata: { success: true, target_user_id: existing.userId, platform: existing.platform, bulk_unlock: true },
+      metadata: { success: true, target_user_id: existing.userId, platform: existing.platform, bulk_unlock: true, force_logout: true },
       ip: req.ip,
       userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });

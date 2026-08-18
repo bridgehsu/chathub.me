@@ -1679,6 +1679,21 @@ let dlpActiveLocksCache: { at: number; data: DlpActiveLocksSnapshot | null } = {
 const appliedRemoteUnlockIds = new Set<string>();
 let sessionLockBackendPosted = false;
 let runDlpSessionLockSync: (() => Promise<void>) | null = null;
+let lastDlpForceLogoutAt = 0;
+
+function requestDesktopForceLogout(reason: string): void {
+  const now = Date.now();
+  if (now - lastDlpForceLogoutAt < 1500) return;
+  lastDlpForceLogoutAt = now;
+  diagLog("dlp_force_logout", { reason, no_chat_text_logged: true });
+  try {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("hx:dlp:force-logout", { reason });
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 function invalidateDlpActiveLocksCache(): void {
   dlpActiveLocksCache = { at: 0, data: null };
@@ -1695,6 +1710,19 @@ async function fetchDlpActiveLocks(force = false): Promise<DlpActiveLocksSnapsho
     const res = await fetch(`${backendBaseUrl()}/dlp/locks/active`, {
       headers: { authorization: `Bearer ${token}` }
     });
+    if (res.status === 401) {
+      let reasonCode = "";
+      try {
+        const errBody = (await res.json()) as { reason_code?: string };
+        reasonCode = typeof errBody.reason_code === "string" ? errBody.reason_code : "";
+      } catch {
+        /* ignore */
+      }
+      if (reasonCode === "PERMISSION_VERSION_MISMATCH") {
+        requestDesktopForceLogout("permission_version_mismatch");
+      }
+      return null;
+    }
     if (!res.ok) return null;
     const body = (await res.json()) as { data?: DlpActiveLocksSnapshot };
     const data: DlpActiveLocksSnapshot = {
@@ -1814,6 +1842,7 @@ async function applyRemoteUnlockFromDesktop(
     } catch {
       /* ignore */
     }
+    requestDesktopForceLogout("admin_remote_unlock");
     return { ok: true, applied: true, count: unlocked.length };
   } catch (e) {
     return { ok: false, reason: String(e) };
