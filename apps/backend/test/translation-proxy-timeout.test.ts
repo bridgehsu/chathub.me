@@ -4,6 +4,7 @@ import { classifyTranslationError, translateWithRetry } from "../src/translation
 import {
   getOutboundProxyDispatcher,
   resolveProxyUrl,
+  describeOutboundProxyForLog,
   resetOutboundProxyDispatcher,
   outboundFetch
 } from "../src/http/proxy.js";
@@ -96,6 +97,14 @@ describe("出站代理解析", () => {
     expect(
       resolveProxyUrl({ TRANSLATION_HTTPS_PROXY: "http://c:3", HTTPS_PROXY: "http://b:2" } as any)
     ).toBe("http://c:3");
+  });
+
+  it("启动日志只保留 host:port，不含账号", () => {
+    expect(describeOutboundProxyForLog({} as any)).toBe("unset");
+    expect(describeOutboundProxyForLog({ TRANSLATION_HTTPS_PROXY: "not a url" } as any)).toBe("invalid");
+    expect(
+      describeOutboundProxyForLog({ TRANSLATION_HTTPS_PROXY: "http://user:secret@192.168.1.200:7890" } as any)
+    ).toBe("http://192.168.1.200:7890");
   });
 
   it("未配置代理时返回 undefined；配置后同 url 复用同一实例", () => {

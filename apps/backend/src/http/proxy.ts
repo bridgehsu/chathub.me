@@ -19,6 +19,19 @@ export function resolveProxyUrl(env: NodeJS.ProcessEnv = process.env): string | 
   return url ? url : undefined;
 }
 
+/** 启动日志用：只保留 scheme/host/port，不含账号密码。 */
+export function describeOutboundProxyForLog(env: NodeJS.ProcessEnv = process.env): string {
+  const url = resolveProxyUrl(env);
+  if (!url) return "unset";
+  try {
+    const parsed = new URL(url);
+    const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    return `${parsed.protocol}//${parsed.hostname}:${port}`;
+  } catch {
+    return "invalid";
+  }
+}
+
 /**
  * 返回复用的 ProxyAgent（按 url 缓存，避免每次请求新建连接池）；未配置代理时返回 undefined。
  * 代理地址非法时不抛异常：记录一次告警、缓存 undefined 结果、回退直连

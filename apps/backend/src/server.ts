@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
 import { loadConfig, type AppConfig } from "./common/config.js";
+import { describeOutboundProxyForLog } from "./http/proxy.js";
 import { loggerOptions } from "./common/logger.js";
 import { registerOpenApi } from "./openapi/register.js";
 import { healthRoutes } from "./routes/health.js";
@@ -163,6 +164,12 @@ async function start(): Promise<void> {
   try {
     const host = process.env.HOST ?? "0.0.0.0";
     await app.listen({ port: config.PORT, host });
+    const outboundProxy = describeOutboundProxyForLog();
+    if (outboundProxy === "unset") {
+      app.log.warn("outbound_proxy_unset: Google 翻译将直连，大陆环境通常会 TRANSLATION_PROVIDER_TIMEOUT");
+    } else {
+      app.log.info({ outbound_proxy: outboundProxy }, "outbound_proxy");
+    }
   } catch (err) {
     app.log.error(err, "listen_failed");
     process.exit(1);
