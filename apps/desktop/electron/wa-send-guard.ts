@@ -229,6 +229,7 @@ interface SendGuardStore {
   outboundTranslationPendingHashes: string[];
   outboundTranslationReadyHash: string | null;
   keywordMaskedReadyHash: string | null;
+  dlpSafeSendUntil: number;
   outboundTranslationRequestedCount: number;
   outboundTranslationCompletedCount: number;
   outboundTranslationFailedCount: number;
@@ -328,6 +329,7 @@ export function ensureSendGuardStore(): SendGuardStore {
       outboundTranslationPendingHashes: [],
       outboundTranslationReadyHash: null,
       keywordMaskedReadyHash: null,
+      dlpSafeSendUntil: 0,
       outboundTranslationRequestedCount: 0,
       outboundTranslationCompletedCount: 0,
       outboundTranslationFailedCount: 0
@@ -739,6 +741,66 @@ function keywordOnlyPolicyReplace(policy: SendGuardPolicyEval): boolean {
   return policy.action === "replace_with_placeholder" && policy.sensitive_types.length > 0 && policy.sensitive_types.every((t) => t === "KEYWORD");
 }
 
+/** 二级规则占位符：优先命中规则上的 placeholder，再回退 store / 默认 🔒。 */
+function resolvePolicyPlaceholder(store: SendGuardStore, policy: SendGuardPolicyEval | { placeholder?: string }): string {
+  const fromPolicy = typeof policy.placeholder === "string" ? policy.placeholder.trim() : "";
+  const ph = fromPolicy || (store.placeholder || "").trim() || SEND_GUARD_PLACEHOLDER;
+  store.placeholder = ph;
+  return ph;
+}
+
+function markDlpSafeSend(store: SendGuardStore, safeText: string): void {
+  const trimmed = normalizeOutboundComposeText(safeText);
+  const h = hashStr(trimmed);
+  store.keywordMaskedReadyHash = h;
+  store.outboundTranslationReadyHash = h;
+  store.dlpSafeSendUntil = Date.now() + 2500;
+}
+
+function isDlpSafeSendText(store: SendGuardStore, text: string): boolean {
+  const n = normalizeOutboundComposeText(text);
+  if (!n) return false;
+  const h = hashStr(n);
+  if (store.keywordMaskedReadyHash === h) return true;
+  return outboundReadyHashMatches(store, n);
+}
+
+function consumeDlpSafeSend(store: SendGuardStore): void {
+  store.keywordMaskedReadyHash = null;
+  store.outboundTranslationReadyHash = null;
+  store.dlpSafeSendUntil = 0;
+}
+
+function requestWaNativeReplaceAndSend(safeText: string): boolean {
+  try {
+    const bridge = (window as unknown as {
+      hxWaBridge?: { requestNativeReplaceAndSend?: (text: string) => void };
+    }).hxWaBridge;
+    if (bridge && typeof bridge.requestNativeReplaceAndSend === "function") {
+      bridge.requestNativeReplaceAndSend(safeText);
+      return true;
+    }
+  } catch {
+    /* */
+  }
+  return false;
+}
+
+function scheduleWaLevel2ReplaceAndSend(
+  store: SendGuardStore,
+  originalText: string,
+  safeText: string,
+  reasonCode: string
+): void {
+  const trimmed = normalizeOutboundComposeText(safeText);
+  if (!trimmed) return;
+  markDlpSafeSend(store, trimmed);
+  enqueueArchiveDraft(originalText, trimmed, reasonCode);
+  store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
+  if (requestWaNativeReplaceAndSend(trimmed)) return;
+  enqueueNativeReplacementRequest(store, "replace_safe_text_and_send", reasonCode, trimmed);
+}
+
 function evaluateSendGuardPolicies(text: string, direction: string, store: SendGuardStore): SendGuardPolicyEval {
   const rules = (store.policyRules || []).slice().sort((a, b) => (b.priority || 0) - (a.priority || 0));
   const matchedIds: string[] = [];
@@ -749,6 +811,7 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
   const counts: Record<string, number> = {};
   let highest: SendGuardPolicyEval["highest_level"] = "none";
   let bestRank = 0;
+  let bestPriority = -1;
   let placeholder = store.placeholder || SEND_GUARD_PLACEHOLDER;
   const lower = (text || "").toLowerCase();
 
@@ -805,10 +868,12 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
     levels.push(policy.level);
     for (const t of localTypes) addType(t, localCounts[t] || 1);
     const rank = POLICY_LEVEL_RANK[policy.level] || 0;
-    if (rank > bestRank) {
+    const pri = typeof policy.priority === "number" ? policy.priority : 0;
+    if (rank > bestRank || (rank === bestRank && pri > bestPriority)) {
       bestRank = rank;
+      bestPriority = pri;
       highest = policy.level;
-      placeholder = policy.placeholder || store.placeholder || SEND_GUARD_PLACEHOLDER;
+      placeholder = (policy.placeholder || "").trim() || store.placeholder || SEND_GUARD_PLACEHOLDER;
     }
   }
 
@@ -1636,6 +1701,7 @@ function tryInterceptOutboundTranslatePreview(
   trace: SendGuardTraceEntry
 ): boolean {
   if (!store.outboundTranslationEnabled) return false;
+  if (store.dlpSafeSendUntil && Date.now() < store.dlpSafeSendUntil) return false;
   const trimmedText = (text || "").trim();
   if (!trimmedText) return false;
   if (trimmedText === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return false;
@@ -1774,7 +1840,30 @@ export function handleSendAttempt(e: Event): void {
 
   const text = readComposeText(composeEl);
   trace.text_len = text ? text.length : 0;
+  const trimmedNow = normalizeOutboundComposeText(text);
+  if (isDlpSafeSendText(store, trimmedNow)) {
+    consumeDlpSafeSend(store);
+    trace.outcome = "dlp_safe_send_passthrough";
+    pushTrace(store, trace);
+    return;
+  }
+  if (store.nativeRequestPending || (store.dlpSafeSendUntil && Date.now() < store.dlpSafeSendUntil)) {
+    try {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+        (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+      }
+    } catch {
+      /* */
+    }
+    trace.blocked = true;
+    trace.outcome = "dlp_native_replace_in_flight";
+    pushTrace(store, trace);
+    return;
+  }
   const policy = evaluateSendGuardPolicies(text, "outgoing", store);
+  let policyAlertBuiltinBlock = false;
   if (policy.matched) {
     trace.detected = true;
     trace.types = policy.sensitive_types.slice();
@@ -1785,9 +1874,15 @@ export function handleSendAttempt(e: Event): void {
         { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
         false
       );
-      trace.outcome = "policy_alert_only_passthrough";
-      pushTrace(store, trace);
-      // Level 3 never blocks; continue into sensitive detector in case another built-in guard also matches.
+      const builtinAfterL3 = detectOutboundSensitiveTypes(text);
+      if (!builtinAfterL3.anyHit) {
+        if (tryInterceptOutboundTranslatePreview(store, e, text, trace)) return;
+        trace.outcome = "policy_alert_only_passthrough";
+        pushTrace(store, trace);
+        return;
+      }
+      policyAlertBuiltinBlock = true;
+      trace.types = builtinAfterL3.hits.map((h) => h.type);
     } else {
       try {
         e.preventDefault();
@@ -1809,76 +1904,36 @@ export function handleSendAttempt(e: Event): void {
         pushTrace(store, trace);
         return;
       }
+      const placeholder = resolvePolicyPlaceholder(store, policy);
+      let safeText = placeholder;
+      let reasonCode = "policy_placeholder_native_requested";
       if (keywordOnlyPolicyReplace(policy) && policy.matched_keywords.length > 0) {
-        const masked = replaceMatchedKeywordsWithMask(text, policy.matched_keywords, store.placeholder || SEND_GUARD_PLACEHOLDER);
-        // 不再直接操作 WhatsApp Lexical DOM。一次点击会触发多组事件，DOM 写入会被回滚并叠加。
-        // 将已掩码且通过内置敏感复检的安全文本交给主进程，一次性全选、写入、发送。
+        const masked = replaceMatchedKeywordsWithMask(text, policy.matched_keywords, placeholder);
         if (masked && masked !== text && !detectOutboundSensitiveTypes(masked).anyHit) {
-          enqueueArchiveDraft(text, masked, "policy_keyword_mask_native_requested");
-          store.keywordMaskedReadyHash = hashStr(masked.trim());
-          enqueueNativeReplacementRequest(store, "replace_safe_text_and_send", "policy_keyword_mask_native_requested", masked);
-          store.policyReplaceCount = (store.policyReplaceCount || 0) + 1;
-          trace.replaced = true;
-          trace.replaced_to_placeholder = false;
-          trace.outcome = "policy_keyword_mask_native_requested";
-          pushTrace(store, trace);
-          recordSendGuardPolicyEvent(
-            store,
-            policy,
-            {
-              action_type: "DLP_POLICY_REPLACEMENT_REQUESTED",
-              sent_to_platform: false,
-              sent_payload_safe: true,
-              reason_code: "policy_keyword_mask_native_requested"
-            },
-            false
-          );
-          return;
+          safeText = masked;
+          reasonCode = "policy_keyword_mask_native_requested";
         }
-        store.keywordMaskedReadyHash = null;
       }
-      const previousPlaceholder = store.placeholder;
-      store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
-      enqueueArchiveDraft(text, store.placeholder, "policy_placeholder_requested");
-      const replaced = replaceComposeWithPlaceholder(composeEl);
-      trace.replaced = replaced;
-      trace.replaced_to_placeholder = composeIsPlaceholderOnly(composeEl);
-      trace.outcome = replaced ? "policy_blocked_and_replaced" : "policy_blocked_replace_deferred";
+      scheduleWaLevel2ReplaceAndSend(store, text, safeText, reasonCode);
+      trace.replaced = true;
+      trace.replaced_to_placeholder = safeText === placeholder;
+      trace.outcome = reasonCode;
       pushTrace(store, trace);
-      if (replaced) {
-        finalizePolicyReplaceOutcome(store, policy, composeEl, true);
-        return;
-      }
-      let tries = 0;
-      const retryReplace = (): void => {
-        tries++;
-        const ok = replaceComposeWithPlaceholder(composeEl);
-        if (ok || tries >= 3) {
-          pushTrace(store, {
-            ...trace,
-            t: new Date().toISOString(),
-            replaced: ok,
-            replaced_to_placeholder: composeIsPlaceholderOnly(composeEl),
-            outcome: ok ? "policy_deferred_replaced" : "policy_deferred_replace_failed"
-          });
-          finalizePolicyReplaceOutcome(store, policy, composeEl, ok);
-          return;
-        }
-        try {
-          store.retryTimer = setTimeout(retryReplace, 50);
-        } catch {
-          finalizePolicyReplaceOutcome(store, policy, composeEl, false);
-        }
-      };
-      try {
-        store.retryTimer = setTimeout(retryReplace, 0);
-      } catch {
-        finalizePolicyReplaceOutcome(store, policy, composeEl, replaced);
-      }
+      recordSendGuardPolicyEvent(
+        store,
+        policy,
+        {
+          action_type: "DLP_POLICY_REPLACEMENT_REQUESTED",
+          sent_to_platform: false,
+          sent_payload_safe: true,
+          reason_code: reasonCode
+        },
+        false
+      );
       return;
     }
   }
-  if ((store.policyRules || []).length > 0) {
+  if ((store.policyRules || []).length > 0 && !policyAlertBuiltinBlock) {
     const trimmedText = (text || "").trim();
     if (trimmedText && store.keywordMaskedReadyHash === hashStr(trimmedText)) {
       store.keywordMaskedReadyHash = null;
@@ -2048,28 +2103,7 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
       return;
     }
     if (policy.action === "alert_only") {
-      recordSendGuardPolicyEvent(
-        store,
-        policy,
-        { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
-        true
-      );
-      pushTrace(store, {
-        t: new Date().toISOString(),
-        type: source,
-        enabled: true,
-        compose_found: true,
-        compose_selector: findComposeWithSelector().selector,
-        text_len: text.length,
-        detected: true,
-        types: policy.sensitive_types.slice(),
-        blocked: false,
-        replaced: false,
-        replaced_to_placeholder: composeIsPlaceholderOnly(el),
-        send_button_found: !!getSendButton(),
-        send_selector: findSendWithSelector().selector,
-        outcome: source + "_policy_alert_only"
-      });
+      // 三级规则仅在发送手势时记报警（与 TG 一致），输入阶段不写入。
       return;
     }
     if (policy.action === "lock_chat") {
@@ -2092,8 +2126,7 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
       });
       return;
     }
-    const previousPlaceholder = store.placeholder;
-    store.placeholder = policy.placeholder || previousPlaceholder || SEND_GUARD_PLACEHOLDER;
+    resolvePolicyPlaceholder(store, policy);
     enqueueArchiveDraft(text, store.placeholder, source + "_policy_placeholder_requested");
     store.sanitizing = true;
     let ok = false;
@@ -2559,6 +2592,12 @@ function buildSendGuardDefs(): string {
     "var escapeRegExpLiteral=" + escapeRegExpLiteral.toString() + ";",
     "var replaceMatchedKeywordsWithMask=" + replaceMatchedKeywordsWithMask.toString() + ";",
     "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
+    "var resolvePolicyPlaceholder=" + resolvePolicyPlaceholder.toString() + ";",
+    "var markDlpSafeSend=" + markDlpSafeSend.toString() + ";",
+    "var isDlpSafeSendText=" + isDlpSafeSendText.toString() + ";",
+    "var consumeDlpSafeSend=" + consumeDlpSafeSend.toString() + ";",
+    "var requestWaNativeReplaceAndSend=" + requestWaNativeReplaceAndSend.toString() + ";",
+    "var scheduleWaLevel2ReplaceAndSend=" + scheduleWaLevel2ReplaceAndSend.toString() + ";",
     "var evaluateSendGuardPolicies=" + evaluateSendGuardPolicies.toString() + ";",
     "var buildSendGuardPolicyMetadata=" + buildSendGuardPolicyMetadata.toString() + ";",
     "var recordSendGuardPolicyEvent=" + recordSendGuardPolicyEvent.toString() + ";",

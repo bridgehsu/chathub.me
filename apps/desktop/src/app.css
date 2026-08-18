@@ -114,7 +114,10 @@ html, body, #root { height: 100%; margin: 0; }
   top: 40px;
   bottom: 0;
   z-index: 10050;
-  background: var(--hx-bg-space-900);
+  /* 安全锁定遮罩：固定深色，不随 html[data-theme=light] 变量变白 */
+  background: rgba(10, 14, 26, 0.97);
+  color: #ffd7dd;
+  color-scheme: dark;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -131,7 +134,7 @@ html, body, #root { height: 100%; margin: 0; }
   padding: var(--hx-space-5);
   border-radius: var(--hx-radius-lg);
   border: 1px solid rgba(217, 76, 97, 0.45);
-  background: var(--hx-bg-space-800);
+  background: #111726;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
 .hx-dlp-lock-overlay__title {

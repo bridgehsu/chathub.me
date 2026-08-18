@@ -6,5 +6,8 @@ import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("hxWaBridge", {
   requestOutboundTranslate: () => {
     ipcRenderer.send("hx:wa:outbound-translate-clicked");
+  },
+  requestNativeReplaceAndSend: (text: string) => {
+    ipcRenderer.send("hx:wa:native-replace-and-send", { text });
   }
 });

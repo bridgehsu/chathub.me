@@ -78,7 +78,6 @@ import {
   closeTelegramEnvironment,
   closeAllTelegramEnvironments,
   hideAllTelegramViews,
-  parkCurrentTelegramViewForOverlay,
   restoreTelegramNativeView,
   normalizeTelegramEnvironmentPayload,
   listCachedTelegramEnvironments,
@@ -172,6 +171,7 @@ import {
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
 import { DEFAULT_DLP_POLICIES } from "./dlp-policy-engine.js";
+import { isDlpLockActionType } from "./dlp-session-lock.js";
 import {
   buildRecentDlpEnableInjection,
   buildRecentDlpDisableInjection,
@@ -1452,6 +1452,10 @@ function normalizeBackendPolicy(p: Record<string, unknown>): SendGuardPolicyRule
   if (!["LEVEL_1_LOCK_CHAT", "LEVEL_2_REPLACE_AND_ALERT", "LEVEL_3_ALERT_ONLY"].includes(level)) return null;
   const conditions = (p.conditions && typeof p.conditions === "object" ? p.conditions : {}) as Record<string, unknown>;
   const strArray = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const actionConfig = (p.action_config && typeof p.action_config === "object" ? p.action_config : null) as { placeholder?: unknown } | null;
+  const rawPlaceholder =
+    typeof p.placeholder === "string" ? p.placeholder : typeof actionConfig?.placeholder === "string" ? actionConfig.placeholder : "";
+  const normalizedPlaceholder = rawPlaceholder.trim() || undefined;
   return {
     id,
     name: typeof p.name === "string" ? p.name : id,
@@ -1465,7 +1469,7 @@ function normalizeBackendPolicy(p: Record<string, unknown>): SendGuardPolicyRule
       sensitive_types: strArray(conditions.sensitive_types)
     },
     actions: strArray(p.actions),
-    placeholder: typeof p.placeholder === "string" ? p.placeholder : undefined,
+    placeholder: normalizedPlaceholder,
     applies_to_roles: strArray(p.applies_to_roles),
     applies_to_platforms: strArray(p.applies_to_platforms),
     scan_direction: typeof p.scan_direction === "string" ? p.scan_direction : "all"
@@ -1537,6 +1541,15 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   }
   const actionType = typeof ev.action_type === "string" ? ev.action_type : "";
   const policyAction = typeof ev.policy_action === "string" ? ev.policy_action : "";
+  if (actionType === "DLP_POLICY_LEVEL3_ALERT_ONLY" || actionType === "DLP_LEVEL_3_ALERT_ONLY") {
+    level = "LEVEL_3_ALERT_ONLY";
+  } else if (
+    actionType === "DLP_POLICY_REPLACED_AND_SENT_PLACEHOLDER" ||
+    actionType === "DLP_POLICY_REPLACEMENT_REQUESTED" ||
+    policyAction === "replace_with_placeholder"
+  ) {
+    level = "LEVEL_2_REPLACE_AND_ALERT";
+  }
   if (!level) {
     if (policyAction === "alert_only" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
     else if (policyAction === "replace_with_placeholder" || actionType.includes("LEVEL_2")) level = "LEVEL_2_REPLACE_AND_ALERT";
@@ -1766,38 +1779,7 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
 }
 
 let dlpSessionLockSyncDepsRef: SessionLockSyncDeps | null = null;
-let dlpNativeHiddenForLock = false;
 let lastPublishedDlpLocked: boolean | null = null;
-
-function isDlpLockActionType(actionType: string): boolean {
-  return actionType.includes("LEVEL1") || actionType.includes("LOCKED");
-}
-
-function detachCachedWaViewFromHierarchy(entry: CachedWaView): void {
-  if (!win || win.isDestroyed()) return;
-  try {
-    win.contentView.removeChildView(entry.view);
-    entry.detachedFromHierarchy = true;
-  } catch {
-    entry.detachedFromHierarchy = true;
-  }
-}
-
-/** DLP 一级锁定：主进程立刻藏原生 IM 层（Windows WebContentsView 会盖住 React 遮罩）。 */
-function hideNativeViewsForDlpSessionLock(): void {
-  hideAllWhatsAppViewsForOverlay();
-  if (process.platform === "win32") {
-    for (const entry of cachedWaViews.values()) {
-      detachCachedWaViewFromHierarchy(entry);
-    }
-  }
-  parkCurrentTelegramViewForOverlay();
-}
-
-function restoreNativeViewsAfterDlpUnlock(): void {
-  if (waViewDesiredVisible) applyWaViewVisibility(true);
-  restoreTelegramNativeView("dlp_unlock");
-}
 
 async function publishDlpSessionLockState(opts?: { forceBroadcast?: boolean }): Promise<{
   locked: boolean;
@@ -1809,15 +1791,6 @@ async function publishDlpSessionLockState(opts?: { forceBroadcast?: boolean }): 
   const deps = dlpSessionLockSyncDepsRef;
   if (!deps) return null;
   const st = await syncSessionLockWithBackend(deps);
-  if (st.locked) {
-    if (!dlpNativeHiddenForLock) {
-      hideNativeViewsForDlpSessionLock();
-      dlpNativeHiddenForLock = true;
-    }
-  } else if (dlpNativeHiddenForLock) {
-    dlpNativeHiddenForLock = false;
-    restoreNativeViewsAfterDlpUnlock();
-  }
   const shouldBroadcast = opts?.forceBroadcast === true || lastPublishedDlpLocked !== st.locked;
   if (shouldBroadcast && win && !win.isDestroyed()) {
     lastPublishedDlpLocked = st.locked;
@@ -4615,6 +4588,41 @@ function registerIpc(): void {
       }
     }).catch(() => undefined);
   });
+  const nativeTgReplaceComposerAndSend = async (text: string): Promise<boolean> => {
+    const wc = getActiveTelegramWebContents();
+    if (!wc || wc.isDestroyed()) return false;
+    try {
+      setTelegramVisible(true);
+    } catch {
+      /* ignore */
+    }
+    try {
+      wc.focus();
+    } catch {
+      /* ignore */
+    }
+    const selectAllModifier: "meta" | "control" = process.platform === "darwin" ? "meta" : "control";
+    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [selectAllModifier] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [selectAllModifier] });
+    await new Promise((r) => setTimeout(r, 20));
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    await new Promise((r) => setTimeout(r, 40));
+    await wc.insertText(text);
+    await new Promise((r) => setTimeout(r, 80));
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+    return true;
+  };
+  ipcMain.on("hx:tg:native-replace-and-send", (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const text = typeof p.text === "string" ? p.text.trim().slice(0, 4096) : "";
+    if (!text) return;
+    diagLog("tg_sendguard_native_replace_send", { text_len: text.length, no_chat_text_logged: true });
+    void nativeTgReplaceComposerAndSend(text).then((ok) => {
+      if (!ok) diagLog("tg_sendguard_native_replace_send_failed", { reason: "tg_view_not_ready", no_chat_text_logged: true });
+    }).catch(() => undefined);
+  });
   ipcMain.on("hx:tg:outbound-translate-clicked", () => {
     void (async () => {
       try {
@@ -6419,8 +6427,7 @@ function registerIpc(): void {
     if (!sendGuardTimer) sendGuardTimer = setInterval(() => {
       void drainSendGuard();
       void drainSendGuardTrace();
-      void publishDlpSessionLockState();
-    }, 2000); // 周期 drain metadata + 决策轨迹 + DLP 锁定遮罩
+    }, 2000); // 周期 drain metadata + 决策轨迹
     if (!sendGuardNativeTimer) {
       sendGuardNativeTimer = setInterval(() => {
         void drainSendGuardArchiveDrafts().catch(() => {
@@ -6839,6 +6846,26 @@ function registerIpc(): void {
           text: "",
           error: e instanceof Error ? e.message : String(e)
         });
+      }
+    })();
+  });
+  ipcMain.on("hx:wa:native-replace-and-send", (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const text = typeof p.text === "string" ? p.text.trim().slice(0, 4096) : "";
+    if (!text) return;
+    diagLog("sendguard_native_replace_send", { text_len: text.length, no_chat_text_logged: true });
+    void (async () => {
+      try {
+        if (waView && !waView.webContents.isDestroyed()) {
+          try {
+            waView.setVisible(true);
+          } catch {
+            /* ignore */
+          }
+        }
+        await nativeReplaceComposerText(true, text);
+      } catch (err) {
+        diagLog("sendguard_native_replace_send_failed", { error: String(err), no_chat_text_logged: true });
       }
     })();
   });

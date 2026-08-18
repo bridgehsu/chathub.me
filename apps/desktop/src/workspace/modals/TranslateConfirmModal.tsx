@@ -164,6 +164,7 @@ export function TranslateConfirmModal({
             ? `翻译结果含有黑名单词（${gated.matchedBlockedTerms.join("、")}），请确认后仍可发送`
             : "翻译结果含有黑名单词，请确认后仍可发送"
           : gated.displayResult.warningMessage;
+      const outText = gated.restoredText || result.translated_text || "";
       patchHops((prev) =>
         applyNextHop(prev, fromIndex, {
           ...placeholder,
