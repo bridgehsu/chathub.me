@@ -749,7 +749,22 @@ export function restoreRemoteTgSessionLock(): Record<string, unknown> {
   store.locked = true;
   store.lockReason = store.lockReason || "remote_session_lock";
   installLockGuards();
-  hideLockOverlay();
+  const types = store.lockRiskTypes && store.lockRiskTypes.length ? store.lockRiskTypes : store.lastScan?.risk_types || [];
+  showLockOverlay({
+    risk_detected: true,
+    risk_types: types,
+    digit_unit_count: store.lastScan?.digit_unit_count || 0,
+    arabic_digit_count: 0,
+    english_digit_word_count: 0,
+    mixed_digit_count: 0,
+    max_cluster_digits: 0,
+    message_count_involved: store.lastScan?.message_count_involved || 0,
+    message_fingerprint_hashes: [],
+    recent_window_size: 10,
+    severity: "high",
+    risk_hash: store.lastRiskHash || "remote_session_lock",
+    reason_code: store.lockReason || "remote_session_lock"
+  });
   return { restored: true, locked: true, platform: "telegram", no_chat_text_logged: true };
 }
 

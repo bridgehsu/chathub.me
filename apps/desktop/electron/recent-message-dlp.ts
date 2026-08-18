@@ -187,13 +187,39 @@ function messageTextOf(row: Element): string {
 
 function listWaMessageRows(): Element[] {
   try {
-    let rows: Element[] = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll('#main div[role="row"]'));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main .message-in, #main .message-out"));
-    return rows;
+    const sels = [
+      '#main [data-testid="msg-container"]',
+      '#main [data-id^="true_"], #main [data-id^="false_"]',
+      '#main div[role="row"]',
+      "#main .message-in, #main .message-out"
+    ];
+    for (let i = 0; i < sels.length; i++) {
+      const found: Element[] = Array.prototype.slice.call(document.querySelectorAll(sels[i]));
+      const rows: Element[] = [];
+      for (const el of found) {
+        if (el.closest("header") || el.closest("footer") || el.closest("#pane-side")) continue;
+        rows.push(el);
+      }
+      if (rows.length) return rows;
+    }
+    return [];
   } catch {
     return [];
   }
+}
+
+function readWaBubbleDataId(row: Element): string {
+  try {
+    if (row.getAttribute) {
+      const own = row.getAttribute("data-id") || "";
+      if (own) return own;
+    }
+    const host = row.closest ? row.closest("[data-id]") : null;
+    if (host && host.getAttribute) return host.getAttribute("data-id") || "";
+  } catch {
+    /* */
+  }
+  return "";
 }
 
 /** 仅自己发出的气泡。收信 / 系统消息不计入最近窗口。 */
@@ -202,8 +228,33 @@ function isWaOutgoingMessage(row: Element): boolean {
     if (row.classList.contains("message-in") || row.closest(".message-in")) return false;
     if (row.classList.contains("message-out") || row.closest(".message-out")) return true;
     const cls = typeof row.className === "string" ? row.className : "";
+    if (cls.indexOf("message-in") >= 0) return false;
     if (cls.indexOf("message-out") >= 0) return true;
-    if (row.querySelector('[data-icon^="msg-dblcheck"], [data-icon^="msg-check"], [data-testid="msg-dblcheck"]')) return true;
+
+    // WA Web MsgKey：true_<jid>_<id> = fromMe；message-out class 在真机早已失效。
+    const dataId = readWaBubbleDataId(row);
+    if (dataId.indexOf("false_") === 0) return false;
+    if (dataId.indexOf("true_") === 0) return true;
+
+    // 已读/送达勾：旧 msg-* 与现行 status-* / 任意 dblcheck。
+    if (
+      row.querySelector(
+        '[data-icon^="msg-dblcheck"], [data-icon^="msg-check"], [data-testid="msg-dblcheck"], [data-testid="msg-check"], [data-icon^="status-dblcheck"], [data-icon^="status-check"], [data-icon*="dblcheck"]'
+      )
+    ) {
+      return true;
+    }
+    if (
+      row.querySelector(
+        '[aria-label*="Delivered" i], [aria-label*="Read" i], [aria-label*="Sent" i], [aria-label*="已读"], [aria-label*="已送达"], [aria-label*="已发送"]'
+      )
+    ) {
+      return true;
+    }
+
+    const preEl = row.querySelector("[data-pre-plain-text]") || (row.hasAttribute && row.hasAttribute("data-pre-plain-text") ? row : null);
+    const pre = preEl && preEl.getAttribute ? preEl.getAttribute("data-pre-plain-text") || "" : "";
+    if (/\] You: /i.test(pre) || /\] 你[:：] /.test(pre)) return true;
   } catch {
     /* */
   }
@@ -657,7 +708,12 @@ export function scanRecentWindow(): Record<string, unknown> {
     message_count_involved: agg.message_count_involved
   };
   const match = evaluateRecentWindowPolicies(agg);
-  if (match.ids.length && store.autoLock) handleRecentWindowRisk(agg, match);
+  let suppressReason = "none";
+  if (match.ids.length && store.autoLock) {
+    if (isAcknowledgedRisk(agg)) suppressReason = "acknowledged_risk";
+    else if (store.lastAlertHash === agg.risk_hash && store.locked) suppressReason = "duplicate_risk_hash";
+    handleRecentWindowRisk(agg, match);
+  }
   return {
     risk_detected: agg.risk_detected,
     risk_types: agg.risk_types,
@@ -667,6 +723,10 @@ export function scanRecentWindow(): Record<string, unknown> {
     locked: store.locked,
     risk_hash: agg.risk_hash,
     reason_code: agg.reason_code,
+    matched_policy_ids: match.ids,
+    matched_policy_levels: match.levels,
+    policy_action: match.policyAction,
+    suppress_reason: suppressReason,
     no_chat_text_logged: true,
     no_sensitive_value_logged: true
   };
@@ -721,7 +781,22 @@ export function restoreRemoteSessionLock(): Record<string, unknown> {
   store.locked = true;
   store.lockReason = store.lockReason || "remote_session_lock";
   installLockGuards();
-  hideLockOverlay();
+  const types = store.lockRiskTypes && store.lockRiskTypes.length ? store.lockRiskTypes : store.lastScan?.risk_types || [];
+  showLockOverlay({
+    risk_detected: true,
+    risk_types: types,
+    digit_unit_count: store.lastScan?.digit_unit_count || 0,
+    arabic_digit_count: 0,
+    english_digit_word_count: 0,
+    mixed_digit_count: 0,
+    max_cluster_digits: 0,
+    message_count_involved: store.lastScan?.message_count_involved || 0,
+    message_fingerprint_hashes: [],
+    recent_window_size: recentDlpWindowSize(),
+    severity: "high",
+    risk_hash: store.lastRiskHash || "remote_session_lock",
+    reason_code: store.lockReason || "remote_session_lock"
+  });
   return { restored: true, locked: true, no_chat_text_logged: true };
 }
 
@@ -730,8 +805,9 @@ export function startRecentDlpObserver(): boolean {
   const store = ensureRecentDlpStore();
   if (store.observer) return true;
   if (typeof MutationObserver === "undefined") return false;
-  const main = document.querySelector("#main") || document.body;
-  if (!main) return false;
+  // 挂 body：#main 在未打开会话时不存在，切会话也可能重建。只挂 #main 会漏扫。
+  const root = document.body || document.querySelector("#main");
+  if (!root) return false;
   const obs = new MutationObserver((): void => {
     if (store.observerTimer) return; // debounce
     store.observerTimer = setTimeout(() => {
@@ -743,7 +819,7 @@ export function startRecentDlpObserver(): boolean {
       }
     }, 250);
   });
-  obs.observe(main, { childList: true, subtree: true, characterData: true });
+  obs.observe(root, { childList: true, subtree: true, characterData: true });
   store.observer = obs;
   return true;
 }
@@ -829,20 +905,22 @@ export function getRecentDlpStatus(): Record<string, unknown> {
 
 export function getRecentDlpDiagnostics(): Record<string, unknown> {
   const store = ensureRecentDlpStore();
-  let rows = 0;
-  try {
-    rows = document.querySelectorAll('#main [data-testid="msg-container"]').length;
-    if (!rows) rows = document.querySelectorAll('#main div[role="row"]').length;
-    if (!rows) rows = document.querySelectorAll("#main .message-in, #main .message-out").length;
-  } catch {
-    rows = 0;
-  }
+  const allRows = listWaMessageRows();
+  const outgoingRows = listWaOutgoingMessageRows();
   // 读到的「正文消息」条数与每条单位数（无原文）——用于核对是否在读对话内容而非时间戳。
   const msgs = readRecentMessages();
   const perMsgUnits = msgs.map((m) => detectNumericRisk(m).digit_unit_count);
+  let mainPresent = false;
+  try {
+    mainPresent = !!document.querySelector("#main");
+  } catch {
+    mainPresent = false;
+  }
   return {
     ...getRecentDlpStatus(),
-    message_rows_found: rows,
+    main_present: mainPresent,
+    message_rows_found: allRows.length,
+    outgoing_rows_found: outgoingRows.length,
     recent_messages_read: msgs.length,
     per_message_digit_units: perMsgUnits,
     acknowledged_risk_count: (store.acknowledgedRisks || []).length + (store.acknowledgedRiskScopes || []).length,
@@ -868,6 +946,7 @@ function buildRecentDlpDefs(): string {
     "var ensureRecentDlpStore=" + ensureRecentDlpStore.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
     "var listWaMessageRows=" + listWaMessageRows.toString() + ";",
+    "var readWaBubbleDataId=" + readWaBubbleDataId.toString() + ";",
     "var isWaOutgoingMessage=" + isWaOutgoingMessage.toString() + ";",
     "var listWaOutgoingMessageRows=" + listWaOutgoingMessageRows.toString() + ";",
     "var currentConversationKey=" + currentConversationKey.toString() + ";",

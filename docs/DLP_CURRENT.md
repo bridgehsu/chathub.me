@@ -89,7 +89,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 方向识别：
 
-- WhatsApp：`message-out`（或已读勾 `msg-check` / `msg-dblcheck`）；`message-in` 一律排除
+- WhatsApp：优先 `data-id` 的 `true_`（自己发）/ `false_`（对方）；其次 `message-out`、已读勾 `status-dblcheck` / `msg-check` / `msg-dblcheck`；`message-in` 与 `false_` 一律排除
 - Telegram：`is-out` / `is-outgoing` / `.out`
 
 对方消息再长的号码也**不会**触发本规则。

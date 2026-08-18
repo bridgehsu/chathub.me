@@ -171,7 +171,7 @@ import {
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
 import { DEFAULT_DLP_POLICIES } from "./dlp-policy-engine.js";
-import { isDlpLockActionType } from "./dlp-session-lock.js";
+import { isDlpLockActionType, shouldHonorRemoteDlpUnlock } from "./dlp-session-lock.js";
 import {
   buildRecentDlpEnableInjection,
   buildRecentDlpDisableInjection,
@@ -1672,12 +1672,13 @@ function stripTriggerTextForLocalStore(ev: Record<string, unknown>): Record<stri
 
 type DlpActiveLocksSnapshot = {
   locked: Array<{ id?: string; dedup_key?: string | null }>;
-  recently_unlocked: Array<{ id?: string; dedup_key?: string | null }>;
+  recently_unlocked: Array<{ id?: string; dedup_key?: string | null; unlocked_at?: string | null }>;
 };
 
 let dlpActiveLocksCache: { at: number; data: DlpActiveLocksSnapshot | null } = { at: 0, data: null };
 const appliedRemoteUnlockIds = new Set<string>();
 let sessionLockBackendPosted = false;
+let sessionLockLocalStartedAt: number | null = null;
 let runDlpSessionLockSync: (() => Promise<void>) | null = null;
 let lastDlpForceLogoutAt = 0;
 
@@ -1727,7 +1728,13 @@ async function fetchDlpActiveLocks(force = false): Promise<DlpActiveLocksSnapsho
     const body = (await res.json()) as { data?: DlpActiveLocksSnapshot };
     const data: DlpActiveLocksSnapshot = {
       locked: Array.isArray(body.data?.locked) ? body.data!.locked : [],
-      recently_unlocked: Array.isArray(body.data?.recently_unlocked) ? body.data!.recently_unlocked : []
+      recently_unlocked: Array.isArray(body.data?.recently_unlocked)
+        ? body.data!.recently_unlocked.map((row) => ({
+            id: row.id,
+            dedup_key: row.dedup_key,
+            unlocked_at: typeof row.unlocked_at === "string" ? row.unlocked_at : null
+          }))
+        : []
     };
     dlpActiveLocksCache = { at: now, data };
     if (data.locked.length > 0) sessionLockBackendPosted = true;
@@ -1831,6 +1838,7 @@ async function applyRemoteUnlockFromDesktop(
       for (const row of unlocked) appliedRemoteUnlockIds.add(row.id);
     }
     sessionLockBackendPosted = false;
+    sessionLockLocalStartedAt = null;
     invalidateDlpActiveLocksCache();
     try {
       await deps.execWA(buildRecentDlpDrainInjection());
@@ -1865,12 +1873,28 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
     await applyRemoteLockFromDesktop(deps);
     local = await deps.readLocalLockState();
   } else if (!backendLocked && localAny) {
-    const pendingUnlock = (active?.recently_unlocked ?? []).filter(
-      (row): row is { id: string } => typeof row.id === "string" && !appliedRemoteUnlockIds.has(row.id)
-    );
-    if (pendingUnlock.length) {
+    const decision = shouldHonorRemoteDlpUnlock({
+      backendLocked,
+      localLocked: localAny,
+      sessionLockPosted: sessionLockBackendPosted,
+      localLockStartedAt: sessionLockLocalStartedAt,
+      pendingUnlocks: active?.recently_unlocked ?? [],
+      appliedUnlockIds: appliedRemoteUnlockIds
+    });
+    if (decision.honor) {
+      diagLog("dlp_remote_unlock_honored", { count: decision.ids.length, no_chat_text_logged: true });
       await applyRemoteUnlockFromDesktop(deps);
       local = await deps.readLocalLockState();
+    } else {
+      // 后台无锁但本地有锁：视为新一轮锁定，允许再次 POST；绝不把旧 recently_unlocked 当解锁。
+      if (sessionLockBackendPosted) {
+        diagLog("dlp_stale_remote_unlock_ignored", {
+          pending: (active?.recently_unlocked ?? []).length,
+          posted: sessionLockBackendPosted,
+          no_chat_text_logged: true
+        });
+      }
+      sessionLockBackendPosted = false;
     }
   }
 
@@ -1973,6 +1997,7 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
     }
     diagLog("backend_dlp_lock_posted", { lock_source: lockSource, no_chat_text_logged: true });
     sessionLockBackendPosted = true;
+    if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
     return true;
   } catch (e) {
     diagLog("backend_dlp_lock_post_error", { error: String(e) });
@@ -3891,7 +3916,10 @@ function registerIpc(): void {
         tgDlpAlertRetryQueue.splice(0, tgDlpAlertRetryQueue.length - 200);
       }
     }
-    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
+    if (lockTriggered) {
+      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      void publishDlpSessionLockState({ forceBroadcast: true });
+    }
     try {
       queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length;
     } catch {
@@ -3938,7 +3966,10 @@ function registerIpc(): void {
         });
       }
     }
-    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
+    if (lockTriggered) {
+      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      void publishDlpSessionLockState({ forceBroadcast: true });
+    }
     try {
       queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length;
     } catch {
@@ -6276,8 +6307,16 @@ function registerIpc(): void {
         diagLog("wa_recentdlp_sync_status", {
           enabled: Boolean(waStatus?.enabled),
           locked: Boolean(waStatus?.locked),
+          auto_lock: Boolean(waStatus?.auto_lock),
+          observer_running: Boolean(waStatus?.observer_running),
           recent_policy_count: Number(waStatus?.recent_policy_count ?? 0),
+          lock_count: Number(waStatus?.lock_count ?? 0),
+          alert_count: Number(waStatus?.alert_count ?? 0),
+          main_present: Boolean(waDiag?.main_present),
+          message_rows_found: Number(waDiag?.message_rows_found ?? 0),
+          outgoing_rows_found: Number(waDiag?.outgoing_rows_found ?? 0),
           recent_messages_read: Number(waDiag?.recent_messages_read ?? 0),
+          per_message_digit_units_json: JSON.stringify(waDiag?.per_message_digit_units ?? []),
           risk_detected: Boolean(waScan?.risk_detected),
           digit_unit_count: Number(waScan?.digit_unit_count ?? 0),
           suppress_reason: String(waScan?.suppress_reason ?? "none"),
@@ -6427,7 +6466,10 @@ function registerIpc(): void {
         });
       }
     }
-    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
+    if (lockTriggered) {
+      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      void publishDlpSessionLockState({ forceBroadcast: true });
+    }
     try { queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
     return { drained: events.length, queued_total: queuedTotal };
   };
@@ -6743,7 +6785,10 @@ function registerIpc(): void {
         });
       }
     }
-    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
+    if (lockTriggered) {
+      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      void publishDlpSessionLockState({ forceBroadcast: true });
+    }
     try { queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
     return { drained: events.length, queued_total: queuedTotal };
   };
