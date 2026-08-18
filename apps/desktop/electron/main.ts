@@ -1396,53 +1396,24 @@ function hasPolicyFetchCapability(): boolean {
 }
 
 function defaultSendGuardPolicyFallback(): SendGuardPolicyRule[] {
-  return DEFAULT_DLP_POLICIES.map((p) => {
-    // 兼容远端后端尚未部署 runtime 策略接口时的 Agent 场景：
-    // fallback 关键词规则默认按二级替换发送执行，避免「充值」仅报警不替换。
-    const keywordFallbackUpgrade = p.rule_type === "KEYWORD" && p.level === "LEVEL_3_ALERT_ONLY";
-    const level = keywordFallbackUpgrade ? "LEVEL_2_REPLACE_AND_ALERT" : p.level;
-    const actions = keywordFallbackUpgrade ? ["replace_with_placeholder", "block_send", "backend_alert"] : p.actions;
-    const placeholder = keywordFallbackUpgrade ? (p.placeholder || "🔒") : p.placeholder;
-    return {
-      id: p.id,
-      name: p.name,
-      level,
-      rule_type: p.rule_type,
-      enabled: p.enabled,
-      priority: p.priority,
-      conditions: {
-        keywords: p.conditions.keywords,
-        regex: p.conditions.regex,
-        sensitive_types: p.conditions.sensitive_types
-      },
-      actions,
-      placeholder,
-      applies_to_roles: p.applies_to_roles,
-      applies_to_platforms: p.applies_to_platforms,
-      scan_direction: p.scan_direction
-    };
-  });
-}
-
-function withKeywordPolicyFallback(policies: SendGuardPolicyRule[]): SendGuardPolicyRule[] {
-  const list = Array.isArray(policies) ? policies.slice() : [];
-  const hasKeywordReplace = list.some(
-    (p) => p.enabled !== false && p.rule_type === "KEYWORD" && p.level === "LEVEL_2_REPLACE_AND_ALERT" && !!(p.conditions?.keywords || []).length
-  );
-  if (hasKeywordReplace) return list;
-  const fallbackKeyword = defaultSendGuardPolicyFallback().find(
-    (p) => p.enabled !== false && p.rule_type === "KEYWORD" && p.level === "LEVEL_2_REPLACE_AND_ALERT" && !!(p.conditions?.keywords || []).length
-  );
-  if (!fallbackKeyword) return list;
-  const existsId = list.some((p) => p.id === fallbackKeyword.id);
-  if (existsId) return list;
-  list.push({
-    ...fallbackKeyword,
-    id: `${fallbackKeyword.id}_desktop_fallback`,
-    name: `${fallbackKeyword.name}（桌面兜底）`,
-    priority: Math.max(typeof fallbackKeyword.priority === "number" ? fallbackKeyword.priority : 0, 80)
-  });
-  return list.sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  return DEFAULT_DLP_POLICIES.map((p) => ({
+    id: p.id,
+    name: p.name,
+    level: p.level,
+    rule_type: p.rule_type,
+    enabled: p.enabled,
+    priority: p.priority,
+    conditions: {
+      keywords: p.conditions.keywords,
+      regex: p.conditions.regex,
+      sensitive_types: p.conditions.sensitive_types
+    },
+    actions: p.actions,
+    placeholder: p.placeholder,
+    applies_to_roles: p.applies_to_roles,
+    applies_to_platforms: p.applies_to_platforms,
+    scan_direction: p.scan_direction
+  }));
 }
 
 async function backendPolicyAccessToken(): Promise<string | null> {
@@ -1523,7 +1494,7 @@ async function fetchBackendDlpPolicies(): Promise<SendGuardPolicyRule[] | null> 
       const basePolicies = (Array.isArray(json.data) ? json.data : [])
         .map((p) => normalizeBackendPolicy((p || {}) as Record<string, unknown>))
         .filter((p): p is SendGuardPolicyRule => !!p);
-      const policies = withKeywordPolicyFallback(basePolicies);
+      const policies = basePolicies;
       sendGuardPolicyCache = policies;
       diagLog("backend_policy_fetch_ok", {
         policy_count: policies.length,
@@ -6163,9 +6134,7 @@ function registerIpc(): void {
       return install(policies, "backend");
     }
     if (sendGuardPolicyCache.length) {
-      const cached = withKeywordPolicyFallback(sendGuardPolicyCache);
-      sendGuardPolicyCache = cached;
-      return install(cached, "memory_cache", "backend_fetch_failed");
+      return install(sendGuardPolicyCache, "memory_cache", "backend_fetch_failed");
     }
     const fallback = defaultSendGuardPolicyFallback();
     sendGuardPolicyCache = fallback;
