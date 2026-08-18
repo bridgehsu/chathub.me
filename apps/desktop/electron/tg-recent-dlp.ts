@@ -916,6 +916,7 @@ function buildDefs(): string {
     "var showLockOverlay=" + inj(showLockOverlay) + ";",
     "var ackKeyFor=" + inj(ackKeyFor) + ";",
     "var isSubsetOf=" + inj(isSubsetOf) + ";",
+    "var getTgBubbleStats=" + inj(getTgBubbleStats) + ";",
     "var isAcknowledgedRisk=" + inj(isAcknowledgedRisk) + ";",
     "var lockChat=" + inj(lockChat) + ";",
     "var scanTgRecentWindow=" + inj(scanTgRecentWindow) + ";",

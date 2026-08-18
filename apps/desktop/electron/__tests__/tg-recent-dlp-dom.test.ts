@@ -6,7 +6,8 @@ import {
   readTgRecentMessages,
   scanTgRecentWindow,
   getTgRecentDlpStatus,
-  unlockTgRecentDlp
+  unlockTgRecentDlp,
+  buildTgRecentDlpEnableInjection
 } from "../tg-recent-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "tg_recent_l1", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -114,5 +115,11 @@ describe("tg-recent-dlp DOM fallback", () => {
     );
     scanTgRecentWindow();
     expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("injects getTgBubbleStats into the page IIFE", () => {
+    const code = buildTgRecentDlpEnableInjection();
+    expect(code).toContain("var getTgBubbleStats=");
+    expect(code).toContain("var isAcknowledgedRisk=");
   });
 });

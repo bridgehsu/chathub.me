@@ -430,6 +430,7 @@ describe("M3.10 injection bundle", () => {
   it("self-contained enable injection includes unlock acknowledgement helpers", () => {
     const code = buildRecentDlpEnableInjection();
     expect(code).toContain("var isSubsetOf=");
+    expect(code).toContain("var getWaMessageRowStats=");
     expect(code).toContain("var isAcknowledgedRisk=");
     expect(code).toContain("var evaluateRecentWindowPolicies=");
   });

@@ -852,6 +852,7 @@ function buildRecentDlpDefs(): string {
     "var currentConversationKey=" + currentConversationKey.toString() + ";",
     "var ackKeyFor=" + ackKeyFor.toString() + ";",
     "var isSubsetOf=" + isSubsetOf.toString() + ";",
+    "var getWaMessageRowStats=" + getWaMessageRowStats.toString() + ";",
     "var isAcknowledgedRisk=" + isAcknowledgedRisk.toString() + ";",
     "var readRecentMessages=" + readRecentMessages.toString() + ";",
     "var riskTypeLabels=" + riskTypeLabels.toString() + ";",
