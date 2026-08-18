@@ -608,6 +608,30 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(JSON.stringify(events)).not.toContain("testlock");
   });
 
+  it("Level 1 does not lock while typing (only on send gesture)", async () => {
+    const fx = buildComposeFixture("testlock");
+    installSendGuard({ policyRules: rules });
+    fx.compose.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getSendGuardStatus().policy_locked).toBe(false);
+    expect(fx.compose.getAttribute("contenteditable")).not.toBe("false");
+    expect(fx.compose.textContent).toBe("testlock");
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(getSendGuardStatus().policy_locked).toBe(true);
+  });
+
+  it("Level 2 does not replace while typing (only on send gesture)", async () => {
+    const fx = buildComposeFixture("testreplace");
+    installSendGuard({ policyRules: rules });
+    fx.compose.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect((fx.compose.textContent || "").trim()).toBe("testreplace");
+    expect(drainSendGuardNativeRequests()).toHaveLength(0);
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
   it("Level 2 queues one native send with only the matched keyword masked", () => {
     const keywordRules = rules.map((rule) =>
       rule.id === "policy_replace" ? { ...rule, conditions: { keywords: ["充值"] } } : rule

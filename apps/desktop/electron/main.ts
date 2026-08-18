@@ -78,6 +78,8 @@ import {
   closeTelegramEnvironment,
   closeAllTelegramEnvironments,
   hideAllTelegramViews,
+  parkCurrentTelegramViewForOverlay,
+  restoreTelegramNativeView,
   normalizeTelegramEnvironmentPayload,
   listCachedTelegramEnvironments,
   findCachedTelegramByAccountEnvId,
@@ -110,7 +112,6 @@ import {
   isTelegramEnabled,
   listTelegramWebContents,
   applyTelegramWebTheme,
-  restoreTelegramNativeView,
   ensureTelegramView,
   getActiveTelegramWebContents,
   openTelegramDevTools,
@@ -1580,7 +1581,12 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     action_taken: policyAction || actionType || "alert_only",
     level,
     risk_hash: typeof ev.risk_hash === "string" ? ev.risk_hash : typeof ev.attempted_message_hash === "string" ? ev.attempted_message_hash : undefined,
-    dedup_key: typeof ev.risk_hash === "string" && actionType ? `${ev.risk_hash}:${actionType}` : undefined,
+    dedup_key:
+      level === "LEVEL_3_ALERT_ONLY"
+        ? undefined
+        : typeof ev.risk_hash === "string" && actionType
+          ? `${ev.risk_hash}:${actionType}`
+          : undefined,
     sensitive_types: Array.isArray(ev.sensitive_types) ? ev.sensitive_types.filter((x): x is string => typeof x === "string") : [],
     counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => typeof v === "number")),
     reason_code: typeof ev.reason_code === "string" ? ev.reason_code : undefined
@@ -1786,6 +1792,67 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
     tg_recent_dlp_locked: local.tgRecentLocked,
     backend_locked: backendLocked
   };
+}
+
+let dlpSessionLockSyncDepsRef: SessionLockSyncDeps | null = null;
+let dlpNativeHiddenForLock = false;
+let lastPublishedDlpLocked: boolean | null = null;
+
+function isDlpLockActionType(actionType: string): boolean {
+  return actionType.includes("LEVEL1") || actionType.includes("LOCKED");
+}
+
+function detachCachedWaViewFromHierarchy(entry: CachedWaView): void {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.contentView.removeChildView(entry.view);
+    entry.detachedFromHierarchy = true;
+  } catch {
+    entry.detachedFromHierarchy = true;
+  }
+}
+
+/** DLP 一级锁定：主进程立刻藏原生 IM 层（Windows WebContentsView 会盖住 React 遮罩）。 */
+function hideNativeViewsForDlpSessionLock(): void {
+  hideAllWhatsAppViewsForOverlay();
+  if (process.platform === "win32") {
+    for (const entry of cachedWaViews.values()) {
+      detachCachedWaViewFromHierarchy(entry);
+    }
+  }
+  parkCurrentTelegramViewForOverlay();
+}
+
+function restoreNativeViewsAfterDlpUnlock(): void {
+  if (waViewDesiredVisible) applyWaViewVisibility(true);
+  restoreTelegramNativeView("dlp_unlock");
+}
+
+async function publishDlpSessionLockState(opts?: { forceBroadcast?: boolean }): Promise<{
+  locked: boolean;
+  wa_recent_dlp_locked: boolean;
+  wa_policy_locked: boolean;
+  tg_recent_dlp_locked: boolean;
+  backend_locked: boolean;
+} | null> {
+  const deps = dlpSessionLockSyncDepsRef;
+  if (!deps) return null;
+  const st = await syncSessionLockWithBackend(deps);
+  if (st.locked) {
+    if (!dlpNativeHiddenForLock) {
+      hideNativeViewsForDlpSessionLock();
+      dlpNativeHiddenForLock = true;
+    }
+  } else if (dlpNativeHiddenForLock) {
+    dlpNativeHiddenForLock = false;
+    restoreNativeViewsAfterDlpUnlock();
+  }
+  const shouldBroadcast = opts?.forceBroadcast === true || lastPublishedDlpLocked !== st.locked;
+  if (shouldBroadcast && win && !win.isDestroyed()) {
+    lastPublishedDlpLocked = st.locked;
+    win.webContents.send("hx:dlp:session-lock-changed", st);
+  }
+  return st;
 }
 
 async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean> {
@@ -3697,10 +3764,16 @@ function registerIpc(): void {
     }
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
+    let lockTriggered = false;
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
+          const actionType = String(ev.action_type ?? "");
+          if (isDlpLockActionType(actionType)) {
+            lockTriggered = true;
+            void postBackendDlpLock({ ...ev, platform: "telegram" });
+          }
           let backendSynced = await postBackendDlpAlert(ev);
           if (!backendSynced) {
             // 立刻重试一次（token 刚刷新 / 瞬时网络）
@@ -3750,6 +3823,7 @@ function registerIpc(): void {
         tgDlpAlertRetryQueue.splice(0, tgDlpAlertRetryQueue.length - 200);
       }
     }
+    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
     try {
       queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length;
     } catch {
@@ -3762,12 +3836,14 @@ function registerIpc(): void {
     const res = await tgDrainRecentDlpEvents();
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
+    let lockTriggered = false;
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
           const actionType = String(ev.action_type ?? "");
-          if (actionType.includes("LOCKED")) {
+          if (isDlpLockActionType(actionType)) {
+            lockTriggered = true;
             void postBackendDlpLock({ ...ev, platform: "telegram" });
           }
           const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
@@ -3788,6 +3864,7 @@ function registerIpc(): void {
         });
       }
     }
+    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
     try {
       queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length;
     } catch {
@@ -5693,8 +5770,9 @@ function registerIpc(): void {
     tgDrainRecentDlpEvents,
     readLocalLockState: readLocalLockStateForDlp
   };
+  dlpSessionLockSyncDepsRef = dlpSessionLockSyncDeps;
   runDlpSessionLockSync = async () => {
-    await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
+    await publishDlpSessionLockState();
   };
   ipcMain.handle("hx:wa:bubble-enable", async (_e, p: unknown) => {
     const pp = p as Record<string, unknown>;
@@ -6116,10 +6194,16 @@ function registerIpc(): void {
     const res = await execWA(buildSendGuardDrainInjection());
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
+    let lockTriggered = false;
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
+          const actionType = String(ev.action_type ?? "");
+          if (isDlpLockActionType(actionType)) {
+            lockTriggered = true;
+            void postBackendDlpLock(ev);
+          }
           const backendSynced = await postBackendDlpAlert(ev);
           const auditStatus = await auditSafetyRawEvent(ev, "send_guard");
           queued.push({ ...ev, backend_synced: backendSynced, audit_sync_status: auditStatus });
@@ -6137,6 +6221,7 @@ function registerIpc(): void {
         });
       }
     }
+    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
     try { queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
     return { drained: events.length, queued_total: queuedTotal };
   };
@@ -6362,7 +6447,11 @@ function registerIpc(): void {
       return { deferred: true, enabled: false, installed: false, ...policyRefresh };
     }
     const status = await execWA(buildSendGuardEnableInjection({ ctx: waAuditContext(), policyRules: sendGuardPolicyCache }));
-    if (!sendGuardTimer) sendGuardTimer = setInterval(() => { void drainSendGuard(); void drainSendGuardTrace(); }, 2000); // 周期 drain metadata + 决策轨迹
+    if (!sendGuardTimer) sendGuardTimer = setInterval(() => {
+      void drainSendGuard();
+      void drainSendGuardTrace();
+      void publishDlpSessionLockState();
+    }, 2000); // 周期 drain metadata + 决策轨迹 + DLP 锁定遮罩
     if (!sendGuardNativeTimer) {
       sendGuardNativeTimer = setInterval(() => {
         void drainSendGuardArchiveDrafts().catch(() => {
@@ -6418,12 +6507,14 @@ function registerIpc(): void {
     const res = await execWA(buildRecentDlpDrainInjection());
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
+    let lockTriggered = false;
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
         for (const ev of events) {
           const actionType = String(ev.action_type ?? "");
-          if (actionType.includes("LOCKED")) {
+          if (isDlpLockActionType(actionType)) {
+            lockTriggered = true;
             void postBackendDlpLock(ev);
           }
           const auditStatus = await auditSafetyRawEvent(ev, "recent_message_dlp");
@@ -6441,6 +6532,7 @@ function registerIpc(): void {
         });
       }
     }
+    if (lockTriggered) void publishDlpSessionLockState({ forceBroadcast: true });
     try { queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
     return { drained: events.length, queued_total: queuedTotal };
   };
@@ -6478,7 +6570,16 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("hx:dlp:session-lock-status", async () => {
-    const st = await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
+    const st = await publishDlpSessionLockState();
+    if (!st) {
+      return {
+        locked: false,
+        wa_recent_dlp_locked: false,
+        wa_policy_locked: false,
+        tg_recent_dlp_locked: false,
+        backend_locked: false
+      };
+    }
     return {
       locked: st.locked,
       wa_recent_dlp_locked: st.wa_recent_dlp_locked,
@@ -6490,12 +6591,12 @@ function registerIpc(): void {
 
   ipcMain.handle("hx:dlp:apply-remote-unlock", async () => {
     const unlockResult = await applyRemoteUnlockFromDesktop(dlpSessionLockSyncDeps);
-    const st = await syncSessionLockWithBackend(dlpSessionLockSyncDeps);
+    const st = await publishDlpSessionLockState({ forceBroadcast: true });
     return {
       ok: unlockResult.ok,
       applied: unlockResult.applied,
-      locked: st.locked,
-      backend_locked: st.backend_locked
+      locked: st?.locked ?? false,
+      backend_locked: st?.backend_locked ?? false
     };
   });
 

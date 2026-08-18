@@ -133,20 +133,40 @@ function toAlertDto(r: {
   id: string; severity: string; status: string; source: string | null; userId: string | null; role: string | null;
   platform: string | null; conversationHash: string | null; ruleIds: string | null; actionTaken: string | null;
   metadataEncrypted: string; acknowledgedBy: string | null; acknowledgedAt: Date | null; createdAt: Date;
-}): Record<string, unknown> {
+}, username?: string | null): Record<string, unknown> {
   const metadata = decryptJson<Record<string, unknown>>(r.metadataEncrypted);
+  const metadataUsername =
+    typeof metadata.username === "string" && metadata.username.trim() ? metadata.username.trim() : null;
+  const resolvedUsername =
+    typeof username === "string" && username.trim() ? username.trim() : metadataUsername;
   const telegramStatus =
     typeof metadata.telegram_notify_status === "string" ? metadata.telegram_notify_status : null;
   const telegramAt =
     typeof metadata.telegram_notify_at === "string" ? metadata.telegram_notify_at : null;
   return {
-    id: r.id, severity: r.severity, status: r.status, source: r.source, user_id: r.userId, role: r.role, platform: r.platform,
+    id: r.id, severity: r.severity, status: r.status, source: r.source, user_id: r.userId, username: resolvedUsername ?? null, role: r.role, platform: r.platform,
     conversation_hash: r.conversationHash, rule_ids: r.ruleIds ? JSON.parse(r.ruleIds) : [], action_taken: r.actionTaken,
     metadata,
     telegram_notify_status: telegramStatus,
     telegram_notify_at: telegramAt,
     acknowledged_by: r.acknowledgedBy, acknowledged_at: r.acknowledgedAt, created_at: r.createdAt
   };
+}
+
+async function alertDtosWithUsernames(
+  prisma: import("@prisma/client").PrismaClient,
+  rows: Array<{
+    id: string; severity: string; status: string; source: string | null; userId: string | null; role: string | null;
+    platform: string | null; conversationHash: string | null; ruleIds: string | null; actionTaken: string | null;
+    metadataEncrypted: string; acknowledgedBy: string | null; acknowledgedAt: Date | null; createdAt: Date;
+  }>
+): Promise<Record<string, unknown>[]> {
+  const userIds = [...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+  const users = userIds.length
+    ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } })
+    : [];
+  const nameById = new Map(users.map((u) => [u.id, u.username]));
+  return rows.map((r) => toAlertDto(r, r.userId ? nameById.get(r.userId) ?? null : null));
 }
 
 export async function dlpRoutes(app: FastifyInstance): Promise<void> {
@@ -331,7 +351,17 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     const resolvedLevel = resolveHitLevel(a);
-    const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: resolvedLevel, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
+    const alertUser = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
+    const metadata = {
+      sensitive_types: a.sensitive_types,
+      counts: a.counts,
+      reason_code: a.reason_code ?? null,
+      level: resolvedLevel,
+      risk_hash: a.risk_hash ?? null,
+      username: alertUser?.username ?? null,
+      no_chat_text_logged: true,
+      no_sensitive_value_logged: true
+    };
     const created = await prisma.dlpAlert.create({
       data: {
         tenantId: u.tenant_id, severity: a.severity, status: "open", source: a.source,
@@ -354,12 +384,11 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       });
     }
     if (resolvedLevel === "LEVEL_1_LOCK_CHAT") {
-      const me = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
       await upsertSessionLock({
         prisma,
         tenantId: u.tenant_id,
         userId: u.sub,
-        username: me?.username ?? null,
+        username: alertUser?.username ?? null,
         role: u.role,
         platform: a.platform,
         conversationFingerprintHash: a.conversation_fingerprint_hash ?? null,
@@ -371,7 +400,6 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         alertId: created.id
       });
     }
-    const alertUser = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
     void dispatchDlpAlertNotification(prisma, {
       tenantId: u.tenant_id,
       eventId: created.id,
@@ -409,7 +437,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     ]);
     return reply.send({
       ok: true,
-      data: rows.map((r) => toAlertDto(r)),
+      data: await alertDtosWithUsernames(prisma, rows),
       pagination: { page: q.page, page_size: q.page_size, returned: rows.length, filtered_total: total }
     });
   });
@@ -418,7 +446,8 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const row = await prisma.dlpAlert.findFirst({ where: { id: req.params.id, tenantId: u.tenant_id } });
     if (!row) return reply.status(404).send({ ok: false, error: "not_found", reqId: req.id });
-    return reply.send({ ok: true, data: toAlertDto(row) });
+    const [dto] = await alertDtosWithUsernames(prisma, [row]);
+    return reply.send({ ok: true, data: dto });
   });
 
   app.post<{ Params: { id: string } }>("/dlp/alerts/:id/ack", { preHandler: [requireAuth, requirePermission("DLP_ALERT_ACK")] }, async (req, reply) => {

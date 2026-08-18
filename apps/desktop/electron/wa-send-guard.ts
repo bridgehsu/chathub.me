@@ -1783,7 +1783,7 @@ export function handleSendAttempt(e: Event): void {
         store,
         policy,
         { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
-        true
+        false
       );
       trace.outcome = "policy_alert_only_passthrough";
       pushTrace(store, trace);
@@ -2040,6 +2040,11 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
   if (policy.matched) {
     if (keywordOnlyPolicyReplace(policy)) {
       // 关键词二级规则按“点击发送时再替换并发送”执行，输入阶段不做整条占位符替换。
+      return;
+    }
+    const inputPhase = source === "input" || source === "compositionend" || source.startsWith("paste");
+    // 与 TG 一致：一级锁定 / 二级替换仅在发送手势执行；输入阶段仅允许三级报警记录
+    if (inputPhase && policy.action !== "alert_only") {
       return;
     }
     if (policy.action === "alert_only") {

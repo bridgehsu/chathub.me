@@ -736,6 +736,15 @@ declare global {
           backend_locked?: boolean;
         }>;
         applyRemoteUnlock(): Promise<{ ok?: boolean; applied?: boolean; reason?: string; count?: number; locked?: boolean; backend_locked?: boolean }>;
+        onSessionLockChanged(
+          cb: (st: {
+            locked?: boolean;
+            wa_recent_dlp_locked?: boolean;
+            wa_policy_locked?: boolean;
+            tg_recent_dlp_locked?: boolean;
+            backend_locked?: boolean;
+          }) => void
+        ): () => void;
       };
     };
   }
