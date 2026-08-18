@@ -16,7 +16,7 @@ describe("tg-send-guard group creation safety", () => {
     expect(src).toContain("禁止右下角兜底");
     expect(src).toContain("ButtonCorner");
     expect(src).not.toMatch(/btn\.style\.bottom\s*=\s*["']18px["']/);
-    expect(src).toContain("tg-send-guard-2.0.5");
+    expect(src).toContain("tg-send-guard-2.1.1");
   });
 
   it("wires DLP policy evaluate + event drain with platform telegram", () => {
@@ -31,6 +31,7 @@ describe("tg-send-guard group creation safety", () => {
     expect(src).toContain("侧栏常驻「新建会话」ButtonCorner 不能当建群态");
     expect(src).not.toMatch(/#column-left button\.btn-circle\.btn-corner/);
     expect(src).toContain("scheduleTgSafeSend");
+    expect(src).toContain("requestTgNativeReplaceAndSend");
     expect(src).toContain("replaceMatchedKeywordsWithMask");
   });
 

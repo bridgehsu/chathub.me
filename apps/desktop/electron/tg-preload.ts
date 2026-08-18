@@ -12,5 +12,9 @@ contextBridge.exposeInMainWorld("hxTgBridge", {
   /** Send Guard / DLP 事件待 drain → 主进程立刻上报 /dlp/alerts */
   notifySendGuardEvents: () => {
     ipcRenderer.send("hx:tg:sendguard-events");
+  },
+  /** 二级替换：主进程 native insertText + Enter（不经 DOM 直写） */
+  requestNativeReplaceAndSend: (text: string) => {
+    ipcRenderer.send("hx:tg:native-replace-and-send", { text });
   }
 });

@@ -549,7 +549,9 @@ describe("M3.11 configurable DLP policy rules", () => {
       "var uniqPolicyKeywords=",
       "var escapeRegExpLiteral=",
       "var replaceMatchedKeywordsWithMask=",
-      "var keywordOnlyPolicyReplace="
+      "var keywordOnlyPolicyReplace=",
+      "var resolvePolicyPlaceholder=",
+      "var scheduleWaLevel2ReplaceAndSend="
     ]) {
       const helperAt = script.indexOf(helper);
       expect(helperAt).toBeGreaterThan(0);
@@ -608,6 +610,30 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(JSON.stringify(events)).not.toContain("testlock");
   });
 
+  it("Level 1 does not lock while typing (only on send gesture)", async () => {
+    const fx = buildComposeFixture("testlock");
+    installSendGuard({ policyRules: rules });
+    fx.compose.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getSendGuardStatus().policy_locked).toBe(false);
+    expect(fx.compose.getAttribute("contenteditable")).not.toBe("false");
+    expect(fx.compose.textContent).toBe("testlock");
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(getSendGuardStatus().policy_locked).toBe(true);
+  });
+
+  it("Level 2 does not replace while typing (only on send gesture)", async () => {
+    const fx = buildComposeFixture("testreplace");
+    installSendGuard({ policyRules: rules });
+    fx.compose.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect((fx.compose.textContent || "").trim()).toBe("testreplace");
+    expect(drainSendGuardNativeRequests()).toHaveLength(0);
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
   it("Level 2 queues one native send with only the matched keyword masked", () => {
     const keywordRules = rules.map((rule) =>
       rule.id === "policy_replace" ? { ...rule, conditions: { keywords: ["充值"] } } : rule
@@ -635,6 +661,35 @@ describe("M3.11 configurable DLP policy rules", () => {
     });
   });
 
+  it("Level 2 uses the policy placeholder instead of the global default", () => {
+    const customRules = [
+      {
+        id: "policy_replace_custom_ph",
+        name: "手机自定义占位",
+        level: "LEVEL_2_REPLACE_AND_ALERT" as const,
+        rule_type: "SENSITIVE_TYPE",
+        enabled: true,
+        priority: 200,
+        conditions: { sensitive_types: ["PHONE"] },
+        actions: ["replace_with_placeholder", "backend_alert"],
+        placeholder: "禁发",
+        scan_direction: "outgoing"
+      }
+    ];
+    const fx = buildComposeFixture("my number is " + SAMPLE.PHONE);
+    installSendGuard({ policyRules: customRules, placeholder: "🔒" });
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(fx.sent).toEqual([]);
+    const nativeRequests = drainSendGuardNativeRequests();
+    expect(nativeRequests).toHaveLength(1);
+    expect(nativeRequests[0]).toMatchObject({
+      action: "replace_safe_text_and_send",
+      safe_text: "禁发"
+    });
+    expect(getSendGuardStatus().placeholder).toBe("禁发");
+  });
+
   it("Level 3 alerts only and does not block the original send gesture", () => {
     const fx = buildComposeFixture("testalert");
     installSendGuard({ policyRules: rules });
@@ -644,7 +699,66 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(getSendGuardStatus().policy_locked).toBe(false);
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "DLP_POLICY_LEVEL3_ALERT_ONLY")).toBe(true);
+    expect(events.filter((e) => e.action_type === "DLP_POLICY_LEVEL3_ALERT_ONLY")).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain("testalert");
+  });
+
+  it("Level 3 does not alert while typing (only on send gesture)", async () => {
+    const fx = buildComposeFixture("testalert");
+    installSendGuard({ policyRules: rules });
+    fx.compose.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(drainSendGuardEvents()).toHaveLength(0);
+  });
+
+  it("Level 2 on Lexical compose queues native replace-and-send", () => {
+    const phoneRules = [
+      {
+        id: "policy_replace_phone",
+        name: "手机替换",
+        level: "LEVEL_2_REPLACE_AND_ALERT" as const,
+        rule_type: "SENSITIVE_TYPE",
+        enabled: true,
+        priority: 200,
+        conditions: { sensitive_types: ["PHONE"] },
+        actions: ["replace_with_placeholder", "backend_alert"],
+        placeholder: "🔒",
+        scan_direction: "outgoing"
+      }
+    ];
+    const fx = buildComposeFixture("my number is " + SAMPLE.PHONE);
+    fx.compose.setAttribute("data-lexical-editor", "true");
+    installSendGuard({ policyRules: phoneRules });
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect((fx.compose.textContent || "").trim()).toContain(SAMPLE.PHONE);
+    expect(fx.sent).toEqual([]);
+    const nativeRequests = drainSendGuardNativeRequests();
+    expect(nativeRequests).toHaveLength(1);
+    expect(nativeRequests[0]).toMatchObject({
+      action: "replace_safe_text_and_send",
+      safe_text: "🔒"
+    });
+  });
+
+  it("Level 2 does not open translate preview", () => {
+    let preview = 0;
+    (window as unknown as { hxWaBridge: { requestOutboundTranslate: () => void } }).hxWaBridge = {
+      requestOutboundTranslate: () => {
+        preview += 1;
+      }
+    };
+    const fx = buildComposeFixture("我要充值100");
+    installSendGuard({
+      policyRules: rules.map((rule) =>
+        rule.id === "policy_replace" ? { ...rule, conditions: { keywords: ["充值"] } } : rule
+      )
+    });
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(preview).toBe(0);
+    expect(drainSendGuardNativeRequests()).toHaveLength(1);
   });
 
   it("highest level wins when Level 1 and Level 2 both match", () => {

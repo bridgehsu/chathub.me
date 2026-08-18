@@ -10,7 +10,7 @@ import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPol
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.0";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.1";
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -207,6 +207,7 @@ function evaluateTgOutgoingPolicies(
   const counts: Record<string, number> = {};
   let bestLevel = "none";
   let bestRank = 0;
+  let bestPriority = -1;
   let placeholder = store.placeholder || SEND_GUARD_PLACEHOLDER;
 
   const addType = (t: string, n = 1): void => {
@@ -269,10 +270,12 @@ function evaluateTgOutgoingPolicies(
     levels.push(policy.level);
     for (const t of local) addType(t, 1);
     const r = rank[policy.level] || 0;
-    if (r > bestRank) {
+    const pri = typeof policy.priority === "number" ? policy.priority : 0;
+    if (r > bestRank || (r === bestRank && pri > bestPriority)) {
       bestRank = r;
+      bestPriority = pri;
       bestLevel = policy.level;
-      placeholder = policy.placeholder || placeholder;
+      placeholder = (policy.placeholder || "").trim() || placeholder;
     }
   }
 
@@ -439,10 +442,27 @@ function keywordOnlyPolicyReplace(policy: {
   );
 }
 
+function requestTgNativeReplaceAndSend(safeText: string): boolean {
+  try {
+    const bridge = (window as unknown as {
+      hxTgBridge?: { requestNativeReplaceAndSend?: (text: string) => void };
+    }).hxTgBridge;
+    if (bridge && typeof bridge.requestNativeReplaceAndSend === "function") {
+      bridge.requestNativeReplaceAndSend(safeText);
+      return true;
+    }
+  } catch {
+    /* */
+  }
+  return false;
+}
+
 function scheduleTgSafeSend(store: TgSendGuardStore, safeText: string): void {
   const trimmed = String(safeText || "").trim();
   if (!trimmed) return;
   store.safeSendHash = hashStr(trimmed);
+  // Telegram 输入框不认 DOM 直写；走主进程 insertText + Enter，避免点击发送无响应。
+  if (requestTgNativeReplaceAndSend(trimmed)) return;
   writeTgComposeText(trimmed);
   const trySend = (): void => {
     const btn = getTgSendButton();
@@ -454,7 +474,6 @@ function scheduleTgSafeSend(store: TgSendGuardStore, safeText: string): void {
         /* */
       }
     }
-    // 无发送钮：保留已写入的安全文本，由用户确认发送
     showTgGuardToast("敏感内容已替换，请确认后发送");
   };
   try {
@@ -1037,6 +1056,7 @@ function buildTgSendGuardDefs(): string {
     "var escapeRegExpLiteral=" + escapeRegExpLiteral.toString() + ";",
     "var replaceMatchedKeywordsWithMask=" + replaceMatchedKeywordsWithMask.toString() + ";",
     "var keywordOnlyPolicyReplace=" + keywordOnlyPolicyReplace.toString() + ";",
+    "var requestTgNativeReplaceAndSend=" + requestTgNativeReplaceAndSend.toString() + ";",
     "var scheduleTgSafeSend=" + scheduleTgSafeSend.toString() + ";",
     "var showTgGuardToast=" + showTgGuardToast.toString() + ";",
     "var recordTgLevel3Alert=" + recordTgLevel3Alert.toString() + ";",

@@ -217,6 +217,7 @@ export interface DlpAlert {
   status: string;
   source: string;
   user_id?: string | null;
+  username?: string | null;
   role: string | null;
   platform: string | null;
   conversation_hash: string | null;

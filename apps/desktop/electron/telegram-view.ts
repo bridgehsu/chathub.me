@@ -1709,6 +1709,11 @@ function showCurrentTelegramView(): { ok: boolean } {
   }
 }
 
+/** 抽屉/DLP 锁定：隐藏当前 TG 视图但不改 tgViewDesiredVisible（便于解锁后恢复）。 */
+export function parkCurrentTelegramViewForOverlay(): { ok: boolean } {
+  return hideCurrentTelegramView();
+}
+
 function hideCurrentTelegramView(): { ok: boolean } {
   if (!isCurrentTgViewLive() || !tgView) return { ok: false };
   const view = tgView;

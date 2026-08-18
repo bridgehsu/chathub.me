@@ -156,17 +156,24 @@ export function TranslateConfirmModal({
         expectedProtectedTerms: prep.expectedProtectedTerms
       });
       if (isOpenGenerationStale(gen)) return;
-      const outText = gated.restoredText || result.translated_text;
-      const blocked = gated.blocked || !gated.canAutoInsert;
+      const st = gated.displayResult.status;
+      const sendBlocked = st === "unsafe_sensitive_in_result" || st === "empty_translation";
+      const qualityWarning =
+        st === "blocked_term_detected"
+          ? gated.matchedBlockedTerms.length
+            ? `翻译结果含有黑名单词（${gated.matchedBlockedTerms.join("、")}），请确认后仍可发送`
+            : "翻译结果含有黑名单词，请确认后仍可发送"
+          : gated.displayResult.warningMessage;
+      const outText = gated.restoredText || result.translated_text || "";
       patchHops((prev) =>
         applyNextHop(prev, fromIndex, {
           ...placeholder,
           loading: false,
           text: outText,
           lang: nextLang,
-          blocked,
-          qualityWarning: gated.displayResult.warningMessage,
-          error: blocked ? gated.displayResult.warningMessage || "翻译结果含有黑名单词，不可发送" : null
+          blocked: sendBlocked,
+          qualityWarning,
+          error: sendBlocked ? qualityWarning || "翻译结果不可用，请重试" : null
         })
       );
     } catch (e) {
@@ -311,7 +318,9 @@ export function TranslateConfirmModal({
                       <span className="hx-lang-pill">
                         {displayLang(hop.lang || (hop.role === "send" ? sendLang : langs.source_lang))}
                       </span>
-                      {hop.blocked ? <span className="hx-lang-pill">黑名单命中</span> : null}
+                      {hop.qualityWarning?.includes("黑名单") ? (
+                        <span className="hx-lang-pill">黑名单命中</span>
+                      ) : null}
                     </div>
                     {hop.role === "send" ? (
                       <Button
@@ -362,7 +371,7 @@ export function TranslateConfirmModal({
           })}
         </div>
         <SafetyNotice>
-          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。任意「发送语」均可发送；敏感内容会被拦截。
+          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。任意「发送语」均可发送；命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
         </SafetyNotice>
       </div>
     </Modal>

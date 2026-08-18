@@ -365,6 +365,11 @@ export function DlpPoliciesPage() {
       render: (r) => new Date(r.created_at).toLocaleString(),
     },
     {
+      key: "username",
+      header: "账号",
+      render: (r) => r.username ?? "—",
+    },
+    {
       key: "role",
       header: "角色",
       render: (r) => r.role ?? "—",
@@ -762,6 +767,7 @@ export function DlpPoliciesPage() {
             {(alert) => (
               <div className="hx-stack">
                 <div>时间：{new Date(alert.created_at).toLocaleString()}</div>
+                <div>账号：{alert.username ?? "—"}</div>
                 <div>角色：{alert.role ?? "—"}</div>
                 <div>平台：{alert.platform ?? "—"}</div>
                 <div>报警原因：{formatAlertReason(alert, policyById)}</div>

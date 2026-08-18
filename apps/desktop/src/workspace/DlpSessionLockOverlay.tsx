@@ -1,13 +1,41 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 type Props = {
   onLockedChange?: (locked: boolean) => void;
 };
 
+type LockStatus = {
+  locked?: boolean;
+  wa_recent_dlp_locked?: boolean;
+  wa_policy_locked?: boolean;
+  tg_recent_dlp_locked?: boolean;
+  backend_locked?: boolean;
+};
+
+function lockDetailFromStatus(st: LockStatus): string {
+  const parts: string[] = [];
+  if (st.wa_recent_dlp_locked) parts.push("最近消息 DLP");
+  if (st.wa_policy_locked) parts.push("发送策略 DLP");
+  if (st.tg_recent_dlp_locked) parts.push("Telegram DLP");
+  if (st.backend_locked && parts.length === 0) parts.push("后台会话锁定");
+  return parts.join(" · ") || "安全策略";
+}
+
 /** 一级 DLP 锁定：全屏遮挡（保留顶部「退出 HX」）。 */
 export function DlpSessionLockOverlay({ onLockedChange }: Props) {
   const [locked, setLocked] = useState(false);
   const [detail, setDetail] = useState<string>("");
+
+  const applyStatus = useCallback((st: LockStatus | null | undefined) => {
+    const isLocked = !!st?.locked;
+    setLocked(isLocked);
+    if (isLocked) {
+      setDetail(lockDetailFromStatus(st ?? {}));
+      void window.hx?.dlp?.applyRemoteUnlock?.();
+    } else {
+      setDetail("");
+    }
+  }, []);
 
   useEffect(() => {
     onLockedChange?.(locked);
@@ -19,30 +47,23 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
       try {
         const st = await window.hx?.dlp?.sessionLockStatus?.();
         if (!alive) return;
-        const isLocked = !!st?.locked;
-        setLocked(isLocked);
-        if (isLocked) {
-          const parts: string[] = [];
-          if (st?.wa_recent_dlp_locked) parts.push("最近消息 DLP");
-          if (st?.wa_policy_locked) parts.push("发送策略 DLP");
-          if (st?.tg_recent_dlp_locked) parts.push("Telegram DLP");
-          if (st?.backend_locked && parts.length === 0) parts.push("后台会话锁定");
-          setDetail(parts.join(" · ") || "安全策略");
-          void window.hx?.dlp?.applyRemoteUnlock?.();
-        } else {
-          setDetail("");
-        }
+        applyStatus(st);
       } catch {
         if (alive) setLocked(false);
       }
     }
     void tick();
-    const id = window.setInterval(() => void tick(), 2000);
+    const off = window.hx?.dlp?.onSessionLockChanged?.((st) => {
+      if (!alive) return;
+      applyStatus(st);
+    });
+    const id = window.setInterval(() => void tick(), 800);
     return () => {
       alive = false;
+      off?.();
       window.clearInterval(id);
     };
-  }, []);
+  }, [applyStatus]);
 
   if (!locked) return null;
 

@@ -364,7 +364,20 @@ const ui = {
 
 const dlp = {
   sessionLockStatus: () => ipcRenderer.invoke("hx:dlp:session-lock-status"),
-  applyRemoteUnlock: () => ipcRenderer.invoke("hx:dlp:apply-remote-unlock")
+  applyRemoteUnlock: () => ipcRenderer.invoke("hx:dlp:apply-remote-unlock"),
+  onSessionLockChanged: (
+    cb: (st: {
+      locked?: boolean;
+      wa_recent_dlp_locked?: boolean;
+      wa_policy_locked?: boolean;
+      tg_recent_dlp_locked?: boolean;
+      backend_locked?: boolean;
+    }) => void
+  ) => {
+    const handler = (_e: unknown, st: Record<string, unknown>) => cb(st || {});
+    ipcRenderer.on("hx:dlp:session-lock-changed", handler);
+    return () => ipcRenderer.removeListener("hx:dlp:session-lock-changed", handler);
+  }
 };
 
 contextBridge.exposeInMainWorld("hx", {
