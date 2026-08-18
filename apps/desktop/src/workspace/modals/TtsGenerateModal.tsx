@@ -128,32 +128,6 @@ export function TtsGenerateModal({
   /** 发送/生成成功：停在结果页等用户点「完成」，避免 0.9s 闪关后立刻露出 TG */
   const [successDone, setSuccessDone] = useState(false);
 
-  const reloadTemplates = async (preferredId?: string) => {
-    setLoadingTemplates(true);
-    try {
-      const items = await listTtsTemplates();
-      setTemplates(items);
-      const preferred =
-        preferredId && items.some((t) => t.id === preferredId)
-          ? preferredId
-          : templateId && items.some((t) => t.id === templateId)
-            ? templateId
-            : items[0]?.id;
-      if (preferred) {
-        const picked = items.find((t) => t.id === preferred)!;
-        setTemplateId(picked.id);
-        setLanguage(picked.language);
-      } else {
-        setTemplateId("");
-      }
-    } catch (e) {
-      setTemplates([]);
-      setError(e instanceof ApiError ? e.message : "加载模板失败");
-    } finally {
-      setLoadingTemplates(false);
-    }
-  };
-
   useEffect(() => {
     if (!open) return;
     setText(initialText);

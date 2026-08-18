@@ -314,7 +314,7 @@ export function TranslateConfirmModal({
                       </span>
                     </IconButton>
                     <div className="hx-translate-hop__title">
-                      {hopLabel(hop.role, index)}
+                      {hopLabel(hop.role)}
                       <span className="hx-lang-pill">
                         {displayLang(hop.lang || (hop.role === "send" ? sendLang : langs.source_lang))}
                       </span>

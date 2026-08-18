@@ -91,8 +91,6 @@ export interface TelegramHostProps {
   fingerprint?: FingerprintConfig;
   proxy?: ProxyConfig;
   backendOnline: boolean;
-  onOpenTts: () => void;
-  onOpenVoiceSample?: () => void;
 }
 
 export function TelegramHost({
@@ -103,9 +101,7 @@ export function TelegramHost({
   accountEnvId,
   fingerprint,
   proxy,
-  backendOnline,
-  onOpenTts,
-  onOpenVoiceSample
+  backendOnline
 }: TelegramHostProps) {
   const regionRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(active);

@@ -501,7 +501,6 @@ export const TelegramHost = ({
               void safety.refreshSafety();
               void safety.refreshArchiveTrace();
             }}
-            backendOnline={backendOnline}
             archiveTrace={archiveTrace}
             archiveHint={archiveHint}
             archiveRefreshing={safety.archiveRefreshing}

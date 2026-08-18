@@ -8,7 +8,6 @@ export interface WaToolsPanelProps {
   toolsOpen: boolean;
   onToggleTools: () => void;
   caps: Caps;
-  backendOnline: boolean;
   archiveTrace: ArchiveTraceStatus | null;
   archiveHint: ArchiveTraceHint | null;
   archiveRefreshing: boolean;
@@ -32,7 +31,6 @@ export const WaToolsPanel = ({
   toolsOpen,
   onToggleTools,
   caps,
-  backendOnline,
   archiveTrace,
   archiveHint,
   archiveRefreshing,

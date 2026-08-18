@@ -10,7 +10,6 @@ import type {
 export interface TgToolsPanelProps {
   toolsOpen: boolean;
   onToggleTools: () => void;
-  backendOnline: boolean;
   archiveTrace: ArchiveTraceStatus | null;
   archiveHint: ArchiveTraceHint | null;
   archiveRefreshing: boolean;
@@ -31,7 +30,6 @@ export interface TgToolsPanelProps {
 export const TgToolsPanel = ({
   toolsOpen,
   onToggleTools,
-  backendOnline,
   archiveTrace,
   archiveHint,
   archiveRefreshing,
