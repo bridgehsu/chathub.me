@@ -18,9 +18,9 @@ describe("translateConfirmChain", () => {
   });
 
   it("labels original vs send", () => {
-    expect(hopLabel("source", 0)).toBe("原文语");
-    expect(hopLabel("send", 1)).toBe("发送语");
-    expect(hopLabel("source", 2)).toBe("原文语");
+    expect(hopLabel("source")).toBe("原文语");
+    expect(hopLabel("send")).toBe("发送语");
+    expect(hopLabel("source")).toBe("原文语");
   });
 
   it("defaults undetectable source lang to zh", () => {

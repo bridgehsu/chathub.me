@@ -22,7 +22,7 @@ export function langForChainRole(role: ChainRole, sourceLang: string, sendLang: 
   return role === "send" ? sendLang : sourceLang;
 }
 
-export function hopLabel(role: ChainRole, index: number): string {
+export function hopLabel(role: ChainRole): string {
   if (role === "send") return "发送语";
   return "原文语";
 }

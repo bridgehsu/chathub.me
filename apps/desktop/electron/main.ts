@@ -1,5 +1,5 @@
 import "./runtime-env";
-import { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell, net, nativeImage, globalShortcut, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, Menu, WebContentsView, ipcMain, session, dialog, shell, net, nativeImage, globalShortcut, type Session, type WebContents } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -5349,7 +5349,7 @@ function registerIpc(): void {
     try {
       // 「展开」= 整个桌面端窗口系统全屏；聊天功能界面布局由渲染层保持不变。
       win.setFullScreen(waChromeExpanded);
-      win.setMenuBarVisibility(!waChromeExpanded);
+      win.setMenuBarVisibility(false);
     } catch {
       /* ignore */
     }
@@ -7266,6 +7266,9 @@ function createWindow(): void {
       webviewTag: false
     }
   });
+  // 窗口级再藏一次：避免 Alt 或退出全屏把默认菜单栏拉回来。
+  win.setMenuBarVisibility(false);
+  win.setMenu(null);
 
   // 等渲染层首帧就绪后再显示窗口，避免重启后出现黑屏闪烁。
   // VERIFY 模式下跳过，保持原有截图时序。
@@ -7330,7 +7333,7 @@ function createWindow(): void {
     if (!waChromeExpanded) return;
     waChromeExpanded = false;
     try {
-      win?.setMenuBarVisibility(true);
+      win?.setMenuBarVisibility(false);
       win?.webContents.send("hx:wa:exit-expand");
     } catch {
       /* ignore */
@@ -7864,6 +7867,12 @@ void app.whenReady().then(() => {
   app.on("child-process-gone", (_event, details) => {
     recordCrashReport({ type: "child_process_gone", process: details.type, reason: details.reason, exit_code: details.exitCode });
   });
+  // Windows/Linux 窗口内的 File/Edit/View/Window/Help 是 Electron 默认应用菜单。
+  // autoHideMenuBar 仍会在按 Alt / 退出全屏时露出来；这里直接移除应用级菜单。
+  // macOS 菜单在系统菜单栏，保留默认以便 Cmd+Q 等系统约定仍可用。
+  if (process.platform !== "darwin") {
+    Menu.setApplicationMenu(null);
+  }
   registerIpc();
   createWindow();
   // 开发调试：即使焦点在 WA 视图上，也能打开壳层 React DevTools（detach，不隐藏 WA）。
