@@ -309,6 +309,20 @@ describe("M3.10.6 unlock policy", () => {
     expect(getRecentDlpStatus().locked).toBe(true); // new risk → locks again
   });
 
+  it("re-locks after admin unlock when another split-sequence digit message is sent", () => {
+    buildChatFixture(["123", "1234", "123", "1"]);
+    installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(true);
+    unlockChat({ role: "Admin" });
+    expect(getRecentDlpStatus().locked).toBe(false);
+    document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
+      "beforeend",
+      '<div data-testid="msg-container"><span class="selectable-text"><span>1</span></span></div>'
+    );
+    scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
   it("unlock requests/results are recorded as audit events (no plaintext)", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();

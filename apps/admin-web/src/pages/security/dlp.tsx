@@ -152,16 +152,22 @@ function formatRuleHitReason(
 ): string {
   const ids = ruleIds?.length ? ruleIds : [];
   if (ids.length) {
-    return ids
-      .map((id) => {
-        const policy = policyById.get(id);
-        if (policy) {
-          const typeLabel = RULE_TYPE_LABEL[policy.rule_type] ?? policy.rule_type;
-          return `${typeLabel} · ${policy.name}`;
-        }
-        return id;
-      })
-      .join("；");
+    const groups = new Map<string, string[]>();
+    const unknown: string[] = [];
+    for (const id of ids) {
+      const policy = policyById.get(id);
+      if (policy) {
+        const typeLabel = RULE_TYPE_LABEL[policy.rule_type] ?? policy.rule_type;
+        const names = groups.get(typeLabel) ?? [];
+        names.push(policy.name);
+        groups.set(typeLabel, names);
+      } else {
+        unknown.push(id);
+      }
+    }
+    const parts = Array.from(groups.entries()).map(([typeLabel, names]) => `${typeLabel} · ${names.join("、")}`);
+    if (unknown.length) parts.push(...unknown);
+    return parts.length ? parts.join("；") : "—";
   }
   const types = Array.isArray(metadata?.sensitive_types)
     ? (metadata.sensitive_types as string[])

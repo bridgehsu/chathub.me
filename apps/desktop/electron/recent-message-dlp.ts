@@ -99,7 +99,12 @@ interface RecentDlpStore {
   // Admin 解锁确认的风险（convKey|risk_hash）：observer 不再对同一风险自动重锁（修复「解锁后继续锁定」）。
   acknowledgedRisks: string[];
   // Admin 解锁确认的风险消息集合：普通消息导致最近10条窗口滑动时，只要没有新增风险消息，也不应重锁。
-  acknowledgedRiskScopes: { conv_key: string; message_fingerprint_hashes: string[] }[];
+  acknowledgedRiskScopes: {
+    conv_key: string;
+    message_fingerprint_hashes: string[];
+    digit_unit_count?: number;
+    bubble_count?: number;
+  }[];
   dlpThreshold: number;
   dlpWindowSize: number;
   recentPolicies: RecentWindowPolicyRef[];
@@ -525,15 +530,44 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
   return true;
 }
 
+function getWaMessageRowStats(): { count: number } {
+  let rows: Element[] = [];
+  try {
+    rows = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
+    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main div[role=\"row\"]"));
+    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main .message-in, #main .message-out"));
+  } catch {
+    rows = [];
+  }
+  return { count: rows.length };
+}
+
 function isAcknowledgedRisk(agg: AggregateRisk): boolean {
   const store = ensureRecentDlpStore();
   const convKey = currentConversationKey();
-  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) return true;
-  const scopes = store.acknowledgedRiskScopes || [];
-  for (const scope of scopes) {
-    if (scope.conv_key === convKey && isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) {
-      return true;
+  const stats = getWaMessageRowStats();
+
+  const hasEscalatedSinceAck = (scope: { digit_unit_count?: number; bubble_count?: number }): boolean => {
+    const prevDigits = scope.digit_unit_count ?? 0;
+    const prevBubbles = scope.bubble_count ?? 0;
+    if (typeof scope.digit_unit_count === "number" && agg.digit_unit_count > prevDigits) return true;
+    if (stats.count > prevBubbles) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
     }
+    return false;
+  };
+
+  for (const scope of store.acknowledgedRiskScopes || []) {
+    if (scope.conv_key !== convKey) continue;
+    if (hasEscalatedSinceAck(scope)) return false;
+    if (isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) return true;
+  }
+
+  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) {
+    for (const scope of store.acknowledgedRiskScopes || []) {
+      if (scope.conv_key === convKey && hasEscalatedSinceAck(scope)) return false;
+    }
+    return true;
   }
   return false;
 }
@@ -642,7 +676,9 @@ export function unlockChat(opts?: { role?: string }): Record<string, unknown> {
     if (!store.acknowledgedRiskScopes) store.acknowledgedRiskScopes = [];
     store.acknowledgedRiskScopes.push({
       conv_key: currentConversationKey(),
-      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || []
+      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || [],
+      digit_unit_count: reqAgg.digit_unit_count,
+      bubble_count: getWaMessageRowStats().count
     });
     if (store.acknowledgedRiskScopes.length > 100) store.acknowledgedRiskScopes.shift();
   }

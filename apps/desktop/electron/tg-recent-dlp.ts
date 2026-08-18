@@ -118,10 +118,23 @@ interface TgRecentDlpStore {
     message_count_involved: number;
   } | null;
   acknowledgedRisks: string[];
-  acknowledgedRiskScopes: { conv_key: string; message_fingerprint_hashes: string[] }[];
+  acknowledgedRiskScopes: {
+    conv_key: string;
+    message_fingerprint_hashes: string[];
+    digit_unit_count?: number;
+    bubble_count?: number;
+    max_mid?: number;
+  }[];
   dlpThreshold: number;
   dlpWindowSize: number;
   recentPolicies: TgRecentWindowPolicyRef[];
+  lastSuppressReason:
+    | "none"
+    | "acknowledged_risk"
+    | "duplicate_risk_hash"
+    | "policy_not_matched"
+    | "auto_lock_disabled";
+  lastPolicyMatch: TgRecentWindowPolicyMatch | null;
 }
 
 const LOCK_GUARD_EVENTS = [
@@ -169,7 +182,9 @@ export function ensureTgRecentDlpStore(): TgRecentDlpStore {
       acknowledgedRiskScopes: [],
       dlpThreshold: RECENT_DLP_THRESHOLD,
       dlpWindowSize: RECENT_WINDOW_SIZE,
-      recentPolicies: []
+      recentPolicies: [],
+      lastSuppressReason: "none",
+      lastPolicyMatch: null
     };
   }
   return w.__hxTgRecentDlp;
@@ -532,17 +547,50 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
   return true;
 }
 
+function getTgBubbleStats(): { count: number; maxMid: number } {
+  const bubbles = findTgMessageBubbles(document);
+  let maxMid = 0;
+  for (const b of bubbles) {
+    const raw = b.getAttribute("data-mid") || "";
+    const mid = Number(raw);
+    if (Number.isFinite(mid) && mid > maxMid) maxMid = mid;
+  }
+  return { count: bubbles.length, maxMid };
+}
+
 function isAcknowledgedRisk(agg: AggregateRisk): boolean {
   const store = ensureTgRecentDlpStore();
   const convKey = currentConversationKey();
-  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) return true;
-  for (const scope of store.acknowledgedRiskScopes || []) {
-    if (
-      scope.conv_key === convKey &&
-      isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])
-    ) {
-      return true;
+  const stats = getTgBubbleStats();
+
+  const hasEscalatedSinceAck = (scope: {
+    digit_unit_count?: number;
+    bubble_count?: number;
+    max_mid?: number;
+  }): boolean => {
+    const prevDigits = scope.digit_unit_count ?? 0;
+    const prevBubbles = scope.bubble_count ?? 0;
+    if (typeof scope.digit_unit_count === "number" && agg.digit_unit_count > prevDigits) return true;
+    if (stats.count > prevBubbles) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
     }
+    if (typeof scope.max_mid === "number" && stats.maxMid > scope.max_mid) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
+    }
+    return false;
+  };
+
+  for (const scope of store.acknowledgedRiskScopes || []) {
+    if (scope.conv_key !== convKey) continue;
+    if (hasEscalatedSinceAck(scope)) return false;
+    if (isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) return true;
+  }
+
+  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) {
+    for (const scope of store.acknowledgedRiskScopes || []) {
+      if (scope.conv_key === convKey && hasEscalatedSinceAck(scope)) return false;
+    }
+    return true;
   }
   return false;
 }
@@ -574,11 +622,16 @@ function applyTgRecentWindowLock(agg: AggregateRisk, match: TgRecentWindowPolicy
 
 function handleTgRecentWindowRisk(agg: AggregateRisk, match: TgRecentWindowPolicyMatch): void {
   const store = ensureTgRecentDlpStore();
-  if (isAcknowledgedRisk(agg)) return;
-  if (store.lastAlertHash === agg.risk_hash) {
-    store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+  if (isAcknowledgedRisk(agg)) {
+    store.lastSuppressReason = "acknowledged_risk";
     return;
   }
+  if (store.lastAlertHash === agg.risk_hash && (store.locked || match.highestLevel !== "LEVEL_1_LOCK_CHAT")) {
+    store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+    store.lastSuppressReason = "duplicate_risk_hash";
+    return;
+  }
+  store.lastSuppressReason = "none";
   store.lastAlertHash = agg.risk_hash;
   const triggerText = collectTgRecentDlpTriggerText(readTgRecentMessages());
   if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
@@ -613,7 +666,14 @@ export function scanTgRecentWindow(): Record<string, unknown> {
     message_count_involved: agg.message_count_involved
   };
   const match = evaluateTgRecentWindowPolicies(agg);
-  if (match.ids.length && store.autoLock) handleTgRecentWindowRisk(agg, match);
+  store.lastPolicyMatch = match;
+  if (!match.ids.length) {
+    store.lastSuppressReason = "policy_not_matched";
+  } else if (!store.autoLock) {
+    store.lastSuppressReason = "auto_lock_disabled";
+  } else {
+    handleTgRecentWindowRisk(agg, match);
+  }
   return {
     risk_detected: agg.risk_detected,
     risk_types: agg.risk_types,
@@ -623,6 +683,10 @@ export function scanTgRecentWindow(): Record<string, unknown> {
     locked: store.locked,
     risk_hash: agg.risk_hash,
     reason_code: agg.reason_code,
+    matched_policy_ids: match.ids,
+    matched_policy_levels: match.levels,
+    policy_action: match.policyAction,
+    suppress_reason: store.lastSuppressReason,
     platform: "telegram",
     no_chat_text_logged: true,
     no_sensitive_value_logged: true
@@ -642,9 +706,13 @@ export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unkn
     const k = ackKeyFor(reqAgg.risk_hash);
     if (store.acknowledgedRisks.indexOf(k) < 0) store.acknowledgedRisks.push(k);
     if (!store.acknowledgedRiskScopes) store.acknowledgedRiskScopes = [];
+    const stats = getTgBubbleStats();
     store.acknowledgedRiskScopes.push({
       conv_key: currentConversationKey(),
-      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || []
+      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || [],
+      digit_unit_count: reqAgg.digit_unit_count,
+      bubble_count: stats.count,
+      max_mid: stats.maxMid
     });
     if (store.acknowledgedRiskScopes.length > 100) store.acknowledgedRiskScopes.shift();
   }
@@ -779,13 +847,17 @@ export function getTgRecentDlpStatus(): Record<string, unknown> {
 
 export function getTgRecentDlpDiagnostics(): Record<string, unknown> {
   const store = ensureTgRecentDlpStore();
+  const bubbles = findTgMessageBubbles(document);
   const msgs = readTgRecentMessages();
   return {
     ...getTgRecentDlpStatus(),
+    bubbles_found: bubbles.length,
     recent_messages_read: msgs.length,
     per_message_digit_units: msgs.map((m) => detectNumericRisk(m).digit_unit_count),
     acknowledged_risk_count:
       (store.acknowledgedRisks || []).length + (store.acknowledgedRiskScopes || []).length,
+    last_policy_match: store.lastPolicyMatch,
+    last_suppress_reason: store.lastSuppressReason,
     last_scan: store.lastScan,
     lock_guard_events: store.boundEvents || [],
     overlay_present: !!store.overlayEl,

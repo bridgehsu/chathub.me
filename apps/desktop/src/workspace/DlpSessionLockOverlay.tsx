@@ -34,7 +34,6 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
     setLocked(isLocked);
     if (isLocked) {
       setDetail(lockDetailFromStatus(st ?? {}));
-      void window.hx?.dlp?.applyRemoteUnlock?.();
     } else {
       setDetail("");
     }

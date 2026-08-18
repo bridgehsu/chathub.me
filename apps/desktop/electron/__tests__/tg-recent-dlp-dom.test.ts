@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findTgMessageBubbles } from "../tg-adapter.js";
 import {
   installTgRecentDlp,
   uninstallTgRecentDlp,
   readTgRecentMessages,
   scanTgRecentWindow,
-  getTgRecentDlpStatus
+  getTgRecentDlpStatus,
+  unlockTgRecentDlp
 } from "../tg-recent-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "tg_recent_l1", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -70,5 +72,47 @@ describe("tg-recent-dlp DOM fallback", () => {
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
     installTgRecentDlp({ ctx: { user_id: "u1" } });
     expect(getTgRecentDlpStatus().recent_policy_count).toBe(1);
+  });
+
+  it("finds bubbles when bubbles-inner is empty but data-mid nodes exist elsewhere", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles"><div class="bubbles-inner"></div></div>
+        <div class="bubbles-group">
+          <div class="bubble" data-mid="101"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+          <div class="bubble" data-mid="102"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
+          <div class="bubble" data-mid="103"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
+        </div>
+      </div>`;
+    expect(findTgMessageBubbles(document).length).toBe(3);
+    const msgs = readTgRecentMessages();
+    expect(msgs).toEqual(["123", "1234", "1"]);
+  });
+
+  it("reports matched policy metadata when lock threshold is met", () => {
+    buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+    const scan = scanTgRecentWindow();
+    expect(scan.matched_policy_ids).toEqual(["tg_recent_l1"]);
+    expect(scan.matched_policy_levels).toEqual(["LEVEL_1_LOCK_CHAT"]);
+    expect(scan.policy_action).toBe("lock_chat");
+    expect(scan.suppress_reason).toBe("duplicate_risk_hash");
+  });
+
+  it("re-locks after admin unlock when a new risky message is sent", () => {
+    buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+    unlockTgRecentDlp({ role: "Admin" });
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+
+    const inner = document.querySelector("#column-center .bubbles-inner");
+    inner?.insertAdjacentHTML(
+      "beforeend",
+      `<div class="bubble" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
+    );
+    scanTgRecentWindow();
+    expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 });

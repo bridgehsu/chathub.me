@@ -74,6 +74,31 @@ function applyTemplateDeep(value: unknown, vars: Record<string, string>): unknow
   return value;
 }
 
+/** @internal exported for unit tests */
+export function formatRuleHitSummary(
+  ruleIds: string[],
+  policies: Array<{ id: string; name: string; ruleType: string }>
+): string {
+  if (!ruleIds.length) return "—";
+  const byId = new Map(policies.map((p) => [p.id, p]));
+  const groups = new Map<string, string[]>();
+  const unknown: string[] = [];
+  for (const id of ruleIds) {
+    const p = byId.get(id);
+    if (!p) {
+      unknown.push(id);
+      continue;
+    }
+    const typeLabel = RULE_TYPE_LABEL[p.ruleType] ?? p.ruleType;
+    const names = groups.get(typeLabel) ?? [];
+    names.push(p.name);
+    groups.set(typeLabel, names);
+  }
+  const parts = Array.from(groups.entries()).map(([typeLabel, names]) => `${typeLabel} · ${names.join("、")}`);
+  if (unknown.length) parts.push(...unknown);
+  return parts.length ? parts.join("；") : "—";
+}
+
 export async function buildRuleSummary(
   prisma: PrismaClient,
   tenantId: string,
@@ -84,15 +109,7 @@ export async function buildRuleSummary(
     where: { tenantId, id: { in: ruleIds }, deletedAt: null },
     select: { id: true, name: true, ruleType: true }
   });
-  const byId = new Map(policies.map((p) => [p.id, p]));
-  return ruleIds
-    .map((id) => {
-      const p = byId.get(id);
-      if (!p) return id;
-      const typeLabel = RULE_TYPE_LABEL[p.ruleType] ?? p.ruleType;
-      return `${typeLabel} · ${p.name}`;
-    })
-    .join("；");
+  return formatRuleHitSummary(ruleIds, policies);
 }
 
 async function countPendingAlerts(prisma: PrismaClient, tenantId: string): Promise<number> {

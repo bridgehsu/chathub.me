@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildDlpNotifyTemplateVars } from "../src/dlp/alert-notify.js";
+import { buildDlpNotifyTemplateVars, formatRuleHitSummary } from "../src/dlp/alert-notify.js";
 import { DEFAULT_DLP_NOTIFY_TEXT } from "../src/dlp/notify-settings.js";
 
 describe("DLP alert notify templates", () => {
@@ -47,5 +47,16 @@ describe("DLP alert notify templates", () => {
       "—"
     );
     expect(vars.trigger_text).toBe("—");
+  });
+
+  it("groups multiple RECENT_10_WINDOW rules under one type label", () => {
+    const reason = formatRuleHitSummary(
+      ["p1", "p2"],
+      [
+        { id: "p1", name: "最近10条长数字锁定", ruleType: "RECENT_10_WINDOW" },
+        { id: "p2", name: "替换长数字锁定", ruleType: "RECENT_10_WINDOW" }
+      ]
+    );
+    expect(reason).toBe("最近10条窗口 · 最近10条长数字锁定、替换长数字锁定");
   });
 });

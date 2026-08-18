@@ -1836,8 +1836,13 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
     await applyRemoteLockFromDesktop(deps);
     local = await deps.readLocalLockState();
   } else if (!backendLocked && localAny) {
-    await applyRemoteUnlockFromDesktop(deps);
-    local = await deps.readLocalLockState();
+    const pendingUnlock = (active?.recently_unlocked ?? []).filter(
+      (row): row is { id: string } => typeof row.id === "string" && !appliedRemoteUnlockIds.has(row.id)
+    );
+    if (pendingUnlock.length) {
+      await applyRemoteUnlockFromDesktop(deps);
+      local = await deps.readLocalLockState();
+    }
   }
 
   const locked =
@@ -3805,7 +3810,7 @@ function registerIpc(): void {
           const actionType = String(ev.action_type ?? "");
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
-            void postBackendDlpLock({ ...ev, platform: "telegram" });
+            await postBackendDlpLock({ ...ev, platform: "telegram" });
           }
           let backendSynced = await postBackendDlpAlert(ev);
           if (!backendSynced) {
@@ -3879,7 +3884,7 @@ function registerIpc(): void {
           const hasRules = Array.isArray(ev.policy_rule_ids) && ev.policy_rule_ids.length > 0;
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
-            void postBackendDlpLock({ ...ev, platform: "telegram" });
+            await postBackendDlpLock({ ...ev, platform: "telegram" });
           }
           let backendSynced = false;
           if (hasRules) {
@@ -6230,32 +6235,63 @@ function registerIpc(): void {
       recentPolicies: cfg.recentPolicies
     };
     try {
-      await execWA(buildRecentDlpEnableInjection({ ...installOpts, ctx: waAuditContext() }));
-    } catch {
-      /* WA 视图未就绪时忽略 */
+      const waStatus = (await execWA(buildRecentDlpEnableInjection({ ...installOpts, ctx: waAuditContext() }))) as Record<
+        string,
+        unknown
+      >;
+      if (waStatus?.error) {
+        diagLog("wa_recentdlp_sync_error", { error: String(waStatus.error).slice(0, 120) });
+      } else {
+        const waDiag = (await execWA(buildRecentDlpDiagInjection())) as Record<string, unknown>;
+        const waScan = (await execWA(buildRecentDlpScanInjection())) as Record<string, unknown>;
+        diagLog("wa_recentdlp_sync_status", {
+          enabled: Boolean(waStatus?.enabled),
+          locked: Boolean(waStatus?.locked),
+          recent_policy_count: Number(waStatus?.recent_policy_count ?? 0),
+          recent_messages_read: Number(waDiag?.recent_messages_read ?? 0),
+          risk_detected: Boolean(waScan?.risk_detected),
+          digit_unit_count: Number(waScan?.digit_unit_count ?? 0),
+          suppress_reason: String(waScan?.suppress_reason ?? "none"),
+          acknowledged_risk_count: Number(waDiag?.acknowledged_risk_count ?? 0),
+          no_chat_text_logged: true
+        });
+      }
+    } catch (e) {
+      diagLog("wa_recentdlp_sync_error", { error: String(e).slice(0, 120) });
     }
     try {
-      await tgEnableRecentDlp({ ...installOpts, ctx: tgAuditContext() });
-      try {
+      const tgResult = await tgEnableRecentDlp({ ...installOpts, ctx: tgAuditContext() });
+      if (tgResult && typeof tgResult === "object" && "error" in (tgResult as Record<string, unknown>)) {
+        diagLog("tg_recentdlp_sync_error", { error: String((tgResult as Record<string, unknown>).error).slice(0, 120) });
+      } else {
         const tgStatus = (await tgRecentDlpStatus()) as Record<string, unknown>;
         const tgDiag = (await tgRecentDlpDiag()) as Record<string, unknown>;
         const tgScan = (await tgRecentDlpScan()) as Record<string, unknown>;
         diagLog("tg_recentdlp_sync_status", {
           enabled: Boolean(tgStatus.enabled),
           locked: Boolean(tgStatus.locked),
+          auto_lock: Boolean(tgStatus.auto_lock),
           observer_running: Boolean(tgStatus.observer_running),
           recent_policy_count: Number(tgStatus.recent_policy_count ?? 0),
+          lock_count: Number(tgStatus.lock_count ?? 0),
+          alert_count: Number(tgStatus.alert_count ?? 0),
+          dedup_skipped_count: Number(tgStatus.dedup_skipped_count ?? 0),
+          pending_alert_count: Number(tgStatus.pending_alert_count ?? 0),
+          bubbles_found: Number(tgDiag.bubbles_found ?? 0),
           recent_messages_read: Number(tgDiag.recent_messages_read ?? 0),
           per_message_digit_units_json: JSON.stringify(tgDiag.per_message_digit_units ?? []),
+          acknowledged_risk_count: Number(tgDiag.acknowledged_risk_count ?? 0),
           risk_detected: Boolean(tgScan.risk_detected),
           digit_unit_count: Number(tgScan.digit_unit_count ?? 0),
+          matched_policy_ids_json: JSON.stringify(tgScan.matched_policy_ids ?? []),
+          matched_policy_levels_json: JSON.stringify(tgScan.matched_policy_levels ?? []),
+          policy_action: String(tgScan.policy_action ?? "none"),
+          suppress_reason: String(tgScan.suppress_reason ?? "none"),
           no_chat_text_logged: true
         });
-      } catch (e) {
-        diagLog("tg_recentdlp_sync_diag_error", { error: String(e).slice(0, 120) });
       }
-    } catch {
-      /* TG 视图未就绪时忽略 */
+    } catch (e) {
+      diagLog("tg_recentdlp_sync_error", { error: String(e).slice(0, 120) });
     }
     if (!recentDlpTimer) {
       recentDlpTimer = setInterval(() => {
@@ -6342,7 +6378,7 @@ function registerIpc(): void {
           const actionType = String(ev.action_type ?? "");
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
-            void postBackendDlpLock(ev);
+            await postBackendDlpLock(ev);
           }
           const backendSynced = await postBackendDlpAlert(ev);
           const auditEvent = stripTriggerTextForLocalStore(ev);
@@ -6656,7 +6692,7 @@ function registerIpc(): void {
           const hasRules = Array.isArray(ev.policy_rule_ids) && ev.policy_rule_ids.length > 0;
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
-            void postBackendDlpLock(ev);
+            await postBackendDlpLock(ev);
           }
           let backendSynced = false;
           if (hasRules) {
