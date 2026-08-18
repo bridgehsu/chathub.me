@@ -682,14 +682,14 @@ CREATE TABLE "monitor_devices" (
     "last_seen_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
-    "network_policy_version" TEXT,
-    "network_policy_rule_count" INTEGER,
-    "network_policy_applied_at" DATETIME,
-    "network_policy_error" TEXT
+    "app_control_version" TEXT,
+    "app_control_rule_count" INTEGER,
+    "app_control_applied_at" DATETIME,
+    "app_control_error" TEXT
 );
 
 -- CreateTable
-CREATE TABLE "monitor_network_policies" (
+CREATE TABLE "monitor_app_control_policies" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
     "name" TEXT NOT NULL,
@@ -1231,10 +1231,10 @@ CREATE INDEX "ix_monitor_device_tenant_status" ON "monitor_devices"("tenant_id",
 CREATE UNIQUE INDEX "uq_monitor_device_machine" ON "monitor_devices"("tenant_id", "machine_id");
 
 -- CreateIndex
-CREATE INDEX "ix_monitor_network_policy_tenant_enabled" ON "monitor_network_policies"("tenant_id", "enabled");
+CREATE INDEX "ix_monitor_app_control_policy_tenant_enabled" ON "monitor_app_control_policies"("tenant_id", "enabled");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "uq_monitor_network_policy_name" ON "monitor_network_policies"("tenant_id", "name");
+CREATE UNIQUE INDEX "uq_monitor_app_control_policy_name" ON "monitor_app_control_policies"("tenant_id", "name");
 
 -- CreateIndex
 CREATE INDEX "ix_monitor_command_tenant_created" ON "monitor_commands"("tenant_id", "created_at");

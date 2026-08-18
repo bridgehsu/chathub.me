@@ -1,21 +1,21 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { agentTokenHash } from "../agent-auth.js";
-import type { createNetworkPolicyService } from "../service/network-policy.service.js";
+import type { createAppControlService } from "../service/app-control.service.js";
 
 const ruleSchema = z
   .object({
     id: z.string().min(1).max(128),
-    action: z.enum(["allow", "block", "audit"]),
-    application_path: z.string().min(1).max(1024).optional(),
-    application_exe_name: z.string().min(1).max(256).optional(),
-    domains: z.array(z.string().min(1).max(253)).max(100).default([]),
-    ports: z.array(z.number().int().min(1).max(65535)).max(100).default([]),
-    block_all_network: z.boolean().default(false)
+    action: z.literal("block"),
+    rule_type: z.enum(["exe", "msi", "script"]).default("exe"),
+    publisher: z.string().min(1).max(512).optional(),
+    product_name: z.string().min(1).max(256).optional(),
+    file_name: z.string().min(1).max(256).optional(),
+    path: z.string().min(1).max(1024).optional()
   })
   .strict()
-  .refine((rule) => Boolean(rule.application_path || rule.application_exe_name), {
-    message: "application_path or application_exe_name is required"
+  .refine((rule) => Boolean(rule.publisher || rule.path), {
+    message: "publisher or path is required"
   });
 const policySchema = z
   .object({
@@ -25,8 +25,14 @@ const policySchema = z
     rules: z.array(ruleSchema).length(1, "a policy must contain exactly one rule")
   })
   .strict();
-const updateSchema = policySchema
-  .partial()
+const updateSchema = z
+  .object({
+    name: z.string().min(1).max(128).optional(),
+    description: z.string().max(500).optional(),
+    enabled: z.boolean().optional(),
+    rules: z.array(ruleSchema).length(1, "a policy must contain exactly one rule").optional()
+  })
+  .strict()
   .refine((value) => Object.keys(value).length > 0, { message: "at least one field is required" });
 const statusSchema = z
   .object({
@@ -37,14 +43,14 @@ const statusSchema = z
     last_error: z.string().max(2000).optional()
   })
   .strict();
-type Service = ReturnType<typeof createNetworkPolicyService>;
+type Service = ReturnType<typeof createAppControlService>;
 
 const auditContext = (request: FastifyRequest) => ({
   ip: request.ip,
   userAgent: String(request.headers["user-agent"] ?? "")
 });
 
-export const createNetworkPolicyController = (service: Service) => ({
+export const createAppControlController = (service: Service) => ({
   list: async (request: FastifyRequest, reply: FastifyReply) =>
     reply.send({ ok: true, data: await service.list(request.user!.tenant_id) }),
   create: async (request: FastifyRequest, reply: FastifyReply) => {
@@ -54,6 +60,7 @@ export const createNetworkPolicyController = (service: Service) => ({
       policySchema.parse(request.body),
       auditContext(request)
     );
+    if (!data) return reply.status(409).send({ ok: false, error: "conflict", reqId: request.id });
     return reply.status(201).send({ ok: true, data });
   },
   update: async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
@@ -65,16 +72,12 @@ export const createNetworkPolicyController = (service: Service) => ({
       auditContext(request)
     );
     if (!data) return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
+    if ("conflict" in data) return reply.status(409).send({ ok: false, error: "conflict", reqId: request.id });
     return reply.send({ ok: true, data });
   },
   remove: async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
     const user = request.user!;
-    const data = await service.remove(
-      user.tenant_id,
-      user,
-      request.params.id,
-      auditContext(request)
-    );
+    const data = await service.remove(user.tenant_id, user, request.params.id, auditContext(request));
     if (!data) return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
     return reply.send({ ok: true, data });
   },

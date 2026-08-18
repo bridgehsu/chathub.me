@@ -660,11 +660,11 @@ body,
   flex: none;
   min-width: 36px;
 }
-.hx-network-policy-form {
+.hx-app-control-form {
   display: grid;
   gap: var(--hx-space-3);
 }
-.hx-network-policy-description {
+.hx-app-control-description {
   display: inline-block;
   max-width: 30ch;
   overflow: hidden;

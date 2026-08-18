@@ -67,6 +67,7 @@ const CAP_LABELS: Record<string, string> = {
   MONITOR_READ: "查看终端监控",
   MONITOR_COMMAND_WRITE: "下发监控命令",
   MONITOR_DEVICE_DELETE: "删除监控设备",
+  MONITOR_APP_CONTROL_WRITE: "配置应用启动拦截",
   MEDIA_READ: "查看素材",
   MEDIA_WRITE: "管理素材",
 };

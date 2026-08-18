@@ -134,7 +134,7 @@ query：`device_id` / `date_from` / `date_to` / `page` / `page_size`(≤100，�
 
 | 项 | 状态 |
 |---|---|
-| **`/monitor/agent/register`、`/monitor/agent/commands/pending`、`/monitor/agent/command-result` 无鉴权** | ❗**未修**。`agentAuthorized()` 目前只用在 activity / heartbeat / software-inventory 三处。知道 `tenant_id` 即可注册设备、领取待执行的 shell 命令、伪造执行结果。建议改注册码模式：管理员生成一次性 `enroll_token` 换取长期 `agent_token`。 |
+| **`/monitor/agent/register`、`/monitor/agent/commands/pending`、`/monitor/agent/command-result` 无鉴权** | ❗**未修**。`agentAuthorized()` 目前只用在 activity / heartbeat / software-inventory / application-control 四处。知道 `tenant_id` 即可注册设备、领取待执行的 `delete_paths` 命令、伪造执行结果。建议改注册码模式：管理员生成一次性 `enroll_token` 换取长期 `agent_token`。 |
 | 采集策略下发接口（事件类型开关、进程黑白名单、窗口标题是否哈希） | 未做 |
 | 管理端「行为时间线」页面 | 未做 |
 | 黑名单应用 `process_start` 告警联动 | 未做 |

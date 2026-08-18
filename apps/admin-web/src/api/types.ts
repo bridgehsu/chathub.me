@@ -99,10 +99,10 @@ export interface MonitorDevice {
   status: "online" | "offline";
   last_seen_at: string;
   created_at: string;
-  network_policy_version: string | null;
-  network_policy_rule_count: number | null;
-  network_policy_applied_at: string | null;
-  network_policy_error: string | null;
+  app_control_version: string | null;
+  app_control_rule_count: number | null;
+  app_control_applied_at: string | null;
+  app_control_error: string | null;
 }
 export interface MonitorSoftware {
   id: string;
@@ -117,7 +117,8 @@ export interface MonitorSoftware {
 export interface MonitorCommand {
   id: string;
   device_id: string;
-  command: string;
+  type: "delete_paths" | "unsupported";
+  paths: string[];
   status: "pending" | "running" | "success" | "failed";
   output: string | null;
   exit_code: number | null;
@@ -143,23 +144,23 @@ export interface MonitorAppUsage {
   total_seconds: number;
   focus_count: number;
 }
-export type MonitorNetworkAction = "allow" | "block" | "audit";
-export interface MonitorNetworkRule {
+export type MonitorAppControlRuleType = "exe" | "msi" | "script";
+export interface MonitorAppControlRule {
   id: string;
-  action: MonitorNetworkAction;
-  application_path?: string;
-  application_exe_name?: string;
-  domains: string[];
-  ports: number[];
-  block_all_network: boolean;
+  action: "block";
+  rule_type: MonitorAppControlRuleType;
+  publisher?: string;
+  product_name?: string;
+  file_name?: string;
+  path?: string;
 }
-export interface MonitorNetworkPolicy {
+export interface MonitorAppControlPolicy {
   id: string;
   name: string;
   description: string | null;
   version: string;
   enabled: boolean;
-  rules: MonitorNetworkRule[];
+  rules: MonitorAppControlRule[];
   created_at: string;
   updated_at: string;
 }

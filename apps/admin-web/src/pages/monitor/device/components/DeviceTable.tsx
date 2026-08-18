@@ -12,11 +12,13 @@ interface DeviceTableProps {
   loading: boolean;
   error: ApiError | null;
   canDelete: boolean;
+  canClear: boolean;
   onRetry: () => void;
   onPreviousPage: () => void;
   onNextPage: () => void;
   onShowSoftware: (device: MonitorDevice) => void;
   onShowActivity: (device: MonitorDevice) => void;
+  onClear: (device: MonitorDevice) => void;
   onRemove: (device: MonitorDevice) => void;
 }
 
@@ -29,11 +31,13 @@ export function DeviceTable({
   loading,
   error,
   canDelete,
+  canClear,
   onRetry,
   onPreviousPage,
   onNextPage,
   onShowSoftware,
   onShowActivity,
+  onClear,
   onRemove,
 }: DeviceTableProps) {
   const columns: TableColumn<MonitorDevice>[] = [
@@ -72,22 +76,22 @@ export function DeviceTable({
       ),
     },
     {
-      key: "network_policy",
-      header: "网络策略",
+      key: "app_control",
+      header: "启动拦截",
       render: (device) => {
-        if (device.network_policy_error)
+        if (device.app_control_error)
           return (
-            <span title={device.network_policy_error}>
+            <span title={device.app_control_error}>
               <Badge tone="danger">下发失败</Badge>
             </span>
           );
-        if (device.network_policy_version) {
-          const title = device.network_policy_applied_at
-            ? `生效于 ${formatDate(device.network_policy_applied_at)}`
+        if (device.app_control_version) {
+          const title = device.app_control_applied_at
+            ? `生效于 ${formatDate(device.app_control_applied_at)}`
             : undefined;
           return (
             <span title={title}>
-              <Badge tone="success">已生效 {device.network_policy_rule_count ?? 0} 条</Badge>
+              <Badge tone="success">已生效 {device.app_control_rule_count ?? 0} 条</Badge>
             </span>
           );
         }
@@ -110,6 +114,11 @@ export function DeviceTable({
           <Button variant="ghost" onClick={() => onShowActivity(device)}>
             行为
           </Button>
+          {canClear && (
+            <Button variant="ghost" onClick={() => onClear(device)}>
+              一键清除
+            </Button>
+          )}
           {canDelete && (
             <Button variant="ghost" onClick={() => onRemove(device)}>
               删除

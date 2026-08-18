@@ -2,8 +2,19 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { createCommandService } from "../service/command.service.js";
 
-const resultSchema = z.object({ command_id: z.string().min(1).max(64), output: z.string().max(100_000).default(""), exit_code: z.number().int() }).strict();
-const createSchema = z.object({ device_id: z.string().min(1).max(64), command: z.string().min(1).max(10_000) }).strict();
+const resultSchema = z
+  .object({
+    command_id: z.string().min(1).max(64),
+    output: z.string().max(100_000).default(""),
+    exit_code: z.number().int()
+  })
+  .strict();
+const createSchema = z
+  .object({
+    device_id: z.string().min(1).max(64),
+    type: z.literal("delete_paths")
+  })
+  .strict();
 type Service = ReturnType<typeof createCommandService>;
 
 export const createCommandController = (service: Service) => ({
@@ -16,14 +27,27 @@ export const createCommandController = (service: Service) => ({
   },
   saveResult: async (request: FastifyRequest, reply: FastifyReply) => {
     const body = resultSchema.parse(request.body);
-    if (!await service.saveResult(body.command_id, body.output, body.exit_code)) return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
+    if (!(await service.saveResult(body.command_id, body.output, body.exit_code)))
+      return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
     return reply.send({ ok: true, data: { status: "ok" } });
   },
   create: async (request: FastifyRequest, reply: FastifyReply) => {
-    const body = createSchema.parse(request.body); const user = request.user!;
-    const data = await service.create(user.tenant_id, user, body.device_id, body.command, { ip: request.ip, userAgent: String(request.headers["user-agent"] ?? "") });
-    if (!data) return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
-    return reply.status(201).send({ ok: true, data });
+    const body = createSchema.parse(request.body);
+    const user = request.user!;
+    const result = await service.create(user.tenant_id, user, body.device_id, {
+      ip: request.ip,
+      userAgent: String(request.headers["user-agent"] ?? "")
+    });
+    if (result.kind === "not_found")
+      return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
+    if (result.kind === "unsupported_os")
+      return reply.status(400).send({ ok: false, error: "unsupported_os", reqId: request.id });
+    if (result.kind === "empty_paths")
+      return reply.status(400).send({ ok: false, error: "clear_paths_empty", reqId: request.id });
+    return reply.status(201).send({ ok: true, data: result.data });
   },
-  list: async (request: FastifyRequest<{ Querystring: { page?: string; page_size?: string } }>, reply: FastifyReply) => reply.send({ ok: true, ...(await service.list(request.user!.tenant_id, request.query)) })
+  list: async (
+    request: FastifyRequest<{ Querystring: { page?: string; page_size?: string } }>,
+    reply: FastifyReply
+  ) => reply.send({ ok: true, ...(await service.list(request.user!.tenant_id, request.query)) })
 });

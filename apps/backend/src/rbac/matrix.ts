@@ -23,7 +23,7 @@ export type Capability =
   | "ARCHIVE_INGEST" | "ARCHIVE_READ" | "ARCHIVE_EXPORT" | "ARCHIVE_RETENTION_WRITE"
   // MVP8 管理员接管：设备绑定 + 接管控制
   | "DEVICE_READ" | "DEVICE_BIND" | "TAKEOVER_CONTROL"
-  | "MONITOR_READ" | "MONITOR_COMMAND_WRITE" | "MONITOR_DEVICE_DELETE" | "MONITOR_NETWORK_POLICY_WRITE"
+  | "MONITOR_READ" | "MONITOR_COMMAND_WRITE" | "MONITOR_DEVICE_DELETE" | "MONITOR_APP_CONTROL_WRITE"
   // 素材管理
   | "MEDIA_READ" | "MEDIA_WRITE";
 
@@ -81,11 +81,11 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, boolean>> = {
   DEVICE_READ:               { Admin: true,  Manager: true,  Agent: true },
   DEVICE_BIND:               { Admin: true,  Manager: true,  Agent: false },
   TAKEOVER_CONTROL:          { Admin: true,  Manager: false, Agent: false },
-  // 终端监控：管理员可删除设备，管理员/主管可查看并下发命令。
+  // 终端监控：管理员可删除设备与配置启动拦截；管理员/主管可查看并下一键清除。
   MONITOR_READ:              { Admin: true,  Manager: true,  Agent: false },
   MONITOR_COMMAND_WRITE:     { Admin: true,  Manager: true,  Agent: false },
   MONITOR_DEVICE_DELETE:     { Admin: true,  Manager: false, Agent: false },
-  MONITOR_NETWORK_POLICY_WRITE: { Admin: true, Manager: false, Agent: false },
+  MONITOR_APP_CONTROL_WRITE: { Admin: true, Manager: false, Agent: false },
   // 素材管理：三角色默认均开放，可在权限页单独关闭
   MEDIA_READ:                { Admin: true,  Manager: true,  Agent: true },
   MEDIA_WRITE:               { Admin: true,  Manager: true,  Agent: true }

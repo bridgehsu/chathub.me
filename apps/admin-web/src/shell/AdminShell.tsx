@@ -27,7 +27,7 @@ import { ReleasesPage } from "../pages/system/releases";
 import { FilesPage } from "../pages/system/files";
 import { TerminalMonitorPage } from "../pages/monitor/device";
 import { MonitorActivityPage } from "../pages/monitor/activity";
-import { NetworkPoliciesPage } from "../pages/monitor/network";
+import { AppControlPoliciesPage } from "../pages/monitor/app-control";
 import { CrashReportsPage } from "../pages/system/crash-reports";
 
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
@@ -57,7 +57,7 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   materials: "mediaFiles",
   "device-management": "terminalMonitor",
   "device-activity": "terminalMonitor",
-  "network-policies": "terminalMonitor",
+  "app-control-policies": "terminalMonitor",
   "crash-reports": "crashReports",
   "ws-protocol": "protocolAccounts",
 };
@@ -152,7 +152,9 @@ export function AdminShell() {
           {nav.active === "materials" && caps.mediaFiles && <FilesPage />}
           {nav.active === "device-management" && caps.terminalMonitor && <TerminalMonitorPage />}
           {nav.active === "device-activity" && caps.terminalMonitor && <MonitorActivityPage />}
-          {nav.active === "network-policies" && caps.terminalMonitor && <NetworkPoliciesPage />}
+          {nav.active === "app-control-policies" && caps.terminalMonitor && (
+            <AppControlPoliciesPage />
+          )}
           {nav.active === "crash-reports" && caps.crashReports && <CrashReportsPage />}
           {nav.active === "ws-protocol" && caps.protocolAccounts && <ProtocolAccountsPage />}
         </div>

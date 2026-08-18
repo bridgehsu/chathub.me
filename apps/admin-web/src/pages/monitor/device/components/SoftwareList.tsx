@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Input, Modal, Select, Table, type TableColumn } from "../../components/AntdUi";
+import { Button, Input, Select, Table, type TableColumn } from "../../components/AntdUi";
 import { AsyncView } from "../../../../components/AsyncView";
 import { MonitorTablePanel } from "../../../../components/MonitorTablePanel";
 import { Pagination } from "../../../../components/Pagination";
@@ -13,7 +13,6 @@ interface SoftwareListProps {
   error: ApiError | null;
   onRetry: () => void;
   onBack: () => void;
-  onCloseSoftware: (software: MonitorSoftware) => void;
 }
 
 export function SoftwareList({
@@ -23,7 +22,6 @@ export function SoftwareList({
   error,
   onRetry,
   onBack,
-  onCloseSoftware,
 }: SoftwareListProps) {
   const [page, setPage] = useState(1);
   const [keyword, setKeyword] = useState("");
@@ -55,19 +53,6 @@ export function SoftwareList({
       },
     },
     { key: "source", header: "来源", render: (item) => item.source ?? "—" },
-    {
-      key: "ops",
-      header: "操作",
-      render: (item) => (
-        <Button
-          variant="ghost"
-          disabled={item.process_ids.length === 0}
-          onClick={() => onCloseSoftware(item)}
-        >
-          关闭
-        </Button>
-      ),
-    },
   ];
 
   return (
@@ -143,30 +128,5 @@ export function SoftwareList({
         </AsyncView>
       </MonitorTablePanel>
     </div>
-  );
-}
-
-interface CloseSoftwareModalProps {
-  software: MonitorSoftware | null;
-  onClose: () => void;
-  onConfirm: () => void;
-}
-
-export function CloseSoftwareModal({ software, onClose, onConfirm }: CloseSoftwareModalProps) {
-  return (
-    <Modal open={software !== null} title="确认关闭软件" onClose={onClose}>
-      <div className="hx-stack">
-        <div>
-          确认结束「{software?.name}」上报的全部 {software?.process_ids.length ?? 0} 个进程吗？
-        </div>
-        <div className="hx-page-sub">关闭后可能导致该软件正在执行的任务中断。</div>
-        <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button onClick={onConfirm}>确认关闭</Button>
-        </div>
-      </div>
-    </Modal>
   );
 }

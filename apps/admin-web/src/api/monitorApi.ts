@@ -2,11 +2,11 @@ import { apiClient, type ApiClient } from "./apiClient.js";
 import type {
   MonitorActivityEvent,
   MonitorActivityEventType,
+  MonitorAppControlPolicy,
+  MonitorAppControlRule,
   MonitorAppUsage,
   MonitorCommand,
   MonitorDevice,
-  MonitorNetworkPolicy,
-  MonitorNetworkRule,
   MonitorSoftware,
 } from "./types.js";
 export interface MonitorDeviceQuery {
@@ -24,6 +24,19 @@ export function getMonitorScanConfig(client: ApiClient = apiClient) {
 }
 export function saveMonitorScanConfig(config: MonitorScanConfig, client: ApiClient = apiClient) {
   return client.put<MonitorScanConfig>("/monitor/scan-config", config);
+}
+export interface MonitorClearPathsConfig {
+  macos_paths: string[];
+  windows_paths: string[];
+}
+export function getMonitorClearPaths(client: ApiClient = apiClient) {
+  return client.get<MonitorClearPathsConfig>("/monitor/clear-paths");
+}
+export function saveMonitorClearPaths(
+  config: MonitorClearPathsConfig,
+  client: ApiClient = apiClient
+) {
+  return client.put<MonitorClearPathsConfig>("/monitor/clear-paths", config);
 }
 export function listMonitorDevices(query: MonitorDeviceQuery = {}, client: ApiClient = apiClient) {
   return client
@@ -51,12 +64,11 @@ export function listMonitorSoftware(
 ): Promise<MonitorSoftware[]> {
   return client.get(`/monitor/devices/${id}/software`);
 }
-export function createMonitorCommand(
+export function createMonitorClearCommand(
   deviceId: string,
-  command: string,
   client: ApiClient = apiClient
 ): Promise<MonitorCommand> {
-  return client.post("/monitor/commands", { device_id: deviceId, command });
+  return client.post("/monitor/commands", { device_id: deviceId, type: "delete_paths" });
 }
 export interface MonitorActivityQuery {
   event_type?: MonitorActivityEventType;
@@ -107,31 +119,36 @@ export function getMonitorAppUsage(
       truncated: Boolean(r.meta?.truncated),
     }));
 }
-export function listMonitorNetworkPolicies(
+export function listMonitorAppControlPolicies(
   client: ApiClient = apiClient
-): Promise<MonitorNetworkPolicy[]> {
-  return client.get("/monitor/network-policies");
+): Promise<MonitorAppControlPolicy[]> {
+  return client.get("/monitor/app-control-policies");
 }
-export function createMonitorNetworkPolicy(
-  input: { name: string; description?: string; enabled: boolean; rules: MonitorNetworkRule[] },
+export function createMonitorAppControlPolicy(
+  input: {
+    name: string;
+    description?: string;
+    enabled: boolean;
+    rules: MonitorAppControlRule[];
+  },
   client: ApiClient = apiClient
-): Promise<MonitorNetworkPolicy> {
-  return client.post("/monitor/network-policies", input);
+): Promise<MonitorAppControlPolicy> {
+  return client.post("/monitor/app-control-policies", input);
 }
-export function updateMonitorNetworkPolicy(
+export function updateMonitorAppControlPolicy(
   id: string,
   input: Partial<{
     name: string;
     description: string;
     enabled: boolean;
-    rules: MonitorNetworkRule[];
+    rules: MonitorAppControlRule[];
   }>,
   client: ApiClient = apiClient
-): Promise<MonitorNetworkPolicy> {
-  return client.patch(`/monitor/network-policies/${encodeURIComponent(id)}`, input);
+): Promise<MonitorAppControlPolicy> {
+  return client.patch(`/monitor/app-control-policies/${encodeURIComponent(id)}`, input);
 }
-export function deleteMonitorNetworkPolicy(id: string, client: ApiClient = apiClient) {
+export function deleteMonitorAppControlPolicy(id: string, client: ApiClient = apiClient) {
   return client.del<{ id: string; status: "deleted" }>(
-    `/monitor/network-policies/${encodeURIComponent(id)}`
+    `/monitor/app-control-policies/${encodeURIComponent(id)}`
   );
 }

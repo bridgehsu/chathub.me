@@ -872,18 +872,18 @@ model MonitorDevice {
   commands       MonitorCommand[]
   software       MonitorSoftware[]
   activityEvents DeviceActivityEvent[]
-  networkPolicyVersion String? @map("network_policy_version")
-  networkPolicyRuleCount Int? @map("network_policy_rule_count")
-  networkPolicyAppliedAt DateTime? @map("network_policy_applied_at")
-  networkPolicyError String? @map("network_policy_error")
+  appControlVersion String? @map("app_control_version")
+  appControlRuleCount Int? @map("app_control_rule_count")
+  appControlAppliedAt DateTime? @map("app_control_applied_at")
+  appControlError String? @map("app_control_error")
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
   @@index([tenantId, status], map: "ix_monitor_device_tenant_status")
   @@map("monitor_devices")
 }
 
-// Windows 网络访问控制策略。rulesJson 保存 Agent 可直接消费的 JSON 契约，避免服务端参与 DNS/IP 展开。
-model MonitorNetworkPolicy {
+// Windows AppLocker 应用启动拦截。rulesJson 保存 Agent 可直接消费的 JSON 契约。
+model MonitorAppControlPolicy {
   id          String   @id @default(cuid())
   tenantId    String   @map("tenant_id")
   name        String
@@ -895,9 +895,9 @@ model MonitorNetworkPolicy {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  @@unique([tenantId, name], map: "uq_monitor_network_policy_name")
-  @@index([tenantId, enabled], map: "ix_monitor_network_policy_tenant_enabled")
-  @@map("monitor_network_policies")
+  @@unique([tenantId, name], map: "uq_monitor_app_control_policy_name")
+  @@index([tenantId, enabled], map: "ix_monitor_app_control_policy_tenant_enabled")
+  @@map("monitor_app_control_policies")
 }
 
 model MonitorCommand {

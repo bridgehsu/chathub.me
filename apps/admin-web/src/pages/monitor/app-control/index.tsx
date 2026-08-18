@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Checkbox } from "antd";
 import {
   Alert,
   Badge,
@@ -15,41 +14,47 @@ import {
 import { useAuth } from "../../../auth/AuthContext";
 import { can } from "../../../auth/rbac";
 import {
-  createMonitorNetworkPolicy,
-  deleteMonitorNetworkPolicy,
-  listMonitorNetworkPolicies,
-  updateMonitorNetworkPolicy,
+  createMonitorAppControlPolicy,
+  deleteMonitorAppControlPolicy,
+  listMonitorAppControlPolicies,
+  updateMonitorAppControlPolicy,
 } from "../../../api/monitorApi";
-import type { MonitorNetworkPolicy, MonitorNetworkRule } from "../../../api/types";
+import type { MonitorAppControlPolicy, MonitorAppControlRule } from "../../../api/types";
 import { AsyncView } from "../../../components/AsyncView";
 import { MonitorFilterPanel } from "../../../components/MonitorFilterPanel";
 import { MonitorTablePanel } from "../../../components/MonitorTablePanel";
 import { useAsync } from "../../../hooks/useAsync";
 
-const emptyRule = (): MonitorNetworkRule => ({
+const emptyRule = (): MonitorAppControlRule => ({
   id: crypto.randomUUID(),
   action: "block",
-  application_exe_name: "",
-  domains: [],
-  ports: [],
-  block_all_network: false,
+  rule_type: "exe",
+  publisher: "",
+  product_name: "*",
+  file_name: "*",
+  path: "",
 });
 const formatDate = (value: string) => new Date(value).toLocaleString();
+const ruleTypeLabel: Record<MonitorAppControlRule["rule_type"], string> = {
+  exe: "可执行文件",
+  msi: "安装包",
+  script: "脚本",
+};
 
-export function NetworkPoliciesPage() {
+export function AppControlPoliciesPage() {
   const { user, matrix } = useAuth();
-  const policies = useAsync(() => listMonitorNetworkPolicies(), []);
-  const writable = can(matrix, user?.role ?? null, "MONITOR_NETWORK_POLICY_WRITE");
+  const policies = useAsync(() => listMonitorAppControlPolicies(), []);
+  const writable = can(matrix, user?.role ?? null, "MONITOR_APP_CONTROL_WRITE");
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<"" | "enabled" | "disabled">("");
   const [query, setQuery] = useState({ keyword: "", status: "" as "" | "enabled" | "disabled" });
   const [open, setOpen] = useState(false);
-  const [editingPolicy, setEditingPolicy] = useState<MonitorNetworkPolicy | null>(null);
-  const [deletingPolicy, setDeletingPolicy] = useState<MonitorNetworkPolicy | null>(null);
+  const [editingPolicy, setEditingPolicy] = useState<MonitorAppControlPolicy | null>(null);
+  const [deletingPolicy, setDeletingPolicy] = useState<MonitorAppControlPolicy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [rule, setRule] = useState<MonitorNetworkRule>(emptyRule());
+  const [rule, setRule] = useState<MonitorAppControlRule>(emptyRule());
   function reset() {
     setName("");
     setDescription("");
@@ -61,16 +66,12 @@ export function NetworkPoliciesPage() {
     setEditingPolicy(null);
     setOpen(true);
   }
-  function openEdit(policy: MonitorNetworkPolicy) {
+  function openEdit(policy: MonitorAppControlPolicy) {
     setEditingPolicy(policy);
     setName(policy.name);
     setDescription(policy.description ?? "");
     const existingRule = policy.rules[0] ?? emptyRule();
-    setRule({
-      ...existingRule,
-      domains: [...existingRule.domains],
-      ports: [...existingRule.ports],
-    });
+    setRule({ ...emptyRule(), ...existingRule });
     setError(null);
     setOpen(true);
   }
@@ -86,22 +87,27 @@ export function NetworkPoliciesPage() {
   }
   async function save() {
     try {
-      const normalized = {
-        ...rule,
-        application_exe_name: rule.application_exe_name?.trim() || undefined,
-        application_path: rule.application_path?.trim() || undefined,
-        domains: rule.domains.map((domain) => domain.trim()).filter(Boolean),
+      const publisher = rule.publisher?.trim() || undefined;
+      const path = rule.path?.trim() || undefined;
+      if (!name.trim() || (!publisher && !path))
+        throw new Error("请填写规则名称，并提供发布者或文件路径。");
+      const normalized: MonitorAppControlRule = {
+        id: rule.id,
+        action: "block",
+        rule_type: rule.rule_type,
+        publisher,
+        product_name: rule.product_name?.trim() || "*",
+        file_name: rule.file_name?.trim() || "*",
+        path,
       };
-      if (!name.trim() || (!normalized.application_exe_name && !normalized.application_path))
-        throw new Error("请填写规则名称及应用软件名称或路径。");
       if (editingPolicy) {
-        await updateMonitorNetworkPolicy(editingPolicy.id, {
+        await updateMonitorAppControlPolicy(editingPolicy.id, {
           name: name.trim(),
           description: description.trim(),
           rules: [normalized],
         });
       } else {
-        await createMonitorNetworkPolicy({
+        await createMonitorAppControlPolicy({
           name: name.trim(),
           description: description.trim() || undefined,
           enabled: true,
@@ -116,9 +122,9 @@ export function NetworkPoliciesPage() {
       setError(e instanceof Error ? e.message : "策略保存失败，请稍后重试。");
     }
   }
-  async function toggle(policy: MonitorNetworkPolicy) {
+  async function toggle(policy: MonitorAppControlPolicy) {
     try {
-      await updateMonitorNetworkPolicy(policy.id, { enabled: !policy.enabled });
+      await updateMonitorAppControlPolicy(policy.id, { enabled: !policy.enabled });
       policies.reload();
     } catch {
       setError("策略状态更新失败。");
@@ -127,7 +133,7 @@ export function NetworkPoliciesPage() {
   async function removePolicy() {
     if (!deletingPolicy) return;
     try {
-      await deleteMonitorNetworkPolicy(deletingPolicy.id);
+      await deleteMonitorAppControlPolicy(deletingPolicy.id);
       policies.reload();
     } catch {
       setError("策略删除失败，请稍后重试。");
@@ -145,7 +151,7 @@ export function NetworkPoliciesPage() {
       !query.status || (query.status === "enabled" ? policy.enabled : !policy.enabled);
     return matchesKeyword && matchesStatus;
   });
-  const columns: TableColumn<MonitorNetworkPolicy>[] = [
+  const columns: TableColumn<MonitorAppControlPolicy>[] = [
     {
       key: "sequence",
       header: "序号",
@@ -157,23 +163,19 @@ export function NetworkPoliciesPage() {
       render: (p) => <strong>{p.name}</strong>,
     },
     {
-      key: "application_exe_name",
-      header: "应用软件名称",
-      render: (p) => p.rules[0]?.application_exe_name ?? "—",
+      key: "rule_type",
+      header: "类型",
+      render: (p) => ruleTypeLabel[p.rules[0]?.rule_type ?? "exe"],
     },
     {
-      key: "application_path",
-      header: "应用软件路径",
-      render: (p) => p.rules[0]?.application_path ?? "—",
-    },
-    {
-      key: "domains",
-      header: "域名",
+      key: "target",
+      header: "拦截目标",
       render: (p) => {
-        const domains = p.rules[0]?.domains.join(", ") || "—";
+        const rule = p.rules[0];
+        const target = rule?.publisher || rule?.path || "—";
         return (
-          <span className="hx-network-policy-description" title={domains}>
-            {domains.length > 30 ? `${domains.slice(0, 30)}…` : domains}
+          <span className="hx-app-control-description" title={target}>
+            {target.length > 36 ? `${target.slice(0, 36)}…` : target}
           </span>
         );
       },
@@ -219,7 +221,7 @@ export function NetworkPoliciesPage() {
   return (
     <MonitorThemeProvider>
       <div>
-        <div className="hx-page-title">网络监控</div>
+        <div className="hx-page-title">应用启动拦截</div>
         {error && <Alert tone="danger">{error}</Alert>}
         <MonitorFilterPanel
           actions={
@@ -258,11 +260,11 @@ export function NetworkPoliciesPage() {
             data={policies.data}
             onRetry={policies.reload}
             isEmpty={() => filteredPolicies.length === 0}
-            emptyTitle="尚未配置网络策略"
+            emptyTitle="尚未配置应用启动拦截"
             emptyDescription={
               query.keyword || query.status
                 ? "请调整策略名称或状态查询条件。"
-                : "新建一条策略后，Windows Agent 会在下一次拉取时自动生效。"
+                : "新建一条拦截规则后，Windows Agent 会禁止用户启动匹配的软件。"
             }
           >
             {() => <Table columns={columns} rows={filteredPolicies} rowKey={(p) => p.id} />}
@@ -270,7 +272,7 @@ export function NetworkPoliciesPage() {
         </MonitorTablePanel>
         <Modal
           open={open}
-          title={editingPolicy ? "编辑网络访问策略" : "新建网络访问策略"}
+          title={editingPolicy ? "编辑应用启动拦截" : "新建应用启动拦截"}
           onClose={() => {
             setOpen(false);
             setEditingPolicy(null);
@@ -281,60 +283,69 @@ export function NetworkPoliciesPage() {
           okButtonProps={{ type: "default" }}
           style={{ width: "min(780px, calc(100vw - 32px))" }}
         >
-          <div className="hx-network-policy-form">
+          <div className="hx-app-control-form">
             <Input label="规则名称" value={name} onChange={(e) => setName(e.target.value)} />
             <TextArea
               label="说明（可选）"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+            <div>
+              <label className="hx-field-label">规则类型</label>
+              <Select
+                value={rule.rule_type}
+                onChange={(e) =>
+                  setRule((value) => ({
+                    ...value,
+                    rule_type: e.target.value as MonitorAppControlRule["rule_type"],
+                  }))
+                }
+                options={[
+                  { value: "exe", label: "可执行文件（EXE）" },
+                  { value: "msi", label: "安装包（MSI）" },
+                  { value: "script", label: "脚本" },
+                ]}
+              />
+            </div>
             <Input
-              label="应用软件名称"
-              value={rule.application_exe_name ?? ""}
-              placeholder="例如 chrome.exe"
-              onChange={(e) =>
-                setRule((value) => ({ ...value, application_exe_name: e.target.value }))
-              }
+              label="发布者"
+              value={rule.publisher ?? ""}
+              placeholder="例如 O=Acme Corp, L=Shanghai, S=Shanghai, C=CN"
+              onChange={(e) => setRule((value) => ({ ...value, publisher: e.target.value }))}
             />
             <Input
-              label="应用软件路径"
-              value={rule.application_path ?? ""}
-              placeholder="例如 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-              onChange={(e) => setRule((value) => ({ ...value, application_path: e.target.value }))}
+              label="产品名称"
+              value={rule.product_name ?? "*"}
+              placeholder="默认 *"
+              onChange={(e) => setRule((value) => ({ ...value, product_name: e.target.value }))}
             />
-            <TextArea
-              label="域名（逗号分隔）"
-              value={rule.domains.join(", ")}
-              disabled={rule.block_all_network}
-              placeholder="例如 example.com, api.example.com"
-              onChange={(e) =>
-                setRule((value) => ({ ...value, domains: e.target.value.split(",") }))
-              }
+            <Input
+              label="文件名"
+              value={rule.file_name ?? "*"}
+              placeholder="默认 *"
+              onChange={(e) => setRule((value) => ({ ...value, file_name: e.target.value }))}
             />
-            <Checkbox
-              checked={rule.block_all_network}
-              onChange={(e) =>
-                setRule((value) => ({
-                  ...value,
-                  block_all_network: e.target.checked,
-                  domains: e.target.checked ? [] : value.domains,
-                }))
-              }
-            >
-              禁止该应用全部联网
-            </Checkbox>
+            <Input
+              label="文件路径"
+              value={rule.path ?? ""}
+              placeholder="未填发布者时必填，例如 C:\\Users\\*\\Downloads\\tool.exe"
+              onChange={(e) => setRule((value) => ({ ...value, path: e.target.value }))}
+            />
+            <div className="hx-page-sub">
+              仅拦截软件启动，不拦截下载。发布者优先于路径。macOS / Linux 终端会上报不支持。
+            </div>
           </div>
         </Modal>
         <Modal
           open={deletingPolicy !== null}
-          title="删除网络访问策略"
+          title="删除应用启动拦截"
           onClose={() => setDeletingPolicy(null)}
           onOk={() => void removePolicy()}
           okText="删除"
           cancelText="取消"
           okButtonProps={{ type: "default", danger: true }}
         >
-          确认删除网络策略「{deletingPolicy?.name}」？删除后无法恢复。
+          确认删除策略「{deletingPolicy?.name}」？删除后无法恢复。
         </Modal>
       </div>
     </MonitorThemeProvider>

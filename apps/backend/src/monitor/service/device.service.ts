@@ -10,13 +10,13 @@ const pageNumber = (value: unknown, fallback: number): number => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-const toDeviceDto = (device: { id: string; machineId: string; name: string; os: string | null; version: string | null; ipAddress: string | null; status: string; lastSeenAt: Date; createdAt: Date; networkPolicyVersion: string | null; networkPolicyRuleCount: number | null; networkPolicyAppliedAt: Date | null; networkPolicyError: string | null }) => ({
+const toDeviceDto = (device: { id: string; machineId: string; name: string; os: string | null; version: string | null; ipAddress: string | null; status: string; lastSeenAt: Date; createdAt: Date; appControlVersion: string | null; appControlRuleCount: number | null; appControlAppliedAt: Date | null; appControlError: string | null }) => ({
   id: device.id, machine_id: device.machineId, name: device.name, os: device.os, version: device.version,
   ip_address: device.ipAddress, status: device.status, last_seen_at: device.lastSeenAt.toISOString(),
-  created_at: device.createdAt.toISOString(), network_policy_version: device.networkPolicyVersion,
-  network_policy_rule_count: device.networkPolicyRuleCount,
-  network_policy_applied_at: device.networkPolicyAppliedAt?.toISOString() ?? null,
-  network_policy_error: device.networkPolicyError
+  created_at: device.createdAt.toISOString(), app_control_version: device.appControlVersion,
+  app_control_rule_count: device.appControlRuleCount,
+  app_control_applied_at: device.appControlAppliedAt?.toISOString() ?? null,
+  app_control_error: device.appControlError
 });
 
 export const createDeviceService = (prisma: PrismaClient = getPrisma()) => ({

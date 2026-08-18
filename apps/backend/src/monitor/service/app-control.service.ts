@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { writeAudit } from "../../common/audit.js";
 import { getPrisma } from "../../common/db.js";
 
-export type NetworkPolicyInput = {
+export type AppControlPolicyInput = {
   name: string;
   description?: string;
   enabled: boolean;
@@ -30,10 +30,10 @@ const toDto = (policy: {
   updated_at: policy.updatedAt.toISOString()
 });
 
-export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) => ({
+export const createAppControlService = (prisma: PrismaClient = getPrisma()) => ({
   list: async (tenantId: string) =>
     (
-      await prisma.monitorNetworkPolicy.findMany({
+      await prisma.monitorAppControlPolicy.findMany({
         where: { tenantId },
         orderBy: { updatedAt: "desc" }
       })
@@ -41,28 +41,34 @@ export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) =
   create: async (
     tenantId: string,
     user: { sub: string; role: string },
-    input: NetworkPolicyInput,
+    input: AppControlPolicyInput,
     audit: { ip: string; userAgent: string }
   ) => {
-    const policy = await prisma.monitorNetworkPolicy.create({
-      data: {
-        tenantId,
-        name: input.name,
-        description: input.description,
-        enabled: input.enabled,
-        version: randomUUID(),
-        rulesJson: JSON.stringify(input.rules),
-        createdBy: user.sub
-      }
-    });
+    let policy;
+    try {
+      policy = await prisma.monitorAppControlPolicy.create({
+        data: {
+          tenantId,
+          name: input.name,
+          description: input.description,
+          enabled: input.enabled,
+          version: randomUUID(),
+          rulesJson: JSON.stringify(input.rules),
+          createdBy: user.sub
+        }
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "P2002") return null;
+      throw error;
+    }
     await writeAudit(prisma, {
       tenantId,
       userId: user.sub,
       role: user.role,
-      actionType: "MONITOR_NETWORK_POLICY_CREATE",
-      resourceType: "monitor_network_policy",
+      actionType: "MONITOR_APP_CONTROL_CREATED",
+      resourceType: "monitor_app_control_policy",
       resourceId: policy.id,
-      metadata: { success: true, rule_count: input.rules.length },
+      metadata: { success: true, status: "pending" },
       ip: audit.ip,
       userAgent: audit.userAgent
     });
@@ -72,33 +78,38 @@ export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) =
     tenantId: string,
     user: { sub: string; role: string },
     id: string,
-    input: Partial<NetworkPolicyInput>,
+    input: Partial<AppControlPolicyInput>,
     audit: { ip: string; userAgent: string }
   ) => {
-    const existing = await prisma.monitorNetworkPolicy.findFirst({ where: { id, tenantId } });
+    const existing = await prisma.monitorAppControlPolicy.findFirst({ where: { id, tenantId } });
     if (!existing) return null;
-    const policy = await prisma.monitorNetworkPolicy.update({
-      where: { id: existing.id },
-      data: {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.description !== undefined ? { description: input.description } : {}),
-        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-        ...(input.rules !== undefined ? { rulesJson: JSON.stringify(input.rules) } : {}),
-        version: randomUUID()
-      }
-    });
-    await writeAudit(prisma, {
-      tenantId,
-      userId: user.sub,
-      role: user.role,
-      actionType: "MONITOR_NETWORK_POLICY_UPDATE",
-      resourceType: "monitor_network_policy",
-      resourceId: policy.id,
-      metadata: { success: true },
-      ip: audit.ip,
-      userAgent: audit.userAgent
-    });
-    return toDto(policy);
+    try {
+      const policy = await prisma.monitorAppControlPolicy.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.rules !== undefined ? { rulesJson: JSON.stringify(input.rules) } : {}),
+          version: randomUUID()
+        }
+      });
+      await writeAudit(prisma, {
+        tenantId,
+        userId: user.sub,
+        role: user.role,
+        actionType: "MONITOR_APP_CONTROL_UPDATED",
+        resourceType: "monitor_app_control_policy",
+        resourceId: policy.id,
+        metadata: { success: true },
+        ip: audit.ip,
+        userAgent: audit.userAgent
+      });
+      return toDto(policy);
+    } catch (error) {
+      if ((error as { code?: string }).code === "P2002") return { conflict: true as const };
+      throw error;
+    }
   },
   remove: async (
     tenantId: string,
@@ -106,17 +117,17 @@ export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) =
     id: string,
     audit: { ip: string; userAgent: string }
   ) => {
-    const existing = await prisma.monitorNetworkPolicy.findFirst({ where: { id, tenantId } });
+    const existing = await prisma.monitorAppControlPolicy.findFirst({ where: { id, tenantId } });
     if (!existing) return null;
-    await prisma.monitorNetworkPolicy.delete({ where: { id: existing.id } });
+    await prisma.monitorAppControlPolicy.delete({ where: { id: existing.id } });
     await writeAudit(prisma, {
       tenantId,
       userId: user.sub,
       role: user.role,
-      actionType: "MONITOR_NETWORK_POLICY_DELETE",
-      resourceType: "monitor_network_policy",
+      actionType: "MONITOR_APP_CONTROL_DELETED",
+      resourceType: "monitor_app_control_policy",
       resourceId: existing.id,
-      metadata: { success: true, rule_count: JSON.parse(existing.rulesJson).length },
+      metadata: { success: true },
       ip: audit.ip,
       userAgent: audit.userAgent
     });
@@ -126,13 +137,16 @@ export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) =
     const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
     if (!device || !tokenHash || tokenHash !== device.agentTokenHash)
       return { authorized: false as const };
-    const policies = await prisma.monitorNetworkPolicy.findMany({
+    const policies = await prisma.monitorAppControlPolicy.findMany({
       where: { tenantId: device.tenantId, enabled: true },
       orderBy: { updatedAt: "asc" }
     });
+    const versions = policies.map((policy) => policy.version);
     return {
       authorized: true as const,
-      version: policies.length ? policies.map((policy) => policy.version).join(":") : "empty",
+      version: versions.length
+        ? createHash("sha256").update(versions.join(":")).digest("hex")
+        : "empty",
       rules: policies.flatMap((policy) => JSON.parse(policy.rulesJson) as unknown[])
     };
   },
@@ -151,10 +165,10 @@ export const createNetworkPolicyService = (prisma: PrismaClient = getPrisma()) =
       data: {
         status: "online",
         lastSeenAt: new Date(),
-        networkPolicyVersion: input.version,
-        networkPolicyRuleCount: input.ruleCount,
-        networkPolicyAppliedAt: new Date(),
-        networkPolicyError: input.status === "failed" ? (input.lastError ?? "apply_failed") : null
+        appControlVersion: input.version,
+        appControlRuleCount: input.ruleCount,
+        appControlAppliedAt: new Date(),
+        appControlError: input.status === "failed" ? (input.lastError ?? "apply_failed") : null
       }
     });
     return true;
