@@ -23,7 +23,8 @@ import {
   findTgMessageBubbles,
   getTgBubbleTextContainer,
   sanitizeTgMessagePlainText,
-  readTgBubbleText
+  readTgBubbleText,
+  isTgOutgoingBubble
 } from "./tg-adapter.js";
 import { serializeForInjection } from "./injection-serialize.js";
 
@@ -198,8 +199,18 @@ function messageTextOf(bubble: Element): string {
   return readTgBubbleText(bubble);
 }
 
-export function readTgRecentMessages(): string[] {
+function listTgOutgoingBubbles(): Element[] {
   const bubbles = findTgMessageBubbles(document);
+  const out: Element[] = [];
+  for (const b of bubbles) {
+    if (isTgOutgoingBubble(b)) out.push(b);
+  }
+  return out;
+}
+
+/** 最近 N 条自己发出的消息正文。对方消息不计入窗口。 */
+export function readTgRecentMessages(): string[] {
+  const bubbles = listTgOutgoingBubbles();
   if (!bubbles.length) return [];
   const store = ensureTgRecentDlpStore();
   const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
@@ -520,7 +531,7 @@ function showLockOverlay(agg: AggregateRisk): void {
   title.textContent = "🔒 当前会话已被安全锁定";
   const body = document.createElement("div");
   body.textContent =
-    "最近消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
+    "最近自己发出的消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
   const meta = document.createElement("div");
   meta.style.cssText = "margin-top:6px;opacity:.85;font-size:12px";
   meta.textContent =
@@ -548,7 +559,7 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
 }
 
 function getTgBubbleStats(): { count: number; maxMid: number } {
-  const bubbles = findTgMessageBubbles(document);
+  const bubbles = listTgOutgoingBubbles();
   let maxMid = 0;
   for (const b of bubbles) {
     const raw = b.getAttribute("data-mid") || "";
@@ -880,6 +891,8 @@ function buildDefs(): string {
     "var firstHit=" + inj(firstHit) + ";",
     "var getTgConversationRoot=" + inj(getTgConversationRoot) + ";",
     "var findTgMessageBubbles=" + inj(findTgMessageBubbles) + ";",
+    "var isTgOutgoingBubble=" + inj(isTgOutgoingBubble) + ";",
+    "var listTgOutgoingBubbles=" + inj(listTgOutgoingBubbles) + ";",
     "var getTgBubbleTextContainer=" + inj(getTgBubbleTextContainer) + ";",
     "var sanitizeTgMessagePlainText=" + inj(sanitizeTgMessagePlainText) + ";",
     "var readTgBubbleText=" + inj(readTgBubbleText) + ";",

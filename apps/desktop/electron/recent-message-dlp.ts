@@ -4,7 +4,7 @@ import type { AggregateRisk } from "./numeric-sequence-detector.js";
 
 /*
  * M3.10 — Recent Message DLP Lock（注入 WhatsApp 页面上下文）。
- * 最近 10 条消息出现长数字 / 英文数字词 / 混合 / 拆分累计 >= 9 数字单位 → 立即锁定会话 + 后台报警。
+ * 最近 10 条**自己发出的**消息出现长数字 / 英文数字词 / 混合 / 拆分累计 >= 9 数字单位 → 立即锁定会话 + 后台报警。
  *
  * 红线（safety-critical）：
  *  - 只读最近 10 条 #main 会话消息（非左侧聊天列表）；只在内存读取，绝不写日志/JSON/截图/DOM HTML。
@@ -185,19 +185,45 @@ function messageTextOf(row: Element): string {
   return (hr.innerText != null ? hr.innerText : row.textContent) || "";
 }
 
-/** 读取最近 N 条 #main 会话消息**正文**（仅内存，绝不写日志）。非左侧聊天列表。 */
-export function readRecentMessages(): string[] {
-  let rows: Element[] = [];
+function listWaMessageRows(): Element[] {
   try {
-    rows = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
+    let rows: Element[] = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
     if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll('#main div[role="row"]'));
     if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main .message-in, #main .message-out"));
+    return rows;
   } catch {
-    rows = [];
+    return [];
   }
+}
+
+/** 仅自己发出的气泡。收信 / 系统消息不计入最近窗口。 */
+function isWaOutgoingMessage(row: Element): boolean {
+  try {
+    if (row.classList.contains("message-in") || row.closest(".message-in")) return false;
+    if (row.classList.contains("message-out") || row.closest(".message-out")) return true;
+    const cls = typeof row.className === "string" ? row.className : "";
+    if (cls.indexOf("message-out") >= 0) return true;
+    if (row.querySelector('[data-icon^="msg-dblcheck"], [data-icon^="msg-check"], [data-testid="msg-dblcheck"]')) return true;
+  } catch {
+    /* */
+  }
+  return false;
+}
+
+function listWaOutgoingMessageRows(): Element[] {
+  const rows = listWaMessageRows();
+  const out: Element[] = [];
+  for (const el of rows) {
+    if (isWaOutgoingMessage(el)) out.push(el);
+  }
+  return out;
+}
+
+/** 读取最近 N 条自己发出的 #main 会话消息**正文**（仅内存，绝不写日志）。对方消息不计入。 */
+export function readRecentMessages(): string[] {
   const store = ensureRecentDlpStore();
   const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
-  const last = rows.slice(-windowSize);
+  const last = listWaOutgoingMessageRows().slice(-windowSize);
   const out: string[] = [];
   for (const el of last) {
     const txt = messageTextOf(el);
@@ -502,7 +528,7 @@ function showLockOverlay(agg: AggregateRisk): void {
   body.textContent =
     "最近 " +
     String(recentDlpWindowSize()) +
-    " 条消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
+    " 条自己发出的消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
   const meta = document.createElement("div");
   meta.style.cssText = "margin-top:6px;opacity:.85;font-size:12px";
   meta.textContent =
@@ -531,15 +557,7 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
 }
 
 function getWaMessageRowStats(): { count: number } {
-  let rows: Element[] = [];
-  try {
-    rows = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main div[role=\"row\"]"));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main .message-in, #main .message-out"));
-  } catch {
-    rows = [];
-  }
-  return { count: rows.length };
+  return { count: listWaOutgoingMessageRows().length };
 }
 
 function isAcknowledgedRisk(agg: AggregateRisk): boolean {
@@ -849,6 +867,9 @@ function buildRecentDlpDefs(): string {
     "var stripRecentDlpTimeNoise=" + stripRecentDlpTimeNoise.toString() + ";",
     "var ensureRecentDlpStore=" + ensureRecentDlpStore.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
+    "var listWaMessageRows=" + listWaMessageRows.toString() + ";",
+    "var isWaOutgoingMessage=" + isWaOutgoingMessage.toString() + ";",
+    "var listWaOutgoingMessageRows=" + listWaOutgoingMessageRows.toString() + ";",
     "var currentConversationKey=" + currentConversationKey.toString() + ";",
     "var ackKeyFor=" + ackKeyFor.toString() + ";",
     "var isSubsetOf=" + isSubsetOf.toString() + ";",

@@ -20,7 +20,7 @@ function buildTgFixtureWithoutDataMid(messages: string[]): void {
   const rows = messages
     .map(
       (t) => `
-        <div class="bubble">
+        <div class="bubble is-out">
           <div class="bubble-content">
             <div class="message">
               <div class="text-content">${t}</div>
@@ -80,9 +80,9 @@ describe("tg-recent-dlp DOM fallback", () => {
       <div id="column-center">
         <div class="bubbles"><div class="bubbles-inner"></div></div>
         <div class="bubbles-group">
-          <div class="bubble" data-mid="101"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
-          <div class="bubble" data-mid="102"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
-          <div class="bubble" data-mid="103"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
+          <div class="bubble is-out" data-mid="101"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+          <div class="bubble is-out" data-mid="102"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
+          <div class="bubble is-out" data-mid="103"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
         </div>
       </div>`;
     expect(findTgMessageBubbles(document).length).toBe(3);
@@ -111,15 +111,52 @@ describe("tg-recent-dlp DOM fallback", () => {
     const inner = document.querySelector("#column-center .bubbles-inner");
     inner?.insertAdjacentHTML(
       "beforeend",
-      `<div class="bubble" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
+      `<div class="bubble is-out" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
     );
     scanTgRecentWindow();
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("does not lock on incoming Telegram digit messages", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles">
+          <div class="bubbles-inner">
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">1234567890</div></div></div></div>
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">9876543210</div></div></div></div>
+          </div>
+        </div>
+      </div>`;
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    const scan = scanTgRecentWindow();
+    expect(readTgRecentMessages()).toEqual([]);
+    expect(scan.risk_detected).toBe(false);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("locks from outgoing bubbles and ignores incoming digits", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles">
+          <div class="bubbles-inner">
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">1234567890</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
+          </div>
+        </div>
+      </div>`;
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(readTgRecentMessages()).toEqual(["123", "1234", "123", "1"]);
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 
   it("injects getTgBubbleStats into the page IIFE", () => {
     const code = buildTgRecentDlpEnableInjection();
     expect(code).toContain("var getTgBubbleStats=");
+    expect(code).toContain("var isTgOutgoingBubble=");
+    expect(code).toContain("var listTgOutgoingBubbles=");
     expect(code).toContain("var isAcknowledgedRisk=");
   });
 });

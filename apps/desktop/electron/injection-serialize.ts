@@ -24,6 +24,8 @@ export function serializeForInjection(fn: { toString(): string }): string {
     [/tg_adapter_js_1\.getTgBubbleTextContainer/g, "getTgBubbleTextContainer"],
     [/tg_adapter_js_1\.sanitizeTgMessagePlainText/g, "sanitizeTgMessagePlainText"],
     [/tg_adapter_js_1\.readTgBubbleText/g, "readTgBubbleText"],
+    [/tg_adapter_js_1\.isTgOutgoingBubble/g, "isTgOutgoingBubble"],
+    [/exports\.isTgOutgoingBubble/g, "isTgOutgoingBubble"],
     [/numeric_sequence_detector_js_1\.detectNumericRisk/g, "detectNumericRisk"],
     [/numeric_sequence_detector_js_1\.aggregateRecentRisk/g, "aggregateRecentRisk"],
     [/numeric_sequence_detector_js_1\.stripRecentDlpTimeNoise/g, "stripRecentDlpTimeNoise"],

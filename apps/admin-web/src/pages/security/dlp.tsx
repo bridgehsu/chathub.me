@@ -103,7 +103,7 @@ function summarizeConditions(
       typeof conditions.digit_unit_threshold === "number" ? conditions.digit_unit_threshold : 9;
     const win =
       typeof conditions.recent_window_size === "number" ? conditions.recent_window_size : 10;
-    return `最近 ${win} 条 · 数字单元 ≥ ${th}`;
+    return `最近 ${win} 条自己发出的 · 数字单元 ≥ ${th}`;
   }
   return "—";
 }
@@ -1049,7 +1049,7 @@ function PolicyFormModal({
               placeholder="10"
             />
             <Alert tone="info">
-              最近 N 条消息中数字单元累计达到阈值时锁定会话并报警。报警详情会展示输入框和命中消息原文。
+              最近 N 条自己发出的消息中数字单元累计达到阈值时锁定会话并报警。对方发来的消息不计入。报警详情会展示输入框和命中消息原文。
             </Alert>
           </>
         ) : null}

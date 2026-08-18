@@ -24,7 +24,7 @@ function resetStore(): void {
 
 function buildChatFixture(messages: string[]): { compose: HTMLElement; sendBtn: HTMLElement } {
   const rows = messages
-    .map((t) => `<div data-testid="msg-container"><span class="copyable-text">${t}</span></div>`)
+    .map((t) => `<div data-testid="msg-container" class="message-out"><span class="copyable-text">${t}</span></div>`)
     .join("");
   document.body.innerHTML = `
     <div id="main">
@@ -242,7 +242,7 @@ describe("M3.10.6 unlock policy", () => {
       <div id="main">
         <header><span dir="auto">Test Chat online</span></header>
         <div data-testid="conversation-panel-messages">
-          <div data-testid="msg-container"><span class="copyable-text">seed 1234567890</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">seed 1234567890</span></div>
         </div>
         <footer>
           <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
@@ -258,7 +258,7 @@ describe("M3.10.6 unlock policy", () => {
     document.querySelector("#main header")!.textContent = "Test Chat typing...";
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
-      '<div data-testid="msg-container"><span class="copyable-text">hello clean follow up</span></div>'
+      '<div data-testid="msg-container" class="message-out"><span class="copyable-text">hello clean follow up</span></div>'
     );
     scanRecentWindow();
     expect(getRecentDlpStatus().locked).toBe(false);
@@ -287,7 +287,7 @@ describe("M3.10.6 unlock policy", () => {
 
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
-      '<div data-testid="msg-container"><span class="copyable-text">plain follow up</span></div>'
+      '<div data-testid="msg-container" class="message-out"><span class="copyable-text">plain follow up</span></div>'
     );
     scanRecentWindow();
     const afterClean = getRecentDlpDiagnostics();
@@ -303,7 +303,7 @@ describe("M3.10.6 unlock policy", () => {
     // a different risky message arrives (different digit count → different risk_hash)
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
-      '<div data-testid="msg-container"><span class="selectable-text"><span>another 98765432109 here</span></span></div>'
+      '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>another 98765432109 here</span></span></div>'
     );
     scanRecentWindow();
     expect(getRecentDlpStatus().locked).toBe(true); // new risk → locks again
@@ -317,7 +317,7 @@ describe("M3.10.6 unlock policy", () => {
     expect(getRecentDlpStatus().locked).toBe(false);
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
-      '<div data-testid="msg-container"><span class="selectable-text"><span>1</span></span></div>'
+      '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>1</span></span></div>'
     );
     scanRecentWindow();
     expect(getRecentDlpStatus().locked).toBe(true);
@@ -340,7 +340,7 @@ describe("M3.10 reads message body only (timestamps must NOT inflate digit count
     const rows = bodies
       .map(
         (t) =>
-          `<div data-testid="msg-container"><div class="copyable-text"><span class="selectable-text"><span>${t}</span></span></div><div data-testid="msg-meta"><span>15:45</span></div></div>`
+          `<div data-testid="msg-container" class="message-out"><div class="copyable-text"><span class="selectable-text"><span>${t}</span></span></div><div data-testid="msg-meta"><span>15:45</span></div></div>`
       )
       .join("");
     document.body.innerHTML = `
@@ -426,9 +426,74 @@ describe("M3.10 RECENT_10_WINDOW policy levels", () => {
   });
 });
 
+describe("RECENT_10_WINDOW outgoing-only window", () => {
+  it("incoming digit messages do not lock", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-in"><span class="copyable-text">1234567890</span></div>
+          <div data-testid="msg-container" class="message-in"><span class="copyable-text">98765432109</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    const scan = scanRecentWindow();
+    expect(scan.risk_detected).toBe(false);
+    expect(scan.digit_unit_count).toBe(0);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(0);
+  });
+
+  it("ignores incoming digits when counting the outgoing window", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-in"><span class="copyable-text">1234567890</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">ok</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">hi</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    const scan = scanRecentWindow();
+    expect(scan.risk_detected).toBe(false);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(2);
+  });
+
+  it("locks from split outgoing digits even when incoming messages are mixed in", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-in"><span class="copyable-text">ignore 999999999</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">123</span></div>
+          <div data-testid="msg-container" class="message-in"><span class="copyable-text">hello</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">1234</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">123</span></div>
+          <div data-testid="msg-container" class="message-out"><span class="copyable-text">1</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(true);
+    expect(scanRecentWindow().digit_unit_count).toBe(11);
+  });
+});
+
 describe("M3.10 injection bundle", () => {
   it("self-contained enable injection includes unlock acknowledgement helpers", () => {
     const code = buildRecentDlpEnableInjection();
+    expect(code).toContain("var isWaOutgoingMessage=");
+    expect(code).toContain("var listWaOutgoingMessageRows=");
     expect(code).toContain("var isSubsetOf=");
     expect(code).toContain("var getWaMessageRowStats=");
     expect(code).toContain("var isAcknowledgedRisk=");

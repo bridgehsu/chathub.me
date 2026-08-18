@@ -247,7 +247,7 @@ export const WaToolsPanel = ({
         </div>
         {dlp?.locked ? (
           <Alert tone="danger">
-            当前会话已被安全锁定：最近 10 条消息检测到疑似敏感数字序列（
+            当前会话已被安全锁定：最近 10 条自己发出的消息检测到疑似敏感数字序列（
             {(dlp.lock_risk_types ?? []).join(" / ") || "数字序列疑似"}
             ）。已暂停输入与发送，解锁请联系 Manager / Admin。
           </Alert>
