@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   Alert as AntdAlert,
   Badge as AntdBadge,
@@ -13,22 +13,50 @@ import {
   ConfigProvider,
 } from "antd";
 import type { ThemeConfig } from "antd";
+import type { AdminThemeScheme } from "../../../theme/adminThemes.js";
+import { getAdminTheme, subscribeAdminTheme } from "../../../theme/adminThemePreference.js";
 
-const monitorTheme: ThemeConfig = {
-  cssVar: { key: "monitor" },
-  token: {
-    colorPrimary: "#1fd18e",
-    colorBgBase: "#0a0e1a",
-    colorBgContainer: "#111726",
-    colorBgElevated: "#111726",
-    colorBorder: "#33415c",
-    colorText: "#e6ecf5",
-    colorTextSecondary: "#9aa7bd",
-  },
-};
+/** 与 applyAdminTheme 的浅色中性色阶对齐，主色跟随后台主题。 */
+export function monitorAntdTheme(scheme: AdminThemeScheme): ThemeConfig {
+  return {
+    cssVar: { key: "monitor" },
+    token: {
+      colorPrimary: scheme.primary,
+      colorPrimaryHover: scheme.light,
+      colorPrimaryActive: scheme.dark,
+      colorInfo: scheme.light,
+      colorBgBase: "#F8FAFC",
+      colorBgLayout: "#F8FAFC",
+      colorBgContainer: "#FFFFFF",
+      colorBgElevated: "#FFFFFF",
+      colorBorder: "#CBD5E1",
+      colorBorderSecondary: "#E2E8F0",
+      colorText: "#0F172A",
+      colorTextSecondary: "#334155",
+      colorTextTertiary: "#64748B",
+      colorTextQuaternary: "#94A3B8",
+    },
+    components: {
+      Table: {
+        headerBg: scheme.xlight,
+        rowHoverBg: scheme.secondary,
+      },
+      Button: {
+        defaultBg: "#FFFFFF",
+        defaultHoverBg: scheme.xlight,
+      },
+    },
+  };
+}
+
+function subscribeTheme(onChange: () => void) {
+  return subscribeAdminTheme(() => onChange());
+}
 
 export function MonitorThemeProvider({ children }: { children: ReactNode }) {
-  return <ConfigProvider theme={monitorTheme}>{children}</ConfigProvider>;
+  const scheme = useSyncExternalStore(subscribeTheme, getAdminTheme, getAdminTheme);
+  const theme = useMemo(() => monitorAntdTheme(scheme), [scheme]);
+  return <ConfigProvider theme={theme}>{children}</ConfigProvider>;
 }
 
 export interface TableColumn<T> {

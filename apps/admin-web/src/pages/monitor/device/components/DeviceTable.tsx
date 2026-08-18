@@ -77,7 +77,7 @@ export function DeviceTable({
     },
     {
       key: "app_control",
-      header: "启动拦截",
+      header: "应用拦截",
       render: (device) => {
         if (device.app_control_error)
           return (

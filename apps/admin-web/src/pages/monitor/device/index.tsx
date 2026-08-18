@@ -197,7 +197,7 @@ export function TerminalMonitorPage() {
           actions={
             <>
               <Button variant="secondary" onClick={() => navigate("/app-control-policies")}>
-                启动拦截
+                应用拦截
               </Button>
               <Button variant="secondary" onClick={() => void openClearConfig()}>
                 清除目录

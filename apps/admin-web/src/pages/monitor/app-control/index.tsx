@@ -221,7 +221,7 @@ export function AppControlPoliciesPage() {
   return (
     <MonitorThemeProvider>
       <div>
-        <div className="hx-page-title">应用启动拦截</div>
+        <div className="hx-page-title">应用拦截</div>
         {error && <Alert tone="danger">{error}</Alert>}
         <MonitorFilterPanel
           actions={
@@ -260,7 +260,7 @@ export function AppControlPoliciesPage() {
             data={policies.data}
             onRetry={policies.reload}
             isEmpty={() => filteredPolicies.length === 0}
-            emptyTitle="尚未配置应用启动拦截"
+            emptyTitle="尚未配置应用拦截"
             emptyDescription={
               query.keyword || query.status
                 ? "请调整策略名称或状态查询条件。"
@@ -272,7 +272,7 @@ export function AppControlPoliciesPage() {
         </MonitorTablePanel>
         <Modal
           open={open}
-          title={editingPolicy ? "编辑应用启动拦截" : "新建应用启动拦截"}
+          title={editingPolicy ? "编辑应用拦截" : "新建应用拦截"}
           onClose={() => {
             setOpen(false);
             setEditingPolicy(null);
@@ -338,7 +338,7 @@ export function AppControlPoliciesPage() {
         </Modal>
         <Modal
           open={deletingPolicy !== null}
-          title="删除应用启动拦截"
+          title="删除应用拦截"
           onClose={() => setDeletingPolicy(null)}
           onOk={() => void removePolicy()}
           okText="删除"
