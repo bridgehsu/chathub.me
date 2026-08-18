@@ -487,6 +487,61 @@ describe("RECENT_10_WINDOW outgoing-only window", () => {
     expect(getRecentDlpStatus().locked).toBe(true);
     expect(scanRecentWindow().digit_unit_count).toBe(11);
   });
+
+  it("treats data-id true_ as outgoing when message-out class is absent", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-id="false_chat@c.us_IN1" data-testid="msg-container"><span class="copyable-text">999999999</span></div>
+          <div data-id="true_chat@c.us_OUT1" data-testid="msg-container"><span class="copyable-text">123</span></div>
+          <div data-id="true_chat@c.us_OUT2" data-testid="msg-container"><span class="copyable-text">1234</span></div>
+          <div data-id="true_chat@c.us_OUT3" data-testid="msg-container"><span class="copyable-text">123</span></div>
+          <div data-id="true_chat@c.us_OUT4" data-testid="msg-container"><span class="copyable-text">1</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(4);
+    expect(getRecentDlpDiagnostics().outgoing_rows_found).toBe(4);
+    expect(getRecentDlpStatus().locked).toBe(true);
+    expect(scanRecentWindow().digit_unit_count).toBe(11);
+  });
+
+  it("treats status-dblcheck icons as outgoing without message-out class", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container"><span class="copyable-text">1234567890</span><span data-icon="status-dblcheck"></span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(1);
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("does not count data-id false_ digit bubbles as outgoing", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-id="false_chat@c.us_IN1" data-testid="msg-container"><span class="copyable-text">1234567890</span></div>
+          <div data-id="false_chat@c.us_IN2" data-testid="msg-container"><span class="copyable-text">9876543210</span></div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(0);
+    expect(getRecentDlpStatus().locked).toBe(false);
+  });
 });
 
 describe("M3.10 injection bundle", () => {
@@ -498,5 +553,6 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var getWaMessageRowStats=");
     expect(code).toContain("var isAcknowledgedRisk=");
     expect(code).toContain("var evaluateRecentWindowPolicies=");
+    expect(code).toContain("var readWaBubbleDataId=");
   });
 });
