@@ -242,7 +242,8 @@ export const openApiSchemas = {
       dedup_key: { type: "string", description: "去重键（60s 内相同 dedup_key 复用）" },
       sensitive_types: { type: "array", items: { type: "string" }, description: "敏感类型列表（如 BANK_CARD）" },
       counts: { type: "object", additionalProperties: { type: "integer" }, description: "各类型命中计数" },
-      reason_code: { type: "string", description: "原因码" }
+      reason_code: { type: "string", description: "原因码" },
+      trigger_text: { type: "string", maxLength: 4096, description: "触发时的输入框或命中消息原文（加密存入 metadata，仅详情页展示）" }
     }
   },
 

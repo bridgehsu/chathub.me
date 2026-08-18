@@ -39,8 +39,8 @@ export interface AggregateRisk {
   reason_code: string;
 }
 
-/** 单条消息数字风险（绝不含原文）。 */
-export function detectNumericRisk(text: string): NumericRisk {
+/** 单条消息数字风险（绝不含原文）。threshold 可来自后台 RECENT_10_WINDOW 策略。 */
+export function detectNumericRisk(text: string, threshold = RECENT_DLP_THRESHOLD): NumericRisk {
   const empty: NumericRisk = {
     risk_detected: false,
     risk_types: [],
@@ -77,10 +77,10 @@ export function detectNumericRisk(text: string): NumericRisk {
   const mixed_digit_count = mixed ? digit_unit_count : 0;
 
   const risk_types: string[] = [];
-  if (arabic_digit_count >= RECENT_DLP_THRESHOLD) risk_types.push("PHONE_LIKE_SEQUENCE");
-  if (english_digit_word_count >= RECENT_DLP_THRESHOLD) risk_types.push("DIGIT_WORD_SEQUENCE");
-  if (mixed && digit_unit_count >= RECENT_DLP_THRESHOLD) risk_types.push("MIXED_DIGIT_SEQUENCE");
-  const risk_detected = digit_unit_count >= RECENT_DLP_THRESHOLD;
+  if (arabic_digit_count >= threshold) risk_types.push("PHONE_LIKE_SEQUENCE");
+  if (english_digit_word_count >= threshold) risk_types.push("DIGIT_WORD_SEQUENCE");
+  if (mixed && digit_unit_count >= threshold) risk_types.push("MIXED_DIGIT_SEQUENCE");
+  const risk_detected = digit_unit_count >= threshold;
   if (risk_detected && risk_types.length === 0) risk_types.push("NUMERIC_SEQUENCE");
 
   const severity: NumericRisk["severity"] = !risk_detected ? "none" : digit_unit_count >= 18 ? "critical" : "high";
@@ -104,8 +104,13 @@ export function detectNumericRisk(text: string): NumericRisk {
 }
 
 /** 最近 N 条聚合：单条命中 或 拆分累计 >= 阈值（疑似拆分号码）。绝不含原文。 */
-export function aggregateRecentRisk(messages: string[]): AggregateRisk {
-  const win = (messages || []).slice(-RECENT_WINDOW_SIZE);
+export function aggregateRecentRisk(
+  messages: string[],
+  opts?: { threshold?: number; windowSize?: number }
+): AggregateRisk {
+  const threshold = typeof opts?.threshold === "number" && opts.threshold > 0 ? opts.threshold : RECENT_DLP_THRESHOLD;
+  const windowSize = typeof opts?.windowSize === "number" && opts.windowSize > 0 ? opts.windowSize : RECENT_WINDOW_SIZE;
+  const win = (messages || []).slice(-windowSize);
   let perMessageHit = false;
   let arabic = 0;
   let words = 0;
@@ -118,7 +123,7 @@ export function aggregateRecentRisk(messages: string[]): AggregateRisk {
   };
 
   for (const msg of win) {
-    const d = detectNumericRisk(msg);
+    const d = detectNumericRisk(msg, threshold);
     if (d.arabic_digit_count > 0 || d.english_digit_word_count > 0) {
       arabic += d.arabic_digit_count;
       words += d.english_digit_word_count;
@@ -134,7 +139,7 @@ export function aggregateRecentRisk(messages: string[]): AggregateRisk {
   }
 
   const aggUnits = arabic + words;
-  const splitHit = !perMessageHit && aggUnits >= RECENT_DLP_THRESHOLD;
+  const splitHit = !perMessageHit && aggUnits >= threshold;
   if (splitHit) addType("SPLIT_NUMERIC_SEQUENCE_LAST_10");
 
   const risk_detected = perMessageHit || splitHit;
@@ -154,7 +159,7 @@ export function aggregateRecentRisk(messages: string[]): AggregateRisk {
     max_cluster_digits: maxCluster,
     message_count_involved: involved,
     message_fingerprint_hashes: fps,
-    recent_window_size: RECENT_WINDOW_SIZE,
+    recent_window_size: windowSize,
     severity,
     risk_hash,
     reason_code

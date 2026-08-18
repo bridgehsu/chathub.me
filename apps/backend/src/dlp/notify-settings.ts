@@ -4,7 +4,7 @@ import { decryptJson, encryptJson } from "../common/utils/encryption.js";
 export const DLP_NOTIFY_SETTINGS_KEY = "dlp.telegram_notify";
 
 export const DEFAULT_DLP_NOTIFY_TEXT =
-  "[HX DLP] 账号 {{username}}（{{role}}）于 {{time}} 触发报警\n原因：{{reason}}\n平台：{{platform}}";
+  "[HX DLP] 账号 {{username}}（{{role}}）于 {{time}} 触发报警\n原因：{{reason}}\n平台：{{platform}}\n触发内容：{{trigger_text}}";
 
 export interface DlpNotifySettings {
   enabled: boolean;
@@ -44,7 +44,8 @@ export const DLP_NOTIFY_TEMPLATE_VARS = [
   "sensitive_types",
   "counts",
   "alert_id",
-  "kind"
+  "kind",
+  "trigger_text"
 ] as const;
 
 function defaultSettings(): DlpNotifySettings {

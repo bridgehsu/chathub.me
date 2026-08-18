@@ -2180,16 +2180,8 @@ export async function tgInstallSendGuardPolicies(
   return execTg(buildTgSendGuardPolicyInstallInjection(rules));
 }
 
-export async function tgEnableRecentDlp(opts?: {
-  ctx?: {
-    user_id?: string;
-    role?: string;
-    tenant_id?: string;
-    account_env_id?: string;
-    conversation_fingerprint_hash?: string;
-  };
-}): Promise<unknown> {
-  return execTg(buildTgRecentDlpEnableInjection({ ctx: opts?.ctx }));
+export async function tgEnableRecentDlp(opts?: import("./tg-recent-dlp.js").TgRecentDlpInstallOpts): Promise<unknown> {
+  return execTg(buildTgRecentDlpEnableInjection(opts));
 }
 
 export async function tgDisableRecentDlp(): Promise<unknown> {

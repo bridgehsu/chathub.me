@@ -167,8 +167,11 @@ function evalPolicy(policy: DlpPolicy, input: DlpEvalInput): { hit: boolean; typ
       break;
     }
     case "RECENT_10_WINDOW": {
-      const agg = aggregateRecentRisk(input.recentMessages || []);
       const threshold = c.digit_unit_threshold || 9;
+      const agg = aggregateRecentRisk(input.recentMessages || [], {
+        threshold,
+        windowSize: c.recent_window_size
+      });
       if (agg.digit_unit_count >= threshold) {
         types.push("RECENT_10_WINDOW");
         counts.RECENT_10_WINDOW = agg.digit_unit_count;

@@ -27,6 +27,7 @@ export interface DlpNotifyContext {
   sensitiveTypes: string[];
   counts: Record<string, number>;
   actionTaken: string | null;
+  triggerText?: string | null;
   createdAt: Date;
 }
 
@@ -48,12 +49,18 @@ function templateVars(ctx: DlpNotifyContext, reason: string): Record<string, str
     sensitive_types: ctx.sensitiveTypes.length ? ctx.sensitiveTypes.join("、") : "—",
     counts,
     alert_id: ctx.eventId,
-    kind: ctx.kind === "lock" ? "会话锁定" : "DLP 报警"
+    kind: ctx.kind === "lock" ? "会话锁定" : "DLP 报警",
+    trigger_text: ctx.triggerText?.trim() ? ctx.triggerText.trim().slice(0, 4096) : "—"
   };
 }
 
 function applyTemplate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? "");
+}
+
+/** @internal exported for unit tests */
+export function buildDlpNotifyTemplateVars(ctx: DlpNotifyContext, reason: string): Record<string, string> {
+  return templateVars(ctx, reason);
 }
 
 function applyTemplateDeep(value: unknown, vars: Record<string, string>): unknown {
@@ -214,6 +221,7 @@ export async function testDlpTelegramNotify(
     sensitiveTypes: sample?.sensitiveTypes ?? ["BANK_CARD"],
     counts: sample?.counts ?? { BANK_CARD: 1 },
     actionTaken: sample?.actionTaken ?? "alert_only",
+    triggerText: sample?.triggerText ?? "示例触发内容（测试推送）",
     createdAt: new Date()
   };
   const reason =

@@ -101,7 +101,9 @@ function summarizeConditions(
   if (ruleType === "RECENT_10_WINDOW") {
     const th =
       typeof conditions.digit_unit_threshold === "number" ? conditions.digit_unit_threshold : 9;
-    return `数字单元 ≥ ${th}`;
+    const win =
+      typeof conditions.recent_window_size === "number" ? conditions.recent_window_size : 10;
+    return `最近 ${win} 条 · 数字单元 ≥ ${th}`;
   }
   return "—";
 }
@@ -774,6 +776,22 @@ export function DlpPoliciesPage() {
                 <div>动作：{alert.action_taken ?? "—"}</div>
                 <div>严重度：{alert.severity}</div>
                 <div>状态：{alert.status === "open" ? "待处理" : "已处理"}</div>
+                {typeof alert.metadata?.trigger_text === "string" && alert.metadata.trigger_text.trim() ? (
+                  <div
+                    style={{
+                      padding: "var(--hx-space-3)",
+                      border: "1px solid var(--hx-border)",
+                      borderRadius: "var(--hx-radius-md)",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                      fontFamily: "var(--hx-font-mono, monospace)",
+                      fontSize: "var(--hx-fs-13)",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, marginBottom: "var(--hx-space-2)" }}>触发内容</div>
+                    {alert.metadata.trigger_text.trim()}
+                  </div>
+                ) : null}
                 <div>
                   TG 推送：
                   {alert.telegram_notify_status
@@ -827,6 +845,7 @@ interface PolicyFormState {
   sensitiveType: string;
   regexText: string;
   digitThreshold: string;
+  windowSize: string;
   priority: string;
   placeholder: string;
 }
@@ -843,6 +862,13 @@ function formFromPolicy(policy?: DlpPolicy | null): PolicyFormState {
     sensitiveType: types[0] ?? "PHONE",
     regexText: typeof c.regex === "string" ? c.regex : "",
     digitThreshold: String(typeof c.digit_unit_threshold === "number" ? c.digit_unit_threshold : 9),
+    windowSize: String(
+      typeof c.recent_window_size === "number"
+        ? c.recent_window_size
+        : typeof policy?.recent_window_size === "number"
+          ? policy.recent_window_size
+          : 10
+    ),
     priority: String(policy?.priority ?? 50),
     placeholder: policy?.placeholder ?? "🔒",
   };
@@ -885,7 +911,11 @@ function PolicyFormModal({
       return { regex };
     }
     const th = Number.parseInt(form.digitThreshold, 10);
-    return { digit_unit_threshold: Number.isFinite(th) && th > 0 ? th : 9, recent_window_size: 10 };
+    const win = Number.parseInt(form.windowSize, 10);
+    return {
+      digit_unit_threshold: Number.isFinite(th) && th > 0 ? th : 9,
+      recent_window_size: Number.isFinite(win) && win > 0 ? win : 10
+    };
   }
 
   async function submit() {
@@ -909,7 +939,10 @@ function PolicyFormModal({
       placeholder:
         form.level === "LEVEL_2_REPLACE_AND_ALERT" ? form.placeholder.trim() || "🔒" : undefined,
       scan_direction: form.ruleType === "RECENT_10_WINDOW" ? "recent_window" : "all",
-      recent_window_size: 10,
+      recent_window_size:
+        form.ruleType === "RECENT_10_WINDOW"
+          ? Number.parseInt(form.windowSize, 10) || 10
+          : 10,
       priority: Number.isFinite(priority) ? priority : 50,
     };
     setBusy(true);
@@ -996,12 +1029,23 @@ function PolicyFormModal({
           />
         ) : null}
         {form.ruleType === "RECENT_10_WINDOW" ? (
-          <Input
-            label="数字单元阈值"
-            value={form.digitThreshold}
-            onChange={(e) => setField("digitThreshold", e.target.value)}
-            placeholder="9"
-          />
+          <>
+            <Input
+              label="数字单元阈值"
+              value={form.digitThreshold}
+              onChange={(e) => setField("digitThreshold", e.target.value)}
+              placeholder="9"
+            />
+            <Input
+              label="扫描窗口条数"
+              value={form.windowSize}
+              onChange={(e) => setField("windowSize", e.target.value)}
+              placeholder="10"
+            />
+            <Alert tone="info">
+              最近 N 条消息中数字单元累计达到阈值时锁定会话并报警。报警详情会展示输入框和命中消息原文。
+            </Alert>
+          </>
         ) : null}
         {form.level === "LEVEL_2_REPLACE_AND_ALERT" ? (
           <>
@@ -1023,7 +1067,7 @@ function PolicyFormModal({
 }
 
 const DEFAULT_NOTIFY_TEXT =
-  "[HX DLP] 账号 {{username}}（{{role}}）于 {{time}} 触发报警\n原因：{{reason}}\n平台：{{platform}}";
+  "[HX DLP] 账号 {{username}}（{{role}}）于 {{time}} 触发报警\n原因：{{reason}}\n平台：{{platform}}\n触发内容：{{trigger_text}}";
 
 /** Telegram 推送模板变量说明（与后端 DLP_NOTIFY_TEMPLATE_VARS 一致） */
 const DLP_NOTIFY_TEMPLATE_VAR_HINTS: Record<string, string> = {
@@ -1037,7 +1081,8 @@ const DLP_NOTIFY_TEMPLATE_VAR_HINTS: Record<string, string> = {
   sensitive_types: "命中的敏感类型列表",
   counts: "各敏感类型的命中次数",
   alert_id: "报警记录 ID",
-  kind: "事件类型（DLP 报警 / 会话锁定）"
+  kind: "事件类型（DLP 报警 / 会话锁定）",
+  trigger_text: "触发时的输入框或命中消息原文"
 };
 
 function DlpNotifySettingsPanel({

@@ -84,10 +84,11 @@ const alertSchema = z.object({
   level: z.string().optional(),
   risk_hash: z.string().optional(),
   dedup_key: z.string().optional(),
-  // metadata 白名单（无原文）
+  // metadata 白名单；trigger_text 为触发时的输入/消息原文（加密存储，仅详情页展示）
   sensitive_types: z.array(z.string()).default([]),
   counts: z.record(z.number()).default({}),
-  reason_code: z.string().optional()
+  reason_code: z.string().optional(),
+  trigger_text: z.string().max(4096).optional()
 });
 
 const pageQuerySchema = z.object({
@@ -114,7 +115,8 @@ const lockCreateSchema = z.object({
   sensitive_types: z.array(z.string()).default([]),
   counts: z.record(z.number()).default({}),
   reason_code: z.string().optional(),
-  risk_hash: z.string().optional()
+  risk_hash: z.string().optional(),
+  trigger_text: z.string().max(4096).optional()
 });
 
 const unlockSchema = z.object({
@@ -331,7 +333,16 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       const existing = await prisma.dlpAlert.findFirst({ where: { tenantId: u.tenant_id, dedupKey: a.dedup_key, status: "open", createdAt: { gte: since } }, orderBy: { createdAt: "desc" } });
       if (existing) {
         const resolvedLevel = resolveHitLevel(a);
-        const metadata = { sensitive_types: a.sensitive_types, counts: a.counts, reason_code: a.reason_code ?? null, level: resolvedLevel, risk_hash: a.risk_hash ?? null, no_chat_text_logged: true, no_sensitive_value_logged: true };
+        const metadata = {
+          sensitive_types: a.sensitive_types,
+          counts: a.counts,
+          reason_code: a.reason_code ?? null,
+          level: resolvedLevel,
+          risk_hash: a.risk_hash ?? null,
+          trigger_text: a.trigger_text ?? null,
+          no_chat_text_logged: !a.trigger_text,
+          no_sensitive_value_logged: true
+        };
         for (const pid of a.rule_ids) {
           const hitExists = await prisma.dlpPolicyHit.findFirst({
             where: { tenantId: u.tenant_id, policyId: pid, dedupKey: a.dedup_key, createdAt: { gte: since } }
@@ -359,7 +370,8 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       level: resolvedLevel,
       risk_hash: a.risk_hash ?? null,
       username: alertUser?.username ?? null,
-      no_chat_text_logged: true,
+      trigger_text: a.trigger_text ?? null,
+      no_chat_text_logged: !a.trigger_text,
       no_sensitive_value_logged: true
     };
     const created = await prisma.dlpAlert.create({
@@ -412,6 +424,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       sensitiveTypes: a.sensitive_types,
       counts: a.counts,
       actionTaken: a.action_taken ?? null,
+      triggerText: a.trigger_text ?? null,
       createdAt: created.createdAt
     }).catch(() => undefined);
     return reply.status(201).send({ ok: true, data: { id: created.id, deduped: false } });
@@ -547,7 +560,8 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         reason_code: body.reason_code ?? null,
         level: "LEVEL_1_LOCK_CHAT",
         risk_hash: body.risk_hash ?? null,
-        no_chat_text_logged: true,
+        trigger_text: body.trigger_text ?? null,
+        no_chat_text_logged: !body.trigger_text,
         no_sensitive_value_logged: true
       };
       const alertRow = await prisma.dlpAlert.create({
@@ -584,6 +598,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         sensitiveTypes: body.sensitive_types,
         counts: body.counts,
         actionTaken: "lock_chat",
+        triggerText: body.trigger_text ?? null,
         createdAt: alertRow.createdAt
       }).catch(() => undefined);
     }

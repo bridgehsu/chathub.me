@@ -20,7 +20,7 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Pro
     const prisma = getPrisma();
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { status: true }
+      select: { status: true, permissionVersion: true }
     });
     if (!user || user.status !== "active") {
       reply.status(401).send({
@@ -28,6 +28,18 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Pro
         error: "unauthorized",
         reason_code: "ACCOUNT_DISABLED",
         message: "账号已停用，请重新登录。",
+        reqId: req.id
+      });
+      return;
+    }
+    // permission_version 用于强制会话失效：任意“需要重新登录”的变更（如 role / translation_enabled）
+    // 都会递增 permission_version；访问令牌里仍是旧值 → 直接拒绝并触发桌面端退出。
+    if (typeof payload.permission_version === "number" && user.permissionVersion !== payload.permission_version) {
+      reply.status(401).send({
+        ok: false,
+        error: "unauthorized",
+        reason_code: "PERMISSION_VERSION_MISMATCH",
+        message: "权限已变更，请重新登录。",
         reqId: req.id
       });
       return;

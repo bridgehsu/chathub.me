@@ -38,7 +38,8 @@ type TgSendGuardEvent = {
   sensitive_counts?: Record<string, number>;
   risk_hash?: string;
   attempted_message_hash?: string;
-  no_chat_text_logged: true;
+  trigger_text?: string;
+  no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
 };
@@ -143,9 +144,11 @@ export function drainTgSendGuardEvents(): TgSendGuardEvent[] {
 
 function buildTgSendGuardEvent(
   store: TgSendGuardStore,
-  partial: Partial<TgSendGuardEvent> & { action_type: string; reason_code: string }
+  partial: Partial<TgSendGuardEvent> & { action_type: string; reason_code: string },
+  triggerText?: string
 ): TgSendGuardEvent {
   const ctx = store.ctx || {};
+  const snippet = (triggerText ?? readTgComposeText()).trim().slice(0, 4096);
   return {
     platform: "telegram",
     tenant_id: ctx.tenant_id || "unknown",
@@ -164,7 +167,8 @@ function buildTgSendGuardEvent(
     attempted_message_hash: partial.attempted_message_hash,
     action_type: partial.action_type,
     reason_code: partial.reason_code,
-    no_chat_text_logged: true,
+    trigger_text: partial.trigger_text ?? (snippet || undefined),
+    no_chat_text_logged: !(partial.trigger_text ?? snippet),
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
   };
@@ -493,18 +497,22 @@ function recordTgLevel3Alert(
   if (!(policy.matched_policy_ids || []).length) return false;
   const recorded = recordTgSendGuardEvent(
     store,
-    buildTgSendGuardEvent(store, {
-      action_type: "DLP_LEVEL_3_ALERT_ONLY",
-      reason_code: opts?.reason_code || policy.reason_code || "policy_alert_only",
-      severity: "medium",
-      policy_rule_ids: policy.matched_policy_ids,
-      policy_levels: policy.levels.length ? policy.levels : ["LEVEL_3_ALERT_ONLY"],
-      policy_action: "alert_only",
-      policy_counts: policy.counts,
-      sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : ["KEYWORD"],
-      risk_hash: policy.risk_hash,
-      attempted_message_hash: opts?.message_hash || hashStr("tg-msg|" + text)
-    }),
+    buildTgSendGuardEvent(
+      store,
+      {
+        action_type: "DLP_LEVEL_3_ALERT_ONLY",
+        reason_code: opts?.reason_code || policy.reason_code || "policy_alert_only",
+        severity: "medium",
+        policy_rule_ids: policy.matched_policy_ids,
+        policy_levels: policy.levels.length ? policy.levels : ["LEVEL_3_ALERT_ONLY"],
+        policy_action: "alert_only",
+        policy_counts: policy.counts,
+        sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : ["KEYWORD"],
+        risk_hash: policy.risk_hash,
+        attempted_message_hash: opts?.message_hash || hashStr("tg-msg|" + text)
+      },
+      text
+    ),
     opts?.dedup === true
   );
   // 无论是否因 dedup 跳过写入，都通知主进程冲刷（可能有未上报缓冲）
@@ -648,7 +656,7 @@ function handleTgSendAttempt(e: Event): void {
         sensitive_counts: Object.keys(policy.counts).length ? policy.counts : builtinCounts,
         risk_hash: policy.risk_hash || hashStr("tg-builtin|" + builtinTypes.join(",")),
         attempted_message_hash: messageHash
-      })
+      }, text)
     );
     notifyTgSendGuardEventsPending();
     showTgGuardToast("会话已按一级规则锁定，原文未发送");
@@ -683,8 +691,8 @@ function handleTgSendAttempt(e: Event): void {
       sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : builtinTypes,
       sensitive_counts: Object.keys(policy.counts).length ? policy.counts : builtinCounts,
       risk_hash: policy.risk_hash || hashStr("tg-builtin|" + builtinTypes.join(",")),
-      attempted_message_hash: messageHash
-    })
+        attempted_message_hash: messageHash
+      }, text)
   );
   notifyTgSendGuardEventsPending();
   scheduleTgSafeSend(store, safeText);
@@ -976,7 +984,7 @@ export function sendTgTranslatedText(translatedText: string): Record<string, unk
         sensitive_types: policy.sensitive_types,
         risk_hash: policy.risk_hash,
         attempted_message_hash: hashStr("tg-msg|" + trimmed)
-      })
+      }, trimmed)
     );
     notifyTgSendGuardEventsPending();
   } else if (policy.matched && policy.action === "alert_only") {
