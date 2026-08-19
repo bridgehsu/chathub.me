@@ -88,8 +88,8 @@ describe("M3.10.1 detectNumericRisk", () => {
     expect(stripRecentDlpTimeNoise("中午12:00")).toBe("");
     expect(stripRecentDlpTimeNoise("下午4:22")).toBe("");
     expect(stripRecentDlpTimeNoise("34秒")).toBe("");
+    expect(detectNumericRisk("tail-outic-play-arrow-filled0:051×default-contact-refreshedptt-status").digit_unit_count).toBe(0);
     expect(detectNumericRisk("中午12:00").digit_unit_count).toBe(0);
-    expect(detectNumericRisk("34秒").digit_unit_count).toBe(0);
   });
   it("does NOT match number words inside other words (money/someone)", () => {
     const d = detectNumericRisk("money for someone tonight please");
@@ -390,6 +390,45 @@ describe("M3.10 reads message body only (timestamps must NOT inflate digit count
     expect(getRecentDlpStatus().locked).toBe(false);
     expect(aggregateRecentRisk(msgs).risk_detected).toBe(false);
   });
+
+  it("voice note chrome (duration, playback speed, translate button) does NOT lock", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_T1">
+            <span class="copyable-text">123</span>
+          </div>
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_V1">
+            <div data-testid="audio-player">
+              <span data-icon="tail-out"></span>
+              <span data-icon="ic-play-arrow-filled"></span>
+              <span>0:05</span>
+              <span>1×</span>
+              <span data-icon="default-contact-refreshed"></span>
+              <span data-testid="ptt-status"></span>
+            </div>
+            <button data-hx-media-translate-button="audio">点击翻译语音</button>
+          </div>
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_V2">
+            <div data-testid="audio-player"><span>0:03</span><span>1×</span></div>
+            <button data-hx-media-translate-button="audio">点击翻译语音</button>
+          </div>
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_V3">
+            <div data-testid="audio-player"><span>0:01</span><span>1×</span></div>
+            <button data-hx-media-translate-button="audio">点击翻译语音</button>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    const scan = scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(scan.digit_unit_count).toBe(3);
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(1);
+  });
 });
 
 describe("M3.10 diagnostics", () => {
@@ -544,6 +583,55 @@ describe("RECENT_10_WINDOW outgoing-only window", () => {
   });
 });
 
+describe("RECENT_10_WINDOW vs takeover mask", () => {
+  it("does not lock when takeover overlay contains long digit timestamps", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" data-id="true_chat@c.us_A1"><span class="copyable-text">hello</span></div>
+          <div data-testid="msg-container" data-id="true_chat@c.us_A2"><span class="copyable-text">thanks</span></div>
+        </div>
+        <div id="hx-takeover-mask-overlay" data-hx-ui="1">
+          <div class="hx-takeover-card">
+            <p class="hx-takeover-sub">开始时间：2026/08/19 11:20:45</p>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    const scan = scanRecentWindow();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(scan.suppress_reason).toBe("takeover_mask_active");
+    expect(scan.digit_unit_count).toBeLessThan(9);
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(2);
+  });
+
+  it("ignores fake msg-container inside takeover overlay", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" data-id="true_chat@c.us_A1"><span class="copyable-text">ok</span></div>
+        </div>
+        <div id="hx-takeover-mask-overlay" data-hx-ui="1">
+          <div data-testid="msg-container" data-id="true_fake@c.us_X" class="message-out">
+            <span class="copyable-text">12345678901234567890</span>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(getRecentDlpDiagnostics().recent_messages_read).toBe(1);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(scanRecentWindow().digit_unit_count).toBe(0);
+  });
+});
+
 describe("M3.10 injection bundle", () => {
   it("self-contained enable injection includes unlock acknowledgement helpers", () => {
     const code = buildRecentDlpEnableInjection();
@@ -554,5 +642,7 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var isAcknowledgedRisk=");
     expect(code).toContain("var evaluateRecentWindowPolicies=");
     expect(code).toContain("var readWaBubbleDataId=");
+    expect(code).toContain("var isWaTakeoverTargetMaskActive=");
+    expect(code).toContain("var isWaRecentDlpExcludedElement=");
   });
 });
