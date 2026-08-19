@@ -7179,6 +7179,12 @@ function registerIpc(): void {
         /* ignore */
       }
       await delay(40);
+      // 二跳正文常与原生输入框只差后缀（如 1 → 1人）。Lexical 对「前缀相同」的 DOM 替换会失败，
+      // 随后仍点发送就会把原文发出去。先用原生全选覆盖，再走守卫发送。
+      if (originalText && originalText !== text) {
+        await nativeReplaceComposerText(false, text);
+        await delay(80);
+      }
       if (originalText && originalText !== text) {
         const chatCtx = await execWA(buildActiveChatArchiveContextInjection()) as Record<string, unknown> | null;
         if (chatCtx && chatCtx.ok === true && typeof chatCtx.conversation_id === "string" && chatCtx.conversation_id) {

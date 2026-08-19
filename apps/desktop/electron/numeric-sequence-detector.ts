@@ -10,12 +10,14 @@ export const ENGLISH_NUMBER_WORDS = ["zero", "one", "two", "three", "four", "fiv
 export const RECENT_DLP_THRESHOLD = 9;
 export const RECENT_WINDOW_SIZE = 10;
 
-/** 去掉通话记录/系统消息里的时钟与时长，避免误计入数字单元。 */
+/** 去掉通话记录/系统消息/语音气泡里的时钟、时长与播放倍速，避免误计入数字单元。 */
 export function stripRecentDlpTimeNoise(text: string): string {
   if (!text) return "";
   let s = String(text);
   s = s.replace(/(?:上午|中午|下午|晚上|凌晨)\s*\d{1,2}\s*:\s*\d{2}(?::\d{2})?/g, " ");
-  s = s.replace(/\b\d{1,2}\s*:\s*\d{2}(?::\d{2})?\b/g, " ");
+  // 不用 \b：WA 语音气泡会把时长拼在图标名后（filled0:05 / 0:051×）
+  s = s.replace(/\d{1,2}\s*:\s*\d{2}(?::\d{2})?/g, " ");
+  s = s.replace(/\d+(?:\.\d+)?\s*[×xX]/g, " ");
   s = s.replace(/\d+\s*秒/g, " ");
   s = s.replace(/\d+\s*分(?:钟)?(?:\s*\d+\s*秒)?/g, " ");
   s = s.replace(/\b\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes)\b/gi, " ");

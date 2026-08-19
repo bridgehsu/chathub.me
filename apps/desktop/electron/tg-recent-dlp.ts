@@ -134,7 +134,8 @@ interface TgRecentDlpStore {
     | "acknowledged_risk"
     | "duplicate_risk_hash"
     | "policy_not_matched"
-    | "auto_lock_disabled";
+    | "auto_lock_disabled"
+    | "takeover_mask_active";
   lastPolicyMatch: TgRecentWindowPolicyMatch | null;
 }
 
@@ -195,12 +196,37 @@ function getRoot(): Element | null {
   return getTgConversationRoot(document) || document.querySelector("#column-center") || document.body;
 }
 
+const TG_TAKEOVER_OVERLAY_ID = "hx-tg-takeover-mask-overlay";
+const TG_TAKEOVER_BANNER_ID = "hx-tg-takeover-admin-banner";
+const TG_RECENT_DLP_UI_ANCESTORS =
+  "#" + TG_TAKEOVER_OVERLAY_ID + ", #" + TG_TAKEOVER_BANNER_ID + ", [data-hx-tg-lock-ui], [data-hx-tg-takeover-locked]";
+
+function isTgRecentDlpExcludedElement(el: Element): boolean {
+  try {
+    if (!el || !(el instanceof Element)) return true;
+    if (el.id === TG_TAKEOVER_OVERLAY_ID || el.id === TG_TAKEOVER_BANNER_ID) return true;
+    if (el.closest && el.closest(TG_RECENT_DLP_UI_ANCESTORS)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function isTgTakeoverTargetMaskActive(): boolean {
+  try {
+    return !!document.getElementById(TG_TAKEOVER_OVERLAY_ID);
+  } catch {
+    return false;
+  }
+}
+
 function messageTextOf(bubble: Element): string {
+  if (isTgRecentDlpExcludedElement(bubble)) return "";
   return readTgBubbleText(bubble);
 }
 
 function listTgOutgoingBubbles(): Element[] {
-  const bubbles = findTgMessageBubbles(document);
+  const bubbles = findTgMessageBubbles(document).filter((b) => !isTgRecentDlpExcludedElement(b));
   const out: Element[] = [];
   for (const b of bubbles) {
     if (isTgOutgoingBubble(b)) out.push(b);
@@ -680,6 +706,8 @@ export function scanTgRecentWindow(): Record<string, unknown> {
   store.lastPolicyMatch = match;
   if (!match.ids.length) {
     store.lastSuppressReason = "policy_not_matched";
+  } else if (isTgTakeoverTargetMaskActive()) {
+    store.lastSuppressReason = "takeover_mask_active";
   } else if (!store.autoLock) {
     store.lastSuppressReason = "auto_lock_disabled";
   } else {
@@ -917,6 +945,11 @@ function buildDefs(): string {
     "var stripRecentDlpTimeNoise=" + inj(stripRecentDlpTimeNoise) + ";",
     "var ensureTgRecentDlpStore=" + inj(ensureTgRecentDlpStore) + ";",
     "var getRoot=" + inj(getRoot) + ";",
+    "var TG_TAKEOVER_OVERLAY_ID=" + JSON.stringify(TG_TAKEOVER_OVERLAY_ID) + ";",
+    "var TG_TAKEOVER_BANNER_ID=" + JSON.stringify(TG_TAKEOVER_BANNER_ID) + ";",
+    "var TG_RECENT_DLP_UI_ANCESTORS=" + JSON.stringify(TG_RECENT_DLP_UI_ANCESTORS) + ";",
+    "var isTgRecentDlpExcludedElement=" + inj(isTgRecentDlpExcludedElement) + ";",
+    "var isTgTakeoverTargetMaskActive=" + inj(isTgTakeoverTargetMaskActive) + ";",
     "var messageTextOf=" + inj(messageTextOf) + ";",
     "var readTgRecentMessages=" + inj(readTgRecentMessages) + ";",
     "var currentConversationKey=" + inj(currentConversationKey) + ";",

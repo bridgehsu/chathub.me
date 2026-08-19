@@ -77,3 +77,16 @@ export function applyNextHop(
     : next;
   return [...head, merged];
 }
+
+/**
+ * 确认发送时优先用二跳输入框的 DOM 现值（含 IME 未提交到 React 的字），
+ * 避免点发送时仍用打开弹窗时的原文。
+ */
+export function resolveConfirmSendText(opts: {
+  textareaValue?: string | null;
+  hopText?: string | null;
+}): string {
+  const live = String(opts.textareaValue ?? "");
+  if (live.trim()) return live;
+  return String(opts.hopText ?? "");
+}

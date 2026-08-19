@@ -1,5 +1,5 @@
 {
-  "scanned_files": 186,
+  "scanned_files": 188,
   "rules": [
     "send_selector_with_click",
     "input_selector_with_mutation",
@@ -20,6 +20,10 @@
     }
   ],
   "findings": [
+    {
+      "file": "apps/desktop/electron/recent-message-dlp.ts",
+      "rule": "input_selector_with_mutation"
+    },
     {
       "file": "apps/desktop/electron/tg-material-send.ts",
       "rule": "simulate_enter_dispatch"
@@ -50,5 +54,5 @@
     }
   ],
   "pass": false,
-  "ts": "2026-08-17T10:24:26.239Z"
+  "ts": "2026-08-19T04:08:18.722Z"
 }
