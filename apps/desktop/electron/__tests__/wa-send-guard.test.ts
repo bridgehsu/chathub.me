@@ -249,6 +249,41 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(getSendGuardStatus().outbound_translation_completed_count).toBe(1);
   });
 
+  it("replaces composer when confirm text only extends the original draft", () => {
+    const fx = buildComposeFixture("1");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "zh", source_lang: "auto" });
+    const sent = sendOutboundTranslatedText("1人");
+    expect(sent.ok).toBe(true);
+    expect(fx.sent).toEqual(["1人"]);
+    expect((fx.compose.textContent || "").trim()).toBe("1人");
+  });
+
+  it("does not send the original draft when Lexical insertText would append", () => {
+    const fx = buildComposeFixture("1");
+    fx.compose.setAttribute("data-lexical-editor", "true");
+    const originalExecCommand = document.execCommand;
+    const execMock = vi.fn((command: string, _showUI?: boolean, value?: string) => {
+      if (command === "selectAll") return true;
+      if (command === "delete") return true;
+      if (command === "insertText") {
+        fx.compose.textContent = (fx.compose.textContent || "") + (value || "");
+        return true;
+      }
+      return false;
+    });
+    Object.defineProperty(document, "execCommand", { value: execMock, configurable: true });
+    installSendGuard();
+    try {
+      const sent = sendOutboundTranslatedText("1人");
+      expect(fx.sent).not.toContain("1");
+      expect(sent.ok).toBe(false);
+      expect(sent.reason).toBe("replace_failed");
+    } finally {
+      Object.defineProperty(document, "execCommand", { value: originalExecCommand, configurable: true });
+    }
+  });
+
   it("naturalizes translated outbound text before sending", () => {
     const fx = buildComposeFixture("你好啊");
     installSendGuard();

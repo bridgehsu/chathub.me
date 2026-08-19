@@ -6,7 +6,8 @@ import {
   langForChainRole,
   makeEmptyHop,
   makeOriginalHop,
-  oppositeChainRole
+  oppositeChainRole,
+  resolveConfirmSendText
 } from "./translateConfirmChain";
 
 describe("translateConfirmChain", () => {
@@ -39,5 +40,11 @@ describe("translateConfirmChain", () => {
     expect(out).toHaveLength(2);
     expect(out[1]?.text).toBe("Hi there");
     expect(out[1]?.id).toBe(send.id);
+  });
+
+  it("prefers live textarea value over stale hop text when confirming send", () => {
+    expect(resolveConfirmSendText({ textareaValue: "1人", hopText: "1" }).trim()).toBe("1人");
+    expect(resolveConfirmSendText({ textareaValue: "  ", hopText: "1人" }).trim()).toBe("1人");
+    expect(resolveConfirmSendText({ textareaValue: null, hopText: "1" }).trim()).toBe("1");
   });
 });
