@@ -92,30 +92,45 @@ export function getTgConversationRoot(doc: Document = document): Element | null 
 }
 
 export function findTgMessageBubbles(doc: Document = document): Element[] {
-  const root = getTgConversationRoot(doc) || doc.body;
-  if (!root) return [];
+  const midAll = Array.from(doc.querySelectorAll("[data-mid]"));
   const set = new Set<Element>();
+  // 全页扫描：tweb 虚拟列表下 conversation root / bubbles-inner 常为空，不能 scoped 到 root
   for (const sel of TG_MSG_SELS) {
     try {
-      const found = root.querySelectorAll(sel);
-      if (found.length) {
-        found.forEach((e) => set.add(e));
-        break;
-      }
+      doc.querySelectorAll(sel).forEach((e) => set.add(e));
     } catch {
       /* */
     }
   }
-  // 兜底：任意带 data-mid 的气泡
   if (set.size === 0) {
-    root.querySelectorAll("[data-mid]").forEach((e) => {
-      if (e.classList.contains("bubble") || e.closest(".bubble")) set.add(e.classList.contains("bubble") ? e : (e.closest(".bubble") as Element));
+    midAll.forEach((e) => {
+      const b = e.classList.contains("bubble") ? e : e.closest(".bubble");
+      if (b) set.add(b);
+      else set.add(e);
     });
+  }
+  if (set.size === 0) {
+    doc.querySelectorAll(".bubbles .bubble, #column-center .bubble, .bubble").forEach((e) => set.add(e));
   }
   return Array.from(set).filter((e) => {
     if (!e || !(e instanceof Element)) return false;
-    if (e.classList.contains("service") || e.closest(".bubble.service")) return false;
-    if (e.closest(".chatlist, .sidebar-header, .chat-input, #column-left")) return false;
+    if (
+      e.classList.contains("service") ||
+      e.classList.contains("service-msg") ||
+      e.closest(".bubble.service, .bubble.service-msg, .service-msg")
+    ) {
+      return false;
+    }
+    if (e.closest(".chatlist, #column-left, .chat-input, .sidebar-left, .folders-tabs, .sidebar-header")) {
+      return false;
+    }
+    if (
+      !e.closest("#column-center, .bubbles, .chat") &&
+      !e.getAttribute("data-mid") &&
+      !e.querySelector("[data-mid]")
+    ) {
+      return false;
+    }
     return true;
   });
 }

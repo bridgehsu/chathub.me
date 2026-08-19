@@ -57,7 +57,7 @@ export const WhatsAppHost = ({
   proxy,
   protocol: _protocol,
   partitionPersistKey,
-  backendOnline,
+  backendOnline: _backendOnline,
   onPermissionDenied,
   onFingerprintSnapshot
 }: WhatsAppHostProps) => {
@@ -385,7 +385,6 @@ export const WhatsAppHost = ({
             toolsOpen={toolsOpen}
             onToggleTools={() => setToolsOpen((v) => !v)}
             caps={safety.caps}
-            backendOnline={backendOnline}
             archiveTrace={archiveTrace}
             archiveHint={archiveHint}
             archiveRefreshing={safety.archiveRefreshing}

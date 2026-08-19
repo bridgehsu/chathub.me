@@ -6,12 +6,29 @@ import { hashStr } from "./wa-visible-redaction.js";
 import {
   detectNumericRisk,
   aggregateRecentRisk,
+  stripRecentDlpTimeNoise,
   RECENT_WINDOW_SIZE,
   ENGLISH_NUMBER_WORDS,
   RECENT_DLP_THRESHOLD
 } from "./numeric-sequence-detector.js";
 import type { AggregateRisk } from "./numeric-sequence-detector.js";
-import { TG_CONV_ROOT_SELS, TG_MSG_SELS, TG_TEXT_SELS, TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
+import {
+  TG_CONV_ROOT_SELS,
+  TG_MSG_SELS,
+  TG_TEXT_SELS,
+  TG_COMPOSE_SELS,
+  TG_SEND_SELS,
+  firstHit,
+  getTgConversationRoot,
+  findTgMessageBubbles,
+  getTgBubbleTextContainer,
+  sanitizeTgMessagePlainText,
+  readTgBubbleText,
+  isTgOutgoingBubble
+} from "./tg-adapter.js";
+import { serializeForInjection } from "./injection-serialize.js";
+
+const inj = serializeForInjection;
 
 export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-2.0.0";
 
@@ -34,9 +51,32 @@ interface TgRecentDlpMetadata {
   locked: boolean;
   action_type: string;
   reason_code: string;
-  no_chat_text_logged: true;
+  policy_rule_ids?: string[];
+  policy_levels?: string[];
+  policy_action?: string;
+  policy_counts?: Record<string, number>;
+  sensitive_types?: string[];
+  sensitive_counts?: Record<string, number>;
+  risk_hash?: string;
+  trigger_text?: string;
+  no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
+}
+
+interface TgRecentWindowPolicyRef {
+  id: string;
+  threshold?: number;
+  windowSize?: number;
+  level?: string;
+}
+
+export interface TgRecentDlpInstallOpts {
+  autoLock?: boolean;
+  ctx?: TgRecentDlpCtx;
+  threshold?: number;
+  windowSize?: number;
+  recentPolicies?: TgRecentWindowPolicyRef[];
 }
 
 interface TgRecentDlpCtx {
@@ -79,7 +119,23 @@ interface TgRecentDlpStore {
     message_count_involved: number;
   } | null;
   acknowledgedRisks: string[];
-  acknowledgedRiskScopes: { conv_key: string; message_fingerprint_hashes: string[] }[];
+  acknowledgedRiskScopes: {
+    conv_key: string;
+    message_fingerprint_hashes: string[];
+    digit_unit_count?: number;
+    bubble_count?: number;
+    max_mid?: number;
+  }[];
+  dlpThreshold: number;
+  dlpWindowSize: number;
+  recentPolicies: TgRecentWindowPolicyRef[];
+  lastSuppressReason:
+    | "none"
+    | "acknowledged_risk"
+    | "duplicate_risk_hash"
+    | "policy_not_matched"
+    | "auto_lock_disabled";
+  lastPolicyMatch: TgRecentWindowPolicyMatch | null;
 }
 
 const LOCK_GUARD_EVENTS = [
@@ -124,58 +180,42 @@ export function ensureTgRecentDlpStore(): TgRecentDlpStore {
       overlayEl: null,
       lastScan: null,
       acknowledgedRisks: [],
-      acknowledgedRiskScopes: []
+      acknowledgedRiskScopes: [],
+      dlpThreshold: RECENT_DLP_THRESHOLD,
+      dlpWindowSize: RECENT_WINDOW_SIZE,
+      recentPolicies: [],
+      lastSuppressReason: "none",
+      lastPolicyMatch: null
     };
   }
   return w.__hxTgRecentDlp;
 }
 
 function getRoot(): Element | null {
-  for (const s of TG_CONV_ROOT_SELS) {
-    const el = document.querySelector(s);
-    if (el) return el;
-  }
-  return document.querySelector("#column-center") || document.body;
+  return getTgConversationRoot(document) || document.querySelector("#column-center") || document.body;
 }
 
 function messageTextOf(bubble: Element): string {
-  for (const ts of TG_TEXT_SELS) {
-    try {
-      const el = bubble.querySelector(ts);
-      if (el?.textContent) {
-        const clone = el.cloneNode(true) as HTMLElement;
-        clone
-          .querySelectorAll(
-            ".time, .time-inner, .message-status, .reactions, [data-hx-tg-translation], [data-hx-ui]"
-          )
-          .forEach((n) => n.remove());
-        const t = (clone.textContent || "").replace(/\u200b/g, " ").replace(/\s+/g, " ").trim();
-        if (t) return t;
-      }
-    } catch {
-      /* */
-    }
-  }
-  return "";
+  return readTgBubbleText(bubble);
 }
 
-export function readTgRecentMessages(): string[] {
-  const root = getRoot();
-  if (!root) return [];
-  let bubbles: Element[] = [];
-  for (const s of TG_MSG_SELS) {
-    try {
-      const found = Array.from(root.querySelectorAll(s));
-      if (found.length) {
-        bubbles = found;
-        break;
-      }
-    } catch {
-      /* */
-    }
+function listTgOutgoingBubbles(): Element[] {
+  const bubbles = findTgMessageBubbles(document);
+  const out: Element[] = [];
+  for (const b of bubbles) {
+    if (isTgOutgoingBubble(b)) out.push(b);
   }
+  return out;
+}
+
+/** 最近 N 条自己发出的消息正文。对方消息不计入窗口。 */
+export function readTgRecentMessages(): string[] {
+  const bubbles = listTgOutgoingBubbles();
+  if (!bubbles.length) return [];
+  const store = ensureTgRecentDlpStore();
+  const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
   const out: string[] = [];
-  for (const b of bubbles.slice(-RECENT_WINDOW_SIZE)) {
+  for (const b of bubbles.slice(-windowSize)) {
     const txt = messageTextOf(b);
     if (txt) out.push(txt);
   }
@@ -234,13 +274,116 @@ function actionTypeFor(agg: AggregateRisk): string {
   return "RECENT_MESSAGE_DLP_LOCKED";
 }
 
+function tgRecentDlpThreshold(): number {
+  const store = ensureTgRecentDlpStore();
+  return store.dlpThreshold > 0 ? store.dlpThreshold : RECENT_DLP_THRESHOLD;
+}
+
+function tgRecentDlpWindowSize(): number {
+  const store = ensureTgRecentDlpStore();
+  return store.dlpWindowSize > 0 ? store.dlpWindowSize : RECENT_WINDOW_SIZE;
+}
+
+function readTgRecentDlpComposeText(): string {
+  const composeSels = TG_COMPOSE_SELS;
+  for (const s of composeSels) {
+    try {
+      const el = document.querySelector(s);
+      if (!el) continue;
+      const h = el as HTMLElement;
+      const t = (h.innerText != null ? h.innerText : el.textContent) || "";
+      if (t.trim()) return t;
+    } catch {
+      /* */
+    }
+  }
+  return "";
+}
+
+interface TgRecentWindowPolicyMatch {
+  ids: string[];
+  levels: string[];
+  highestLevel: "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY" | "none";
+  policyAction: "lock_chat" | "replace_with_placeholder" | "alert_only" | "none";
+}
+
+const TG_RECENT_POLICY_LEVEL_RANK: Record<string, number> = {
+  LEVEL_1_LOCK_CHAT: 3,
+  LEVEL_2_REPLACE_AND_ALERT: 2,
+  LEVEL_3_ALERT_ONLY: 1
+};
+
+function normalizeTgRecentPolicyLevel(level: string | undefined): TgRecentWindowPolicyMatch["highestLevel"] {
+  if (level === "LEVEL_2_REPLACE_AND_ALERT" || level === "LEVEL_3_ALERT_ONLY" || level === "LEVEL_1_LOCK_CHAT") {
+    return level;
+  }
+  return "LEVEL_1_LOCK_CHAT";
+}
+
+function tgPolicyActionForLevel(level: TgRecentWindowPolicyMatch["highestLevel"]): TgRecentWindowPolicyMatch["policyAction"] {
+  if (level === "LEVEL_1_LOCK_CHAT") return "lock_chat";
+  if (level === "LEVEL_2_REPLACE_AND_ALERT") return "replace_with_placeholder";
+  if (level === "LEVEL_3_ALERT_ONLY") return "alert_only";
+  return "none";
+}
+
+function evaluateTgRecentWindowPolicies(agg: AggregateRisk): TgRecentWindowPolicyMatch {
+  const store = ensureTgRecentDlpStore();
+  const policies = store.recentPolicies || [];
+  const ids: string[] = [];
+  const levels: string[] = [];
+  let bestRank = 0;
+  let highestLevel: TgRecentWindowPolicyMatch["highestLevel"] = "none";
+  for (const p of policies) {
+    const th = typeof p.threshold === "number" && p.threshold > 0 ? p.threshold : tgRecentDlpThreshold();
+    if (agg.digit_unit_count < th) continue;
+    ids.push(p.id);
+    const lv = normalizeTgRecentPolicyLevel(p.level);
+    if (levels.indexOf(lv) < 0) levels.push(lv);
+    const r = TG_RECENT_POLICY_LEVEL_RANK[lv] || 0;
+    if (r > bestRank) {
+      bestRank = r;
+      highestLevel = lv;
+    }
+  }
+  return { ids, levels, highestLevel, policyAction: tgPolicyActionForLevel(highestLevel) };
+}
+
+function matchTgRecentWindowPolicyIds(agg: AggregateRisk): string[] {
+  return evaluateTgRecentWindowPolicies(agg).ids;
+}
+
+function collectTgRecentDlpTriggerText(msgs: string[]): string {
+  const threshold = tgRecentDlpThreshold();
+  const parts: string[] = [];
+  const compose = readTgRecentDlpComposeText().trim();
+  if (compose) parts.push("[输入框] " + compose);
+  for (const msg of msgs) {
+    const d = detectNumericRisk(msg, threshold);
+    if (d.digit_unit_count <= 0 && !d.risk_detected) continue;
+    const t = (msg || "").trim();
+    if (!t) continue;
+    const dup = parts.some((p) => p === t || p.endsWith(t));
+    if (!dup) parts.push(t);
+  }
+  return parts.join("\n").slice(0, 4096);
+}
+
 function buildTgRecentDlpMetadata(
   agg: AggregateRisk,
   actionType: string,
-  store: TgRecentDlpStore
+  store: TgRecentDlpStore,
+  opts?: {
+    triggerText?: string;
+    locked?: boolean;
+    policyMatch?: TgRecentWindowPolicyMatch;
+  }
 ): TgRecentDlpMetadata {
   const ctx = store.ctx || {};
   const convHash = ctx.conversation_fingerprint_hash || currentConversationKey();
+  const policyMatch = opts?.policyMatch || evaluateTgRecentWindowPolicies(agg);
+  const snippet = (opts?.triggerText || "").slice(0, 4096);
+  const locked = opts?.locked === true;
   return {
     platform: "telegram",
     tenant_id: ctx.tenant_id || "unknown",
@@ -257,10 +400,18 @@ function buildTgRecentDlpMetadata(
     message_count_involved: agg.message_count_involved,
     message_fingerprint_hashes: agg.message_fingerprint_hashes,
     severity: agg.severity,
-    locked: store.locked,
+    locked,
     action_type: actionType,
     reason_code: agg.reason_code,
-    no_chat_text_logged: true,
+    policy_rule_ids: policyMatch.ids,
+    policy_levels: policyMatch.levels.length ? policyMatch.levels : undefined,
+    policy_action: policyMatch.policyAction !== "none" ? policyMatch.policyAction : undefined,
+    policy_counts: { digit_unit_count: agg.digit_unit_count },
+    sensitive_types: agg.risk_types,
+    sensitive_counts: { digit_unit_count: agg.digit_unit_count },
+    risk_hash: agg.risk_hash,
+    trigger_text: snippet || undefined,
+    no_chat_text_logged: !snippet,
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
   };
@@ -380,7 +531,7 @@ function showLockOverlay(agg: AggregateRisk): void {
   title.textContent = "🔒 当前会话已被安全锁定";
   const body = document.createElement("div");
   body.textContent =
-    "最近消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
+    "最近自己发出的消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
   const meta = document.createElement("div");
   meta.style.cssText = "margin-top:6px;opacity:.85;font-size:12px";
   meta.textContent =
@@ -407,24 +558,62 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
   return true;
 }
 
+function getTgBubbleStats(): { count: number; maxMid: number } {
+  const bubbles = listTgOutgoingBubbles();
+  let maxMid = 0;
+  for (const b of bubbles) {
+    const raw = b.getAttribute("data-mid") || "";
+    const mid = Number(raw);
+    if (Number.isFinite(mid) && mid > maxMid) maxMid = mid;
+  }
+  return { count: bubbles.length, maxMid };
+}
+
 function isAcknowledgedRisk(agg: AggregateRisk): boolean {
   const store = ensureTgRecentDlpStore();
   const convKey = currentConversationKey();
-  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) return true;
-  for (const scope of store.acknowledgedRiskScopes || []) {
-    if (
-      scope.conv_key === convKey &&
-      isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])
-    ) {
-      return true;
+  const stats = getTgBubbleStats();
+
+  const hasEscalatedSinceAck = (scope: {
+    digit_unit_count?: number;
+    bubble_count?: number;
+    max_mid?: number;
+  }): boolean => {
+    const prevDigits = scope.digit_unit_count ?? 0;
+    const prevBubbles = scope.bubble_count ?? 0;
+    if (typeof scope.digit_unit_count === "number" && agg.digit_unit_count > prevDigits) return true;
+    if (stats.count > prevBubbles) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
     }
+    if (typeof scope.max_mid === "number" && stats.maxMid > scope.max_mid) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
+    }
+    return false;
+  };
+
+  for (const scope of store.acknowledgedRiskScopes || []) {
+    if (scope.conv_key !== convKey) continue;
+    if (hasEscalatedSinceAck(scope)) return false;
+    if (isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) return true;
+  }
+
+  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) {
+    for (const scope of store.acknowledgedRiskScopes || []) {
+      if (scope.conv_key === convKey && hasEscalatedSinceAck(scope)) return false;
+    }
+    return true;
   }
   return false;
 }
 
-function lockChat(agg: AggregateRisk): void {
+function tgRecentWindowActionType(agg: AggregateRisk, match: TgRecentWindowPolicyMatch): string {
+  if (match.highestLevel === "LEVEL_3_ALERT_ONLY") return "RECENT_MESSAGE_DLP_ALERT_ONLY";
+  if (match.highestLevel === "LEVEL_2_REPLACE_AND_ALERT") return "RECENT_MESSAGE_DLP_LEVEL2_ALERT";
+  return actionTypeFor(agg);
+}
+
+function applyTgRecentWindowLock(agg: AggregateRisk, match: TgRecentWindowPolicyMatch, triggerText: string): void {
   const store = ensureTgRecentDlpStore();
-  if (isAcknowledgedRisk(agg)) return;
   const wasLocked = store.locked;
   store.locked = true;
   store.lockRiskTypes = agg.risk_types;
@@ -432,18 +621,54 @@ function lockChat(agg: AggregateRisk): void {
   installLockGuards();
   showLockOverlay(agg);
   if (!wasLocked) store.lockCount = (store.lockCount || 0) + 1;
-  if (store.lastAlertHash === agg.risk_hash) {
-    store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+  recordDlpEvent(
+    store,
+    buildTgRecentDlpMetadata(agg, tgRecentWindowActionType(agg, match), store, {
+      triggerText,
+      locked: true,
+      policyMatch: match
+    })
+  );
+}
+
+function handleTgRecentWindowRisk(agg: AggregateRisk, match: TgRecentWindowPolicyMatch): void {
+  const store = ensureTgRecentDlpStore();
+  if (isAcknowledgedRisk(agg)) {
+    store.lastSuppressReason = "acknowledged_risk";
     return;
   }
+  if (store.lastAlertHash === agg.risk_hash && (store.locked || match.highestLevel !== "LEVEL_1_LOCK_CHAT")) {
+    store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+    store.lastSuppressReason = "duplicate_risk_hash";
+    return;
+  }
+  store.lastSuppressReason = "none";
   store.lastAlertHash = agg.risk_hash;
-  recordDlpEvent(store, buildTgRecentDlpMetadata(agg, actionTypeFor(agg), store));
+  const triggerText = collectTgRecentDlpTriggerText(readTgRecentMessages());
+  if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
+    applyTgRecentWindowLock(agg, match, triggerText);
+    return;
+  }
+  recordDlpEvent(
+    store,
+    buildTgRecentDlpMetadata(agg, tgRecentWindowActionType(agg, match), store, {
+      triggerText,
+      locked: false,
+      policyMatch: match
+    })
+  );
+}
+
+function lockChat(agg: AggregateRisk): void {
+  const match = evaluateTgRecentWindowPolicies(agg);
+  if (!match.ids.length) return;
+  handleTgRecentWindowRisk(agg, match);
 }
 
 export function scanTgRecentWindow(): Record<string, unknown> {
   const store = ensureTgRecentDlpStore();
   const msgs = readTgRecentMessages();
-  const agg = aggregateRecentRisk(msgs);
+  const agg = aggregateRecentRisk(msgs, { threshold: tgRecentDlpThreshold(), windowSize: tgRecentDlpWindowSize() });
   store.lastRiskHash = agg.risk_hash;
   store.lastScan = {
     risk_detected: agg.risk_detected,
@@ -451,7 +676,15 @@ export function scanTgRecentWindow(): Record<string, unknown> {
     digit_unit_count: agg.digit_unit_count,
     message_count_involved: agg.message_count_involved
   };
-  if (agg.risk_detected && store.autoLock) lockChat(agg);
+  const match = evaluateTgRecentWindowPolicies(agg);
+  store.lastPolicyMatch = match;
+  if (!match.ids.length) {
+    store.lastSuppressReason = "policy_not_matched";
+  } else if (!store.autoLock) {
+    store.lastSuppressReason = "auto_lock_disabled";
+  } else {
+    handleTgRecentWindowRisk(agg, match);
+  }
   return {
     risk_detected: agg.risk_detected,
     risk_types: agg.risk_types,
@@ -461,6 +694,10 @@ export function scanTgRecentWindow(): Record<string, unknown> {
     locked: store.locked,
     risk_hash: agg.risk_hash,
     reason_code: agg.reason_code,
+    matched_policy_ids: match.ids,
+    matched_policy_levels: match.levels,
+    policy_action: match.policyAction,
+    suppress_reason: store.lastSuppressReason,
     platform: "telegram",
     no_chat_text_logged: true,
     no_sensitive_value_logged: true
@@ -470,7 +707,7 @@ export function scanTgRecentWindow(): Record<string, unknown> {
 export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unknown> {
   const store = ensureTgRecentDlpStore();
   const role = (opts && opts.role) || (store.ctx && store.ctx.role) || "Agent";
-  const reqAgg = aggregateRecentRisk(readTgRecentMessages());
+  const reqAgg = aggregateRecentRisk(readTgRecentMessages(), { threshold: tgRecentDlpThreshold(), windowSize: tgRecentDlpWindowSize() });
   recordDlpEvent(store, buildTgRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCK_REQUESTED", store));
   if (role !== "Admin") {
     return { unlocked: false, reason_code: "role_not_allowed", role, platform: "telegram", no_chat_text_logged: true };
@@ -480,9 +717,13 @@ export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unkn
     const k = ackKeyFor(reqAgg.risk_hash);
     if (store.acknowledgedRisks.indexOf(k) < 0) store.acknowledgedRisks.push(k);
     if (!store.acknowledgedRiskScopes) store.acknowledgedRiskScopes = [];
+    const stats = getTgBubbleStats();
     store.acknowledgedRiskScopes.push({
       conv_key: currentConversationKey(),
-      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || []
+      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || [],
+      digit_unit_count: reqAgg.digit_unit_count,
+      bubble_count: stats.count,
+      max_mid: stats.maxMid
     });
     if (store.acknowledgedRiskScopes.length > 100) store.acknowledgedRiskScopes.shift();
   }
@@ -508,7 +749,22 @@ export function restoreRemoteTgSessionLock(): Record<string, unknown> {
   store.locked = true;
   store.lockReason = store.lockReason || "remote_session_lock";
   installLockGuards();
-  hideLockOverlay();
+  const types = store.lockRiskTypes && store.lockRiskTypes.length ? store.lockRiskTypes : store.lastScan?.risk_types || [];
+  showLockOverlay({
+    risk_detected: true,
+    risk_types: types,
+    digit_unit_count: store.lastScan?.digit_unit_count || 0,
+    arabic_digit_count: 0,
+    english_digit_word_count: 0,
+    mixed_digit_count: 0,
+    max_cluster_digits: 0,
+    message_count_involved: store.lastScan?.message_count_involved || 0,
+    message_fingerprint_hashes: [],
+    recent_window_size: 10,
+    severity: "high",
+    risk_hash: store.lastRiskHash || "remote_session_lock",
+    reason_code: store.lockReason || "remote_session_lock"
+  });
   return { restored: true, locked: true, platform: "telegram", no_chat_text_logged: true };
 }
 
@@ -554,13 +810,17 @@ export function stopTgRecentDlpObserver(): void {
   }
 }
 
-export function installTgRecentDlp(opts?: {
-  autoLock?: boolean;
-  ctx?: TgRecentDlpCtx;
-}): Record<string, unknown> {
+export function installTgRecentDlp(opts?: TgRecentDlpInstallOpts): Record<string, unknown> {
   const store = ensureTgRecentDlpStore();
   store.autoLock = !opts || opts.autoLock !== false;
   store.ctx = (opts && opts.ctx) || store.ctx || {};
+  store.dlpThreshold =
+    typeof opts?.threshold === "number" && opts.threshold > 0 ? opts.threshold : RECENT_DLP_THRESHOLD;
+  store.dlpWindowSize =
+    typeof opts?.windowSize === "number" && opts.windowSize > 0 ? opts.windowSize : RECENT_WINDOW_SIZE;
+  store.recentPolicies = Array.isArray(opts?.recentPolicies)
+    ? opts.recentPolicies.slice()
+    : (store.recentPolicies || []);
   store.enabled = true;
   store.installed = true;
   startTgRecentDlpObserver();
@@ -589,7 +849,9 @@ export function getTgRecentDlpStatus(): Record<string, unknown> {
     auto_lock: !!store.autoLock,
     lock_risk_types: store.lockRiskTypes || [],
     lock_reason: store.lockReason || null,
-    recent_window_size: RECENT_WINDOW_SIZE,
+    recent_window_size: tgRecentDlpWindowSize(),
+    dlp_threshold: tgRecentDlpThreshold(),
+    recent_policy_count: (store.recentPolicies || []).length,
     lock_count: store.lockCount || 0,
     alert_count: store.alertCount || 0,
     dedup_skipped_count: store.dedupSkippedCount || 0,
@@ -611,13 +873,17 @@ export function getTgRecentDlpStatus(): Record<string, unknown> {
 
 export function getTgRecentDlpDiagnostics(): Record<string, unknown> {
   const store = ensureTgRecentDlpStore();
+  const bubbles = findTgMessageBubbles(document);
   const msgs = readTgRecentMessages();
   return {
     ...getTgRecentDlpStatus(),
+    bubbles_found: bubbles.length,
     recent_messages_read: msgs.length,
     per_message_digit_units: msgs.map((m) => detectNumericRisk(m).digit_unit_count),
     acknowledged_risk_count:
       (store.acknowledgedRisks || []).length + (store.acknowledgedRiskScopes || []).length,
+    last_policy_match: store.lastPolicyMatch,
+    last_suppress_reason: store.lastSuppressReason,
     last_scan: store.lastScan,
     lock_guard_events: store.boundEvents || [],
     overlay_present: !!store.overlayEl,
@@ -637,48 +903,63 @@ function buildDefs(): string {
     "var TG_COMPOSE_SELS=" + JSON.stringify(TG_COMPOSE_SELS) + ";",
     "var TG_SEND_SELS=" + JSON.stringify(TG_SEND_SELS) + ";",
     "var LOCK_GUARD_EVENTS=" + JSON.stringify(LOCK_GUARD_EVENTS) + ";",
-    "var hashStr=" + hashStr.toString() + ";",
-    "var detectNumericRisk=" + detectNumericRisk.toString() + ";",
-    "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
-    "var ensureTgRecentDlpStore=" + ensureTgRecentDlpStore.toString() + ";",
-    "var getRoot=" + getRoot.toString() + ";",
-    "var messageTextOf=" + messageTextOf.toString() + ";",
-    "var readTgRecentMessages=" + readTgRecentMessages.toString() + ";",
-    "var currentConversationKey=" + currentConversationKey.toString() + ";",
-    "var riskTypeLabels=" + riskTypeLabels.toString() + ";",
-    "var actionTypeFor=" + actionTypeFor.toString() + ";",
-    "var buildTgRecentDlpMetadata=" + buildTgRecentDlpMetadata.toString() + ";",
-    "var recordDlpEvent=" + recordDlpEvent.toString() + ";",
-    "var drainTgRecentDlpEvents=" + drainTgRecentDlpEvents.toString() + ";",
-    "var tgRecentDlpGuardHandler=" + tgRecentDlpGuardHandler.toString() + ";",
-    "var installLockGuards=" + installLockGuards.toString() + ";",
-    "var uninstallLockGuards=" + uninstallLockGuards.toString() + ";",
-    "var hideLockOverlay=" + hideLockOverlay.toString() + ";",
-    "var showLockOverlay=" + showLockOverlay.toString() + ";",
-    "var ackKeyFor=" + ackKeyFor.toString() + ";",
-    "var isSubsetOf=" + isSubsetOf.toString() + ";",
-    "var isAcknowledgedRisk=" + isAcknowledgedRisk.toString() + ";",
-    "var lockChat=" + lockChat.toString() + ";",
-    "var scanTgRecentWindow=" + scanTgRecentWindow.toString() + ";",
-    "var unlockTgRecentDlp=" + unlockTgRecentDlp.toString() + ";",
-    "var restoreRemoteTgSessionLock=" + restoreRemoteTgSessionLock.toString() + ";",
-    "var startTgRecentDlpObserver=" + startTgRecentDlpObserver.toString() + ";",
-    "var stopTgRecentDlpObserver=" + stopTgRecentDlpObserver.toString() + ";",
-    "var installTgRecentDlp=" + installTgRecentDlp.toString() + ";",
-    "var uninstallTgRecentDlp=" + uninstallTgRecentDlp.toString() + ";",
-    "var getTgRecentDlpStatus=" + getTgRecentDlpStatus.toString() + ";",
-    "var getTgRecentDlpDiagnostics=" + getTgRecentDlpDiagnostics.toString() + ";",
-    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,TG_RECENT_DLP_VERSION:TG_RECENT_DLP_VERSION};",
-    "var wa_visible_redaction_js_1={hashStr:hashStr};",
-    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
-    "var tg_adapter_js_1={TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,TG_MSG_SELS:TG_MSG_SELS,TG_TEXT_SELS:TG_TEXT_SELS,TG_COMPOSE_SELS:TG_COMPOSE_SELS,TG_SEND_SELS:TG_SEND_SELS};"
+    "var firstHit=" + inj(firstHit) + ";",
+    "var getTgConversationRoot=" + inj(getTgConversationRoot) + ";",
+    "var findTgMessageBubbles=" + inj(findTgMessageBubbles) + ";",
+    "var isTgOutgoingBubble=" + inj(isTgOutgoingBubble) + ";",
+    "var listTgOutgoingBubbles=" + inj(listTgOutgoingBubbles) + ";",
+    "var getTgBubbleTextContainer=" + inj(getTgBubbleTextContainer) + ";",
+    "var sanitizeTgMessagePlainText=" + inj(sanitizeTgMessagePlainText) + ";",
+    "var readTgBubbleText=" + inj(readTgBubbleText) + ";",
+    "var hashStr=" + inj(hashStr) + ";",
+    "var detectNumericRisk=" + inj(detectNumericRisk) + ";",
+    "var aggregateRecentRisk=" + inj(aggregateRecentRisk) + ";",
+    "var stripRecentDlpTimeNoise=" + inj(stripRecentDlpTimeNoise) + ";",
+    "var ensureTgRecentDlpStore=" + inj(ensureTgRecentDlpStore) + ";",
+    "var getRoot=" + inj(getRoot) + ";",
+    "var messageTextOf=" + inj(messageTextOf) + ";",
+    "var readTgRecentMessages=" + inj(readTgRecentMessages) + ";",
+    "var currentConversationKey=" + inj(currentConversationKey) + ";",
+    "var riskTypeLabels=" + inj(riskTypeLabels) + ";",
+    "var actionTypeFor=" + inj(actionTypeFor) + ";",
+    "var evaluateTgRecentWindowPolicies=" + inj(evaluateTgRecentWindowPolicies) + ";",
+    "var tgRecentWindowActionType=" + inj(tgRecentWindowActionType) + ";",
+    "var handleTgRecentWindowRisk=" + inj(handleTgRecentWindowRisk) + ";",
+    "var applyTgRecentWindowLock=" + inj(applyTgRecentWindowLock) + ";",
+    "var TG_RECENT_POLICY_LEVEL_RANK=" + JSON.stringify(TG_RECENT_POLICY_LEVEL_RANK) + ";",
+    "var normalizeTgRecentPolicyLevel=" + inj(normalizeTgRecentPolicyLevel) + ";",
+    "var tgPolicyActionForLevel=" + inj(tgPolicyActionForLevel) + ";",
+    "var matchTgRecentWindowPolicyIds=" + inj(matchTgRecentWindowPolicyIds) + ";",
+    "var readTgRecentDlpComposeText=" + inj(readTgRecentDlpComposeText) + ";",
+    "var collectTgRecentDlpTriggerText=" + inj(collectTgRecentDlpTriggerText) + ";",
+    "var tgRecentDlpThreshold=" + inj(tgRecentDlpThreshold) + ";",
+    "var tgRecentDlpWindowSize=" + inj(tgRecentDlpWindowSize) + ";",
+    "var buildTgRecentDlpMetadata=" + inj(buildTgRecentDlpMetadata) + ";",
+    "var recordDlpEvent=" + inj(recordDlpEvent) + ";",
+    "var drainTgRecentDlpEvents=" + inj(drainTgRecentDlpEvents) + ";",
+    "var tgRecentDlpGuardHandler=" + inj(tgRecentDlpGuardHandler) + ";",
+    "var installLockGuards=" + inj(installLockGuards) + ";",
+    "var uninstallLockGuards=" + inj(uninstallLockGuards) + ";",
+    "var hideLockOverlay=" + inj(hideLockOverlay) + ";",
+    "var showLockOverlay=" + inj(showLockOverlay) + ";",
+    "var ackKeyFor=" + inj(ackKeyFor) + ";",
+    "var isSubsetOf=" + inj(isSubsetOf) + ";",
+    "var getTgBubbleStats=" + inj(getTgBubbleStats) + ";",
+    "var isAcknowledgedRisk=" + inj(isAcknowledgedRisk) + ";",
+    "var lockChat=" + inj(lockChat) + ";",
+    "var scanTgRecentWindow=" + inj(scanTgRecentWindow) + ";",
+    "var unlockTgRecentDlp=" + inj(unlockTgRecentDlp) + ";",
+    "var restoreRemoteTgSessionLock=" + inj(restoreRemoteTgSessionLock) + ";",
+    "var startTgRecentDlpObserver=" + inj(startTgRecentDlpObserver) + ";",
+    "var stopTgRecentDlpObserver=" + inj(stopTgRecentDlpObserver) + ";",
+    "var installTgRecentDlp=" + inj(installTgRecentDlp) + ";",
+    "var uninstallTgRecentDlp=" + inj(uninstallTgRecentDlp) + ";",
+    "var getTgRecentDlpStatus=" + inj(getTgRecentDlpStatus) + ";",
+    "var getTgRecentDlpDiagnostics=" + inj(getTgRecentDlpDiagnostics) + ";"
   ].join("\n");
 }
 
-export function buildTgRecentDlpEnableInjection(opts?: {
-  autoLock?: boolean;
-  ctx?: TgRecentDlpCtx;
-}): string {
+export function buildTgRecentDlpEnableInjection(opts?: TgRecentDlpInstallOpts): string {
   return "(function(){" + buildDefs() + "\nreturn installTgRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
 }
 

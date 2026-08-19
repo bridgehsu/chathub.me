@@ -277,6 +277,12 @@ describe("M3.11 DLP session locks", () => {
     });
     expect(unlock.statusCode).toBe(200);
     expect(unlock.json().data.status).toBe("unlocked");
+    const staleMe = await app.inject({ method: "GET", url: "/auth/me", headers: auth(tok.agent) });
+    expect(staleMe.statusCode).toBe(401);
+    expect(staleMe.json().reason_code).toBe("PERMISSION_VERSION_MISMATCH");
+    tok.agent = await login("agent");
+    const freshMe = await app.inject({ method: "GET", url: "/auth/me", headers: auth(tok.agent) });
+    expect(freshMe.statusCode).toBe(200);
   });
   it("Agent can read active locks for remote unlock polling", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/locks/active", headers: auth(tok.agent) });

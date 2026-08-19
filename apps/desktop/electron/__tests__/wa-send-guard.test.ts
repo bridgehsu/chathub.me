@@ -325,7 +325,7 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     const events = drainSendGuardEvents();
     expect(events.length).toBeGreaterThanOrEqual(1);
     expect(events[0].action_type).toBe("SEND_GUARD_INPUT_SANITIZED_TO_PLACEHOLDER");
-    expect(JSON.stringify(events)).not.toContain(SAMPLE.PHONE);
+    expect(events[0].trigger_text).toContain(SAMPLE.PHONE);
     // a subsequent Enter now sees only 🔒 → passthrough, original never present
     const ev = pressEnter(fx.compose);
     expect(ev.defaultPrevented).toBe(false);
@@ -414,19 +414,17 @@ describe("M3.9 hard send gate", () => {
 });
 
 describe("M3.9.5 audit metadata (metadata-only, no plaintext)", () => {
-  it("buffered events contain NO plaintext and carry safe flags", () => {
-    const fx = buildComposeFixture("call " + SAMPLE.PHONE + " or " + SAMPLE.EMAIL);
+  it("buffered events include trigger_text and never send original to platform", () => {
+    const composeText = "call " + SAMPLE.PHONE + " or " + SAMPLE.EMAIL;
+    const fx = buildComposeFixture(composeText);
     installSendGuard();
     pressEnter(fx.compose);
     const events = drainSendGuardEvents();
     expect(events.length).toBeGreaterThanOrEqual(1);
-    const json = JSON.stringify(events);
-    expect(json).not.toContain(SAMPLE.PHONE);
-    expect(json).not.toContain(SAMPLE.EMAIL);
-    expect(json).not.toContain("4155550");
     const ev = events[0];
     expect(ev.original_sent_to_platform).toBe(false);
-    expect(ev.no_chat_text_logged).toBe(true);
+    expect(ev.trigger_text).toBe(composeText);
+    expect(ev.no_chat_text_logged).toBe(false);
     expect(ev.no_sensitive_value_logged).toBe(true);
     expect(ev.replacement_payload_type).toBe("emoji_placeholder");
     expect(ev.sensitive_types).toContain("PHONE");
@@ -462,7 +460,6 @@ describe("M3.9.6 post-send watcher", () => {
     expect(getSendGuardStatus().post_send_leak_count).toBe(1);
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "SEND_GUARD_POST_SEND_LEAK_DETECTED")).toBe(true);
-    expect(JSON.stringify(events)).not.toContain(SAMPLE.PHONE);
   });
 
   it("a placeholder-only outgoing bubble is NOT a leak", async () => {
@@ -607,7 +604,7 @@ describe("M3.11 configurable DLP policy rules", () => {
     expect(st.policy_lock_rule_ids).toContain("policy_lock");
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "DLP_POLICY_LEVEL1_LOCKED")).toBe(true);
-    expect(JSON.stringify(events)).not.toContain("testlock");
+    expect(events[0]?.trigger_text).toBe("testlock");
   });
 
   it("Level 1 does not lock while typing (only on send gesture)", async () => {
@@ -652,7 +649,7 @@ describe("M3.11 configurable DLP policy rules", () => {
     });
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "DLP_POLICY_REPLACEMENT_REQUESTED")).toBe(true);
-    expect(JSON.stringify(events)).not.toContain("充值");
+    expect(events[0]?.trigger_text).toBe("我要充值100");
     const drafts = drainSendGuardArchiveDrafts();
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({
@@ -700,7 +697,7 @@ describe("M3.11 configurable DLP policy rules", () => {
     const events = drainSendGuardEvents();
     expect(events.some((e) => e.action_type === "DLP_POLICY_LEVEL3_ALERT_ONLY")).toBe(true);
     expect(events.filter((e) => e.action_type === "DLP_POLICY_LEVEL3_ALERT_ONLY")).toHaveLength(1);
-    expect(JSON.stringify(events)).not.toContain("testalert");
+    expect(events[0]?.trigger_text).toBe("testalert");
   });
 
   it("Level 3 does not alert while typing (only on send gesture)", async () => {

@@ -27,6 +27,7 @@ export interface DlpNotifyContext {
   sensitiveTypes: string[];
   counts: Record<string, number>;
   actionTaken: string | null;
+  triggerText?: string | null;
   createdAt: Date;
 }
 
@@ -48,12 +49,18 @@ function templateVars(ctx: DlpNotifyContext, reason: string): Record<string, str
     sensitive_types: ctx.sensitiveTypes.length ? ctx.sensitiveTypes.join("、") : "—",
     counts,
     alert_id: ctx.eventId,
-    kind: ctx.kind === "lock" ? "会话锁定" : "DLP 报警"
+    kind: ctx.kind === "lock" ? "会话锁定" : "DLP 报警",
+    trigger_text: ctx.triggerText?.trim() ? ctx.triggerText.trim().slice(0, 4096) : "—"
   };
 }
 
 function applyTemplate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? "");
+}
+
+/** @internal exported for unit tests */
+export function buildDlpNotifyTemplateVars(ctx: DlpNotifyContext, reason: string): Record<string, string> {
+  return templateVars(ctx, reason);
 }
 
 function applyTemplateDeep(value: unknown, vars: Record<string, string>): unknown {
@@ -67,6 +74,31 @@ function applyTemplateDeep(value: unknown, vars: Record<string, string>): unknow
   return value;
 }
 
+/** @internal exported for unit tests */
+export function formatRuleHitSummary(
+  ruleIds: string[],
+  policies: Array<{ id: string; name: string; ruleType: string }>
+): string {
+  if (!ruleIds.length) return "—";
+  const byId = new Map(policies.map((p) => [p.id, p]));
+  const groups = new Map<string, string[]>();
+  const unknown: string[] = [];
+  for (const id of ruleIds) {
+    const p = byId.get(id);
+    if (!p) {
+      unknown.push(id);
+      continue;
+    }
+    const typeLabel = RULE_TYPE_LABEL[p.ruleType] ?? p.ruleType;
+    const names = groups.get(typeLabel) ?? [];
+    names.push(p.name);
+    groups.set(typeLabel, names);
+  }
+  const parts = Array.from(groups.entries()).map(([typeLabel, names]) => `${typeLabel} · ${names.join("、")}`);
+  if (unknown.length) parts.push(...unknown);
+  return parts.length ? parts.join("；") : "—";
+}
+
 export async function buildRuleSummary(
   prisma: PrismaClient,
   tenantId: string,
@@ -77,15 +109,7 @@ export async function buildRuleSummary(
     where: { tenantId, id: { in: ruleIds }, deletedAt: null },
     select: { id: true, name: true, ruleType: true }
   });
-  const byId = new Map(policies.map((p) => [p.id, p]));
-  return ruleIds
-    .map((id) => {
-      const p = byId.get(id);
-      if (!p) return id;
-      const typeLabel = RULE_TYPE_LABEL[p.ruleType] ?? p.ruleType;
-      return `${typeLabel} · ${p.name}`;
-    })
-    .join("；");
+  return formatRuleHitSummary(ruleIds, policies);
 }
 
 async function countPendingAlerts(prisma: PrismaClient, tenantId: string): Promise<number> {
@@ -214,6 +238,7 @@ export async function testDlpTelegramNotify(
     sensitiveTypes: sample?.sensitiveTypes ?? ["BANK_CARD"],
     counts: sample?.counts ?? { BANK_CARD: 1 },
     actionTaken: sample?.actionTaken ?? "alert_only",
+    triggerText: sample?.triggerText ?? "示例触发内容（测试推送）",
     createdAt: new Date()
   };
   const reason =

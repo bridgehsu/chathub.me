@@ -59,6 +59,7 @@ echo "Building local image ${IMAGE_NAME}"
 docker build \
   --platform "${DOCKER_PLATFORM:-linux/amd64}" \
   --add-host=host.docker.internal:host-gateway \
+  --build-arg NODE_IMAGE="${NODE_IMAGE:-node:22-bullseye-slim}" \
   -t "${IMAGE_NAME}" \
   -f "${ROOT_DIR}/apps/backend/Dockerfile" \
   "${ROOT_DIR}"
@@ -78,6 +79,18 @@ sshpass -p "${SSH_PASSWORD}" rsync -az \
   -e "${RSYNC_SSH_CMD}" \
   "${LOCAL_ENV_FILE}" \
   "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_ENV_FILE}"
+
+# 容器里的 127.0.0.1 是容器自己，不是宿主机 Clash。
+# 远程默认改写为宿主机 LAN 地址；可用 REMOTE_TRANSLATION_HTTPS_PROXY 覆盖。
+REMOTE_TRANSLATION_HTTPS_PROXY="${REMOTE_TRANSLATION_HTTPS_PROXY:-http://${REMOTE_HOST}:7890}"
+echo "Rewriting remote TRANSLATION_HTTPS_PROXY to ${REMOTE_TRANSLATION_HTTPS_PROXY}"
+sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
+  "grep -q '^TRANSLATION_HTTPS_PROXY=' '${REMOTE_ENV_FILE}' \
+    && sed -i.bak 's|^TRANSLATION_HTTPS_PROXY=.*|TRANSLATION_HTTPS_PROXY=${REMOTE_TRANSLATION_HTTPS_PROXY}|' '${REMOTE_ENV_FILE}' \
+    || echo 'TRANSLATION_HTTPS_PROXY=${REMOTE_TRANSLATION_HTTPS_PROXY}' >> '${REMOTE_ENV_FILE}'; \
+   grep -q '^WA_PROXY_URL=' '${REMOTE_ENV_FILE}' \
+    && sed -i.bak 's|^WA_PROXY_URL=.*|WA_PROXY_URL=${REMOTE_TRANSLATION_HTTPS_PROXY}|' '${REMOTE_ENV_FILE}' \
+    || true"
 
 echo "Deploying backend with docker compose"
 sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans"

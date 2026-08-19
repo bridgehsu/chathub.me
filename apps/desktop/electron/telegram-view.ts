@@ -200,6 +200,16 @@ type Deps = {
   diagLog: (action: string, extra?: Record<string, string | number | boolean>) => void;
   applySessionProxy: (ses: Session, proxy: TgEnvProxyConfig | null) => Promise<boolean>;
   getSendGuardPolicyRules?: () => import("./wa-send-guard.js").SendGuardPolicyRule[];
+  getRecentDlpInstallConfig?: () => {
+    threshold: number;
+    windowSize: number;
+    recentPolicies: Array<{
+      id: string;
+      threshold?: number;
+      windowSize?: number;
+      level?: string;
+    }>;
+  } | null;
   getAuditContext?: () => {
     user_id?: string;
     role?: string;
@@ -980,11 +990,20 @@ async function createTelegramView(
       if (currentTgEnvironmentHash !== environmentHash || wc.isDestroyed()) return;
       const ctx = depsRef?.getAuditContext?.();
       const policyRules = depsRef?.getSendGuardPolicyRules?.();
+      const recentCfg = depsRef?.getRecentDlpInstallConfig?.();
       const safetyOpts = {
         target_lang: tgSafetyDesired.target_lang,
         source_lang: tgSafetyDesired.source_lang,
         ctx,
-        policyRules
+        policyRules,
+        recentDlp: recentCfg
+          ? {
+              autoLock: true,
+              threshold: recentCfg.threshold,
+              windowSize: recentCfg.windowSize,
+              recentPolicies: recentCfg.recentPolicies
+            }
+          : undefined
       };
       if (!tgSafetyDesired.enabled) {
         // 未由渲染层显式 enable 时，仍至少装一次默认 译发（登录后）
@@ -2180,16 +2199,8 @@ export async function tgInstallSendGuardPolicies(
   return execTg(buildTgSendGuardPolicyInstallInjection(rules));
 }
 
-export async function tgEnableRecentDlp(opts?: {
-  ctx?: {
-    user_id?: string;
-    role?: string;
-    tenant_id?: string;
-    account_env_id?: string;
-    conversation_fingerprint_hash?: string;
-  };
-}): Promise<unknown> {
-  return execTg(buildTgRecentDlpEnableInjection({ ctx: opts?.ctx }));
+export async function tgEnableRecentDlp(opts?: import("./tg-recent-dlp.js").TgRecentDlpInstallOpts): Promise<unknown> {
+  return execTg(buildTgRecentDlpEnableInjection(opts));
 }
 
 export async function tgDisableRecentDlp(): Promise<unknown> {
@@ -2239,6 +2250,7 @@ export async function tgEnablePostLoginSafety(opts?: {
     account_env_id?: string;
   };
   policyRules?: import("./wa-send-guard.js").SendGuardPolicyRule[];
+  recentDlp?: import("./tg-recent-dlp.js").TgRecentDlpInstallOpts;
 }): Promise<void> {
   const wc = getActiveTelegramWebContents();
   if (wc) await applyTgWideLayout(wc);
@@ -2254,5 +2266,7 @@ export async function tgEnablePostLoginSafety(opts?: {
     source_lang: opts?.source_lang || "auto"
   });
   await tgEnableAutoRedaction();
-  await tgEnableRecentDlp({ ctx: opts?.ctx });
+  if (opts?.recentDlp) {
+    await tgEnableRecentDlp({ ...opts.recentDlp, ctx: opts?.ctx });
+  }
 }

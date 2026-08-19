@@ -4,6 +4,9 @@
  */
 import { redactText } from "./redaction.js";
 import { TG_CONV_ROOT_SELS, TG_MSG_SELS, TG_TEXT_SELS } from "./tg-adapter.js";
+import { serializeForInjection } from "./injection-serialize.js";
+
+const inj = serializeForInjection;
 
 export const TG_AUTO_REDACTION_VERSION = "tg-auto-redaction-1.0.0";
 
@@ -31,7 +34,8 @@ function ensureStore(): Store {
 
 function roots(): Element[] {
   const out: Element[] = [];
-  for (const s of TG_CONV_ROOT_SELS) {
+  const convSels = TG_CONV_ROOT_SELS;
+  for (const s of convSels) {
     document.querySelectorAll(s).forEach((el) => out.push(el));
   }
   const chatlist = document.querySelector(".chatlist, #column-left");
@@ -118,16 +122,13 @@ function buildDefs(): string {
     "var TG_CONV_ROOT_SELS=" + JSON.stringify(TG_CONV_ROOT_SELS) + ";",
     "var TG_MSG_SELS=" + JSON.stringify(TG_MSG_SELS) + ";",
     "var TG_TEXT_SELS=" + JSON.stringify(TG_TEXT_SELS) + ";",
-    "var redactText=" + redactText.toString() + ";",
-    "var ensureStore=" + ensureStore.toString() + ";",
-    "var roots=" + roots.toString() + ";",
-    "var redactVisible=" + redactVisible.toString() + ";",
-    "var scheduleScan=" + scheduleScan.toString() + ";",
-    "var enableTgAutoRedaction=" + enableTgAutoRedaction.toString() + ";",
-    "var disableTgAutoRedaction=" + disableTgAutoRedaction.toString() + ";",
-    "var exports={TG_AUTO_REDACTION_VERSION:TG_AUTO_REDACTION_VERSION};",
-    "var redaction_js_1={redactText:redactText};",
-    "var tg_adapter_js_1={TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,TG_MSG_SELS:TG_MSG_SELS,TG_TEXT_SELS:TG_TEXT_SELS};"
+    "var redactText=" + inj(redactText) + ";",
+    "var ensureStore=" + inj(ensureStore) + ";",
+    "var roots=" + inj(roots) + ";",
+    "var redactVisible=" + inj(redactVisible) + ";",
+    "var scheduleScan=" + inj(scheduleScan) + ";",
+    "var enableTgAutoRedaction=" + inj(enableTgAutoRedaction) + ";",
+    "var disableTgAutoRedaction=" + inj(disableTgAutoRedaction) + ";"
   ].join("\n");
 }
 

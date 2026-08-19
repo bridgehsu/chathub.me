@@ -163,6 +163,8 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     const translationTouched =
       parsed.data.translation_enabled !== undefined &&
       parsed.data.translation_enabled !== target.translationEnabled;
+    const revokeRefresh =
+      willDisable || translationTouched;
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: {
@@ -175,7 +177,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       },
       select: SAFE_SELECT
     });
-    if (willDisable) {
+    if (revokeRefresh) {
       await prisma.refreshToken.updateMany({
         where: { userId: target.id, revokedAt: null },
         data: { revokedAt: new Date() }

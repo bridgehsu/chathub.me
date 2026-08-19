@@ -1,0 +1,162 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findTgMessageBubbles } from "../tg-adapter.js";
+import {
+  installTgRecentDlp,
+  uninstallTgRecentDlp,
+  readTgRecentMessages,
+  scanTgRecentWindow,
+  getTgRecentDlpStatus,
+  unlockTgRecentDlp,
+  buildTgRecentDlpEnableInjection
+} from "../tg-recent-dlp.js";
+
+const L1_RECENT_POLICIES = [{ id: "tg_recent_l1", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
+
+function resetStore(): void {
+  (window as unknown as { __hxTgRecentDlp?: unknown }).__hxTgRecentDlp = undefined;
+}
+
+function buildTgFixtureWithoutDataMid(messages: string[]): void {
+  const rows = messages
+    .map(
+      (t) => `
+        <div class="bubble is-out">
+          <div class="bubble-content">
+            <div class="message">
+              <div class="text-content">${t}</div>
+              <span class="time">15:45</span>
+            </div>
+          </div>
+        </div>`
+    )
+    .join("");
+  document.body.innerHTML = `
+    <div id="column-center">
+      <div class="bubbles">
+        <div class="bubbles-inner">${rows}</div>
+      </div>
+      <div class="chat-input">
+        <div id="editable-message-text" contenteditable="true"></div>
+        <button class="btn-send">send</button>
+      </div>
+    </div>`;
+}
+
+beforeEach(() => {
+  resetStore();
+  document.body.innerHTML = "";
+});
+
+afterEach(() => {
+  uninstallTgRecentDlp();
+  resetStore();
+  document.body.innerHTML = "";
+});
+
+describe("tg-recent-dlp DOM fallback", () => {
+  it("reads recent bubbles even when data-mid is absent", () => {
+    buildTgFixtureWithoutDataMid(["hello", "my number is 1234567890", "thanks"]);
+    const msgs = readTgRecentMessages();
+    expect(msgs).toContain("my number is 1234567890");
+    expect(msgs).not.toContain("15:45");
+  });
+
+  it("locks Telegram chat for recent numeric risk without data-mid", () => {
+    buildTgFixtureWithoutDataMid(["hello", "my number is 1234567890", "thanks"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    const scan = scanTgRecentWindow();
+    expect(scan.risk_detected).toBe(true);
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("preserves recent policies when reinstall omits recentPolicies", () => {
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    installTgRecentDlp({ ctx: { user_id: "u1" } });
+    expect(getTgRecentDlpStatus().recent_policy_count).toBe(1);
+  });
+
+  it("finds bubbles when bubbles-inner is empty but data-mid nodes exist elsewhere", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles"><div class="bubbles-inner"></div></div>
+        <div class="bubbles-group">
+          <div class="bubble is-out" data-mid="101"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+          <div class="bubble is-out" data-mid="102"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
+          <div class="bubble is-out" data-mid="103"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
+        </div>
+      </div>`;
+    expect(findTgMessageBubbles(document).length).toBe(3);
+    const msgs = readTgRecentMessages();
+    expect(msgs).toEqual(["123", "1234", "1"]);
+  });
+
+  it("reports matched policy metadata when lock threshold is met", () => {
+    buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+    const scan = scanTgRecentWindow();
+    expect(scan.matched_policy_ids).toEqual(["tg_recent_l1"]);
+    expect(scan.matched_policy_levels).toEqual(["LEVEL_1_LOCK_CHAT"]);
+    expect(scan.policy_action).toBe("lock_chat");
+    expect(scan.suppress_reason).toBe("duplicate_risk_hash");
+  });
+
+  it("re-locks after admin unlock when a new risky message is sent", () => {
+    buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+    unlockTgRecentDlp({ role: "Admin" });
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+
+    const inner = document.querySelector("#column-center .bubbles-inner");
+    inner?.insertAdjacentHTML(
+      "beforeend",
+      `<div class="bubble is-out" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
+    );
+    scanTgRecentWindow();
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("does not lock on incoming Telegram digit messages", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles">
+          <div class="bubbles-inner">
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">1234567890</div></div></div></div>
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">9876543210</div></div></div></div>
+          </div>
+        </div>
+      </div>`;
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    const scan = scanTgRecentWindow();
+    expect(readTgRecentMessages()).toEqual([]);
+    expect(scan.risk_detected).toBe(false);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("locks from outgoing bubbles and ignores incoming digits", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles">
+          <div class="bubbles-inner">
+            <div class="bubble"><div class="bubble-content"><div class="message"><div class="text-content">1234567890</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">1234</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">123</div></div></div></div>
+            <div class="bubble is-out"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>
+          </div>
+        </div>
+      </div>`;
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(readTgRecentMessages()).toEqual(["123", "1234", "123", "1"]);
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("injects getTgBubbleStats into the page IIFE", () => {
+    const code = buildTgRecentDlpEnableInjection();
+    expect(code).toContain("var getTgBubbleStats=");
+    expect(code).toContain("var isTgOutgoingBubble=");
+    expect(code).toContain("var listTgOutgoingBubbles=");
+    expect(code).toContain("var isAcknowledgedRisk=");
+  });
+});

@@ -1,10 +1,10 @@
 import { hashStr } from "./wa-visible-redaction.js";
-import { detectNumericRisk, aggregateRecentRisk, RECENT_WINDOW_SIZE } from "./numeric-sequence-detector.js";
+import { detectNumericRisk, aggregateRecentRisk, stripRecentDlpTimeNoise, RECENT_WINDOW_SIZE, RECENT_DLP_THRESHOLD } from "./numeric-sequence-detector.js";
 import type { AggregateRisk } from "./numeric-sequence-detector.js";
 
 /*
  * M3.10 — Recent Message DLP Lock（注入 WhatsApp 页面上下文）。
- * 最近 10 条消息出现长数字 / 英文数字词 / 混合 / 拆分累计 >= 9 数字单位 → 立即锁定会话 + 后台报警。
+ * 最近 10 条**自己发出的**消息出现长数字 / 英文数字词 / 混合 / 拆分累计 >= 9 数字单位 → 立即锁定会话 + 后台报警。
  *
  * 红线（safety-critical）：
  *  - 只读最近 10 条 #main 会话消息（非左侧聊天列表）；只在内存读取，绝不写日志/JSON/截图/DOM HTML。
@@ -34,9 +34,32 @@ interface RecentDlpMetadata {
   locked: boolean;
   action_type: string;
   reason_code: string;
-  no_chat_text_logged: true;
+  policy_rule_ids?: string[];
+  policy_levels?: string[];
+  policy_action?: string;
+  policy_counts?: Record<string, number>;
+  sensitive_types?: string[];
+  sensitive_counts?: Record<string, number>;
+  risk_hash?: string;
+  trigger_text?: string;
+  no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
+}
+
+interface RecentWindowPolicyRef {
+  id: string;
+  threshold?: number;
+  windowSize?: number;
+  level?: string;
+}
+
+export interface RecentDlpInstallOpts {
+  autoLock?: boolean;
+  ctx?: RecentDlpCtx;
+  threshold?: number;
+  windowSize?: number;
+  recentPolicies?: RecentWindowPolicyRef[];
 }
 
 interface RecentDlpCtx {
@@ -76,7 +99,15 @@ interface RecentDlpStore {
   // Admin 解锁确认的风险（convKey|risk_hash）：observer 不再对同一风险自动重锁（修复「解锁后继续锁定」）。
   acknowledgedRisks: string[];
   // Admin 解锁确认的风险消息集合：普通消息导致最近10条窗口滑动时，只要没有新增风险消息，也不应重锁。
-  acknowledgedRiskScopes: { conv_key: string; message_fingerprint_hashes: string[] }[];
+  acknowledgedRiskScopes: {
+    conv_key: string;
+    message_fingerprint_hashes: string[];
+    digit_unit_count?: number;
+    bubble_count?: number;
+  }[];
+  dlpThreshold: number;
+  dlpWindowSize: number;
+  recentPolicies: RecentWindowPolicyRef[];
 }
 
 /** 锁定守卫监听的事件（window 捕获）。 */
@@ -114,7 +145,10 @@ export function ensureRecentDlpStore(): RecentDlpStore {
       overlayEl: null,
       lastScan: null,
       acknowledgedRisks: [],
-      acknowledgedRiskScopes: []
+      acknowledgedRiskScopes: [],
+      dlpThreshold: RECENT_DLP_THRESHOLD,
+      dlpWindowSize: RECENT_WINDOW_SIZE,
+      recentPolicies: []
     };
   }
   return w.__hxRecentDlp;
@@ -134,22 +168,113 @@ function messageTextOf(row: Element): string {
   } catch {
     /* */
   }
-  // 兜底：仅当定位不到正文元素时才用整行文本（可能含时间，尽量不走到这里）。
+  // 兜底：克隆后去掉 meta/时间，再读文本（通话记录、系统消息常无 selectable-text）。
+  try {
+    const clone = row.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll(
+        '[data-testid="msg-meta"], time, [data-pre-plain-text], .msg-meta, [data-icon="msg-time"], [data-testid="msg-status"], span[data-testid="msg-time"]'
+      )
+      .forEach((n) => n.remove());
+    const t = (clone.innerText != null ? clone.innerText : clone.textContent) || "";
+    if (t.trim()) return t;
+  } catch {
+    /* */
+  }
   const hr = row as HTMLElement;
   return (hr.innerText != null ? hr.innerText : row.textContent) || "";
 }
 
-/** 读取最近 N 条 #main 会话消息**正文**（仅内存，绝不写日志）。非左侧聊天列表。 */
-export function readRecentMessages(): string[] {
-  let rows: Element[] = [];
+function listWaMessageRows(): Element[] {
   try {
-    rows = Array.prototype.slice.call(document.querySelectorAll('#main [data-testid="msg-container"]'));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll('#main div[role="row"]'));
-    if (!rows.length) rows = Array.prototype.slice.call(document.querySelectorAll("#main .message-in, #main .message-out"));
+    const sels = [
+      '#main [data-testid="msg-container"]',
+      '#main [data-id^="true_"], #main [data-id^="false_"]',
+      '#main div[role="row"]',
+      "#main .message-in, #main .message-out"
+    ];
+    for (let i = 0; i < sels.length; i++) {
+      const found: Element[] = Array.prototype.slice.call(document.querySelectorAll(sels[i]));
+      const rows: Element[] = [];
+      for (const el of found) {
+        if (el.closest("header") || el.closest("footer") || el.closest("#pane-side")) continue;
+        rows.push(el);
+      }
+      if (rows.length) return rows;
+    }
+    return [];
   } catch {
-    rows = [];
+    return [];
   }
-  const last = rows.slice(-RECENT_WINDOW_SIZE);
+}
+
+function readWaBubbleDataId(row: Element): string {
+  try {
+    if (row.getAttribute) {
+      const own = row.getAttribute("data-id") || "";
+      if (own) return own;
+    }
+    const host = row.closest ? row.closest("[data-id]") : null;
+    if (host && host.getAttribute) return host.getAttribute("data-id") || "";
+  } catch {
+    /* */
+  }
+  return "";
+}
+
+/** 仅自己发出的气泡。收信 / 系统消息不计入最近窗口。 */
+function isWaOutgoingMessage(row: Element): boolean {
+  try {
+    if (row.classList.contains("message-in") || row.closest(".message-in")) return false;
+    if (row.classList.contains("message-out") || row.closest(".message-out")) return true;
+    const cls = typeof row.className === "string" ? row.className : "";
+    if (cls.indexOf("message-in") >= 0) return false;
+    if (cls.indexOf("message-out") >= 0) return true;
+
+    // WA Web MsgKey：true_<jid>_<id> = fromMe；message-out class 在真机早已失效。
+    const dataId = readWaBubbleDataId(row);
+    if (dataId.indexOf("false_") === 0) return false;
+    if (dataId.indexOf("true_") === 0) return true;
+
+    // 已读/送达勾：旧 msg-* 与现行 status-* / 任意 dblcheck。
+    if (
+      row.querySelector(
+        '[data-icon^="msg-dblcheck"], [data-icon^="msg-check"], [data-testid="msg-dblcheck"], [data-testid="msg-check"], [data-icon^="status-dblcheck"], [data-icon^="status-check"], [data-icon*="dblcheck"]'
+      )
+    ) {
+      return true;
+    }
+    if (
+      row.querySelector(
+        '[aria-label*="Delivered" i], [aria-label*="Read" i], [aria-label*="Sent" i], [aria-label*="已读"], [aria-label*="已送达"], [aria-label*="已发送"]'
+      )
+    ) {
+      return true;
+    }
+
+    const preEl = row.querySelector("[data-pre-plain-text]") || (row.hasAttribute && row.hasAttribute("data-pre-plain-text") ? row : null);
+    const pre = preEl && preEl.getAttribute ? preEl.getAttribute("data-pre-plain-text") || "" : "";
+    if (/\] You: /i.test(pre) || /\] 你[:：] /.test(pre)) return true;
+  } catch {
+    /* */
+  }
+  return false;
+}
+
+function listWaOutgoingMessageRows(): Element[] {
+  const rows = listWaMessageRows();
+  const out: Element[] = [];
+  for (const el of rows) {
+    if (isWaOutgoingMessage(el)) out.push(el);
+  }
+  return out;
+}
+
+/** 读取最近 N 条自己发出的 #main 会话消息**正文**（仅内存，绝不写日志）。对方消息不计入。 */
+export function readRecentMessages(): string[] {
+  const store = ensureRecentDlpStore();
+  const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
+  const last = listWaOutgoingMessageRows().slice(-windowSize);
   const out: string[] = [];
   for (const el of last) {
     const txt = messageTextOf(el);
@@ -203,11 +328,116 @@ function actionTypeFor(agg: AggregateRisk): string {
   return "RECENT_MESSAGE_DLP_LOCKED";
 }
 
-function buildRecentDlpMetadata(agg: AggregateRisk, actionType: string, store: RecentDlpStore): RecentDlpMetadata {
+function recentDlpThreshold(): number {
+  const store = ensureRecentDlpStore();
+  return store.dlpThreshold > 0 ? store.dlpThreshold : RECENT_DLP_THRESHOLD;
+}
+
+function recentDlpWindowSize(): number {
+  const store = ensureRecentDlpStore();
+  return store.dlpWindowSize > 0 ? store.dlpWindowSize : RECENT_WINDOW_SIZE;
+}
+
+function readRecentDlpComposeText(): string {
+  try {
+    const el =
+      document.querySelector('footer div[contenteditable="true"]') ||
+      document.querySelector('[data-testid="conversation-compose-box-input"]') ||
+      document.querySelector('footer [role="textbox"]');
+    if (!el) return "";
+    const h = el as HTMLElement;
+    return (h.innerText != null ? h.innerText : el.textContent) || "";
+  } catch {
+    return "";
+  }
+}
+
+interface RecentWindowPolicyMatch {
+  ids: string[];
+  levels: string[];
+  highestLevel: "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY" | "none";
+  policyAction: "lock_chat" | "replace_with_placeholder" | "alert_only" | "none";
+}
+
+const RECENT_POLICY_LEVEL_RANK: Record<string, number> = {
+  LEVEL_1_LOCK_CHAT: 3,
+  LEVEL_2_REPLACE_AND_ALERT: 2,
+  LEVEL_3_ALERT_ONLY: 1
+};
+
+function normalizeRecentPolicyLevel(level: string | undefined): RecentWindowPolicyMatch["highestLevel"] {
+  if (level === "LEVEL_2_REPLACE_AND_ALERT" || level === "LEVEL_3_ALERT_ONLY" || level === "LEVEL_1_LOCK_CHAT") {
+    return level;
+  }
+  return "LEVEL_1_LOCK_CHAT";
+}
+
+function policyActionForLevel(level: RecentWindowPolicyMatch["highestLevel"]): RecentWindowPolicyMatch["policyAction"] {
+  if (level === "LEVEL_1_LOCK_CHAT") return "lock_chat";
+  if (level === "LEVEL_2_REPLACE_AND_ALERT") return "replace_with_placeholder";
+  if (level === "LEVEL_3_ALERT_ONLY") return "alert_only";
+  return "none";
+}
+
+function evaluateRecentWindowPolicies(agg: AggregateRisk): RecentWindowPolicyMatch {
+  const store = ensureRecentDlpStore();
+  const policies = store.recentPolicies || [];
+  const ids: string[] = [];
+  const levels: string[] = [];
+  let bestRank = 0;
+  let highestLevel: RecentWindowPolicyMatch["highestLevel"] = "none";
+  for (const p of policies) {
+    const th = typeof p.threshold === "number" && p.threshold > 0 ? p.threshold : recentDlpThreshold();
+    if (agg.digit_unit_count < th) continue;
+    ids.push(p.id);
+    const lv = normalizeRecentPolicyLevel(p.level);
+    if (levels.indexOf(lv) < 0) levels.push(lv);
+    const r = RECENT_POLICY_LEVEL_RANK[lv] || 0;
+    if (r > bestRank) {
+      bestRank = r;
+      highestLevel = lv;
+    }
+  }
+  return { ids, levels, highestLevel, policyAction: policyActionForLevel(highestLevel) };
+}
+
+function matchRecentWindowPolicyIds(agg: AggregateRisk): string[] {
+  return evaluateRecentWindowPolicies(agg).ids;
+}
+
+function collectRecentDlpTriggerText(msgs: string[]): string {
+  const threshold = recentDlpThreshold();
+  const parts: string[] = [];
+  const compose = readRecentDlpComposeText().trim();
+  if (compose) parts.push("[输入框] " + compose);
+  for (const msg of msgs) {
+    const d = detectNumericRisk(msg, threshold);
+    if (d.digit_unit_count <= 0 && !d.risk_detected) continue;
+    const t = (msg || "").trim();
+    if (!t) continue;
+    const dup = parts.some((p) => p === t || p.endsWith(t));
+    if (!dup) parts.push(t);
+  }
+  return parts.join("\n").slice(0, 4096);
+}
+
+function buildRecentDlpMetadata(
+  agg: AggregateRisk,
+  actionType: string,
+  store: RecentDlpStore,
+  opts?: {
+    triggerText?: string;
+    locked?: boolean;
+    policyMatch?: RecentWindowPolicyMatch;
+  }
+): RecentDlpMetadata {
   const ctx = store.ctx || {};
   const convHash =
     ctx.conversation_fingerprint_hash ||
     hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
+  const policyMatch = opts?.policyMatch || evaluateRecentWindowPolicies(agg);
+  const snippet = (opts?.triggerText || "").slice(0, 4096);
+  const locked = opts?.locked === true;
   return {
     platform: "whatsapp",
     tenant_id: ctx.tenant_id || "unknown",
@@ -224,10 +454,18 @@ function buildRecentDlpMetadata(agg: AggregateRisk, actionType: string, store: R
     message_count_involved: agg.message_count_involved,
     message_fingerprint_hashes: agg.message_fingerprint_hashes,
     severity: agg.severity,
-    locked: true,
+    locked,
     action_type: actionType,
     reason_code: agg.reason_code,
-    no_chat_text_logged: true,
+    policy_rule_ids: policyMatch.ids,
+    policy_levels: policyMatch.levels.length ? policyMatch.levels : undefined,
+    policy_action: policyMatch.policyAction !== "none" ? policyMatch.policyAction : undefined,
+    policy_counts: { digit_unit_count: agg.digit_unit_count },
+    sensitive_types: agg.risk_types,
+    sensitive_counts: { digit_unit_count: agg.digit_unit_count },
+    risk_hash: agg.risk_hash,
+    trigger_text: snippet || undefined,
+    no_chat_text_logged: !snippet,
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
   };
@@ -338,7 +576,10 @@ function showLockOverlay(agg: AggregateRisk): void {
   title.style.cssText = "font-weight:600;font-size:14px;margin-bottom:4px";
   title.textContent = "🔒 当前会话已被安全锁定";
   const body = document.createElement("div");
-  body.textContent = "最近 10 条消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
+  body.textContent =
+    "最近 " +
+    String(recentDlpWindowSize()) +
+    " 条自己发出的消息中检测到疑似敏感数字序列。为防止手机号、银行卡号、加密地址等敏感信息外泄，已暂停该会话的输入和发送。";
   const meta = document.createElement("div");
   meta.style.cssText = "margin-top:6px;opacity:.85;font-size:12px";
   meta.textContent =
@@ -366,25 +607,48 @@ function isSubsetOf(xs: string[], ys: string[]): boolean {
   return true;
 }
 
+function getWaMessageRowStats(): { count: number } {
+  return { count: listWaOutgoingMessageRows().length };
+}
+
 function isAcknowledgedRisk(agg: AggregateRisk): boolean {
   const store = ensureRecentDlpStore();
   const convKey = currentConversationKey();
-  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) return true;
-  const scopes = store.acknowledgedRiskScopes || [];
-  for (const scope of scopes) {
-    if (scope.conv_key === convKey && isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) {
-      return true;
+  const stats = getWaMessageRowStats();
+
+  const hasEscalatedSinceAck = (scope: { digit_unit_count?: number; bubble_count?: number }): boolean => {
+    const prevDigits = scope.digit_unit_count ?? 0;
+    const prevBubbles = scope.bubble_count ?? 0;
+    if (typeof scope.digit_unit_count === "number" && agg.digit_unit_count > prevDigits) return true;
+    if (stats.count > prevBubbles) {
+      if (agg.risk_detected && agg.digit_unit_count >= prevDigits && prevDigits > 0) return true;
     }
+    return false;
+  };
+
+  for (const scope of store.acknowledgedRiskScopes || []) {
+    if (scope.conv_key !== convKey) continue;
+    if (hasEscalatedSinceAck(scope)) return false;
+    if (isSubsetOf(agg.message_fingerprint_hashes || [], scope.message_fingerprint_hashes || [])) return true;
+  }
+
+  if (store.acknowledgedRisks && store.acknowledgedRisks.indexOf(ackKeyFor(agg.risk_hash)) >= 0) {
+    for (const scope of store.acknowledgedRiskScopes || []) {
+      if (scope.conv_key === convKey && hasEscalatedSinceAck(scope)) return false;
+    }
+    return true;
   }
   return false;
 }
 
-function lockChat(agg: AggregateRisk): void {
+function recentWindowActionType(agg: AggregateRisk, match: RecentWindowPolicyMatch): string {
+  if (match.highestLevel === "LEVEL_3_ALERT_ONLY") return "RECENT_MESSAGE_DLP_ALERT_ONLY";
+  if (match.highestLevel === "LEVEL_2_REPLACE_AND_ALERT") return "RECENT_MESSAGE_DLP_LEVEL2_ALERT";
+  return actionTypeFor(agg);
+}
+
+function applyRecentWindowLock(agg: AggregateRisk, match: RecentWindowPolicyMatch, triggerText: string): void {
   const store = ensureRecentDlpStore();
-  // 若该会话的该风险/风险消息集合已被 Admin 解锁确认 → 不再自动重锁。
-  if (isAcknowledgedRisk(agg)) {
-    return;
-  }
   const wasLocked = store.locked;
   store.locked = true;
   store.lockRiskTypes = agg.risk_types;
@@ -392,19 +656,50 @@ function lockChat(agg: AggregateRisk): void {
   installLockGuards();
   showLockOverlay(agg);
   if (!wasLocked) store.lockCount = (store.lockCount || 0) + 1;
-  // dedup：同 risk_hash 不重复报警
+  recordDlpEvent(
+    store,
+    buildRecentDlpMetadata(agg, recentWindowActionType(agg, match), store, {
+      triggerText,
+      locked: true,
+      policyMatch: match
+    })
+  );
+}
+
+function handleRecentWindowRisk(agg: AggregateRisk, match: RecentWindowPolicyMatch): void {
+  const store = ensureRecentDlpStore();
+  if (isAcknowledgedRisk(agg)) return;
   if (store.lastAlertHash === agg.risk_hash) {
     store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
     return;
   }
   store.lastAlertHash = agg.risk_hash;
-  recordDlpEvent(store, buildRecentDlpMetadata(agg, actionTypeFor(agg), store));
+  const triggerText = collectRecentDlpTriggerText(readRecentMessages());
+  if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
+    applyRecentWindowLock(agg, match, triggerText);
+    return;
+  }
+  // L2/L3：仅报警，不锁定会话
+  recordDlpEvent(
+    store,
+    buildRecentDlpMetadata(agg, recentWindowActionType(agg, match), store, {
+      triggerText,
+      locked: false,
+      policyMatch: match
+    })
+  );
+}
+
+function lockChat(agg: AggregateRisk): void {
+  const match = evaluateRecentWindowPolicies(agg);
+  if (!match.ids.length) return;
+  handleRecentWindowRisk(agg, match);
 }
 
 export function scanRecentWindow(): Record<string, unknown> {
   const store = ensureRecentDlpStore();
   const msgs = readRecentMessages();
-  const agg = aggregateRecentRisk(msgs);
+  const agg = aggregateRecentRisk(msgs, { threshold: recentDlpThreshold(), windowSize: recentDlpWindowSize() });
   store.lastRiskHash = agg.risk_hash;
   store.lastScan = {
     risk_detected: agg.risk_detected,
@@ -412,7 +707,13 @@ export function scanRecentWindow(): Record<string, unknown> {
     digit_unit_count: agg.digit_unit_count,
     message_count_involved: agg.message_count_involved
   };
-  if (agg.risk_detected && store.autoLock) lockChat(agg);
+  const match = evaluateRecentWindowPolicies(agg);
+  let suppressReason = "none";
+  if (match.ids.length && store.autoLock) {
+    if (isAcknowledgedRisk(agg)) suppressReason = "acknowledged_risk";
+    else if (store.lastAlertHash === agg.risk_hash && store.locked) suppressReason = "duplicate_risk_hash";
+    handleRecentWindowRisk(agg, match);
+  }
   return {
     risk_detected: agg.risk_detected,
     risk_types: agg.risk_types,
@@ -422,6 +723,10 @@ export function scanRecentWindow(): Record<string, unknown> {
     locked: store.locked,
     risk_hash: agg.risk_hash,
     reason_code: agg.reason_code,
+    matched_policy_ids: match.ids,
+    matched_policy_levels: match.levels,
+    policy_action: match.policyAction,
+    suppress_reason: suppressReason,
     no_chat_text_logged: true,
     no_sensitive_value_logged: true
   };
@@ -436,7 +741,7 @@ export function scanRecentWindow(): Record<string, unknown> {
 export function unlockChat(opts?: { role?: string }): Record<string, unknown> {
   const store = ensureRecentDlpStore();
   const role = (opts && opts.role) || (store.ctx && store.ctx.role) || "Agent";
-  const reqAgg = aggregateRecentRisk(readRecentMessages());
+  const reqAgg = aggregateRecentRisk(readRecentMessages(), { threshold: recentDlpThreshold(), windowSize: recentDlpWindowSize() });
   recordDlpEvent(store, buildRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCK_REQUESTED", store));
   if (role !== "Admin") {
     return { unlocked: false, reason_code: "role_not_allowed", role, no_chat_text_logged: true };
@@ -449,7 +754,9 @@ export function unlockChat(opts?: { role?: string }): Record<string, unknown> {
     if (!store.acknowledgedRiskScopes) store.acknowledgedRiskScopes = [];
     store.acknowledgedRiskScopes.push({
       conv_key: currentConversationKey(),
-      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || []
+      message_fingerprint_hashes: reqAgg.message_fingerprint_hashes || [],
+      digit_unit_count: reqAgg.digit_unit_count,
+      bubble_count: getWaMessageRowStats().count
     });
     if (store.acknowledgedRiskScopes.length > 100) store.acknowledgedRiskScopes.shift();
   }
@@ -474,7 +781,22 @@ export function restoreRemoteSessionLock(): Record<string, unknown> {
   store.locked = true;
   store.lockReason = store.lockReason || "remote_session_lock";
   installLockGuards();
-  hideLockOverlay();
+  const types = store.lockRiskTypes && store.lockRiskTypes.length ? store.lockRiskTypes : store.lastScan?.risk_types || [];
+  showLockOverlay({
+    risk_detected: true,
+    risk_types: types,
+    digit_unit_count: store.lastScan?.digit_unit_count || 0,
+    arabic_digit_count: 0,
+    english_digit_word_count: 0,
+    mixed_digit_count: 0,
+    max_cluster_digits: 0,
+    message_count_involved: store.lastScan?.message_count_involved || 0,
+    message_fingerprint_hashes: [],
+    recent_window_size: recentDlpWindowSize(),
+    severity: "high",
+    risk_hash: store.lastRiskHash || "remote_session_lock",
+    reason_code: store.lockReason || "remote_session_lock"
+  });
   return { restored: true, locked: true, no_chat_text_logged: true };
 }
 
@@ -483,8 +805,9 @@ export function startRecentDlpObserver(): boolean {
   const store = ensureRecentDlpStore();
   if (store.observer) return true;
   if (typeof MutationObserver === "undefined") return false;
-  const main = document.querySelector("#main") || document.body;
-  if (!main) return false;
+  // 挂 body：#main 在未打开会话时不存在，切会话也可能重建。只挂 #main 会漏扫。
+  const root = document.body || document.querySelector("#main");
+  if (!root) return false;
   const obs = new MutationObserver((): void => {
     if (store.observerTimer) return; // debounce
     store.observerTimer = setTimeout(() => {
@@ -496,7 +819,7 @@ export function startRecentDlpObserver(): boolean {
       }
     }, 250);
   });
-  obs.observe(main, { childList: true, subtree: true, characterData: true });
+  obs.observe(root, { childList: true, subtree: true, characterData: true });
   store.observer = obs;
   return true;
 }
@@ -522,10 +845,15 @@ export function stopRecentDlpObserver(): void {
 }
 
 /* ----------------------- 安装 / 卸载 / 状态 / 诊断 ----------------------- */
-export function installRecentDlp(opts?: { autoLock?: boolean; ctx?: RecentDlpCtx }): Record<string, unknown> {
+export function installRecentDlp(opts?: RecentDlpInstallOpts): Record<string, unknown> {
   const store = ensureRecentDlpStore();
   store.autoLock = !opts || opts.autoLock !== false;
   store.ctx = (opts && opts.ctx) || store.ctx || {};
+  store.dlpThreshold =
+    typeof opts?.threshold === "number" && opts.threshold > 0 ? opts.threshold : RECENT_DLP_THRESHOLD;
+  store.dlpWindowSize =
+    typeof opts?.windowSize === "number" && opts.windowSize > 0 ? opts.windowSize : RECENT_WINDOW_SIZE;
+  store.recentPolicies = Array.isArray(opts?.recentPolicies) ? opts.recentPolicies.slice() : [];
   store.enabled = true;
   store.installed = true;
   startRecentDlpObserver();
@@ -554,7 +882,9 @@ export function getRecentDlpStatus(): Record<string, unknown> {
     auto_lock: !!store.autoLock,
     lock_risk_types: store.lockRiskTypes || [],
     lock_reason: store.lockReason || null,
-    recent_window_size: RECENT_WINDOW_SIZE,
+    recent_window_size: recentDlpWindowSize(),
+    dlp_threshold: recentDlpThreshold(),
+    recent_policy_count: (store.recentPolicies || []).length,
     lock_count: store.lockCount || 0,
     alert_count: store.alertCount || 0,
     dedup_skipped_count: store.dedupSkippedCount || 0,
@@ -575,20 +905,22 @@ export function getRecentDlpStatus(): Record<string, unknown> {
 
 export function getRecentDlpDiagnostics(): Record<string, unknown> {
   const store = ensureRecentDlpStore();
-  let rows = 0;
-  try {
-    rows = document.querySelectorAll('#main [data-testid="msg-container"]').length;
-    if (!rows) rows = document.querySelectorAll('#main div[role="row"]').length;
-    if (!rows) rows = document.querySelectorAll("#main .message-in, #main .message-out").length;
-  } catch {
-    rows = 0;
-  }
+  const allRows = listWaMessageRows();
+  const outgoingRows = listWaOutgoingMessageRows();
   // 读到的「正文消息」条数与每条单位数（无原文）——用于核对是否在读对话内容而非时间戳。
   const msgs = readRecentMessages();
   const perMsgUnits = msgs.map((m) => detectNumericRisk(m).digit_unit_count);
+  let mainPresent = false;
+  try {
+    mainPresent = !!document.querySelector("#main");
+  } catch {
+    mainPresent = false;
+  }
   return {
     ...getRecentDlpStatus(),
-    message_rows_found: rows,
+    main_present: mainPresent,
+    message_rows_found: allRows.length,
+    outgoing_rows_found: outgoingRows.length,
     recent_messages_read: msgs.length,
     per_message_digit_units: perMsgUnits,
     acknowledged_risk_count: (store.acknowledgedRisks || []).length + (store.acknowledgedRiskScopes || []).length,
@@ -610,15 +942,33 @@ function buildRecentDlpDefs(): string {
     "var SEND_BLOCK_SELECTORS=" + JSON.stringify(SEND_BLOCK_SELECTORS) + ";",
     "var detectNumericRisk=" + detectNumericRisk.toString() + ";",
     "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
+    "var stripRecentDlpTimeNoise=" + stripRecentDlpTimeNoise.toString() + ";",
     "var ensureRecentDlpStore=" + ensureRecentDlpStore.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
+    "var listWaMessageRows=" + listWaMessageRows.toString() + ";",
+    "var readWaBubbleDataId=" + readWaBubbleDataId.toString() + ";",
+    "var isWaOutgoingMessage=" + isWaOutgoingMessage.toString() + ";",
+    "var listWaOutgoingMessageRows=" + listWaOutgoingMessageRows.toString() + ";",
     "var currentConversationKey=" + currentConversationKey.toString() + ";",
     "var ackKeyFor=" + ackKeyFor.toString() + ";",
     "var isSubsetOf=" + isSubsetOf.toString() + ";",
+    "var getWaMessageRowStats=" + getWaMessageRowStats.toString() + ";",
     "var isAcknowledgedRisk=" + isAcknowledgedRisk.toString() + ";",
     "var readRecentMessages=" + readRecentMessages.toString() + ";",
     "var riskTypeLabels=" + riskTypeLabels.toString() + ";",
     "var actionTypeFor=" + actionTypeFor.toString() + ";",
+    "var RECENT_POLICY_LEVEL_RANK=" + JSON.stringify(RECENT_POLICY_LEVEL_RANK) + ";",
+    "var normalizeRecentPolicyLevel=" + normalizeRecentPolicyLevel.toString() + ";",
+    "var policyActionForLevel=" + policyActionForLevel.toString() + ";",
+    "var evaluateRecentWindowPolicies=" + evaluateRecentWindowPolicies.toString() + ";",
+    "var matchRecentWindowPolicyIds=" + matchRecentWindowPolicyIds.toString() + ";",
+    "var recentWindowActionType=" + recentWindowActionType.toString() + ";",
+    "var handleRecentWindowRisk=" + handleRecentWindowRisk.toString() + ";",
+    "var applyRecentWindowLock=" + applyRecentWindowLock.toString() + ";",
+    "var readRecentDlpComposeText=" + readRecentDlpComposeText.toString() + ";",
+    "var collectRecentDlpTriggerText=" + collectRecentDlpTriggerText.toString() + ";",
+    "var recentDlpThreshold=" + recentDlpThreshold.toString() + ";",
+    "var recentDlpWindowSize=" + recentDlpWindowSize.toString() + ";",
     "var buildRecentDlpMetadata=" + buildRecentDlpMetadata.toString() + ";",
     "var recordDlpEvent=" + recordDlpEvent.toString() + ";",
     "var drainRecentDlpEvents=" + drainRecentDlpEvents.toString() + ";",
@@ -638,13 +988,13 @@ function buildRecentDlpDefs(): string {
     "var getRecentDlpStatus=" + getRecentDlpStatus.toString() + ";",
     "var getRecentDlpDiagnostics=" + getRecentDlpDiagnostics.toString() + ";",
     // CommonJS exports / namespace 别名
-    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};",
+    "var exports={ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE,stripRecentDlpTimeNoise:stripRecentDlpTimeNoise};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};",
-    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};"
+    "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,stripRecentDlpTimeNoise:stripRecentDlpTimeNoise,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};"
   ].join("\n");
 }
 
-export function buildRecentDlpEnableInjection(opts?: { autoLock?: boolean; ctx?: RecentDlpCtx }): string {
+export function buildRecentDlpEnableInjection(opts?: RecentDlpInstallOpts): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn installRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
 }
 export function buildRecentDlpDisableInjection(): string {

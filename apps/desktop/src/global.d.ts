@@ -745,6 +745,7 @@ declare global {
             backend_locked?: boolean;
           }) => void
         ): () => void;
+        onForceLogout(cb: (p: { reason?: string }) => void): () => void;
       };
     };
   }

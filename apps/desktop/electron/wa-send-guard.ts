@@ -69,13 +69,14 @@ export interface SendGuardMetadata {
   sent_to_platform: boolean | string;
   sent_payload_safe: boolean;
   original_sent_to_platform: false;
-  no_chat_text_logged: true;
+  no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   policy_rule_ids?: string[];
   policy_levels?: string[];
   policy_action?: string;
   policy_counts?: Record<string, number>;
   risk_hash?: string;
+  trigger_text?: string;
   timestamp: string;
 }
 
@@ -97,12 +98,15 @@ export interface SendGuardPolicyRule {
     keywords?: string[];
     regex?: string;
     sensitive_types?: string[];
+    digit_unit_threshold?: number;
+    recent_window_size?: number;
   };
   actions?: string[];
   placeholder?: string;
   applies_to_roles?: string[];
   applies_to_platforms?: string[];
   scan_direction?: string;
+  recent_window_size?: number;
 }
 
 interface SendGuardPolicyEval {
@@ -641,7 +645,8 @@ export function triggerSafePlaceholderSend(
 export function buildSendGuardMetadata(
   det: OutboundDetection,
   outcome: SendGuardOutcome,
-  store: SendGuardStore
+  store: SendGuardStore,
+  triggerText?: string
 ): SendGuardMetadata {
   const ctx = store.ctx || {};
   const sensitiveTypes: string[] = [];
@@ -653,6 +658,7 @@ export function buildSendGuardMetadata(
   const convHash =
     ctx.conversation_fingerprint_hash ||
     hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
+  const snippet = (triggerText ?? readComposeText(getComposeEl()).trim()).slice(0, 4096);
   return {
     platform: "whatsapp",
     user_id: ctx.user_id || "unknown",
@@ -671,7 +677,8 @@ export function buildSendGuardMetadata(
     sent_to_platform: outcome.sent_to_platform,
     sent_payload_safe: outcome.sent_payload_safe,
     original_sent_to_platform: false,
-    no_chat_text_logged: true,
+    trigger_text: snippet || undefined,
+    no_chat_text_logged: !snippet,
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
   };
@@ -901,7 +908,8 @@ function evaluateSendGuardPolicies(text: string, direction: string, store: SendG
 function buildSendGuardPolicyMetadata(
   policy: SendGuardPolicyEval,
   outcome: SendGuardOutcome,
-  store: SendGuardStore
+  store: SendGuardStore,
+  triggerText?: string
 ): SendGuardMetadata {
   const det: OutboundDetection = {
     hits: policy.sensitive_types.map((type) => ({
@@ -916,7 +924,7 @@ function buildSendGuardPolicyMetadata(
     attempted_message_hash: policy.message_hash
   };
   return {
-    ...buildSendGuardMetadata(det, outcome, store),
+    ...buildSendGuardMetadata(det, outcome, store, triggerText),
     policy_rule_ids: policy.matched_policy_ids.slice(),
     policy_levels: policy.levels.slice(),
     policy_action: policy.action,
@@ -930,7 +938,8 @@ function recordSendGuardPolicyEvent(
   store: SendGuardStore,
   policy: SendGuardPolicyEval,
   outcome: SendGuardOutcome,
-  dedup: boolean
+  dedup: boolean,
+  triggerText?: string
 ): boolean {
   const key = policy.risk_hash + "|" + policy.message_hash + "|" + outcome.action_type;
   if (dedup) {
@@ -939,7 +948,7 @@ function recordSendGuardPolicyEvent(
     store.policyEventDedup.push(key);
     if (store.policyEventDedup.length > 100) store.policyEventDedup.shift();
   }
-  recordSendGuardEvent(store, buildSendGuardPolicyMetadata(policy, outcome, store));
+  recordSendGuardEvent(store, buildSendGuardPolicyMetadata(policy, outcome, store, triggerText));
   store.policyAlertCount = (store.policyAlertCount || 0) + 1;
   return true;
 }
@@ -990,7 +999,7 @@ function updatePolicyLockOverlay(store: SendGuardStore): void {
   }
 }
 
-function activatePolicyLock(store: SendGuardStore, policy: SendGuardPolicyEval): void {
+function activatePolicyLock(store: SendGuardStore, policy: SendGuardPolicyEval, triggerText?: string): void {
   if (!store.policyLocked) store.policyLockCount = (store.policyLockCount || 0) + 1;
   store.policyLocked = true;
   store.policyLockReason = policy.reason_code;
@@ -1001,7 +1010,8 @@ function activatePolicyLock(store: SendGuardStore, policy: SendGuardPolicyEval):
     store,
     policy,
     { action_type: "DLP_POLICY_LEVEL1_LOCKED", sent_to_platform: false, sent_payload_safe: true, reason_code: policy.reason_code },
-    true
+    true,
+    triggerText
   );
   updatePolicyLockOverlay(store);
 }
@@ -1524,7 +1534,7 @@ export function markOutboundTranslationFailed(requestHash?: string, reason = "pr
 }
 
 /* ----------------------- 占位符发送结算（含真机延迟兜底重试） ----------------------- */
-function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, composeEl: Element, replaced: boolean): void {
+function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, composeEl: Element, replaced: boolean, triggerText?: string): void {
   if (!replaced) {
     enqueueNativeReplacementRequest(store, "replace_and_send_placeholder", "replace_failed_native_requested");
     store.blockedNoSendCount = (store.blockedNoSendCount || 0) + 1;
@@ -1533,7 +1543,8 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
       buildSendGuardMetadata(
         det,
         { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: "replace_failed" },
-        store
+        store,
+        triggerText
       )
     );
     return;
@@ -1545,7 +1556,8 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
       buildSendGuardMetadata(
         det,
         { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: "auto_send_disabled" },
-        store
+        store,
+        triggerText
       )
     );
     return;
@@ -1562,7 +1574,8 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
           sent_payload_safe: true,
           reason_code: deferred ? "replaced_and_sent_placeholder_deferred" : "replaced_and_sent_placeholder"
         },
-        store
+        store,
+        triggerText
       )
     );
   };
@@ -1574,7 +1587,8 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
       buildSendGuardMetadata(
         det,
         { action_type: "SEND_GUARD_BLOCKED_NO_SEND", sent_to_platform: false, sent_payload_safe: true, reason_code: reason },
-        store
+        store,
+        triggerText
       )
     );
   };
@@ -1872,7 +1886,8 @@ export function handleSendAttempt(e: Event): void {
         store,
         policy,
         { action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY", sent_to_platform: "passthrough", sent_payload_safe: true, reason_code: policy.reason_code },
-        false
+        false,
+        text
       );
       const builtinAfterL3 = detectOutboundSensitiveTypes(text);
       if (!builtinAfterL3.anyHit) {
@@ -1899,7 +1914,7 @@ export function handleSendAttempt(e: Event): void {
       store.lastBlockedAt = new Date().toISOString();
       trace.blocked = true;
       if (policy.action === "lock_chat") {
-        activatePolicyLock(store, policy);
+        activatePolicyLock(store, policy, text);
         trace.outcome = "policy_level1_locked";
         pushTrace(store, trace);
         return;
@@ -1928,7 +1943,8 @@ export function handleSendAttempt(e: Event): void {
           sent_payload_safe: true,
           reason_code: reasonCode
         },
-        false
+        false,
+        text
       );
       return;
     }
@@ -2001,7 +2017,7 @@ export function handleSendAttempt(e: Event): void {
   if (replaced) {
     trace.outcome = "blocked_and_replaced";
     pushTrace(store, trace);
-    finalizeSendOutcome(store, det, composeEl, true);
+    finalizeSendOutcome(store, det, composeEl, true, text);
     return;
   }
   // 同步替换未达「只剩占位符」（Lexical 可能在 keydown 分发中重置选区）→ 脱离当前事件分发，下一 tick 重试。
@@ -2019,19 +2035,19 @@ export function handleSendAttempt(e: Event): void {
         replaced_to_placeholder: composeIsPlaceholderOnly(composeEl),
         outcome: ok ? "deferred_replaced" : "deferred_replace_failed"
       });
-      finalizeSendOutcome(store, det, composeEl, ok);
+      finalizeSendOutcome(store, det, composeEl, ok, text);
       return;
     }
     try {
       store.retryTimer = setTimeout(retryReplace, 50);
     } catch {
-      finalizeSendOutcome(store, det, composeEl, false);
+      finalizeSendOutcome(store, det, composeEl, false, text);
     }
   };
   try {
     store.retryTimer = setTimeout(retryReplace, 0);
   } catch {
-    finalizeSendOutcome(store, det, composeEl, replaced);
+    finalizeSendOutcome(store, det, composeEl, replaced, text);
   }
 }
 
@@ -2152,7 +2168,8 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
         sent_payload_safe: true,
         reason_code: ok ? source + "_policy_sanitized_to_placeholder" : source + "_policy_sanitize_failed"
       },
-      true
+      true,
+      text
     );
     pushTrace(store, {
       t: new Date().toISOString(),
@@ -2214,7 +2231,8 @@ function sanitizeComposer(store: SendGuardStore, el: Element | null, source: str
         sent_payload_safe: true,
         reason_code: ok ? source + "_sanitized_to_placeholder" : source + "_sanitize_failed"
       },
-      store
+      store,
+      text
     )
   );
   pushTrace(store, {

@@ -377,6 +377,11 @@ const dlp = {
     const handler = (_e: unknown, st: Record<string, unknown>) => cb(st || {});
     ipcRenderer.on("hx:dlp:session-lock-changed", handler);
     return () => ipcRenderer.removeListener("hx:dlp:session-lock-changed", handler);
+  },
+  onForceLogout: (cb: (p: { reason?: string }) => void) => {
+    const handler = (_e: unknown, p: { reason?: string }) => cb(p || {});
+    ipcRenderer.on("hx:dlp:force-logout", handler);
+    return () => ipcRenderer.removeListener("hx:dlp:force-logout", handler);
   }
 };
 
