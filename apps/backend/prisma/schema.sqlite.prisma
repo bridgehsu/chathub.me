@@ -875,6 +875,7 @@ model MonitorDevice {
   appControlVersion String? @map("app_control_version")
   appControlRuleCount Int? @map("app_control_rule_count")
   appControlAppliedAt DateTime? @map("app_control_applied_at")
+  appControlEngine String? @map("app_control_engine")
   appControlError String? @map("app_control_error")
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")

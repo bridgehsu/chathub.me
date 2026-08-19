@@ -156,6 +156,7 @@ export const createAppControlService = (prisma: PrismaClient = getPrisma()) => (
     version: string;
     status: "success" | "failed";
     ruleCount: number;
+    engine?: "applocker" | "ntfs";
     lastError?: string;
   }) => {
     const device = await prisma.monitorDevice.findUnique({ where: { id: input.deviceId } });
@@ -168,6 +169,7 @@ export const createAppControlService = (prisma: PrismaClient = getPrisma()) => (
         appControlVersion: input.version,
         appControlRuleCount: input.ruleCount,
         appControlAppliedAt: new Date(),
+        appControlEngine: input.status === "failed" ? null : (input.engine ?? null),
         appControlError: input.status === "failed" ? (input.lastError ?? "apply_failed") : null
       }
     });

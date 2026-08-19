@@ -25,8 +25,10 @@ import { MonitorFilterPanel } from "../../../components/MonitorFilterPanel";
 import { MonitorTablePanel } from "../../../components/MonitorTablePanel";
 import { useAsync } from "../../../hooks/useAsync";
 
+const newRuleId = () =>
+  globalThis.crypto?.randomUUID?.() ?? `rule-${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`;
 const emptyRule = (): MonitorAppControlRule => ({
-  id: crypto.randomUUID(),
+  id: newRuleId(),
   action: "block",
   rule_type: "exe",
   publisher: "",
@@ -54,7 +56,7 @@ export function AppControlPoliciesPage() {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [rule, setRule] = useState<MonitorAppControlRule>(emptyRule());
+  const [rule, setRule] = useState<MonitorAppControlRule>(emptyRule);
   function reset() {
     setName("");
     setDescription("");
@@ -264,7 +266,7 @@ export function AppControlPoliciesPage() {
             emptyDescription={
               query.keyword || query.status
                 ? "请调整策略名称或状态查询条件。"
-                : "新建一条拦截规则后，Windows Agent 会禁止用户启动匹配的软件。"
+                : "新建一条拦截规则后，Windows Agent 会禁止用户启动匹配的软件。家庭版请填写 exe 完整路径。"
             }
           >
             {() => <Table columns={columns} rows={filteredPolicies} rowKey={(p) => p.id} />}
@@ -308,7 +310,7 @@ export function AppControlPoliciesPage() {
               />
             </div>
             <Input
-              label="发布者"
+              label="发布者（家庭版不支持，请改填路径）"
               value={rule.publisher ?? ""}
               placeholder="例如 O=Acme Corp, L=Shanghai, S=Shanghai, C=CN"
               onChange={(e) => setRule((value) => ({ ...value, publisher: e.target.value }))}
@@ -328,11 +330,11 @@ export function AppControlPoliciesPage() {
             <Input
               label="文件路径"
               value={rule.path ?? ""}
-              placeholder="未填发布者时必填，例如 C:\\Users\\*\\Downloads\\tool.exe"
+              placeholder="家庭版必填完整路径，例如 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
               onChange={(e) => setRule((value) => ({ ...value, path: e.target.value }))}
             />
             <div className="hx-page-sub">
-              仅拦截软件启动，不拦截下载。发布者优先于路径。macOS / Linux 终端会上报不支持。
+              仅拦截软件启动，不拦截网页。专业版用 AppLocker（发布者优先）；家庭版只能填本地完整路径，不支持发布者和通配符。
             </div>
           </div>
         </Modal>

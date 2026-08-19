@@ -86,12 +86,23 @@ export function DeviceTable({
             </span>
           );
         if (device.app_control_version) {
-          const title = device.app_control_applied_at
-            ? `生效于 ${formatDate(device.app_control_applied_at)}`
-            : undefined;
+          const engineLabel =
+            device.app_control_engine === "ntfs"
+              ? "路径拦截已生效"
+              : device.app_control_engine === "applocker"
+                ? "AppLocker 已生效"
+                : "已生效";
+          const title = [
+            device.app_control_engine === "ntfs" ? "家庭版或 AppLocker 不可用时使用 NTFS 拒绝执行" : undefined,
+            device.app_control_applied_at ? `生效于 ${formatDate(device.app_control_applied_at)}` : undefined,
+          ]
+            .filter(Boolean)
+            .join("；");
           return (
-            <span title={title}>
-              <Badge tone="success">已生效 {device.app_control_rule_count ?? 0} 条</Badge>
+            <span title={title || undefined}>
+              <Badge tone="success">
+                {engineLabel} {device.app_control_rule_count ?? 0} 条
+              </Badge>
             </span>
           );
         }

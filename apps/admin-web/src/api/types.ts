@@ -102,6 +102,7 @@ export interface MonitorDevice {
   app_control_version: string | null;
   app_control_rule_count: number | null;
   app_control_applied_at: string | null;
+  app_control_engine: "applocker" | "ntfs" | string | null;
   app_control_error: string | null;
 }
 export interface MonitorSoftware {

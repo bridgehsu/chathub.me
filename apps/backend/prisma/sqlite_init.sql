@@ -685,6 +685,7 @@ CREATE TABLE "monitor_devices" (
     "app_control_version" TEXT,
     "app_control_rule_count" INTEGER,
     "app_control_applied_at" DATETIME,
+    "app_control_engine" TEXT,
     "app_control_error" TEXT
 );
 

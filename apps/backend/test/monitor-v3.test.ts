@@ -219,7 +219,8 @@ describe("monitor v3 platform loop", () => {
         device_id: windowsDeviceId,
         version: okPull.json().data.version,
         status: "success",
-        rule_count: 1
+        rule_count: 1,
+        engine: "ntfs"
       }
     });
     expect(status.statusCode).toBe(200);
@@ -229,9 +230,14 @@ describe("monitor v3 platform loop", () => {
       url: "/monitor/devices",
       headers: auth(tok.admin)
     });
-    const win = (devices.json().data as Array<{ id: string; app_control_rule_count: number | null }>).find(
-      (row) => row.id === windowsDeviceId
-    );
+    const win = (
+      devices.json().data as Array<{
+        id: string;
+        app_control_rule_count: number | null;
+        app_control_engine: string | null;
+      }>
+    ).find((row) => row.id === windowsDeviceId);
     expect(win?.app_control_rule_count).toBe(1);
+    expect(win?.app_control_engine).toBe("ntfs");
   });
 });

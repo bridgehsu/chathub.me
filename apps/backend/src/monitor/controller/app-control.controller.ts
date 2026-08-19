@@ -40,6 +40,7 @@ const statusSchema = z
     version: z.string().max(128),
     status: z.enum(["success", "failed"]),
     rule_count: z.number().int().min(0).max(100_000),
+    engine: z.enum(["applocker", "ntfs"]).optional(),
     last_error: z.string().max(2000).optional()
   })
   .strict();
@@ -101,6 +102,7 @@ export const createAppControlController = (service: Service) => ({
       version: body.version,
       status: body.status,
       ruleCount: body.rule_count,
+      engine: body.engine,
       lastError: body.last_error
     });
     if (!saved)
