@@ -704,6 +704,18 @@ CREATE TABLE "monitor_app_control_policies" (
 );
 
 -- CreateTable
+CREATE TABLE "monitor_device_whitelist" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "device_id" TEXT NOT NULL,
+    "software_id" TEXT,
+    "name" TEXT NOT NULL,
+    "path" TEXT NOT NULL,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "monitor_device_whitelist_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "monitor_commands" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -727,8 +739,22 @@ CREATE TABLE "monitor_software" (
     "publisher" TEXT,
     "source" TEXT,
     "process_ids" TEXT NOT NULL DEFAULT '[]',
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" DATETIME NOT NULL,
     CONSTRAINT "monitor_software_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
+CREATE TABLE "monitor_files" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "device_id" TEXT NOT NULL,
+    "path" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "kind" TEXT NOT NULL,
+    "size" BIGINT NOT NULL DEFAULT 0,
+    "modified_at" DATETIME,
+    "updated_at" DATETIME NOT NULL,
+    CONSTRAINT "monitor_files_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "monitor_devices" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -803,7 +829,7 @@ CREATE TABLE "media_files" (
 
 -- CreateTable
 CREATE TABLE "partition_snapshot_files" (
-    "id" TEXT NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    "id" TEXT NOT NULL PRIMARY KEY,
     "partition_random_key" TEXT NOT NULL,
     "file_url" TEXT NOT NULL,
     "platform" TEXT NOT NULL DEFAULT 'wa',
@@ -1238,6 +1264,12 @@ CREATE INDEX "ix_monitor_app_control_policy_tenant_enabled" ON "monitor_app_cont
 CREATE UNIQUE INDEX "uq_monitor_app_control_policy_name" ON "monitor_app_control_policies"("tenant_id", "name");
 
 -- CreateIndex
+CREATE INDEX "ix_monitor_device_whitelist_device" ON "monitor_device_whitelist"("device_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_monitor_device_whitelist_path" ON "monitor_device_whitelist"("device_id", "path");
+
+-- CreateIndex
 CREATE INDEX "ix_monitor_command_tenant_created" ON "monitor_commands"("tenant_id", "created_at");
 
 -- CreateIndex
@@ -1245,6 +1277,15 @@ CREATE INDEX "ix_monitor_command_device_status" ON "monitor_commands"("device_id
 
 -- CreateIndex
 CREATE INDEX "ix_monitor_software_device_name" ON "monitor_software"("device_id", "name");
+
+-- CreateIndex
+CREATE INDEX "ix_monitor_software_device_created" ON "monitor_software"("device_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "ix_monitor_file_device_kind" ON "monitor_files"("device_id", "kind");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_monitor_file_device_path" ON "monitor_files"("device_id", "path");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "uq_activity_event_id" ON "device_activity_events"("event_id");

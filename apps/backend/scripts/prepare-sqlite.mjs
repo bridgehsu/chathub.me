@@ -33,6 +33,7 @@ if (swapped === source) {
 }
 swapped = swapped
   .replace(/\s+@db\.\w+(?:\([^)]*\))?/g, "")
+  .replace(/@default\(dbgenerated\("gen_random_uuid\(\)"\)\)/g, "@default(cuid())")
   .replace(/(\s+)\bDecimal(\??)/g, "$1Float$2")
   .replace(/(\s+)\bJson(\??)/g, "$1String$2")
   // PG 的 BIGSERIAL 主键在 SQLite 必须降级为 Int：SQLite 只有恰好声明为

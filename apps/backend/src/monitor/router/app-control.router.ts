@@ -26,9 +26,6 @@ export const registerAppControlRoutes = async (app: FastifyInstance): Promise<vo
     { preHandler: [requireAuth, requirePermission("MONITOR_APP_CONTROL_WRITE")] },
     controller.remove
   );
-  app.get<{ Querystring: { device_id?: string } }>(
-    "/monitor/agent/application-control",
-    controller.getAgentPolicy
-  );
+  // Agent 策略拉取改由 whitelist.router 提供（全局 ∪ 本机）。
   app.post("/monitor/agent/application-control/status", controller.saveAgentStatus);
 };

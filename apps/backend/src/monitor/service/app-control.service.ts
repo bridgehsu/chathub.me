@@ -142,12 +142,17 @@ export const createAppControlService = (prisma: PrismaClient = getPrisma()) => (
       orderBy: { updatedAt: "asc" }
     });
     const versions = policies.map((policy) => policy.version);
+    const rules = policies.flatMap((policy) => JSON.parse(policy.rulesJson) as Array<{ action?: string }>);
+    const hasAllow = rules.some((rule) => rule.action === "allow");
+    const hasBlock = rules.some((rule) => rule.action === "block");
+    const mode = hasAllow && !hasBlock ? "whitelist" : "blacklist";
     return {
       authorized: true as const,
       version: versions.length
         ? createHash("sha256").update(versions.join(":")).digest("hex")
         : "empty",
-      rules: policies.flatMap((policy) => JSON.parse(policy.rulesJson) as unknown[])
+      mode,
+      rules
     };
   },
   saveAgentStatus: async (input: {

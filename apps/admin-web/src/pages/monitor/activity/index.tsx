@@ -221,7 +221,6 @@ export function MonitorActivityPage() {
     { key: "focus_count", header: "切换次数" },
   ];
   const total = activity.data?.total ?? 0;
-  const hasNext = page * PAGE_SIZE < total;
   const deviceOptions = [
     { value: "", label: "请选择终端" },
     ...(devices.data?.data ?? []).map((device) => ({ value: device.id, label: device.name })),
@@ -344,12 +343,11 @@ export function MonitorActivityPage() {
                       <>
                         <Table columns={eventColumns} rows={data.data} rowKey={(row) => row.id} />
                         <Pagination
-                          currentPage={page}
-                          totalLabel={total}
-                          hasPrevious={page > 1}
-                          hasNext={hasNext}
-                          onPrevious={() => setPage((value) => value - 1)}
-                          onNext={() => setPage((value) => value + 1)}
+                          current={page}
+                          total={total}
+                          pageSize={PAGE_SIZE}
+                          showSizeChanger={false}
+                          onChange={(nextPage) => setPage(nextPage)}
                         />
                       </>
                     )}
@@ -384,12 +382,11 @@ export function MonitorActivityPage() {
                           rowKey={(row) => row.app_name}
                         />
                         <Pagination
-                          currentPage={usagePage}
-                          totalLabel={data.total}
-                          hasPrevious={usagePage > 1}
-                          hasNext={usagePage * 20 < data.total}
-                          onPrevious={() => setUsagePage((value) => value - 1)}
-                          onNext={() => setUsagePage((value) => value + 1)}
+                          current={usagePage}
+                          total={data.total}
+                          pageSize={20}
+                          showSizeChanger={false}
+                          onChange={(nextPage) => setUsagePage(nextPage)}
                         />
                       </>
                     )}

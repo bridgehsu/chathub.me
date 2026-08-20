@@ -113,12 +113,22 @@ export interface MonitorSoftware {
   publisher: string | null;
   source: string | null;
   process_ids: number[];
+  created_at?: string;
+  updated_at: string;
+}
+export interface MonitorFile {
+  id: string;
+  path: string;
+  name: string;
+  kind: "file" | "dir" | string;
+  size: number;
+  modified_at: string | null;
   updated_at: string;
 }
 export interface MonitorCommand {
   id: string;
   device_id: string;
-  type: "delete_paths" | "unsupported";
+  type: "delete_paths" | "scan_software" | "scan_files" | "unsupported";
   paths: string[];
   status: "pending" | "running" | "success" | "failed";
   output: string | null;
@@ -148,7 +158,7 @@ export interface MonitorAppUsage {
 export type MonitorAppControlRuleType = "exe" | "msi" | "script";
 export interface MonitorAppControlRule {
   id: string;
-  action: "block";
+  action: "block" | "allow";
   rule_type: MonitorAppControlRuleType;
   publisher?: string;
   product_name?: string;

@@ -666,12 +666,11 @@ export function DlpPoliciesPage() {
                     <>
                       <Table columns={lockCols} rows={page.data} rowKey={(r) => r.id} />
                       <Pagination
-                        currentPage={lockPage}
-                        totalLabel={page.pagination.filtered_total}
-                        hasPrevious={lockPage > 1}
-                        hasNext={lockPage * PAGE_SIZE < page.pagination.filtered_total}
-                        onPrevious={() => setLockPage((p) => Math.max(1, p - 1))}
-                        onNext={() => setLockPage((p) => p + 1)}
+                        current={lockPage}
+                        total={page.pagination.filtered_total}
+                        pageSize={PAGE_SIZE}
+                        showSizeChanger={false}
+                        onChange={(nextPage) => setLockPage(nextPage)}
                       />
                     </>
                   )}
@@ -711,12 +710,11 @@ export function DlpPoliciesPage() {
                     <>
                       <Table columns={alertCols} rows={page.data} rowKey={(r) => r.id} />
                       <Pagination
-                        currentPage={alertPage}
-                        totalLabel={page.pagination.filtered_total}
-                        hasPrevious={alertPage > 1}
-                        hasNext={alertPage * PAGE_SIZE < page.pagination.filtered_total}
-                        onPrevious={() => setAlertPage((p) => Math.max(1, p - 1))}
-                        onNext={() => setAlertPage((p) => p + 1)}
+                        current={alertPage}
+                        total={page.pagination.filtered_total}
+                        pageSize={PAGE_SIZE}
+                        showSizeChanger={false}
+                        onChange={(nextPage) => setAlertPage(nextPage)}
                       />
                     </>
                   )}

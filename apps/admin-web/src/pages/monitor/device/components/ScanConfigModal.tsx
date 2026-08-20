@@ -82,7 +82,7 @@ export function ScanConfigModal({ open, value, onChange, onClose, onSave }: Scan
   return (
     <Modal
       open={open}
-      title="扫描目录配置"
+      title="软件默认扫描路径"
       onClose={onClose}
       onOk={onSave}
       okText="保存"

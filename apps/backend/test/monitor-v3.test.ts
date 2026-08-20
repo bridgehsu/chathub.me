@@ -240,4 +240,209 @@ describe("monitor v3 platform loop", () => {
     expect(win?.app_control_rule_count).toBe(1);
     expect(win?.app_control_engine).toBe("ntfs");
   });
+
+  it("marks a device offline when last_seen_at is older than the heartbeat grace window", async () => {
+    const { MONITOR_DEVICE_OFFLINE_AFTER_MS } = await import(
+      "../src/monitor/service/device.service.js"
+    );
+    await prisma.monitorDevice.update({
+      where: { id: deviceId },
+      data: {
+        status: "online",
+        lastSeenAt: new Date(Date.now() - MONITOR_DEVICE_OFFLINE_AFTER_MS - 1_000)
+      }
+    });
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/monitor/devices",
+      headers: auth(tok.admin)
+    });
+    expect(listed.statusCode).toBe(200);
+    const mac = (
+      listed.json().data as Array<{ id: string; status: string }>
+    ).find((row) => row.id === deviceId);
+    expect(mac?.status).toBe("offline");
+
+    const onlineOnly = await app.inject({
+      method: "GET",
+      url: "/monitor/devices?status=online",
+      headers: auth(tok.admin)
+    });
+    expect(
+      (onlineOnly.json().data as Array<{ id: string }>).some((row) => row.id === deviceId)
+    ).toBe(false);
+
+    const stored = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
+    expect(stored?.status).toBe("offline");
+  });
+
+  it("ingests file inventory, registers exe as software, and scans on demand", async () => {
+    const windowsToken = (
+      await app.inject({
+        method: "POST",
+        url: "/monitor/agent/register",
+        payload: {
+          tenant_id: tenantId,
+          machine_id: "MACHINE-WIN",
+          name: "Win 机",
+          os: "windows",
+          version: "1.0.2"
+        }
+      })
+    ).json().data.agent_token as string;
+
+    const ingest = await app.inject({
+      method: "POST",
+      url: "/monitor/agent/file-inventory",
+      headers: agentAuth(windowsToken),
+      payload: {
+        device_id: windowsDeviceId,
+        items: [
+          {
+            path: "C:\\Users\\demo\\Downloads\\tool.exe",
+            name: "tool.exe",
+            kind: "file",
+            size: 1024,
+            modified_at: "1710000000"
+          },
+          {
+            path: "C:\\Users\\demo\\Downloads",
+            name: "Downloads",
+            kind: "dir",
+            size: 0
+          }
+        ]
+      }
+    });
+    expect(ingest.statusCode).toBe(200);
+
+    const files = await app.inject({
+      method: "GET",
+      url: `/monitor/devices/${windowsDeviceId}/files`,
+      headers: auth(tok.admin)
+    });
+    expect(files.statusCode).toBe(200);
+    expect(files.json().data).toHaveLength(2);
+    const exeId = (
+      files.json().data as Array<{ id: string; name: string }>
+    ).find((row) => row.name === "tool.exe")!.id;
+
+    const registered = await app.inject({
+      method: "POST",
+      url: `/monitor/devices/${windowsDeviceId}/software/register`,
+      headers: auth(tok.admin),
+      payload: { file_ids: [exeId] }
+    });
+    expect(registered.statusCode).toBe(200);
+    expect(registered.json().data.created).toBe(1);
+
+    const software = await app.inject({
+      method: "GET",
+      url: `/monitor/devices/${windowsDeviceId}/software`,
+      headers: auth(tok.admin)
+    });
+    expect(software.json().data[0].install_path).toBe("C:\\Users\\demo\\Downloads\\tool.exe");
+
+    const scanSoft = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: windowsDeviceId, type: "scan_software" }
+    });
+    expect(scanSoft.statusCode).toBe(201);
+    expect(scanSoft.json().data.type).toBe("scan_software");
+
+    const clearSelected = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: {
+        device_id: windowsDeviceId,
+        type: "delete_paths",
+        paths: ["C:\\Users\\demo\\Downloads\\tool.exe"]
+      }
+    });
+    expect(clearSelected.statusCode).toBe(201);
+
+    const whitelist = await app.inject({
+      method: "PUT",
+      url: "/monitor/whitelist/global",
+      headers: auth(tok.admin),
+      payload: {
+        enabled: true,
+        paths: ["C:\\Users\\demo\\Downloads\\tool.exe"],
+        push: false
+      }
+    });
+    expect(whitelist.statusCode).toBe(200);
+
+    const pulled = await app.inject({
+      method: "GET",
+      url: `/monitor/agent/application-control?device_id=${windowsDeviceId}`,
+      headers: agentAuth(windowsToken)
+    });
+    expect(pulled.statusCode).toBe(200);
+    expect(pulled.json().data.mode).toBe("whitelist");
+  });
+
+  it("merges global whitelist paths with device software whitelist", async () => {
+    const windowsToken = (
+      await app.inject({
+        method: "POST",
+        url: "/monitor/agent/register",
+        payload: {
+          tenant_id: tenantId,
+          machine_id: "MACHINE-WIN",
+          name: "Win 机",
+          os: "windows",
+          version: "1.0.3"
+        }
+      })
+    ).json().data.agent_token as string;
+
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/monitor/whitelist/global",
+      headers: auth(tok.admin),
+      payload: {
+        enabled: true,
+        paths: ["C:\\Program Files\\Company"],
+        push: true
+      }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().data.pushed).toBeGreaterThan(0);
+
+    await prisma.monitorSoftware.create({
+      data: {
+        deviceId: windowsDeviceId,
+        name: "LocalTool",
+        installPath: "C:\\Users\\demo\\LocalTool\\tool.exe",
+        processIds: "[]"
+      }
+    });
+    const software = await prisma.monitorSoftware.findFirst({
+      where: { deviceId: windowsDeviceId, installPath: "C:\\Users\\demo\\LocalTool\\tool.exe" }
+    });
+
+    const added = await app.inject({
+      method: "POST",
+      url: `/monitor/devices/${windowsDeviceId}/whitelist`,
+      headers: auth(tok.admin),
+      payload: { software_ids: [software!.id], push: true }
+    });
+    expect(added.statusCode).toBe(200);
+
+    const pulled = await app.inject({
+      method: "GET",
+      url: `/monitor/agent/application-control?device_id=${windowsDeviceId}`,
+      headers: agentAuth(windowsToken)
+    });
+    expect(pulled.statusCode).toBe(200);
+    expect(pulled.json().data.mode).toBe("whitelist");
+    const paths = (pulled.json().data.rules as Array<{ path?: string }>).map((rule) => rule.path);
+    expect(paths).toContain("C:\\Program Files\\Company");
+    expect(paths).toContain("C:\\Users\\demo\\LocalTool\\tool.exe");
+  });
 });

@@ -7,6 +7,7 @@ import type {
   MonitorAppUsage,
   MonitorCommand,
   MonitorDevice,
+  MonitorFile,
   MonitorSoftware,
 } from "./types.js";
 export interface MonitorDeviceQuery {
@@ -64,11 +65,47 @@ export function listMonitorSoftware(
 ): Promise<MonitorSoftware[]> {
   return client.get(`/monitor/devices/${id}/software`);
 }
+export function listMonitorFiles(
+  id: string,
+  query: { page?: number; page_size?: number; keyword?: string; kind?: string } = {},
+  client: ApiClient = apiClient
+) {
+  return client
+    .getEnvelope<MonitorFile[]>(`/monitor/devices/${encodeURIComponent(id)}/files`, {
+      query: {
+        page: query.page ?? 1,
+        page_size: query.page_size ?? 50,
+        keyword: query.keyword,
+        kind: query.kind,
+      },
+    })
+    .then((r) => ({ data: r.data ?? [], total: r.pagination?.filtered_total ?? 0 }));
+}
+export function registerMonitorSoftwareFromFiles(
+  deviceId: string,
+  fileIds: string[],
+  client: ApiClient = apiClient
+) {
+  return client.post<{ registered: number; created: number }>(
+    `/monitor/devices/${encodeURIComponent(deviceId)}/software/register`,
+    { file_ids: fileIds }
+  );
+}
+export function createMonitorCommand(
+  input: {
+    device_id: string;
+    type: "delete_paths" | "scan_software" | "scan_files";
+    paths?: string[];
+  },
+  client: ApiClient = apiClient
+): Promise<MonitorCommand> {
+  return client.post("/monitor/commands", input);
+}
 export function createMonitorClearCommand(
   deviceId: string,
   client: ApiClient = apiClient
 ): Promise<MonitorCommand> {
-  return client.post("/monitor/commands", { device_id: deviceId, type: "delete_paths" });
+  return createMonitorCommand({ device_id: deviceId, type: "delete_paths" }, client);
 }
 export interface MonitorActivityQuery {
   event_type?: MonitorActivityEventType;
@@ -150,5 +187,50 @@ export function updateMonitorAppControlPolicy(
 export function deleteMonitorAppControlPolicy(id: string, client: ApiClient = apiClient) {
   return client.del<{ id: string; status: "deleted" }>(
     `/monitor/app-control-policies/${encodeURIComponent(id)}`
+  );
+}
+
+export interface MonitorGlobalWhitelist {
+  enabled: boolean;
+  paths: string[];
+  pushed?: number;
+}
+export function getMonitorGlobalWhitelist(client: ApiClient = apiClient) {
+  return client.get<MonitorGlobalWhitelist>("/monitor/whitelist/global");
+}
+export function saveMonitorGlobalWhitelist(
+  input: { enabled: boolean; paths: string[]; push?: boolean },
+  client: ApiClient = apiClient
+) {
+  return client.put<MonitorGlobalWhitelist>("/monitor/whitelist/global", input);
+}
+export interface MonitorDeviceWhitelistEntry {
+  id: string;
+  software_id: string | null;
+  name: string;
+  path: string;
+  created_at: string;
+  updated_at: string;
+}
+export function listMonitorDeviceWhitelist(deviceId: string, client: ApiClient = apiClient) {
+  return client.get<MonitorDeviceWhitelistEntry[]>(
+    `/monitor/devices/${encodeURIComponent(deviceId)}/whitelist`
+  );
+}
+export function addMonitorDeviceWhitelist(
+  deviceId: string,
+  softwareIds: string[],
+  push = true,
+  client: ApiClient = apiClient
+) {
+  return client.post<{ added: number; created: number; pushed: number }>(
+    `/monitor/devices/${encodeURIComponent(deviceId)}/whitelist`,
+    { software_ids: softwareIds, push }
+  );
+}
+export function pushMonitorDeviceWhitelist(deviceId: string, client: ApiClient = apiClient) {
+  return client.post<{ pushed: number }>(
+    `/monitor/devices/${encodeURIComponent(deviceId)}/whitelist/push`,
+    {}
   );
 }

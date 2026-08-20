@@ -1,8 +1,10 @@
 import type { PrismaClient } from "@prisma/client";
 import { writeAudit } from "../../common/audit.js";
 import { getPrisma } from "../../common/db.js";
-import { decodeDeletePathsCommand, encodeDeletePathsCommand, selectClearPaths } from "../clear-paths.js";
+import { validateClearPath } from "../clear-paths.js";
+import { decodeMonitorCommand, encodeMonitorCommand } from "../commands.js";
 import { createClearPathsService } from "./clear-paths.service.js";
+import { selectClearPaths } from "../clear-paths.js";
 
 const PAGE_SIZE_MAX = 100;
 const pageNumber = (value: unknown, fallback: number): number => {
@@ -20,12 +22,12 @@ const toCommandDto = (command: {
   createdAt: Date;
   updatedAt: Date;
 }) => {
-  const payload = decodeDeletePathsCommand(command.command);
+  const payload = decodeMonitorCommand(command.command);
   return {
     id: command.id,
     device_id: command.deviceId,
     type: payload?.type ?? "unsupported",
-    paths: payload?.paths ?? [],
+    paths: payload && payload.type === "delete_paths" ? payload.paths : [],
     status: command.status,
     output: command.output,
     exit_code: command.exitCode,
@@ -46,7 +48,7 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
     const supported = [];
     const rejectedIds: string[] = [];
     for (const command of commands) {
-      const payload = decodeDeletePathsCommand(command.command);
+      const payload = decodeMonitorCommand(command.command);
       if (payload) supported.push({ command, payload });
       else rejectedIds.push(command.id);
     }
@@ -65,7 +67,7 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
     return supported.map(({ command, payload }) => ({
       id: command.id,
       type: payload.type,
-      paths: payload.paths
+      paths: payload.type === "delete_paths" ? payload.paths : []
     }));
   },
   saveResult: async (commandId: string, output: string, exitCode: number) => {
@@ -80,20 +82,45 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
   create: async (
     tenantId: string,
     user: { sub: string; role: string },
-    deviceId: string,
+    input: {
+      deviceId: string;
+      type: "delete_paths" | "scan_software" | "scan_files";
+      paths?: string[];
+    },
     audit: { ip: string; userAgent: string }
   ) => {
-    const device = await prisma.monitorDevice.findFirst({ where: { id: deviceId, tenantId } });
+    const device = await prisma.monitorDevice.findFirst({ where: { id: input.deviceId, tenantId } });
     if (!device) return { kind: "not_found" as const };
-    const config = await createClearPathsService(prisma).read(tenantId);
-    const selected = selectClearPaths(device.os, config);
-    if (selected.platform === "unsupported") return { kind: "unsupported_os" as const };
-    if (selected.paths.length === 0) return { kind: "empty_paths" as const };
+
+    let encoded: string;
+    if (input.type === "scan_software") {
+      encoded = encodeMonitorCommand({ type: "scan_software" });
+    } else if (input.type === "scan_files") {
+      encoded = encodeMonitorCommand({ type: "scan_files" });
+    } else if (input.paths && input.paths.length > 0) {
+      for (const path of input.paths) {
+        const error = validateClearPath(path, "windows");
+        if (error) return { kind: "invalid_path" as const, error: `${path}: ${error}` };
+        const known = await prisma.monitorFile.findFirst({
+          where: { deviceId: device.id, path },
+          select: { id: true }
+        });
+        if (!known) return { kind: "path_not_in_file_list" as const, error: path };
+      }
+      encoded = encodeMonitorCommand({ type: "delete_paths", paths: input.paths });
+    } else {
+      const config = await createClearPathsService(prisma).read(tenantId);
+      const selected = selectClearPaths(device.os, config);
+      if (selected.platform === "unsupported") return { kind: "unsupported_os" as const };
+      if (selected.paths.length === 0) return { kind: "empty_paths" as const };
+      encoded = encodeMonitorCommand({ type: "delete_paths", paths: selected.paths });
+    }
+
     const command = await prisma.monitorCommand.create({
       data: {
         tenantId: device.tenantId,
         deviceId: device.id,
-        command: encodeDeletePathsCommand(selected.paths)
+        command: encoded
       }
     });
     await writeAudit(prisma, {
@@ -103,7 +130,7 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
       actionType: "MONITOR_COMMAND_CREATED",
       resourceType: "monitor_command",
       resourceId: command.id,
-      metadata: { success: true, status: "pending" },
+      metadata: { success: true, status: "pending", type: input.type },
       ip: audit.ip,
       userAgent: audit.userAgent
     });

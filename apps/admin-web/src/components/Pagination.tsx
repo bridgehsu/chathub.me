@@ -1,35 +1,39 @@
-import { Button } from "@hx/ui";
-import type { ReactNode } from "react";
+import { ConfigProvider, Pagination as AntdPagination } from "antd";
+import zhCN from "antd/locale/zh_CN";
 
 type PaginationProps = {
-  currentPage: number;
-  totalLabel: ReactNode;
-  hasPrevious: boolean;
-  hasNext: boolean;
-  onPrevious: () => void;
-  onNext: () => void;
+  current: number;
+  total: number;
+  pageSize?: number;
+  onChange: (page: number, pageSize: number) => void;
+  showSizeChanger?: boolean;
+  pageSizeOptions?: string[];
 };
 
-/** 标准列表分页栏；数据加载和页码状态由页面本身负责。 */
+/** 列表分页：Antd 标准页码、每页条数、快速跳转（中文）。 */
 export function Pagination({
-  currentPage,
-  totalLabel,
-  hasPrevious,
-  hasNext,
-  onPrevious,
-  onNext,
+  current,
+  total,
+  pageSize = 20,
+  onChange,
+  showSizeChanger = true,
+  pageSizeOptions = ["10", "20", "50", "100"],
 }: PaginationProps) {
   return (
     <div className="hx-monitor-pagination">
-      <Button variant="ghost" disabled={!hasPrevious} onClick={onPrevious}>
-        上一页
-      </Button>
-      <span className="hx-page-sub">
-        第 {currentPage} 页 · 共 {totalLabel} 条
-      </span>
-      <Button variant="ghost" disabled={!hasNext} onClick={onNext}>
-        下一页
-      </Button>
+      <ConfigProvider locale={zhCN}>
+        <AntdPagination
+          current={current}
+          total={total}
+          pageSize={pageSize}
+          showSizeChanger={showSizeChanger}
+          pageSizeOptions={pageSizeOptions}
+          showQuickJumper
+          showTotal={(count) => `共 ${count} 条`}
+          onChange={onChange}
+          onShowSizeChange={onChange}
+        />
+      </ConfigProvider>
     </div>
   );
 }

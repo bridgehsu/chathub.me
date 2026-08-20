@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ADMIN_THEMES, type AdminThemeId } from "../theme/adminThemes";
 import { getAdminTheme, setAdminTheme, subscribeAdminTheme } from "../theme/adminThemePreference";
 
-/** 左下角外观主题切换（色卡 5 套）。 */
+/** 右下角外观主题切换（色卡 5 套）。 */
 export function AdminThemeSwitcher() {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(() => getAdminTheme());

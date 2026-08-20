@@ -82,7 +82,7 @@ export function ClearPathsModal({ open, value, onChange, onClose, onSave }: Clea
   return (
     <Modal
       open={open}
-      title="一键清除目录"
+      title="清理路径配置"
       onClose={onClose}
       onOk={onSave}
       okText="保存"
@@ -91,7 +91,7 @@ export function ClearPathsModal({ open, value, onChange, onClose, onSave }: Clea
       style={{ width: "min(720px, calc(100vw - 32px))" }}
     >
       <div className="hx-scan-config">
-        <div className="hx-page-sub">租户统一配置。对终端执行「一键清除」时，按系统下发对应目录。</div>
+        <div className="hx-page-sub">租户统一配置。对终端执行「清除」时，按系统下发对应路径。</div>
         {renderPathInputs("macos_paths", "Mac 目录", "例如：/Users/Shared/CompanyData")}
         {renderPathInputs("windows_paths", "Win 目录", "例如：C:\\CompanyData")}
       </div>

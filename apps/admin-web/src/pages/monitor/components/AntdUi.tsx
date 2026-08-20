@@ -13,6 +13,7 @@ import {
   ConfigProvider,
 } from "antd";
 import type { ThemeConfig } from "antd";
+import zhCN from "antd/locale/zh_CN";
 import type { AdminThemeScheme } from "../../../theme/adminThemes.js";
 import { getAdminTheme, subscribeAdminTheme } from "../../../theme/adminThemePreference.js";
 
@@ -38,7 +39,7 @@ export function monitorAntdTheme(scheme: AdminThemeScheme): ThemeConfig {
     },
     components: {
       Table: {
-        headerBg: scheme.xlight,
+        headerBg: "#FFFFFF",
         rowHoverBg: scheme.secondary,
       },
       Button: {
@@ -56,13 +57,19 @@ function subscribeTheme(onChange: () => void) {
 export function MonitorThemeProvider({ children }: { children: ReactNode }) {
   const scheme = useSyncExternalStore(subscribeTheme, getAdminTheme, getAdminTheme);
   const theme = useMemo(() => monitorAntdTheme(scheme), [scheme]);
-  return <ConfigProvider theme={theme}>{children}</ConfigProvider>;
+  return (
+    <ConfigProvider locale={zhCN} theme={theme}>
+      {children}
+    </ConfigProvider>
+  );
 }
 
 export interface TableColumn<T> {
   key: string;
   header: ReactNode;
   render?: (row: T, index: number) => ReactNode;
+  fixed?: "left" | "right";
+  width?: number | string;
 }
 
 export function Button({
@@ -199,19 +206,24 @@ export function Table<T extends object>({
   columns,
   rows,
   rowKey,
+  scrollX,
 }: {
   columns: TableColumn<T>[];
   rows: T[];
   rowKey: (row: T) => string;
+  scrollX?: number | true;
 }) {
   return (
     <AntdTable<T>
       pagination={false}
+      scroll={scrollX ? { x: scrollX === true ? "max-content" : scrollX } : undefined}
       columns={columns.map((column) => ({
         key: column.key,
         title: column.header,
-        align: "center",
-        render: (_value, row, index) =>
+        align: "center" as const,
+        fixed: column.fixed,
+        width: column.width,
+        render: (_value: unknown, row: T, index: number) =>
           column.render
             ? column.render(row, index)
             : (row as Record<string, ReactNode>)[column.key],

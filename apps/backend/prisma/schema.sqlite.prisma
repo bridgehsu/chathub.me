@@ -871,6 +871,8 @@ model MonitorDevice {
   updatedAt      DateTime @updatedAt @map("updated_at")
   commands       MonitorCommand[]
   software       MonitorSoftware[]
+  files          MonitorFile[]
+  whitelist      MonitorDeviceWhitelist[]
   activityEvents DeviceActivityEvent[]
   appControlVersion String? @map("app_control_version")
   appControlRuleCount Int? @map("app_control_rule_count")
@@ -901,6 +903,22 @@ model MonitorAppControlPolicy {
   @@map("monitor_app_control_policies")
 }
 
+// 设备级白名单（软件列表勾选）；最终生效 = 租户全局路径 ∪ 本表。
+model MonitorDeviceWhitelist {
+  id         String   @id @default(cuid())
+  deviceId   String   @map("device_id")
+  softwareId String?  @map("software_id")
+  name       String
+  path       String
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  device     MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, path], map: "uq_monitor_device_whitelist_path")
+  @@index([deviceId], map: "ix_monitor_device_whitelist_device")
+  @@map("monitor_device_whitelist")
+}
+
 model MonitorCommand {
   id        String   @id @default(cuid())
   tenantId  String   @map("tenant_id")
@@ -927,11 +945,30 @@ model MonitorSoftware {
   publisher   String?
   source      String?
   processIds  String   @default("[]") @map("process_ids") // JSON number[]
+  createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   device      MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([deviceId, name], map: "ix_monitor_software_device_name")
+  @@index([deviceId, createdAt], map: "ix_monitor_software_device_created")
   @@map("monitor_software")
+}
+
+// 用户目录三级扫描的文件/文件夹元数据（不含文件内容）。
+model MonitorFile {
+  id         String   @id @default(cuid())
+  deviceId   String   @map("device_id")
+  path       String
+  name       String
+  kind       String   // file|dir
+  size       BigInt   @default(0)
+  modifiedAt DateTime? @map("modified_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  device     MonitorDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, path], map: "uq_monitor_file_device_path")
+  @@index([deviceId, kind], map: "ix_monitor_file_device_kind")
+  @@map("monitor_files")
 }
 
 // 终端行为事件流（agent 每 10s 级采集，量远大于软件清单）。
@@ -1029,7 +1066,7 @@ model MediaFile {
 // Electron partition 环境包索引：分区 32 位随机码 → MinIO 文件地址。
 // 唯一键仍为 partition_random_key；platform 取值 wa | tg。
 model PartitionSnapshotFile {
-  id                 String   @id @default(dbgenerated("gen_random_uuid()"))
+  id                 String   @id @default(cuid())
   partitionRandomKey String   @unique @map("partition_random_key")
   fileUrl            String   @map("file_url")
   platform           String   @default("wa") @map("platform")

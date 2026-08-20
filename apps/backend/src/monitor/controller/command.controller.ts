@@ -12,15 +12,20 @@ const resultSchema = z
 const createSchema = z
   .object({
     device_id: z.string().min(1).max(64),
-    type: z.literal("delete_paths")
+    type: z.enum(["delete_paths", "scan_software", "scan_files"]),
+    paths: z.array(z.string().min(1).max(1024)).max(500).optional()
   })
   .strict();
 type Service = ReturnType<typeof createCommandService>;
 
 export const createCommandController = (service: Service) => ({
-  pullPending: async (request: FastifyRequest<{ Querystring: { device_id?: string } }>, reply: FastifyReply) => {
+  pullPending: async (
+    request: FastifyRequest<{ Querystring: { device_id?: string } }>,
+    reply: FastifyReply
+  ) => {
     const deviceId = request.query.device_id;
-    if (!deviceId) return reply.status(400).send({ ok: false, error: "device_id_required", reqId: request.id });
+    if (!deviceId)
+      return reply.status(400).send({ ok: false, error: "device_id_required", reqId: request.id });
     const data = await service.pullPending(deviceId);
     if (!data) return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
     return reply.send({ ok: true, data });
@@ -34,16 +39,25 @@ export const createCommandController = (service: Service) => ({
   create: async (request: FastifyRequest, reply: FastifyReply) => {
     const body = createSchema.parse(request.body);
     const user = request.user!;
-    const result = await service.create(user.tenant_id, user, body.device_id, {
-      ip: request.ip,
-      userAgent: String(request.headers["user-agent"] ?? "")
-    });
+    const result = await service.create(
+      user.tenant_id,
+      user,
+      { deviceId: body.device_id, type: body.type, paths: body.paths },
+      { ip: request.ip, userAgent: String(request.headers["user-agent"] ?? "") }
+    );
     if (result.kind === "not_found")
       return reply.status(404).send({ ok: false, error: "not_found", reqId: request.id });
     if (result.kind === "unsupported_os")
       return reply.status(400).send({ ok: false, error: "unsupported_os", reqId: request.id });
     if (result.kind === "empty_paths")
       return reply.status(400).send({ ok: false, error: "clear_paths_empty", reqId: request.id });
+    if (result.kind === "invalid_path" || result.kind === "path_not_in_file_list")
+      return reply.status(400).send({
+        ok: false,
+        error: result.kind,
+        message: result.error,
+        reqId: request.id
+      });
     return reply.status(201).send({ ok: true, data: result.data });
   },
   list: async (

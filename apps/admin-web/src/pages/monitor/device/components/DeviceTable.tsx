@@ -1,4 +1,4 @@
-import { Badge, Button, StatusDot, Table, type TableColumn } from "../../components/AntdUi";
+import { Badge, StatusDot, Table, type TableColumn } from "../../components/AntdUi";
 import { AsyncView } from "../../../../components/AsyncView";
 import { MonitorTablePanel } from "../../../../components/MonitorTablePanel";
 import { Pagination } from "../../../../components/Pagination";
@@ -9,14 +9,15 @@ interface DeviceTableProps {
   devices: MonitorDevice[] | null;
   total: number;
   page: number;
+  pageSize: number;
   loading: boolean;
   error: ApiError | null;
   canDelete: boolean;
   canClear: boolean;
   onRetry: () => void;
-  onPreviousPage: () => void;
-  onNextPage: () => void;
+  onPageChange: (page: number, pageSize: number) => void;
   onShowSoftware: (device: MonitorDevice) => void;
+  onShowFiles: (device: MonitorDevice) => void;
   onShowActivity: (device: MonitorDevice) => void;
   onClear: (device: MonitorDevice) => void;
   onRemove: (device: MonitorDevice) => void;
@@ -28,29 +29,38 @@ export function DeviceTable({
   devices,
   total,
   page,
+  pageSize,
   loading,
   error,
   canDelete,
   canClear,
   onRetry,
-  onPreviousPage,
-  onNextPage,
+  onPageChange,
   onShowSoftware,
+  onShowFiles,
   onShowActivity,
   onClear,
   onRemove,
 }: DeviceTableProps) {
   const columns: TableColumn<MonitorDevice>[] = [
-    { key: "sequence", header: "序号", render: (_device, index) => (page - 1) * 20 + index + 1 },
+    {
+      key: "sequence",
+      header: "序号",
+      fixed: "left",
+      width: 72,
+      render: (_device, index) => (page - 1) * pageSize + index + 1,
+    },
     {
       key: "name",
-      header: "终端名称",
-      render: (device) => (
-        <div className="hx-monitor-device">
-          <span className="hx-monitor-device__name">{device.name}</span>
-          <span className="hx-monitor-device__id">{device.machine_id}</span>
-        </div>
-      ),
+      header: "名称",
+      fixed: "left",
+      width: 160,
+      render: (device) => device.name,
+    },
+    {
+      key: "machine_id",
+      header: "机器 ID",
+      render: (device) => device.machine_id || "—",
     },
     {
       key: "os",
@@ -65,7 +75,7 @@ export function DeviceTable({
     { key: "ip_address", header: "IP 地址", render: (device) => device.ip_address ?? "—" },
     {
       key: "status",
-      header: "设备状态",
+      header: "状态",
       render: (device) => (
         <span className="hx-monitor-status">
           <StatusDot status={device.status} />
@@ -93,7 +103,7 @@ export function DeviceTable({
                 ? "AppLocker 已生效"
                 : "已生效";
           const title = [
-            device.app_control_engine === "ntfs" ? "家庭版或 AppLocker 不可用时使用 NTFS 拒绝执行" : undefined,
+            device.app_control_engine === "ntfs" ? "NTFS 拒绝执行已生效" : undefined,
             device.app_control_applied_at ? `生效于 ${formatDate(device.app_control_applied_at)}` : undefined,
           ]
             .filter(Boolean)
@@ -117,23 +127,32 @@ export function DeviceTable({
     {
       key: "ops",
       header: "操作",
+      fixed: "right",
+      width: 280,
       render: (device) => (
-        <span className="hx-row" style={{ justifyContent: "center", gap: 6 }}>
-          <Button variant="ghost" onClick={() => onShowSoftware(device)}>
+        <span className="hx-row" style={{ justifyContent: "center", gap: 12 }}>
+          <button type="button" className="hx-monitor-op" onClick={() => onShowSoftware(device)}>
             软件
-          </Button>
-          <Button variant="ghost" onClick={() => onShowActivity(device)}>
+          </button>
+          <button type="button" className="hx-monitor-op" onClick={() => onShowFiles(device)}>
+            文件
+          </button>
+          <button type="button" className="hx-monitor-op" onClick={() => onShowActivity(device)}>
             行为
-          </Button>
+          </button>
           {canClear && (
-            <Button variant="ghost" onClick={() => onClear(device)}>
-              一键清除
-            </Button>
+            <button type="button" className="hx-monitor-op" onClick={() => onClear(device)}>
+              清除
+            </button>
           )}
           {canDelete && (
-            <Button variant="ghost" onClick={() => onRemove(device)}>
+            <button
+              type="button"
+              className="hx-monitor-op hx-monitor-op--danger"
+              onClick={() => onRemove(device)}
+            >
               删除
-            </Button>
+            </button>
           )}
         </span>
       ),
@@ -153,14 +172,12 @@ export function DeviceTable({
       >
         {(data) => (
           <>
-            <Table columns={columns} rows={data} rowKey={(row) => row.id} />
+            <Table columns={columns} rows={data} rowKey={(row) => row.id} scrollX />
             <Pagination
-              currentPage={page}
-              totalLabel={total}
-              hasPrevious={page > 1}
-              hasNext={page * 20 < total}
-              onPrevious={onPreviousPage}
-              onNext={onNextPage}
+              current={page}
+              total={total}
+              pageSize={pageSize}
+              onChange={onPageChange}
             />
           </>
         )}

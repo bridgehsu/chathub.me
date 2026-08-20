@@ -6,7 +6,8 @@ import type { createAppControlService } from "../service/app-control.service.js"
 const ruleSchema = z
   .object({
     id: z.string().min(1).max(128),
-    action: z.literal("block"),
+    /** block=指定拦截；allow=白名单放行（仅专业版及以上 AppLocker） */
+    action: z.enum(["block", "allow"]),
     rule_type: z.enum(["exe", "msi", "script"]).default("exe"),
     publisher: z.string().min(1).max(512).optional(),
     product_name: z.string().min(1).max(256).optional(),
@@ -16,24 +17,36 @@ const ruleSchema = z
   .strict()
   .refine((rule) => Boolean(rule.publisher || rule.path), {
     message: "publisher or path is required"
+  })
+  .refine((rule) => rule.action === "block" || Boolean(rule.path || rule.publisher), {
+    message: "allow rules require publisher or path"
   });
 const policySchema = z
   .object({
     name: z.string().min(1).max(128),
     description: z.string().max(500).optional(),
     enabled: z.boolean().default(true),
-    rules: z.array(ruleSchema).length(1, "a policy must contain exactly one rule")
+    rules: z.array(ruleSchema).min(1).max(200)
   })
-  .strict();
+  .strict()
+  .refine((policy) => {
+    const actions = new Set(policy.rules.map((rule) => rule.action));
+    return actions.size === 1;
+  }, { message: "a policy cannot mix allow and block rules" });
 const updateSchema = z
   .object({
     name: z.string().min(1).max(128).optional(),
     description: z.string().max(500).optional(),
     enabled: z.boolean().optional(),
-    rules: z.array(ruleSchema).length(1, "a policy must contain exactly one rule").optional()
+    rules: z.array(ruleSchema).min(1).max(200).optional()
   })
   .strict()
-  .refine((value) => Object.keys(value).length > 0, { message: "at least one field is required" });
+  .refine((value) => Object.keys(value).length > 0, { message: "at least one field is required" })
+  .refine((value) => {
+    if (!value.rules) return true;
+    const actions = new Set(value.rules.map((rule) => rule.action));
+    return actions.size === 1;
+  }, { message: "a policy cannot mix allow and block rules" });
 const statusSchema = z
   .object({
     device_id: z.string().min(1).max(64),
@@ -92,7 +105,10 @@ export const createAppControlController = (service: Service) => ({
     const result = await service.getAgentPolicy(deviceId, agentTokenHash(request));
     if (!result.authorized)
       return reply.status(401).send({ ok: false, error: "unauthorized", reqId: request.id });
-    return reply.send({ ok: true, data: { version: result.version, rules: result.rules } });
+    return reply.send({
+      ok: true,
+      data: { version: result.version, mode: result.mode, rules: result.rules }
+    });
   },
   saveAgentStatus: async (request: FastifyRequest, reply: FastifyReply) => {
     const body = statusSchema.parse(request.body);
