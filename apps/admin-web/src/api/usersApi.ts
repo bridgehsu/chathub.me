@@ -24,7 +24,13 @@ export function createUser(
 
 export function updateUser(
   id: string,
-  patch: { role?: Role; status?: UserStatus; nickname?: string; translation_enabled?: boolean },
+  patch: {
+    role?: Role;
+    status?: UserStatus;
+    nickname?: string;
+    translation_enabled?: boolean;
+    allowed_send_languages?: string[];
+  },
   client: ApiClient = apiClient
 ): Promise<SafeUser> {
   return client.patch<SafeUser>(`/users/${id}`, patch);

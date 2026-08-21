@@ -3,10 +3,12 @@ import { Modal, Button, Textarea, IconButton, SafetyNotice, Alert, IconTranslate
 import { translateReceived } from "../../api/translationApi";
 import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api/translationLang";
 import { readGlobalLanguageSettings } from "../../api/translationSettings";
+import { clampSendTargetLang, assertSendTextMatchesAllowedLanguages } from "../../api/sendLanguages";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
 import { apiClient } from "../../api/apiClient";
 import { gateTranslatedText, prepareForTranslate } from "../../translation/qualityGate";
 import { invalidateRulesCache } from "../../translation/glossaryRules";
+import { useAuth } from "../../auth/AuthContext";
 import {
   applyNextHop,
   defaultOutboundSourceLang,
@@ -47,8 +49,9 @@ export function TranslateConfirmModal({
   onSent,
   onSendSettled
 }: TranslateConfirmModalProps) {
+  const { user } = useAuth();
   const langs = readGlobalLanguageSettings();
-  const sendLang = langs.send_target_lang;
+  const sendLang = clampSendTargetLang(langs.send_target_lang, user?.allowed_send_languages);
   const [hops, setHops] = useState<TranslateChainHop[]>([]);
   const [sending, setSending] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -251,6 +254,11 @@ export function TranslateConfirmModal({
     const text = payload.trim();
     if (!text) {
       setBannerError("发送内容为空");
+      return;
+    }
+    const langGate = assertSendTextMatchesAllowedLanguages(text, user?.allowed_send_languages);
+    if (!langGate.ok) {
+      setBannerError(langGate.message);
       return;
     }
     setSending(true);

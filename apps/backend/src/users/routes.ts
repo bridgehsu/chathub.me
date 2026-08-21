@@ -8,6 +8,12 @@ import { requireAuth } from "../auth/middleware.js";
 import { requirePermission } from "../rbac/middleware.js";
 import { ALL_CAPABILITIES, canManageUserRole, type Capability } from "../rbac/matrix.js";
 import { loadPermissionMatrix, setRoleCapability } from "../rbac/permissions.js";
+import {
+  parseAllowedSendLanguages,
+  serializeAllowedSendLanguages,
+  SEND_LANG_CODES,
+  type SendLangCode
+} from "./allowed-send-languages.js";
 
 /** 昵称：1–8 个可见字符（中英文均按字计量）。 */
 const nicknameSchema = z
@@ -15,6 +21,8 @@ const nicknameSchema = z
   .trim()
   .min(1, "nickname_required")
   .max(8, "nickname_too_long");
+
+const sendLangCodeSchema = z.enum(["en", "zh-cn", "ms", "id", "ja"]);
 
 type SafeUser = {
   id: string;
@@ -25,6 +33,7 @@ type SafeUser = {
   tenant_id: string;
   permission_version: number;
   translation_enabled: boolean;
+  allowed_send_languages: SendLangCode[];
   last_login_at: Date | null;
   created_at: Date;
 };
@@ -37,6 +46,7 @@ function toSafe(u: {
   tenantId: string;
   permissionVersion: number;
   translationEnabled: boolean;
+  allowedSendLanguages?: string | null;
   lastLoginAt: Date | null;
   createdAt: Date;
 }): SafeUser {
@@ -49,6 +59,7 @@ function toSafe(u: {
     tenant_id: u.tenantId,
     permission_version: u.permissionVersion,
     translation_enabled: u.translationEnabled !== false,
+    allowed_send_languages: parseAllowedSendLanguages(u.allowedSendLanguages),
     last_login_at: u.lastLoginAt,
     created_at: u.createdAt
   };
@@ -62,6 +73,7 @@ const SAFE_SELECT = {
   tenantId: true,
   permissionVersion: true,
   translationEnabled: true,
+  allowedSendLanguages: true,
   lastLoginAt: true,
   createdAt: true
 } as const;
@@ -77,7 +89,8 @@ const patchSchema = z.object({
   role: z.enum(["Admin", "Manager", "Agent"]).optional(),
   status: z.enum(["active", "disabled"]).optional(),
   nickname: nicknameSchema.optional(),
-  translation_enabled: z.boolean().optional()
+  translation_enabled: z.boolean().optional(),
+  allowed_send_languages: z.array(sendLangCodeSchema).min(1).max(SEND_LANG_CODES.length).optional()
 });
 
 function peerRoleForbidden(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, reqId: string) {
@@ -160,11 +173,19 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const willDisable = parsed.data.status === "disabled" && target.status !== "disabled";
+    const nextAllowed =
+      parsed.data.allowed_send_languages !== undefined
+        ? serializeAllowedSendLanguages(parsed.data.allowed_send_languages)
+        : undefined;
+    const currentAllowedSerialized = serializeAllowedSendLanguages(
+      parseAllowedSendLanguages(target.allowedSendLanguages)
+    );
+    const languagesTouched = nextAllowed !== undefined && nextAllowed !== currentAllowedSerialized;
     const translationTouched =
-      parsed.data.translation_enabled !== undefined &&
-      parsed.data.translation_enabled !== target.translationEnabled;
-    const revokeRefresh =
-      willDisable || translationTouched;
+      (parsed.data.translation_enabled !== undefined &&
+        parsed.data.translation_enabled !== target.translationEnabled) ||
+      languagesTouched;
+    const revokeRefresh = willDisable || translationTouched;
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: {
@@ -172,6 +193,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         status: parsed.data.status ?? undefined,
         nickname: parsed.data.nickname ?? undefined,
         translationEnabled: parsed.data.translation_enabled ?? undefined,
+        allowedSendLanguages: nextAllowed,
         permissionVersion:
           parsed.data.role || willDisable || translationTouched ? target.permissionVersion + 1 : undefined
       },
