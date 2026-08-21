@@ -713,3 +713,74 @@ describe("M5.5 translation admin configuration, usage and quota", () => {
     }
   });
 });
+
+describe("outbound send language allowlist", () => {
+  it("does not block outbound_preview target_lang outside send allowlist (preview translate only)", async () => {
+    await prisma.user.update({
+      where: { id: agentId },
+      data: { allowedSendLanguages: '["en"]', translationEnabled: true }
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(200, {
+          data: { translations: [{ translatedText: "你好" }] }
+        })
+      )
+    );
+    const r = await app.inject({
+      method: "POST",
+      url: "/translate/received",
+      headers: auth(),
+      payload: {
+        redacted_text: "hello world",
+        target_lang: "zh-cn",
+        direction: "outbound_preview"
+      }
+    });
+    expect(r.statusCode).toBe(200);
+  });
+
+  it("allows outbound_preview for English by default", async () => {
+    await prisma.user.update({
+      where: { id: agentId },
+      data: { allowedSendLanguages: '["en"]', translationEnabled: true }
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(200, {
+          data: { translations: [{ translatedText: "hello" }] }
+        })
+      )
+    );
+    const r = await app.inject({
+      method: "POST",
+      url: "/translate/received",
+      headers: auth(),
+      payload: {
+        redacted_text: "你好世界",
+        target_lang: "en",
+        direction: "outbound_preview"
+      }
+    });
+    expect(r.statusCode).toBe(200);
+  });
+
+  it("PATCH allowed_send_languages is returned on SafeUser and auth/me", async () => {
+    const patch = await app.inject({
+      method: "PATCH",
+      url: `/users/${agentId}`,
+      headers: adminAuth(),
+      payload: { allowed_send_languages: ["en", "ms"] }
+    });
+    expect(patch.statusCode).toBe(200);
+    expect(patch.json().data.allowed_send_languages).toEqual(["en", "ms"]);
+
+    // permission bump revokes refresh; re-login
+    token = (await app.inject({ method: "POST", url: "/auth/login", payload: { username: "agent", password: PW } })).json().data.access;
+    const me = await app.inject({ method: "GET", url: "/auth/me", headers: auth() });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().data.allowed_send_languages).toEqual(["en", "ms"]);
+  });
+});

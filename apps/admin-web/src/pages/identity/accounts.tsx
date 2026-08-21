@@ -24,6 +24,12 @@ import { AsyncView } from "../../components/AsyncView";
 import { listUsers, createUser, updateUser, disableUser, enableUser } from "../../api/usersApi";
 import { ApiError } from "../../api/errors";
 import type { Role, SafeUser } from "../../api/types";
+import {
+  DEFAULT_ALLOWED_SEND_LANGUAGES,
+  normalizeAllowedSendLanguages,
+  SEND_LANG_OPTIONS,
+  type SendLangCode
+} from "../../api/sendLanguages";
 
 const dot = (s: SafeUser["status"]): DotStatus => (s === "active" ? "online" : "error");
 const ROLE_OPTS = [
@@ -115,6 +121,124 @@ function NicknameCell({
   );
 }
 
+function AllowedSendLanguagesCell({
+  user,
+  canUpdate,
+  onSave
+}: {
+  user: SafeUser;
+  canUpdate: boolean;
+  onSave: (langs: SendLangCode[]) => Promise<boolean>;
+}) {
+  const enabled = user.translation_enabled !== false;
+  const allowed = normalizeAllowedSendLanguages(user.allowed_send_languages);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<SendLangCode[]>(allowed);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  if (!enabled) {
+    return <span className="hx-page-sub">—</span>;
+  }
+
+  function openModal() {
+    setDraft(normalizeAllowedSendLanguages(user.allowed_send_languages));
+    setErr(null);
+    setOpen(true);
+  }
+
+  function toggleDraft(code: SendLangCode, next: boolean) {
+    if (code === "en" && !next) return;
+    const set = new Set(draft);
+    if (next) set.add(code);
+    else set.delete(code);
+    set.add("en");
+    setDraft(normalizeAllowedSendLanguages([...set]));
+  }
+
+  async function submit() {
+    setBusy(true);
+    setErr(null);
+    try {
+      const ok = await onSave(normalizeAllowedSendLanguages(draft));
+      if (ok) setOpen(false);
+      else setErr("保存失败，请重试。");
+    } catch {
+      setErr("保存失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const summary = SEND_LANG_OPTIONS.filter((opt) => allowed.includes(opt.value))
+    .map((opt) => opt.label)
+    .join("、");
+
+  return (
+    <>
+      <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center", flexWrap: "wrap" }}>
+        <span className="hx-page-sub" title={summary}>
+          {summary || "英语"}
+        </span>
+        {canUpdate ? (
+          <Button variant="ghost" onClick={openModal}>
+            配置
+          </Button>
+        ) : null}
+      </span>
+
+      {open && (
+        <Modal
+          open
+          title={`允许发送语言 · ${user.nickname || user.username}`}
+          onClose={() => {
+            if (!busy) setOpen(false);
+          }}
+          footer={
+            <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>
+              <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+                取消
+              </Button>
+              <Button variant="primary" loading={busy} onClick={() => void submit()}>
+                保存
+              </Button>
+            </div>
+          }
+        >
+          <div className="hx-stack" style={{ gap: "var(--hx-space-3)" }}>
+            <Alert tone="info">翻译预览开启时生效。默认仅英语；英语不可关闭。</Alert>
+            <div className="hx-stack" style={{ gap: "var(--hx-space-3)" }}>
+              {SEND_LANG_OPTIONS.map((opt) => (
+                <div
+                  key={opt.value}
+                  className="hx-row"
+                  style={{
+                    gap: "var(--hx-space-3)",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between"
+                  }}
+                >
+                  <div className="hx-stack" style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                    <span style={{ fontWeight: 600 }}>{opt.label}</span>
+                    <span className="hx-page-sub">{opt.description}</span>
+                  </div>
+                  <Switch
+                    checked={draft.includes(opt.value)}
+                    disabled={busy || opt.value === "en"}
+                    label={opt.label}
+                    onChange={(next) => toggleDraft(opt.value, next)}
+                  />
+                </div>
+              ))}
+            </div>
+            {err && <Alert tone="danger">{err}</Alert>}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 export function SubAccountsPage() {
   const { user, matrix } = useAuth();
   const caps = usersUiCaps(matrix, user?.role ?? null);
@@ -203,10 +327,36 @@ export function SubAccountsPage() {
           <Switch
             checked={enabled}
             label={enabled ? "开启" : "关闭"}
-            onChange={(next) => void runMutation(() => updateUser(r.id, { translation_enabled: next }))}
+            onChange={(next) =>
+              void runMutation(() =>
+                updateUser(r.id, {
+                  translation_enabled: next,
+                  ...(next
+                    ? {
+                        allowed_send_languages: normalizeAllowedSendLanguages(
+                          r.allowed_send_languages?.length
+                            ? r.allowed_send_languages
+                            : DEFAULT_ALLOWED_SEND_LANGUAGES
+                        )
+                      }
+                    : {})
+                })
+              )
+            }
           />
         );
       },
+    },
+    {
+      key: "allowed_send_languages",
+      header: "允许发送语言",
+      render: (r) => (
+        <AllowedSendLanguagesCell
+          user={r}
+          canUpdate={caps.canUpdate}
+          onSave={async (langs) => runMutation(() => updateUser(r.id, { allowed_send_languages: langs }))}
+        />
+      ),
     },
     {
       key: "last_login_at",

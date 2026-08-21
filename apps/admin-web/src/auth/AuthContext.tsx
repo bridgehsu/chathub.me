@@ -17,6 +17,7 @@ import { apiClient } from "../api/apiClient.js";
 import * as authApi from "../api/authApi.js";
 import { getPermissionMatrix } from "../api/permissionsApi.js";
 import type { AuthUser, CapabilityMatrix } from "../api/types.js";
+import { normalizeAllowedSendLanguages } from "../api/sendLanguages.js";
 
 type Status = "loading" | "anon" | "authed";
 
@@ -37,7 +38,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const mounted = useRef(true);
 
   const applyAuthed = useCallback(async (u: AuthUser) => {
-    setUser(u);
+    setUser({
+      ...u,
+      nickname: (u.nickname || "").trim().slice(0, 8),
+      translation_enabled: u.translation_enabled !== false,
+      allowed_send_languages: normalizeAllowedSendLanguages(u.allowed_send_languages)
+    });
     setStatus("authed");
     // 能力矩阵失败不应阻断登录；UI 会按「无权限」保守降级。
     try {
@@ -94,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         status: res.user.status,
         permission_version: res.user.permission_version,
         translation_enabled: res.user.translation_enabled !== false,
+        allowed_send_languages: normalizeAllowedSendLanguages(res.user.allowed_send_languages)
       });
     },
     [applyAuthed]

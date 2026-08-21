@@ -56,6 +56,7 @@ describe("RBAC + users", () => {
     const r = await app.inject({ method: "POST", url: "/users", headers: auth(tok.admin), payload: { username: "newbie", nickname: "新账号", password: "Secret123!", role: "Agent", email: "n@x.com" } });
     expect(r.statusCode).toBe(201);
     expect(r.json().data.role).toBe("Agent");
+    expect(r.json().data.allowed_send_languages).toEqual(["en"]);
     expect(r.body).not.toContain("password_hash");
     expect(r.body).not.toContain("email_encrypted");
     // password_hash actually stored
