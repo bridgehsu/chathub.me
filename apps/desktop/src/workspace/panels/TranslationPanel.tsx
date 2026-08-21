@@ -5,6 +5,7 @@ import { useAuth } from "../../auth/AuthContext";
 import { desktopCapabilities } from "../../auth/rbac";
 import { apiClient } from "../../api/apiClient";
 import { recordDesktopAudit } from "../../api/auditApi";
+import { getMe } from "../../api/authApi";
 import { ApiError } from "../../api/errors";
 import {
   clearAllTranslationCache,
@@ -22,6 +23,13 @@ import {
   readTranslationToggles,
   saveTranslationToggles
 } from "../../api/translationSettings";
+import {
+  clampSendTargetLang,
+  DEFAULT_ALLOWED_SEND_LANGUAGES,
+  normalizeAllowedSendLanguages,
+  SEND_LANG_OPTIONS,
+  type SendLangCode
+} from "../../api/sendLanguages";
 import { notifyTranslationSettingsChanged } from "../TranslationSettingsBadge";
 import {
   buildTranslationPolicyAuditMetadata,
@@ -47,7 +55,21 @@ export function TranslationPanel({
   const [recvOn, setRecvOn] = useState(ts.recvOn && initialToggles.recv_on);
   const [autoDetect, setAutoDetect] = useState(ts.autoDetect);
   const [targetLang, setTargetLang] = useState(initialLang.target_lang);
-  const [sendTargetLang, setSendTargetLang] = useState(initialLang.send_target_lang);
+  // 未拉到后端权限前默认仅英语（失败关闭），避免短暂露出全部语言
+  const [allowedSendLanguages, setAllowedSendLanguages] = useState<SendLangCode[]>(() =>
+    normalizeAllowedSendLanguages(user?.allowed_send_languages ?? DEFAULT_ALLOWED_SEND_LANGUAGES)
+  );
+  const allowedSendKey = allowedSendLanguages.join(",");
+  const sendLangOptions = useMemo(() => {
+    const allow = new Set(allowedSendLanguages);
+    return SEND_LANG_OPTIONS.filter((opt) => allow.has(opt.value)).map((opt) => ({
+      value: opt.value,
+      label: opt.label
+    }));
+  }, [allowedSendKey, allowedSendLanguages]);
+  const [sendTargetLang, setSendTargetLang] = useState<string>(() =>
+    clampSendTargetLang(initialLang.send_target_lang, allowedSendLanguages)
+  );
   const [sourceLang, setSourceLang] = useState(initialLang.source_lang);
   const [policyState, setPolicyState] = useState<{
     policy: ReturnType<typeof getDefaultSafeTranslationPolicy>;
@@ -125,6 +147,35 @@ export function TranslationPanel({
   useEffect(() => {
     void refreshPolicy();
   }, [refreshPolicy]);
+
+  // 打开面板 / 登录用户变化时，强制从 /auth/me 刷新允许发送语言
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      let next = normalizeAllowedSendLanguages(user?.allowed_send_languages ?? DEFAULT_ALLOWED_SEND_LANGUAGES);
+      try {
+        const me = await getMe();
+        if (!cancelled) {
+          next = normalizeAllowedSendLanguages(me.allowed_send_languages);
+        }
+      } catch {
+        /* 失败时沿用 auth 上下文或默认英语 */
+      }
+      if (cancelled) return;
+      setAllowedSendLanguages(next);
+      setSendTargetLang((prev) => clampSendTargetLang(prev, next));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // permission_version / user_id 变化时刷新；语言列表用序列化值避免数组引用抖动
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.user_id, user?.permission_version, (user?.allowed_send_languages ?? []).join(",")]);
+
+  useEffect(() => {
+    const clamped = clampSendTargetLang(sendTargetLang, allowedSendLanguages);
+    if (clamped !== sendTargetLang) setSendTargetLang(clamped);
+  }, [allowedSendKey, allowedSendLanguages, sendTargetLang]);
 
   useEffect(() => {
     saveGlobalLanguageSettings({ source_lang: sourceLang, target_lang: targetLang, send_target_lang: sendTargetLang });
@@ -468,9 +519,19 @@ export function TranslationPanel({
         <Select
           label="发送语言"
           value={sendTargetLang}
-          onChange={(e) => setSendTargetLang(e.currentTarget.value)}
-          options={[{ value: "en", label: "英语" }, { value: "zh-cn", label: "简体中文" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }, { value: "ja", label: "日语" }]}
+          onChange={(e) => {
+            const next = e.currentTarget.value;
+            if (!allowedSendLanguages.includes(next as SendLangCode)) return;
+            setSendTargetLang(next);
+          }}
+          options={sendLangOptions}
+          disabled={sendLangOptions.length <= 1}
         />
+        <span className="hx-page-sub" style={{ display: "block", marginTop: 4 }}>
+          {sendLangOptions.length <= 1
+            ? "当前账号仅允许发送英语（由子账号权限配置）"
+            : `当前账号允许：${sendLangOptions.map((o) => o.label).join("、")}`}
+        </span>
       </div>
       <div className="hx-panel-section">
         <Select label="接收语言" value={targetLang} onChange={(e) => setTargetLang(e.currentTarget.value)} options={[{ value: "zh-cn", label: "简体中文" }, { value: "en", label: "英语" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }]} />

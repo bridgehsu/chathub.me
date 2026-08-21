@@ -36,6 +36,7 @@ import { createTypewriterController } from "../hooks/useTypewriterQueue";
 import { langsEquivalent, looksLikeTargetLanguage } from "../api/translationLang";
 import { ApiError } from "../api/errors";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
+import { clampSendTargetLang } from "../api/sendLanguages";
 import {
   buildTranslationPolicyAuditMetadata,
   loadDesktopTranslationPolicy,
@@ -730,13 +731,14 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     void (async () => {
       const bridge = window.hx?.wa;
       const settings = readGlobalLanguageSettings();
+      const sendTargetLang = clampSendTargetLang(settings.send_target_lang, user.allowed_send_languages);
       try {
         // 始终启用 Send Guard（敏感拦截）；翻译权限开启时发送拦截弹译发框
         await bridge?.sendGuard?.enable?.();
         if (cancelled) return;
         await bridge?.translation?.configureOutbound?.({
           enabled: user.translation_enabled !== false,
-          target_lang: settings.send_target_lang,
+          target_lang: sendTargetLang,
           source_lang: settings.source_lang,
           access_token: apiClient.tokens.getAccess()
         });
@@ -745,7 +747,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, user.translation_enabled, waMode, ws.selectedEnvId, activePlatform]);
+  }, [user.user_id, user.translation_enabled, user.allowed_send_languages, waMode, ws.selectedEnvId, activePlatform]);
 
   // Telegram Phase 2：Send Guard + 译发配置
   useEffect(() => {
@@ -754,15 +756,16 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     void (async () => {
       const bridge = window.hx?.tg;
       const settings = readGlobalLanguageSettings();
+      const sendTargetLang = clampSendTargetLang(settings.send_target_lang, user.allowed_send_languages);
       try {
         await bridge?.sendGuard?.enable?.({
-          target_lang: settings.send_target_lang,
+          target_lang: sendTargetLang,
           source_lang: settings.source_lang
         });
         if (cancelled) return;
         await bridge?.translation?.configureOutbound?.({
           enabled: user.translation_enabled !== false,
-          target_lang: settings.send_target_lang,
+          target_lang: sendTargetLang,
           source_lang: settings.source_lang,
           access_token: apiClient.tokens.getAccess()
         });
@@ -773,7 +776,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       }
     })();
     return () => { cancelled = true; };
-  }, [user.user_id, user.translation_enabled, waMode, ws.selectedEnvId, activePlatform]);
+  }, [user.user_id, user.translation_enabled, user.allowed_send_languages, waMode, ws.selectedEnvId, activePlatform]);
 
   // 管理端增删改 DLP/保护词/黑名单后，桌面定时拉取（约 15s），无需手动点刷新
   useEffect(() => {

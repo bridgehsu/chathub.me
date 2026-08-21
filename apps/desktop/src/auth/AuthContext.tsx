@@ -9,6 +9,7 @@ import {
 } from "../api/auditApi.js";
 import type { AuthUser, LoginUser, CapabilityMatrix } from "../api/types.js";
 import { getPermissionMatrix } from "../api/permissionsApi.js";
+import { normalizeAllowedSendLanguages } from "../api/sendLanguages.js";
 
 export type AuthStatus = "booting" | "anonymous" | "authenticated";
 
@@ -36,7 +37,8 @@ function normalizeLoginUser(user: LoginUser): AuthUser {
     tenant_id: user.tenant_id,
     status: user.status,
     permission_version: user.permission_version,
-    translation_enabled: user.translation_enabled !== false
+    translation_enabled: user.translation_enabled !== false,
+    allowed_send_languages: normalizeAllowedSendLanguages(user.allowed_send_languages)
   };
 }
 
@@ -44,7 +46,8 @@ function normalizeAuthUser(user: AuthUser): AuthUser {
   return {
     ...user,
     nickname: (user.nickname || "").trim().slice(0, 8),
-    translation_enabled: user.translation_enabled !== false
+    translation_enabled: user.translation_enabled !== false,
+    allowed_send_languages: normalizeAllowedSendLanguages(user.allowed_send_languages)
   };
 }
 
@@ -130,7 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 账号被停用后尽快退回登录：周期校验 /auth/me（配合后端 requireAuth 状态检查）
+  // 周期校验 /auth/me：停用踢下线，并同步翻译预览 / 允许发送语言等权限字段
   useEffect(() => {
     if (status !== "authenticated") return;
     let alive = true;
@@ -144,7 +147,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           void closeNativeImEnvironments("account_disabled");
           clearSession();
           setError("账号已停用，请联系管理员。");
+          return;
         }
+        const next = normalizeAuthUser(me);
+        setUser((prev) => {
+          if (!prev) return next;
+          const sameTranslation = prev.translation_enabled === next.translation_enabled;
+          const sameLangs =
+            JSON.stringify(prev.allowed_send_languages) === JSON.stringify(next.allowed_send_languages);
+          const samePerm = prev.permission_version === next.permission_version;
+          const sameNick = prev.nickname === next.nickname;
+          if (sameTranslation && sameLangs && samePerm && sameNick) return prev;
+          return { ...prev, ...next };
+        });
       } catch (err) {
         if (!alive) return;
         if (isBackendDown(err)) return;
@@ -215,7 +230,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       apiClient.tokens.set(result.access, result.refresh);
       void window.hx?.auth?.syncAccessToken?.(result.access, "login");
       void window.hx?.dlp?.sessionLockStatus?.();
-      const nextUser = normalizeLoginUser(result.user);
+      // 以 /auth/me 为准，确保 allowed_send_languages 等权限字段完整
+      let nextUser = normalizeLoginUser(result.user);
+      try {
+        nextUser = normalizeAuthUser(await getMe());
+      } catch {
+        /* login payload 已足够时忽略 me 失败 */
+      }
       setUser(nextUser);
       setStatus("authenticated");
       void loadMatrix();

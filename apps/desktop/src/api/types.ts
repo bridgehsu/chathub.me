@@ -60,6 +60,8 @@ export interface AuthUser {
   permission_version: number;
   /** 是否开启翻译/译发确认；默认 true */
   translation_enabled: boolean;
+  /** 译发允许的目标语；默认仅英语 */
+  allowed_send_languages: string[];
 }
 
 /** /auth/login 返回的 user 形态（字段名 id，与 /auth/me 的 user_id 不同）。 */
@@ -72,6 +74,7 @@ export interface LoginUser {
   status: UserStatus;
   permission_version: number;
   translation_enabled: boolean;
+  allowed_send_languages: string[];
 }
 
 export interface LoginResult {

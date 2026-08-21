@@ -79,6 +79,38 @@ export async function translationRoutes(app: FastifyInstance): Promise<void> {
     const targetLang = normalizeLang(body.target_lang);
     const normalizedSourceLang = body.source_lang ? normalizeLang(body.source_lang) : undefined;
     const sourceLang = normalizedSourceLang && normalizedSourceLang !== "auto" ? normalizedSourceLang : undefined;
+    if (body.direction === "outbound_preview") {
+      const account = await prisma.user.findUnique({
+        where: { id: u.sub },
+        select: { translationEnabled: true }
+      });
+      if (!account || account.translationEnabled === false) {
+        await writeAudit(prisma, {
+          tenantId: u.tenant_id,
+          userId: u.sub,
+          role: u.role,
+          actionType: "TRANSLATION_INPUT_REJECTED_METADATA_ONLY",
+          resourceType: "translation",
+          reasonCode: "TRANSLATION_DISABLED",
+          metadata: {
+            success: false,
+            reason_code: "TRANSLATION_DISABLED",
+            direction: body.direction,
+            no_chat_text_logged: true
+          },
+          ip: req.ip,
+          userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+        });
+        return reply.status(403).send({
+          ok: false,
+          error: "forbidden",
+          reason_code: "TRANSLATION_DISABLED",
+          message: "当前账号未开启翻译预览功能。",
+          reqId: req.id
+        });
+      }
+      // 允许发送语言只限制「真正发出」的正文，不限制译发预览互译的 target_lang
+    }
     const sensitive = detectSensitiveTranslationInput(body.redacted_text);
     if (sensitive) {
       const rejectMetadata = {

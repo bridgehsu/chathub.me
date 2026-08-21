@@ -6,6 +6,7 @@ import { verifyPassword } from "./password.js";
 import { signAccess, generateRefresh, hashRefresh, refreshExpiry } from "./tokens.js";
 import { writeAudit } from "../common/audit.js";
 import { requireAuth } from "./middleware.js";
+import { parseAllowedSendLanguages } from "../users/allowed-send-languages.js";
 
 // 用于"用户不存在"分支的恒定时延比较（防枚举/时序）；非真实账号密码。
 const DUMMY_HASH = "$2a$12$nt9yFHotY0shA8AAskFWKuqbVPwx76a6LCFI93HVJGNqJPdEdb8mO";
@@ -43,7 +44,24 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     await writeAudit(prisma, { tenantId: user.tenantId, userId: user.id, role: user.role, actionType: "AUTH_LOGIN", metadata: { success: true, username_hash: hashForLookup(username) }, ip, userAgent: ua });
 
-    return reply.send({ ok: true, data: { access, refresh, user: { id: user.id, username: user.username, nickname: user.nickname || "", role: user.role, tenant_id: user.tenantId, status: user.status, permission_version: user.permissionVersion, translation_enabled: user.translationEnabled !== false } } });
+    return reply.send({
+      ok: true,
+      data: {
+        access,
+        refresh,
+        user: {
+          id: user.id,
+          username: user.username,
+          nickname: user.nickname || "",
+          role: user.role,
+          tenant_id: user.tenantId,
+          status: user.status,
+          permission_version: user.permissionVersion,
+          translation_enabled: user.translationEnabled !== false,
+          allowed_send_languages: parseAllowedSendLanguages(user.allowedSendLanguages)
+        }
+      }
+    });
   });
 
   app.post("/auth/refresh", async (req, reply) => {
@@ -79,7 +97,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const u = req.user!;
     const user = await prisma.user.findUnique({
       where: { id: u.sub },
-      select: { id: true, username: true, nickname: true, role: true, tenantId: true, status: true, permissionVersion: true, translationEnabled: true }
+      select: {
+        id: true,
+        username: true,
+        nickname: true,
+        role: true,
+        tenantId: true,
+        status: true,
+        permissionVersion: true,
+        translationEnabled: true,
+        allowedSendLanguages: true
+      }
     });
     if (!user || user.status !== "active") return reply.status(401).send({ ok: false, error: "unauthorized", reqId: req.id });
     return reply.send({
@@ -92,7 +120,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         tenant_id: user.tenantId,
         status: user.status,
         permission_version: user.permissionVersion,
-        translation_enabled: user.translationEnabled !== false
+        translation_enabled: user.translationEnabled !== false,
+        allowed_send_languages: parseAllowedSendLanguages(user.allowedSendLanguages)
       }
     });
   });

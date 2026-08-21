@@ -47,6 +47,8 @@ model User {
   status            String    @default("active")      // active|disabled
   /// 子账号是否开启翻译/译发确认（发送前弹窗）；默认开启
   translationEnabled Boolean  @default(true) @map("translation_enabled")
+  /// 译发允许的目标语（JSON string[]）；默认仅英语。translation_enabled 开启时生效。
+  allowedSendLanguages String @default("[\"en\"]") @map("allowed_send_languages")
   permissionVersion Int       @default(1) @map("permission_version")
   lastLoginAt       DateTime? @map("last_login_at")
   createdAt         DateTime  @default(now()) @map("created_at")

@@ -19,6 +19,7 @@ CREATE TABLE "users" (
     "role" TEXT NOT NULL DEFAULT 'Agent',
     "status" TEXT NOT NULL DEFAULT 'active',
     "translation_enabled" BOOLEAN NOT NULL DEFAULT true,
+    "allowed_send_languages" TEXT NOT NULL DEFAULT '["en"]',
     "permission_version" INTEGER NOT NULL DEFAULT 1,
     "last_login_at" DATETIME,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
