@@ -115,6 +115,16 @@ const LOCK_GUARD_EVENTS = ["keydown", "keypress", "beforeinput", "input", "paste
 /** 发送按钮 selector（仅用于「锁定时阻断点击」，本模块从不点击发送）。 */
 const SEND_BLOCK_SELECTORS = '[data-testid="send"],span[data-icon="send"],span[data-icon="wds-ic-send-filled"],button[aria-label*="Send" i],button[aria-label*="发送"]';
 
+/** 接管 / DLP 壳层 UI（与 wa-takeover-mask.ts 同 id；勿计入最近窗口）。 */
+const WA_TAKEOVER_OVERLAY_ID = "hx-takeover-mask-overlay";
+const WA_TAKEOVER_BANNER_ID = "hx-takeover-admin-banner";
+const WA_RECENT_DLP_UI_ANCESTORS =
+  "#" +
+  WA_TAKEOVER_OVERLAY_ID +
+  ", #" +
+  WA_TAKEOVER_BANNER_ID +
+  ", [data-hx-lock-ui], [data-hx-takeover-locked]";
+
 export function ensureRecentDlpStore(): RecentDlpStore {
   const w = window as unknown as { __hxRecentDlp?: RecentDlpStore };
   if (!w.__hxRecentDlp) {
@@ -154,53 +164,150 @@ export function ensureRecentDlpStore(): RecentDlpStore {
   return w.__hxRecentDlp;
 }
 
+function getWaConversationMessageRoot(): Element | null {
+  try {
+    return (
+      document.querySelector('#main [data-testid="conversation-panel-messages"]') || document.querySelector("#main")
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** 接管全屏遮罩 / DLP 锁定条等 HX 注入 UI，不得当作聊天气泡。 */
+function isWaRecentDlpExcludedElement(el: Element): boolean {
+  try {
+    if (!el || !(el instanceof Element)) return true;
+    if (el.id === WA_TAKEOVER_OVERLAY_ID || el.id === WA_TAKEOVER_BANNER_ID) return true;
+    if (el.closest && el.closest(WA_RECENT_DLP_UI_ANCESTORS)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+/** 被接管人全屏遮罩展示中：会话已不可操作，跳过最近窗口自动锁定（避免遮罩内时间戳等误扫）。 */
+function isWaTakeoverTargetMaskActive(): boolean {
+  try {
+    return !!document.getElementById(WA_TAKEOVER_OVERLAY_ID);
+  } catch {
+    return false;
+  }
+}
+
+function isWaRecentDlpScannableRow(el: Element): boolean {
+  if (isWaRecentDlpExcludedElement(el)) return false;
+  if (el.closest("header") || el.closest("footer") || el.closest("#pane-side")) return false;
+  if (el.getAttribute("data-testid") === "msg-container") return true;
+  if (el.querySelector('[data-testid="msg-container"]')) return true;
+  if (el.querySelector(".copyable-text, .selectable-text, [data-testid='msg-text']")) return true;
+  if (el.classList.contains("message-in") || el.classList.contains("message-out")) return true;
+  const dataId = readWaBubbleDataId(el);
+  if (dataId.indexOf("true_") === 0 || dataId.indexOf("false_") === 0) return true;
+  return false;
+}
+
+function dedupeWaMessageRows(rows: Element[]): Element[] {
+  const out: Element[] = [];
+  const seen = new Set<Element>();
+  for (const el of rows) {
+    let row = el;
+    if (row.getAttribute("data-testid") !== "msg-container") {
+      const inner = row.querySelector('[data-testid="msg-container"]');
+      if (inner) row = inner;
+    }
+    if (seen.has(row)) continue;
+    seen.add(row);
+    out.push(row);
+  }
+  return out;
+}
+
+/** 语音播放器 / 图标 / HX「点击翻译语音」等非聊天正文，innerText 会带出 0:05、1× 等数字。 */
+const WA_RECENT_DLP_TEXT_NOISE_SELS = [
+  '[data-testid="msg-meta"]',
+  "time",
+  "[data-pre-plain-text]",
+  ".msg-meta",
+  '[data-icon="msg-time"]',
+  '[data-testid="msg-status"]',
+  'span[data-testid="msg-time"]',
+  "[data-hx-ui]",
+  "[data-hx-media-translate-button]",
+  "[data-hx-translated]",
+  "[data-hx-translation-controls]",
+  "[data-hx-translation-failure]",
+  "[data-hx-media-result]",
+  '[data-testid="audio-player"]',
+  '[data-testid="ptt"]',
+  '[data-testid="ptt-status"]',
+  "audio",
+  "[data-icon]",
+  "svg"
+].join(", ");
+
+function isWaRecentDlpMediaChrome(el: Element): boolean {
+  try {
+    return !!el.closest(
+      '[data-testid="audio-player"], [data-testid="ptt"], [data-hx-ui], [data-hx-media-translate-button]'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeWaRecentDlpChromeText(text: string): string {
+  let s = String(text || "");
+  s = s.replace(/点击翻译(?:语音|图片)|转写翻译中…?/g, " ");
+  s = s.replace(/ptt-status|default-contact-refreshed|ic-play-arrow-filled|tail-out/gi, " ");
+  return s.replace(/\s+/g, " ").trim();
+}
+
 /**
  * 提取单条消息「正文文本」，排除时间戳 / 已读状态等 meta（修复：整条 innerText 含时间戳
  * 数字会让最近10条恒触发，看起来「不是检测对话内容」）。只取消息正文文本节点。
  */
 function messageTextOf(row: Element): string {
+  if (isWaRecentDlpExcludedElement(row)) return "";
   try {
     const t = row.querySelector('span.selectable-text, [data-testid="msg-text"], .copyable-text span.selectable-text, .copyable-text span[dir="ltr"], .copyable-text span[dir="rtl"], .copyable-text span[dir="auto"]');
-    if (t) {
+    if (t && !isWaRecentDlpMediaChrome(t)) {
       const h = t as HTMLElement;
-      return (h.innerText != null ? h.innerText : t.textContent) || "";
+      return sanitizeWaRecentDlpChromeText((h.innerText != null ? h.innerText : t.textContent) || "");
     }
   } catch {
     /* */
   }
-  // 兜底：克隆后去掉 meta/时间，再读文本（通话记录、系统消息常无 selectable-text）。
+  // 兜底：克隆后去掉 meta/时间/语音控件/HX 翻译按钮，再读文本。
   try {
     const clone = row.cloneNode(true) as HTMLElement;
-    clone
-      .querySelectorAll(
-        '[data-testid="msg-meta"], time, [data-pre-plain-text], .msg-meta, [data-icon="msg-time"], [data-testid="msg-status"], span[data-testid="msg-time"]'
-      )
-      .forEach((n) => n.remove());
-    const t = (clone.innerText != null ? clone.innerText : clone.textContent) || "";
-    if (t.trim()) return t;
+    clone.querySelectorAll(WA_RECENT_DLP_TEXT_NOISE_SELS).forEach((n) => n.remove());
+    const t = sanitizeWaRecentDlpChromeText((clone.innerText != null ? clone.innerText : clone.textContent) || "");
+    if (t) return t;
   } catch {
     /* */
   }
-  const hr = row as HTMLElement;
-  return (hr.innerText != null ? hr.innerText : row.textContent) || "";
+  return "";
 }
 
 function listWaMessageRows(): Element[] {
   try {
+    const root = getWaConversationMessageRoot();
+    if (!root) return [];
     const sels = [
-      '#main [data-testid="msg-container"]',
-      '#main [data-id^="true_"], #main [data-id^="false_"]',
-      '#main div[role="row"]',
-      "#main .message-in, #main .message-out"
+      '[data-testid="msg-container"]',
+      '[data-id^="true_"], [data-id^="false_"]',
+      'div[role="row"]',
+      ".message-in, .message-out"
     ];
     for (let i = 0; i < sels.length; i++) {
-      const found: Element[] = Array.prototype.slice.call(document.querySelectorAll(sels[i]));
+      const found: Element[] = Array.prototype.slice.call(root.querySelectorAll(sels[i]));
       const rows: Element[] = [];
       for (const el of found) {
-        if (el.closest("header") || el.closest("footer") || el.closest("#pane-side")) continue;
+        if (!isWaRecentDlpScannableRow(el)) continue;
         rows.push(el);
       }
-      if (rows.length) return rows;
+      if (rows.length) return dedupeWaMessageRows(rows);
     }
     return [];
   } catch {
@@ -709,7 +816,9 @@ export function scanRecentWindow(): Record<string, unknown> {
   };
   const match = evaluateRecentWindowPolicies(agg);
   let suppressReason = "none";
-  if (match.ids.length && store.autoLock) {
+  if (isWaTakeoverTargetMaskActive()) {
+    suppressReason = "takeover_mask_active";
+  } else if (match.ids.length && store.autoLock) {
     if (isAcknowledgedRisk(agg)) suppressReason = "acknowledged_risk";
     else if (store.lastAlertHash === agg.risk_hash && store.locked) suppressReason = "duplicate_risk_hash";
     handleRecentWindowRisk(agg, match);
@@ -944,6 +1053,17 @@ function buildRecentDlpDefs(): string {
     "var aggregateRecentRisk=" + aggregateRecentRisk.toString() + ";",
     "var stripRecentDlpTimeNoise=" + stripRecentDlpTimeNoise.toString() + ";",
     "var ensureRecentDlpStore=" + ensureRecentDlpStore.toString() + ";",
+    "var WA_TAKEOVER_OVERLAY_ID=" + JSON.stringify(WA_TAKEOVER_OVERLAY_ID) + ";",
+    "var WA_TAKEOVER_BANNER_ID=" + JSON.stringify(WA_TAKEOVER_BANNER_ID) + ";",
+    "var WA_RECENT_DLP_UI_ANCESTORS=" + JSON.stringify(WA_RECENT_DLP_UI_ANCESTORS) + ";",
+    "var getWaConversationMessageRoot=" + getWaConversationMessageRoot.toString() + ";",
+    "var isWaRecentDlpExcludedElement=" + isWaRecentDlpExcludedElement.toString() + ";",
+    "var isWaTakeoverTargetMaskActive=" + isWaTakeoverTargetMaskActive.toString() + ";",
+    "var isWaRecentDlpScannableRow=" + isWaRecentDlpScannableRow.toString() + ";",
+    "var dedupeWaMessageRows=" + dedupeWaMessageRows.toString() + ";",
+    "var WA_RECENT_DLP_TEXT_NOISE_SELS=" + JSON.stringify(WA_RECENT_DLP_TEXT_NOISE_SELS) + ";",
+    "var isWaRecentDlpMediaChrome=" + isWaRecentDlpMediaChrome.toString() + ";",
+    "var sanitizeWaRecentDlpChromeText=" + sanitizeWaRecentDlpChromeText.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
     "var listWaMessageRows=" + listWaMessageRows.toString() + ";",
     "var readWaBubbleDataId=" + readWaBubbleDataId.toString() + ";",

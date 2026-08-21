@@ -15,6 +15,7 @@ import {
   makeEmptyHop,
   makeOriginalHop,
   oppositeChainRole,
+  resolveConfirmSendText,
   type TranslateChainHop
 } from "./translateConfirmChain";
 
@@ -52,6 +53,8 @@ export function TranslateConfirmModal({
   const [sending, setSending] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const hopsRef = useRef<TranslateChainHop[]>([]);
+  const textareaRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
+  const editedHopIdsRef = useRef<Set<string>>(new Set());
   const sourceLangRef = useRef(defaultOutboundSourceLang(langs.source_lang));
   /** 弹窗打开世代：effect 重跑时递增，用于作废进行中的自动翻译链。 */
   const openGenRef = useRef(0);
@@ -73,6 +76,18 @@ export function TranslateConfirmModal({
       hopsRef.current = next;
       return next;
     });
+  }
+
+  function applyNextHopKeepEdited(
+    prev: TranslateChainHop[],
+    fromIndex: number,
+    next: TranslateChainHop
+  ): TranslateChainHop[] {
+    const existing = prev[fromIndex + 1];
+    if (existing && editedHopIdsRef.current.has(existing.id) && existing.text.trim()) {
+      return applyNextHop(prev, fromIndex, { ...next, text: existing.text, blocked: false, qualityWarning: null, error: null });
+    }
+    return applyNextHop(prev, fromIndex, next);
   }
 
   async function translateHop(fromIndex: number, gen = openGenRef.current): Promise<void> {
@@ -112,7 +127,7 @@ export function TranslateConfirmModal({
         langsEquivalent(from.lang || sourceLang, nextLang) || looksLikeTargetLanguage(text, nextLang);
       if (skipApi) {
         if (isOpenGenerationStale(gen)) return;
-        patchHops((prev) => applyNextHop(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
+        patchHops((prev) => applyNextHopKeepEdited(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
         return;
       }
 
@@ -141,7 +156,7 @@ export function TranslateConfirmModal({
       }
 
       if (langsEquivalent(result.detected_source_lang, nextLang)) {
-        patchHops((prev) => applyNextHop(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
+        patchHops((prev) => applyNextHopKeepEdited(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
         return;
       }
 
@@ -166,7 +181,7 @@ export function TranslateConfirmModal({
           : gated.displayResult.warningMessage;
       const outText = gated.restoredText || result.translated_text || "";
       patchHops((prev) =>
-        applyNextHop(prev, fromIndex, {
+        applyNextHopKeepEdited(prev, fromIndex, {
           ...placeholder,
           loading: false,
           text: outText,
@@ -202,6 +217,8 @@ export function TranslateConfirmModal({
     if (hopsRef.current.length > 1) return;
     const gen = ++openGenRef.current;
     autoThirdHopDoneRef.current = false;
+    editedHopIdsRef.current = new Set();
+    textareaRefs.current = [];
     const initialSource = defaultOutboundSourceLang(langs.source_lang);
     sourceLangRef.current = initialSource;
     const text = original.trim();
@@ -225,7 +242,12 @@ export function TranslateConfirmModal({
     void translateHop(1, openGenRef.current);
   }, [open, hops]);
 
-  async function handleSend(payload: string) {
+  async function handleSend(index: number) {
+    const hop = hopsRef.current[index];
+    const payload = resolveConfirmSendText({
+      textareaValue: textareaRefs.current[index]?.value,
+      hopText: hop?.text
+    });
     const text = payload.trim();
     if (!text) {
       setBannerError("发送内容为空");
@@ -258,9 +280,11 @@ export function TranslateConfirmModal({
   }
 
   function updateHopText(index: number, text: string) {
+    const hop = hopsRef.current[index];
+    if (hop) editedHopIdsRef.current.add(hop.id);
     patchHops((prev) =>
-      prev.map((hop, i) =>
-        i === index ? { ...hop, text, error: null, blocked: false, qualityWarning: null } : hop
+      prev.map((item, i) =>
+        i === index ? { ...item, text, error: null, blocked: false, qualityWarning: null } : item
       )
     );
   }
@@ -326,7 +350,7 @@ export function TranslateConfirmModal({
                       <Button
                         variant="primary"
                         disabled={sending || hop.loading || !canSend}
-                        onClick={() => void handleSend(hop.text)}
+                        onClick={() => void handleSend(index)}
                       >
                         {sending ? "发送中…" : "发送"}
                       </Button>
@@ -339,12 +363,20 @@ export function TranslateConfirmModal({
                   ) : (
                     <div className="hx-translate-hop__body">
                       {canEdit ? (
-                        <Textarea
-                          value={hop.text}
-                          disabled={hop.loading || sending}
-                          onChange={(e) => updateHopText(index, e.target.value)}
-                          rows={3}
-                        />
+                        <div
+                          ref={(el) => {
+                            textareaRefs.current[index] = el?.querySelector("textarea") ?? null;
+                          }}
+                        >
+                          <Textarea
+                            value={hop.text}
+                            disabled={hop.loading || sending}
+                            onChange={(e) => updateHopText(index, e.target.value)}
+                            onInput={(e) => updateHopText(index, e.currentTarget.value)}
+                            onCompositionEnd={(e) => updateHopText(index, e.currentTarget.value)}
+                            rows={3}
+                          />
+                        </div>
                       ) : (
                         <div className="hx-translate-hop__readonly">{hop.text.trim() || "（无内容）"}</div>
                       )}

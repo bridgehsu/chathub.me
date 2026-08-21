@@ -152,11 +152,26 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 
+  it("does not lock when takeover overlay contains long digit timestamps", () => {
+    buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<div id="hx-tg-takeover-mask-overlay" data-hx-ui="1">
+        <p>开始时间：2026/08/19 11:20:45</p>
+      </div>`
+    );
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    const scan = scanTgRecentWindow();
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+    expect(scan.suppress_reason).toBe("takeover_mask_active");
+  });
+
   it("injects getTgBubbleStats into the page IIFE", () => {
     const code = buildTgRecentDlpEnableInjection();
     expect(code).toContain("var getTgBubbleStats=");
     expect(code).toContain("var isTgOutgoingBubble=");
     expect(code).toContain("var listTgOutgoingBubbles=");
     expect(code).toContain("var isAcknowledgedRisk=");
+    expect(code).toContain("var isTgTakeoverTargetMaskActive=");
   });
 });

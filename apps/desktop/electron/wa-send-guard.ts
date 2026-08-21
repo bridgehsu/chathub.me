@@ -574,24 +574,36 @@ function replaceComposeWithSafeText(el: Element | null, value: string): boolean 
   const matches = (): boolean => normalizeOutboundComposeText(readComposeText(el)) === text;
   const isLexical = composeLooksLexical(el);
   const textLen = (): number => readComposeText(el).trim().length;
+  const before = normalizeOutboundComposeText(readComposeText(el));
   if (matches()) return true;
   try {
     (el as HTMLElement).focus();
   } catch {
     /* */
   }
-  try {
-    for (let i = 0; i < 10 && textLen() > 0; i++) {
-      const before = textLen();
-      document.execCommand("selectAll");
-      document.execCommand("delete");
-      if (textLen() >= before) break;
+  const tryInsertAfterClear = (): boolean => {
+    try {
+      for (let i = 0; i < 10 && textLen() > 0; i++) {
+        const prevLen = textLen();
+        document.execCommand("selectAll");
+        document.execCommand("delete");
+        if (textLen() >= prevLen) break;
+      }
+      document.execCommand("insertText", false, text);
+      if (matches()) return true;
+      const after = normalizeOutboundComposeText(readComposeText(el));
+      // 未清空就插入：原文「1」+ 目标「1人」→「11人」
+      if (before && after === before + text) {
+        document.execCommand("selectAll");
+        document.execCommand("delete");
+        document.execCommand("insertText", false, text);
+      }
+    } catch {
+      /* */
     }
-    document.execCommand("insertText", false, text);
-    if (matches()) return true;
-  } catch {
-    /* */
-  }
+    return matches();
+  };
+  if (tryInsertAfterClear()) return true;
   try {
     const sel = window.getSelection ? window.getSelection() : null;
     if (sel && document.createRange) {

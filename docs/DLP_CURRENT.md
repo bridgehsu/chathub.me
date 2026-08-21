@@ -84,12 +84,13 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 1. 只读当前打开会话的气泡（`#main` / Telegram 会话区），不扫左侧会话列表。
 2. **先筛自己发出的气泡**，再取最近 N 条（默认 10，可由规则 `recent_window_size` 覆盖）。
-3. 无正文的媒体/空行跳过。
-4. 去掉时间戳、通话时长等噪声后再计数字（避免 `15:45` 误伤）。
+3. 无正文的媒体/空行跳过（含纯语音气泡：时长 `0:05`、播放倍速 `1×`、HX「点击翻译语音」不计入）。
+4. 去掉时间戳、通话时长、语音控件拼进 innerText 的数字后再计（避免 `15:45` / `filled0:05` 误伤）。
 
 方向识别：
 
 - WhatsApp：优先 `data-id` 的 `true_`（自己发）/ `false_`（对方）；其次 `message-out`、已读勾 `status-dblcheck` / `msg-check` / `msg-dblcheck`；`message-in` 与 `false_` 一律排除
+- 最近窗口**只扫** `#main [data-testid="conversation-panel-messages"]` 内气泡；**排除**接管遮罩（`#hx-takeover-mask-overlay`）、DLP 锁定条（`[data-hx-lock-ui]`）等 HX 注入 UI；被接管全屏遮罩展示时**不自动锁定**（避免遮罩内时间戳等误扫）
 - Telegram：`is-out` / `is-outgoing` / `.out`
 
 对方消息再长的号码也**不会**触发本规则。
