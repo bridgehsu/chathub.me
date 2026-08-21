@@ -249,6 +249,121 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(getSendGuardStatus().outbound_translation_completed_count).toBe(1);
   });
 
+  it("intercepts edit-confirm click for outbound translate preview", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox">你好编辑</div>
+          <button aria-label="Save"><span data-icon="checkmark"></span></button>
+        </footer>
+      </div>`;
+    const compose = document.querySelector('[data-testid="conversation-compose-box-input"]') as HTMLElement;
+    const confirmBtn = document.querySelector('button[aria-label="Save"]') as HTMLElement;
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    confirmBtn.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    confirmBtn.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    // cooldown: second gesture blocked but does not re-open preview
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+    expect((compose.textContent || "").trim()).toBe("你好编辑");
+  });
+
+  it("intercepts WhatsApp edit-message dialog checkmark (not footer)", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+        <div role="dialog" aria-label="编辑消息">
+          <h2>编辑消息</h2>
+          <div class="message-out" data-testid="msg-container"><span>预览</span><span data-icon="msg-dblcheck"></span></div>
+          <div contenteditable="true" role="textbox" data-lexical-editor="true">明天你要干什么？</div>
+          <button aria-label="Save"><span data-icon="checkmark"></span></button>
+        </div>
+      </div>`;
+    const dialogCompose = document.querySelector('[role="dialog"] [contenteditable="true"]') as HTMLElement;
+    const confirmBtn = document.querySelector('[role="dialog"] button[aria-label="Save"]') as HTMLElement;
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    confirmBtn.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    dialogCompose.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+  });
+
+  it("clicks edit-dialog confirm after sendOutboundTranslatedText", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox">footer draft</div>
+          <button data-testid="send" aria-label="Send">send</button>
+        </footer>
+        <div role="dialog" aria-label="编辑消息">
+          <h2>编辑消息</h2>
+          <div contenteditable="true" role="textbox">draft</div>
+          <button aria-label="Save"><span data-icon="checkmark"></span></button>
+        </div>
+      </div>`;
+    const dialogCompose = document.querySelector('[role="dialog"] [contenteditable="true"]') as HTMLElement;
+    const confirmBtn = document.querySelector('[role="dialog"] button[aria-label="Save"]') as HTMLElement;
+    const footerSent: string[] = [];
+    const editCommitted: string[] = [];
+    (document.querySelector('[data-testid="send"]') as HTMLElement).addEventListener("click", () => {
+      footerSent.push("footer");
+    });
+    confirmBtn.addEventListener("click", () => {
+      editCommitted.push(dialogCompose.textContent || "");
+    });
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
+
+    const sent = sendOutboundTranslatedText("edited hello");
+    expect(sent.ok).toBe(true);
+    expect(sent.edit_mode).toBe(true);
+    expect(editCommitted).toEqual(["edited hello"]);
+    expect(footerSent).toEqual([]);
+  });
+
+  it("clicks edit-confirm after sendOutboundTranslatedText in edit mode", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox">draft</div>
+          <button aria-label="Save"><span data-icon="checkmark"></span></button>
+        </footer>
+      </div>`;
+    const compose = document.querySelector('[data-testid="conversation-compose-box-input"]') as HTMLElement;
+    const confirmBtn = document.querySelector('button[aria-label="Save"]') as HTMLElement;
+    const committed: string[] = [];
+    confirmBtn.addEventListener("click", () => {
+      committed.push(compose.textContent || "");
+    });
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: false, target_lang: "en", source_lang: "auto" });
+
+    const sent = sendOutboundTranslatedText("edited hello");
+    expect(sent.ok).toBe(true);
+    expect(sent.edit_mode).toBe(true);
+    expect(committed).toEqual(["edited hello"]);
+  });
+
   it("replaces composer when confirm text only extends the original draft", () => {
     const fx = buildComposeFixture("1");
     installSendGuard();

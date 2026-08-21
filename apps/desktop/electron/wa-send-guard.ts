@@ -234,6 +234,8 @@ interface SendGuardStore {
   outboundTranslationReadyHash: string | null;
   keywordMaskedReadyHash: string | null;
   dlpSafeSendUntil: number;
+  /** 译发预览 IPC 短冷却，避免 pointerdown+click 重复打开弹窗 */
+  outboundPreviewCooldownUntil: number;
   outboundTranslationRequestedCount: number;
   outboundTranslationCompletedCount: number;
   outboundTranslationFailedCount: number;
@@ -272,6 +274,41 @@ const SEND_SELECTORS = [
   'footer [role="button"][aria-label*="发送"]'
 ];
 
+/**
+ * WhatsApp「编辑消息」确认控件（勾选 / Save）。
+ * 覆盖：footer 内联编辑 + 独立「编辑消息」弹窗（role=dialog）。
+ * 不匹配气泡已读勾（msg-dblcheck / status-check）。
+ */
+const EDIT_CONFIRM_ICON_SELECTORS = [
+  'span[data-icon="checkmark"]',
+  'span[data-icon="wds-ic-checkmark"]',
+  'span[data-icon="check"]',
+  '[data-icon="checkmark"]',
+  '[data-icon="check"]',
+  '[data-icon="wds-ic-checkmark"]'
+];
+
+const EDIT_CONFIRM_ARIA_SELECTORS = [
+  'button[aria-label="Save"]',
+  'button[aria-label*="Save" i]',
+  'button[aria-label*="保存"]',
+  'button[aria-label*="确认"]',
+  'button[aria-label*="Done" i]',
+  '[role="button"][aria-label*="Save" i]',
+  '[role="button"][aria-label*="保存"]',
+  '[role="button"][aria-label*="确认"]'
+];
+
+/** 注入/诊断用：footer + 弹窗作用域的确认控件选择器。 */
+const EDIT_CONFIRM_SELECTORS = [
+  ...EDIT_CONFIRM_ICON_SELECTORS.map((s) => '[role="dialog"] ' + s),
+  ...EDIT_CONFIRM_ARIA_SELECTORS.map((s) => '[role="dialog"] ' + s),
+  ...EDIT_CONFIRM_ICON_SELECTORS.map((s) => "footer " + s),
+  ...EDIT_CONFIRM_ARIA_SELECTORS.map((s) => "footer " + s)
+];
+
+/** 气泡内勾选图标，排除以免误拦已读状态。 */
+const MESSAGE_BUBBLE_SEL = '[data-testid="msg-container"], .message-out, .message-in';
 /** 监听的事件（window 捕获）。input 用于「边输入边消毒」（race-immune），其余用于发送拦截。 */
 const SEND_GUARD_EVENTS = ["input", "keydown", "keypress", "beforeinput", "pointerdown", "mousedown", "click", "paste"];
 
@@ -334,6 +371,7 @@ export function ensureSendGuardStore(): SendGuardStore {
       outboundTranslationReadyHash: null,
       keywordMaskedReadyHash: null,
       dlpSafeSendUntil: 0,
+      outboundPreviewCooldownUntil: 0,
       outboundTranslationRequestedCount: 0,
       outboundTranslationCompletedCount: 0,
       outboundTranslationFailedCount: 0
@@ -401,8 +439,57 @@ export function findComposeWithSelector(): { el: Element | null; selector: strin
   return { el: null, selector: null };
 }
 
+/**
+ * WhatsApp 自带「编辑消息」弹窗（非 footer）。
+ * 标题多为「编辑消息」/「Edit message」；内含 contenteditable + 绿色勾选确认。
+ */
+export function getWaEditMessageDialog(): Element | null {
+  try {
+    const candidates = document.querySelectorAll(
+      '[role="dialog"], [data-animate-modal-popup="true"], [data-animate-modal-body="true"], [data-animate-modal-backdrop="true"] + div'
+    );
+    for (let i = 0; i < candidates.length; i++) {
+      const d = candidates[i];
+      const label = ((d.getAttribute("aria-label") || "") + " " + (d.textContent || "")).slice(0, 600);
+      if (!/编辑消息|Edit message/i.test(label)) continue;
+      if (d.querySelector && d.querySelector('[contenteditable="true"]')) return d;
+    }
+    // 标题节点上溯：真机偶发无 role=dialog
+    const nodes = document.querySelectorAll("h1, h2, h3, header, span, div");
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const t = (n.textContent || "").trim();
+      if (t !== "编辑消息" && !/^Edit message$/i.test(t)) continue;
+      let root: Element | null = n.closest('[role="dialog"]') || n.parentElement;
+      for (let up = 0; up < 8 && root; up++) {
+        if (root.querySelector && root.querySelector('[contenteditable="true"]')) {
+          const hasConfirm =
+            !!root.querySelector(EDIT_CONFIRM_ICON_SELECTORS.join(",")) ||
+            !!root.querySelector(EDIT_CONFIRM_ARIA_SELECTORS.join(","));
+          if (hasConfirm) return root;
+        }
+        root = root.parentElement;
+      }
+    }
+  } catch {
+    /* */
+  }
+  return null;
+}
+
+export function getEditDialogComposeEl(): Element | null {
+  const dialog = getWaEditMessageDialog();
+  if (!dialog || !dialog.querySelector) return null;
+  try {
+    return dialog.querySelector('[contenteditable="true"]');
+  } catch {
+    return null;
+  }
+}
+
 export function getComposeEl(): Element | null {
-  return findComposeWithSelector().el;
+  // 编辑弹窗打开时优先读弹窗输入框，避免读到 footer 空草稿而漏拦
+  return getEditDialogComposeEl() || findComposeWithSelector().el;
 }
 
 /** 该 contenteditable 是否为「聊天消息编辑器」。宽松：只要不在左侧搜索/列表，就按消息编辑器处理
@@ -413,6 +500,8 @@ export function isMessageComposer(el: Element | null): boolean {
     if (el.closest('[data-testid="chat-list-search"]')) return false;
     if (el.closest("#side")) return false; // 左侧整列（含搜索）
     if (el.closest('[aria-label*="Search" i]') || el.closest('[title*="搜索"]')) return false;
+    // 编辑消息弹窗内的输入框视为消息编辑器
+    if (el.closest('[role="dialog"]')) return true;
   } catch {
     /* */
   }
@@ -462,6 +551,123 @@ export function getSendButton(): Element | null {
   return findSendWithSelector().el;
 }
 
+function resolveClickableControl(hit: Element | null): Element | null {
+  if (!hit) return null;
+  if (hit.tagName === "BUTTON") return hit;
+  try {
+    return hit.closest("button") || hit.closest('[role="button"]') || hit;
+  } catch {
+    return hit;
+  }
+}
+
+function isInsideMessageBubble(el: Element | null): boolean {
+  if (!el || !el.closest) return false;
+  try {
+    return !!el.closest(MESSAGE_BUBBLE_SEL);
+  } catch {
+    return false;
+  }
+}
+
+function isEditConfirmIconName(name: string | null | undefined): boolean {
+  const n = String(name || "");
+  return n === "checkmark" || n === "check" || n === "wds-ic-checkmark";
+}
+
+function looksLikeEditConfirmControl(el: Element | null): boolean {
+  if (!el) return false;
+  try {
+    if (isInsideMessageBubble(el)) return false;
+    const aria = el.getAttribute("aria-label") || "";
+    if (/保存|确认|完成/.test(aria) || /Save|Done/i.test(aria)) return true;
+    const selfIcon = el.getAttribute("data-icon");
+    if (isEditConfirmIconName(selfIcon)) return true;
+    const childIcon = el.querySelector && el.querySelector("[data-icon]");
+    if (childIcon && isEditConfirmIconName(childIcon.getAttribute("data-icon"))) return true;
+  } catch {
+    /* */
+  }
+  return false;
+}
+
+function findEditConfirmInRoot(root: ParentNode | null, scope: string): { el: Element | null; selector: string | null } {
+  if (!root || !("querySelector" in root)) return { el: null, selector: null };
+  const selectors = EDIT_CONFIRM_ICON_SELECTORS.concat(EDIT_CONFIRM_ARIA_SELECTORS);
+  for (const s of selectors) {
+    let hits: NodeListOf<Element>;
+    try {
+      hits = root.querySelectorAll(s);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      if (isInsideMessageBubble(hit)) continue;
+      if (!looksLikeEditConfirmControl(hit) && !looksLikeEditConfirmControl(hit.parentElement)) continue;
+      const btn = resolveClickableControl(hit);
+      if (btn) return { el: btn, selector: scope + ":" + s };
+    }
+  }
+  return { el: null, selector: null };
+}
+
+/** 定位「编辑消息」确认勾选/Save（弹窗优先，其次 footer；避开气泡已读勾）。 */
+export function findEditConfirmWithSelector(): { el: Element | null; selector: string | null } {
+  const dialog = getWaEditMessageDialog();
+  if (dialog) {
+    const inDialog = findEditConfirmInRoot(dialog, "edit-dialog");
+    if (inDialog.el) return inDialog;
+  }
+  try {
+    const footer = document.querySelector("footer");
+    if (footer) {
+      const inFooter = findEditConfirmInRoot(footer, "footer");
+      if (inFooter.el) return inFooter;
+    }
+  } catch {
+    /* */
+  }
+  return { el: null, selector: null };
+}
+
+export function getEditConfirmButton(): Element | null {
+  return findEditConfirmWithSelector().el;
+}
+
+/** 当前是否处于 WhatsApp 编辑消息模式（弹窗或 footer 确认勾选）。 */
+export function isWaMessageEditMode(): boolean {
+  return !!getWaEditMessageDialog() || !!getEditConfirmButton();
+}
+
+/** 提交 compose：编辑模式点确认勾，否则点发送。 */
+export function getComposeSubmitButton(): Element | null {
+  return getEditConfirmButton() || getSendButton();
+}
+
+/** 事件目标是否为编辑确认控件（用于手势分类）。 */
+function editConfirmFromEventTarget(t: Element | null): Element | null {
+  if (!t || !t.closest) return null;
+  try {
+    if (isInsideMessageBubble(t)) return null;
+    const candidate = t.closest('button,[role="button"],[data-icon],span[data-icon]');
+    if (!candidate || isInsideMessageBubble(candidate)) return null;
+    const dialog = getWaEditMessageDialog();
+    if (dialog && dialog.contains(candidate)) {
+      if (looksLikeEditConfirmControl(candidate)) return resolveClickableControl(candidate);
+      return null;
+    }
+    if (candidate.closest("footer") && looksLikeEditConfirmControl(candidate)) {
+      return resolveClickableControl(candidate);
+    }
+    // 兜底：匹配作用域选择器（含 [role=dialog] / footer）
+    const hit = t.closest(EDIT_CONFIRM_SELECTORS.join(","));
+    if (!hit || isInsideMessageBubble(hit)) return null;
+    return resolveClickableControl(hit);
+  } catch {
+    return null;
+  }
+}
 /** 仅在内存读取 compose 文本；绝不写日志/JSON。 */
 export function readComposeText(el: Element | null): string {
   if (!el) return "";
@@ -1522,7 +1728,8 @@ export function sendOutboundTranslatedText(translatedText: string, requestHash?:
     store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
     return { ok: false, reason: "replace_failed", no_chat_text_logged: true, no_sensitive_value_logged: true };
   }
-  const sendBtn = getSendButton();
+  const editMode = !!getEditConfirmButton();
+  const sendBtn = getComposeSubmitButton();
   if (!sendBtn) {
     store.outboundTranslationReadyHash = null;
     store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
@@ -1535,7 +1742,14 @@ export function sendOutboundTranslatedText(translatedText: string, requestHash?:
     store.outboundTranslationFailedCount = (store.outboundTranslationFailedCount || 0) + 1;
     return { ok: false, reason: "send_click_failed", no_chat_text_logged: true, no_sensitive_value_logged: true };
   }
-  return { ok: true, replaced: true, send_clicked: true, no_chat_text_logged: true, no_sensitive_value_logged: true };
+  return {
+    ok: true,
+    replaced: true,
+    send_clicked: true,
+    edit_mode: editMode,
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  };
 }
 
 export function markOutboundTranslationFailed(requestHash?: string, reason = "provider_failed"): Record<string, unknown> {
@@ -1606,7 +1820,7 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
   };
   const isLexical = composeLooksLexical(composeEl);
   if (!isLexical) {
-    const first = triggerSafePlaceholderSend(composeEl, getSendButton());
+    const first = triggerSafePlaceholderSend(composeEl, getComposeSubmitButton());
     if (first.sent) {
       recordSent(false);
       return;
@@ -1616,7 +1830,7 @@ function finalizeSendOutcome(store: SendGuardStore, det: OutboundDetection, comp
   let tries = 0;
   const retry = (): void => {
     tries++;
-    const r = triggerSafePlaceholderSend(composeEl, getSendButton());
+    const r = triggerSafePlaceholderSend(composeEl, getComposeSubmitButton());
     if (r.sent) {
       recordSent(true);
       return;
@@ -1687,7 +1901,7 @@ function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPo
   };
   const isLexical = composeLooksLexical(composeEl);
   if (!isLexical) {
-    const first = triggerSafePlaceholderSend(composeEl, getSendButton());
+    const first = triggerSafePlaceholderSend(composeEl, getComposeSubmitButton());
     if (first.sent) {
       recordSent(false);
       return;
@@ -1696,7 +1910,7 @@ function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPo
   let tries = 0;
   const retry = (): void => {
     tries++;
-    const r = triggerSafePlaceholderSend(composeEl, getSendButton());
+    const r = triggerSafePlaceholderSend(composeEl, getComposeSubmitButton());
     if (r.sent) {
       recordSent(true);
       return;
@@ -1737,24 +1951,37 @@ function tryInterceptOutboundTranslatePreview(
   }
   try {
     e.preventDefault();
+  } catch {
+    /* */
+  }
+  try {
     e.stopPropagation();
+  } catch {
+    /* */
+  }
+  try {
     if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
       (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
     }
   } catch {
     /* */
   }
-  try {
-    const bridge = (window as unknown as { hxWaBridge?: { requestOutboundTranslate?: () => void } }).hxWaBridge;
-    if (bridge && typeof bridge.requestOutboundTranslate === "function") {
-      bridge.requestOutboundTranslate();
+  const now = Date.now();
+  const inCooldown = !!(store.outboundPreviewCooldownUntil && now < store.outboundPreviewCooldownUntil);
+  if (!inCooldown) {
+    store.outboundPreviewCooldownUntil = now + 800;
+    try {
+      const bridge = (window as unknown as { hxWaBridge?: { requestOutboundTranslate?: () => void } }).hxWaBridge;
+      if (bridge && typeof bridge.requestOutboundTranslate === "function") {
+        bridge.requestOutboundTranslate();
+      }
+    } catch {
+      /* */
     }
-  } catch {
-    /* */
   }
   store.lastGestureBlocked = true;
   trace.blocked = true;
-  trace.outcome = "outbound_translation_preview_requested";
+  trace.outcome = inCooldown ? "outbound_translation_preview_cooldown" : "outbound_translation_preview_requested";
   pushTrace(store, trace);
   return true;
 }
@@ -1762,8 +1989,14 @@ function tryInterceptOutboundTranslatePreview(
 /** 该事件是否「发送触发」，并返回触发它的 compose 编辑器（找不到则 null）。 */
 function classifySendGesture(e: Event): { isSend: boolean; compose: Element | null } {
   // 同一动作会依次产生 keydown/keypress/beforeinput 或 pointerdown/mousedown/click。
-  // 只处理 keydown 与 click，避免一次发送被重复替换 3 次。
-  if (e.type === "keypress" || e.type === "pointerdown" || e.type === "mousedown") {
+  // 普通发送只处理 keydown 与 click，避免一次发送被重复替换 3 次。
+  // 编辑确认勾选：WhatsApp 可能在 pointerdown/mousedown 就提交，需提前拦截。
+  if (e.type === "keypress") {
+    return { isSend: false, compose: null };
+  }
+  if (e.type === "pointerdown" || e.type === "mousedown") {
+    const t = e.target as Element | null;
+    if (editConfirmFromEventTarget(t)) return { isSend: true, compose: getComposeEl() };
     return { isSend: false, compose: null };
   }
   if (e.type === "keydown") {
@@ -1779,16 +2012,16 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
       ? { isSend: true, compose: composerFromEvent(e) }
       : { isSend: false, compose: null };
   }
-  // click / pointerdown / mousedown：明确发送按钮，或 footer 内任意按钮/图标（排除输入框本身）。
-  // 关键：真机 send 按钮 selector 常不命中 → 改为「sensitive 时拦 footer 内一切按钮点击」，
-  // handleSendAttempt 再按是否含敏感决定是否阻断（不含敏感则放行，不影响正常使用）。
+  // click：明确发送按钮 / 编辑确认勾选，或 footer 内任意按钮/图标（排除输入框本身）。
   const t = e.target as Element | null;
   let onSend: Element | null = null;
+  let onEditConfirm: Element | null = null;
   let inFooter: Element | null = null;
   let onEditable: Element | null = null;
   let btnish: Element | null = null;
   try {
     if (t && t.closest && t.closest("[data-hx-ui]")) return { isSend: false, compose: null };
+    onEditConfirm = editConfirmFromEventTarget(t);
     onSend = t && t.closest ? t.closest(SEND_SELECTORS.join(",")) : null;
     inFooter = t && t.closest ? t.closest("footer") : null;
     onEditable = t && t.closest ? t.closest('[contenteditable="true"]') : null;
@@ -1796,6 +2029,7 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
   } catch {
     /* */
   }
+  if (onEditConfirm) return { isSend: true, compose: getComposeEl() };
   if (onSend) return { isSend: true, compose: getComposeEl() };
   if (inFooter && btnish && !onEditable) return { isSend: true, compose: getComposeEl() };
   return { isSend: false, compose: null };
@@ -2558,7 +2792,7 @@ export function getSendGuardDiagnostics(): Record<string, unknown> {
       send_button_found: !!send.el,
       send_selector_hit: send.selector,
       compose_selectors_tried: COMPOSE_SELECTORS,
-      send_selectors_tried: SEND_SELECTORS
+      send_selectors_tried: SEND_SELECTORS.concat(EDIT_CONFIRM_SELECTORS)
     },
     layer2_timing: {
       listener_target: store.listenerTarget,
@@ -2597,15 +2831,31 @@ function buildSendGuardDefs(): string {
     "var SEND_GUARD_PLACEHOLDER=" + JSON.stringify(SEND_GUARD_PLACEHOLDER) + ";",
     "var COMPOSE_SELECTORS=" + JSON.stringify(COMPOSE_SELECTORS) + ";",
     "var SEND_SELECTORS=" + JSON.stringify(SEND_SELECTORS) + ";",
+    "var EDIT_CONFIRM_ICON_SELECTORS=" + JSON.stringify(EDIT_CONFIRM_ICON_SELECTORS) + ";",
+    "var EDIT_CONFIRM_ARIA_SELECTORS=" + JSON.stringify(EDIT_CONFIRM_ARIA_SELECTORS) + ";",
+    "var EDIT_CONFIRM_SELECTORS=" + JSON.stringify(EDIT_CONFIRM_SELECTORS) + ";",
+    "var MESSAGE_BUBBLE_SEL=" + JSON.stringify(MESSAGE_BUBBLE_SEL) + ";",
     "var SEND_GUARD_EVENTS=" + JSON.stringify(SEND_GUARD_EVENTS) + ";",
     "var ensureSendGuardStore=" + ensureSendGuardStore.toString() + ";",
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
     "var findComposeWithSelector=" + findComposeWithSelector.toString() + ";",
+    "var getWaEditMessageDialog=" + getWaEditMessageDialog.toString() + ";",
+    "var getEditDialogComposeEl=" + getEditDialogComposeEl.toString() + ";",
     "var getComposeEl=" + getComposeEl.toString() + ";",
     "var isMessageComposer=" + isMessageComposer.toString() + ";",
     "var composerFromEvent=" + composerFromEvent.toString() + ";",
     "var findSendWithSelector=" + findSendWithSelector.toString() + ";",
     "var getSendButton=" + getSendButton.toString() + ";",
+    "var resolveClickableControl=" + resolveClickableControl.toString() + ";",
+    "var isInsideMessageBubble=" + isInsideMessageBubble.toString() + ";",
+    "var isEditConfirmIconName=" + isEditConfirmIconName.toString() + ";",
+    "var looksLikeEditConfirmControl=" + looksLikeEditConfirmControl.toString() + ";",
+    "var findEditConfirmInRoot=" + findEditConfirmInRoot.toString() + ";",
+    "var findEditConfirmWithSelector=" + findEditConfirmWithSelector.toString() + ";",
+    "var getEditConfirmButton=" + getEditConfirmButton.toString() + ";",
+    "var isWaMessageEditMode=" + isWaMessageEditMode.toString() + ";",
+    "var getComposeSubmitButton=" + getComposeSubmitButton.toString() + ";",
+    "var editConfirmFromEventTarget=" + editConfirmFromEventTarget.toString() + ";",
     "var readComposeText=" + readComposeText.toString() + ";",
     "var normalizeOutboundComposeText=" + normalizeOutboundComposeText.toString() + ";",
     "var composeIsPlaceholderOnly=" + composeIsPlaceholderOnly.toString() + ";",
