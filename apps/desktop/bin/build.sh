@@ -45,6 +45,8 @@ build_macos_dmg() {
   # Prefer local Electron dist to avoid network download failures
   local electron_dist=""
   if [[ -d "${PROJECT_DIR}/node_modules/electron/dist/Electron.app" ]]; then
+    # 解压后 symlink 常被展开，会导致 codesign: bundle format is ambiguous
+    node "${SCRIPT_DIR}/repair-electron-frameworks.cjs"
     electron_dist="--config.electronDist=${PROJECT_DIR}/node_modules/electron/dist"
   fi
   # set -u 下空数组 "${qa_args[@]}" 会报 unbound variable
@@ -63,6 +65,7 @@ build_macos_app() {
   export CSC_IDENTITY_AUTO_DISCOVERY=false
   local electron_dist=""
   if [[ -d "${PROJECT_DIR}/node_modules/electron/dist/Electron.app" ]]; then
+    node "${SCRIPT_DIR}/repair-electron-frameworks.cjs"
     electron_dist="--config.electronDist=${PROJECT_DIR}/node_modules/electron/dist"
   fi
   NODE_OPTIONS="--require ${SCRIPT_DIR}/electron-get-patch.cjs" pnpm exec electron-builder --mac --dir --${arch} \
