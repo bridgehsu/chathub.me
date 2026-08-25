@@ -1828,8 +1828,9 @@ async function applyRemoteUnlockFromDesktop(
       (row): row is { id: string } => typeof row.id === "string" && !appliedRemoteUnlockIds.has(row.id)
     );
     if (!unlocked.length) return { ok: true, applied: false };
+    let waUnlock: unknown = null;
     try {
-      await deps.execWA(buildRecentDlpUnlockInjection({ role: "Admin" }));
+      waUnlock = await deps.execWA(buildRecentDlpUnlockInjection({ role: "Admin" }));
     } catch {
       /* ignore */
     }
@@ -1838,11 +1839,15 @@ async function applyRemoteUnlockFromDesktop(
     } catch {
       /* ignore */
     }
+    let tgUnlock: unknown = null;
     try {
-      await deps.tgUnlockRecentDlp({ role: "Admin" });
+      tgUnlock = await deps.tgUnlockRecentDlp({ role: "Admin" });
     } catch {
       /* ignore */
     }
+    // 强制登出前先同步豁免 id（跨设备）；草稿永不豁免。
+    await syncRecentExclusionsFromUnlockResult(waUnlock, currentWaAccountEnvId);
+    await syncRecentExclusionsFromUnlockResult(tgUnlock, getCurrentTgAccountEnvId());
     for (const row of unlocked) {
       appliedRemoteUnlockIds.add(row.id);
     }
@@ -1944,6 +1949,116 @@ async function publishDlpSessionLockState(opts?: { forceBroadcast?: boolean }): 
     win.webContents.send("hx:dlp:session-lock-changed", st);
   }
   return st;
+}
+
+/** Admin 解锁后：把窗口内出站 message id 同步到后台（跨设备豁免）。 */
+async function postBackendRecentExclusions(opts: {
+  account_env_id: string;
+  platform: "whatsapp" | "telegram";
+  conversation_fingerprint_hash: string;
+  message_ids: string[];
+  source_lock_id?: string;
+}): Promise<boolean> {
+  const token = await backendPolicyAccessToken();
+  if (!token) return false;
+  const messageIds = Array.from(
+    new Set(opts.message_ids.map((id) => String(id || "").trim()).filter(Boolean))
+  ).slice(0, 200);
+  if (!messageIds.length) return false;
+  const accountEnvId = String(opts.account_env_id || "").trim();
+  const convHash = String(opts.conversation_fingerprint_hash || "").trim();
+  if (!accountEnvId || !convHash) return false;
+  try {
+    const res = await fetch(`${backendBaseUrl()}/dlp/recent-exclusions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        account_env_id: accountEnvId,
+        platform: opts.platform,
+        conversation_fingerprint_hash: convHash,
+        message_ids: messageIds,
+        source_lock_id: opts.source_lock_id
+      })
+    });
+    if (!res.ok) {
+      diagLog("backend_recent_exclusion_post_failed", {
+        status: res.status,
+        platform: opts.platform,
+        no_chat_text_logged: true
+      });
+      if (res.status === 401) backendAccessToken = null;
+      return false;
+    }
+    diagLog("backend_recent_exclusion_posted", {
+      platform: opts.platform,
+      count: messageIds.length,
+      no_chat_text_logged: true
+    });
+    return true;
+  } catch (e) {
+    diagLog("backend_recent_exclusion_post_error", { error: String(e), no_chat_text_logged: true });
+    return false;
+  }
+}
+
+async function fetchBackendRecentExclusionIds(
+  platform: "whatsapp" | "telegram",
+  accountEnvId: string
+): Promise<string[]> {
+  const token = await backendPolicyAccessToken();
+  const envId = String(accountEnvId || "").trim();
+  if (!token || !envId) return [];
+  try {
+    const qs = new URLSearchParams({ account_env_id: envId, platform });
+    const res = await fetch(`${backendBaseUrl()}/dlp/recent-exclusions?${qs.toString()}`, {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) {
+      if (res.status === 401) backendAccessToken = null;
+      return [];
+    }
+    const body = (await res.json()) as {
+      data?: { items?: Array<{ message_id?: string }> };
+    };
+    const items = body?.data?.items;
+    if (!Array.isArray(items)) return [];
+    const ids: string[] = [];
+    for (const row of items) {
+      const id = typeof row?.message_id === "string" ? row.message_id.trim() : "";
+      if (id && ids.indexOf(id) < 0) ids.push(id);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+async function syncRecentExclusionsFromUnlockResult(
+  unlockResult: unknown,
+  fallbackAccountEnvId: string | null | undefined
+): Promise<void> {
+  const r = unlockResult && typeof unlockResult === "object" ? (unlockResult as Record<string, unknown>) : null;
+  if (!r || r.unlocked !== true) return;
+  const ids = Array.isArray(r.excluded_message_ids)
+    ? r.excluded_message_ids.filter((x): x is string => typeof x === "string" && !!String(x).trim())
+    : [];
+  if (!ids.length) return;
+  const accountEnvId =
+    (typeof r.account_env_id === "string" && r.account_env_id.trim()) ||
+    String(fallbackAccountEnvId || "").trim();
+  const convHash =
+    typeof r.conversation_fingerprint_hash === "string" ? r.conversation_fingerprint_hash.trim() : "";
+  const platform = r.platform === "telegram" ? "telegram" : "whatsapp";
+  if (!accountEnvId || !convHash) {
+    diagLog("recent_exclusion_sync_skip", { reason: "missing_scope", platform, no_chat_text_logged: true });
+    return;
+  }
+  await postBackendRecentExclusions({
+    account_env_id: accountEnvId,
+    platform,
+    conversation_fingerprint_hash: convHash,
+    message_ids: ids
+  });
 }
 
 async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean> {
@@ -3570,16 +3685,21 @@ async function createWhatsAppView(
     }
     if (recentDlpDesired) {
       const cfg = recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache);
-      const recentOpts = cfg
-        ? {
-            autoLock: true,
-            ctx: auditCtx,
-            threshold: cfg.threshold,
-            windowSize: cfg.windowSize,
-            recentPolicies: cfg.recentPolicies
-          }
-        : { ctx: auditCtx };
-      wc.executeJavaScript(buildRecentDlpEnableInjection(recentOpts), true)
+      void fetchBackendRecentExclusionIds("whatsapp", accountEnvId || currentWaAccountEnvId || "unknown").then(
+        (excludedMessageIds) => {
+          const recentOpts = cfg
+            ? {
+                autoLock: true,
+                ctx: auditCtx,
+                threshold: cfg.threshold,
+                windowSize: cfg.windowSize,
+                recentPolicies: cfg.recentPolicies,
+                excludedMessageIds
+              }
+            : { ctx: auditCtx, excludedMessageIds };
+          return wc.executeJavaScript(buildRecentDlpEnableInjection(recentOpts), true);
+        }
+      )
         .then(() => diagLog("recentdlp_reenabled_after_load"))
         .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
     }
@@ -4016,6 +4136,8 @@ function registerIpc(): void {
     getSendGuardPolicyRules: () => sendGuardPolicyCache,
     getRecentDlpInstallConfig: () =>
       recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache),
+    fetchTgRecentExclusionIds: () =>
+      fetchBackendRecentExclusionIds("telegram", getCurrentTgAccountEnvId() || "unknown"),
     getAuditContext: () => tgAuditContext(),
     ensureTgSafetyDrains: () => {
       tgSendGuardDesired = true;
@@ -4714,12 +4836,17 @@ function registerIpc(): void {
     diagLog("tg_recentdlp_enable");
     tgRecentDlpDesired = true;
     const cfg = recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache);
+    const excludedMessageIds = await fetchBackendRecentExclusionIds(
+      "telegram",
+      getCurrentTgAccountEnvId() || "unknown"
+    );
     const status = await tgEnableRecentDlp({
       ctx: tgAuditContext(),
       autoLock: true,
       threshold: cfg?.threshold,
       windowSize: cfg?.windowSize,
-      recentPolicies: cfg?.recentPolicies
+      recentPolicies: cfg?.recentPolicies,
+      excludedMessageIds
     });
     ensureTgRecentDlpDrainTimer();
     return status;
@@ -4756,6 +4883,7 @@ function registerIpc(): void {
     const role = typeof p.role === "string" ? p.role : "Agent";
     diagLog("tg_recentdlp_unlock_requested", { role });
     const r = await tgUnlockRecentDlp({ role });
+    await syncRecentExclusionsFromUnlockResult(r, getCurrentTgAccountEnvId());
     await drainTgRecentDlp();
     return r;
   });
@@ -6364,10 +6492,17 @@ function registerIpc(): void {
       recentPolicies: cfg.recentPolicies
     };
     try {
-      const waStatus = (await execWA(buildRecentDlpEnableInjection({ ...installOpts, ctx: waAuditContext() }))) as Record<
-        string,
-        unknown
-      >;
+      const waExclusions = await fetchBackendRecentExclusionIds(
+        "whatsapp",
+        currentWaAccountEnvId || "unknown"
+      );
+      const waStatus = (await execWA(
+        buildRecentDlpEnableInjection({
+          ...installOpts,
+          excludedMessageIds: waExclusions,
+          ctx: waAuditContext()
+        })
+      )) as Record<string, unknown>;
       if (waStatus?.error) {
         diagLog("wa_recentdlp_sync_error", { error: String(waStatus.error).slice(0, 120) });
       } else {
@@ -6397,7 +6532,15 @@ function registerIpc(): void {
       diagLog("wa_recentdlp_sync_error", { error: String(e).slice(0, 120) });
     }
     try {
-      const tgResult = await tgEnableRecentDlp({ ...installOpts, ctx: tgAuditContext() });
+      const tgExclusions = await fetchBackendRecentExclusionIds(
+        "telegram",
+        getCurrentTgAccountEnvId() || "unknown"
+      );
+      const tgResult = await tgEnableRecentDlp({
+        ...installOpts,
+        excludedMessageIds: tgExclusions,
+        ctx: tgAuditContext()
+      });
       if (tgResult && typeof tgResult === "object" && "error" in (tgResult as Record<string, unknown>)) {
         diagLog("tg_recentdlp_sync_error", { error: String((tgResult as Record<string, unknown>).error).slice(0, 120) });
       } else {
@@ -6886,13 +7029,18 @@ function registerIpc(): void {
     diagLog("recentdlp_enable");
     recentDlpDesired = true;
     const cfg = recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache);
+    const excludedMessageIds = await fetchBackendRecentExclusionIds(
+      "whatsapp",
+      currentWaAccountEnvId || "unknown"
+    );
     const status = await execWA(
       buildRecentDlpEnableInjection({
         ctx: waAuditContext(),
         autoLock: true,
         threshold: cfg?.threshold,
         windowSize: cfg?.windowSize,
-        recentPolicies: cfg?.recentPolicies
+        recentPolicies: cfg?.recentPolicies,
+        excludedMessageIds
       })
     );
     if (!recentDlpTimer) recentDlpTimer = setInterval(() => { void drainRecentDlp(); }, 4000);
@@ -6918,6 +7066,7 @@ function registerIpc(): void {
     const role = typeof pp.role === "string" ? pp.role : "Agent";
     diagLog("recentdlp_unlock_requested", { role });
     const r = await execWA(buildRecentDlpUnlockInjection({ role }));
+    await syncRecentExclusionsFromUnlockResult(r, currentWaAccountEnvId);
     await drainRecentDlp();
     return r;
   });

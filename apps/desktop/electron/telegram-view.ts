@@ -61,7 +61,8 @@ import {
   buildTgRecentDlpDrainInjection,
   buildTgRecentDlpDiagInjection,
   buildTgRecentDlpScanInjection,
-  buildTgRecentDlpCheckAtSendInjection
+  buildTgRecentDlpCheckAtSendInjection,
+  buildTgRecentDlpSetExclusionsInjection
 } from "./tg-recent-dlp";
 import {
   buildTgAutoRedactionEnableInjection,
@@ -216,6 +217,8 @@ type Deps = {
       level?: string;
     }>;
   } | null;
+  /** 从后台拉取已解锁豁免的 message id（跨设备）。 */
+  fetchTgRecentExclusionIds?: () => Promise<string[]>;
   getAuditContext?: () => {
     user_id?: string;
     role?: string;
@@ -997,6 +1000,9 @@ async function createTelegramView(
       const ctx = depsRef?.getAuditContext?.();
       const policyRules = depsRef?.getSendGuardPolicyRules?.();
       const recentCfg = depsRef?.getRecentDlpInstallConfig?.();
+      const excludedMessageIds = recentCfg
+        ? ((await depsRef?.fetchTgRecentExclusionIds?.()) ?? [])
+        : [];
       const safetyOpts = {
         target_lang: tgSafetyDesired.target_lang,
         source_lang: tgSafetyDesired.source_lang,
@@ -1007,7 +1013,8 @@ async function createTelegramView(
               autoLock: true,
               threshold: recentCfg.threshold,
               windowSize: recentCfg.windowSize,
-              recentPolicies: recentCfg.recentPolicies
+              recentPolicies: recentCfg.recentPolicies,
+              excludedMessageIds
             }
           : undefined
       };
@@ -2300,6 +2307,10 @@ export async function tgRecentDlpScan(): Promise<unknown> {
 
 export async function tgCheckRecentDlpAtSend(composeText: string): Promise<unknown> {
   return execTg(buildTgRecentDlpCheckAtSendInjection(composeText));
+}
+
+export async function tgSetRecentDlpExclusions(ids: string[]): Promise<unknown> {
+  return execTg(buildTgRecentDlpSetExclusionsInjection(ids));
 }
 
 export async function tgEnableAutoRedaction(): Promise<unknown> {

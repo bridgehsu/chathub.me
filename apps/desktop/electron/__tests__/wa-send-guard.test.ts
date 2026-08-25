@@ -229,6 +229,18 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(bridge.requestOutboundTranslate).not.toHaveBeenCalled();
   });
 
+  it("does not open outbound translate preview for pure digits or symbols", () => {
+    for (const text of ["!!!@@@", "#$%^&*()", "…—"]) {
+      const fx = buildComposeFixture(text);
+      installSendGuard();
+      configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+      const bridge = { requestOutboundTranslate: vi.fn() };
+      (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+      pressEnter(fx.compose);
+      expect(bridge.requestOutboundTranslate).not.toHaveBeenCalled();
+    }
+  });
+
   it("still intercepts Chinese compose for outbound translate preview", () => {
     const fx = buildComposeFixture("请帮我确认一下订单");
     installSendGuard();

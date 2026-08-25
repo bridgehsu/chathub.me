@@ -14,12 +14,12 @@ import {
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.3";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.4";
 
 /**
  * 必须在本文件内定义（勿 import）：注入用 Function.toString()，
  * CJS 编译后的 import 调用会变成 `wa_send_guard_js_1.xxx`，页面里会 ReferenceError。
- * 启发式与 WA `looksLikeEnglishCompose` / renderer `looksLikeTargetLanguage(..., "en")` 对齐。
+ * 启发式与 WA / renderer `looksLikeTargetLanguage` 对齐。
  */
 function looksLikeEnglishCompose(text: string): boolean {
   const sample = String(text || "").replace(/\s+/g, "");
@@ -27,6 +27,13 @@ function looksLikeEnglishCompose(text: string): boolean {
   const latin = (sample.match(/[A-Za-z]/g) || []).length;
   const cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
   return latin / sample.length >= 0.55 && cjk / sample.length < 0.12;
+}
+
+/** 译发确认：正文含汉字才拦截；纯数字/符号/英文等直发。 */
+function looksLikeChineseCompose(text: string): boolean {
+  const sample = String(text || "").replace(/\s+/g, "");
+  if (!sample) return false;
+  return /[\u4e00-\u9fff]/.test(sample);
 }
 
 type TgSendGuardCtx = {
@@ -876,11 +883,10 @@ export function uninstallTgOutboundConfirmSession(): Record<string, unknown> {
   }
 }
 
-/** 非敏感发送：英文直发；否则拦截并打开译发确认。返回是否已拦截。 */
+/** 非敏感发送：仅中文弹译发确认；纯数字/符号/英文直发。返回是否已拦截。 */
 function tryInterceptTgOutboundTranslatePreview(store: TgSendGuardStore, e: Event, trimmed: string): boolean {
   if (!store.outboundTranslationEnabled || !trimmed) return false;
-  if (looksLikeEnglishCompose(trimmed)) {
-    // 确认条开着时：英文走原生发送，顺带关掉确认（不改写确认内容）
+  if (!looksLikeChineseCompose(trimmed)) {
     try {
       hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
     } catch {
@@ -1226,6 +1232,7 @@ function buildTgSendGuardDefs(): string {
     "var hashStr=" + hashStr.toString() + ";",
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
     "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";", // local fn — never import
+    "var looksLikeChineseCompose=" + looksLikeChineseCompose.toString() + ";",
     "var requestTgOutboundTranslatePreview=" + requestTgOutboundTranslatePreview.toString() + ";",
     "var installTgOutboundConfirmDismissCatcher=" + installTgOutboundConfirmDismissCatcher.toString() + ";",
     "var removeTgOutboundConfirmDismissCatcher=" + removeTgOutboundConfirmDismissCatcher.toString() + ";",

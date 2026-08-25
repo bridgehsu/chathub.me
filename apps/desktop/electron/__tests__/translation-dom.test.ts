@@ -151,21 +151,37 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const body = document.querySelector('[data-id="true_test@c.us_MSG10"] .copyable-text') as HTMLElement;
     const collapseBody = body.querySelector("[data-hx-original-collapse-body]") as HTMLElement | null;
     const expandBtn = body.querySelector("[data-hx-original-expand-button]") as HTMLButtonElement | null;
-    const reasonBtn = body.querySelector("[data-hx-original-collapse-reason-button]") as HTMLButtonElement | null;
     expect(collapseBody).toBeTruthy();
+    expect(collapseBody?.style.overflow).toBe("hidden");
+    expect(collapseBody?.style.maxHeight).toMatch(/^\d+px$/);
+    expect(Number.parseFloat(collapseBody?.style.maxHeight || "0")).toBeGreaterThan(0);
+    expect(collapseBody?.querySelector("[data-hx-original-collapse-ellipsis]")?.textContent).toBe("…");
+    expect(collapseBody?.querySelector("[data-hx-original-collapse-fade]")).toBeNull();
+    const divider = body.querySelector("[data-hx-translation-divider]") as HTMLElement | null;
+    expect(divider).toBeTruthy();
+    expect(divider?.style.borderTopWidth).toBe("1px");
+    expect(divider?.style.borderTopStyle).toBe("solid");
     expect(expandBtn?.textContent).toBe("展开原文");
-    expect(reasonBtn?.textContent).toBe("折叠原因");
+    expect(body.querySelector("[data-hx-original-collapse-reason-button]")).toBeNull();
+    expect(body.querySelector("[data-hx-original-collapse-reason]")).toBeNull();
     expect(expandBtn?.style.color).toMatch(/^(#2563eb|#93c5fd|rgb\(37,\s*99,\s*235\)|rgb\(147,\s*197,\s*253\))$/i);
     expect(expandBtn?.style.textDecoration).toContain("underline");
     expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("Translation stays expanded in full.");
-
-    reasonBtn?.click();
-    expect(body.querySelector("[data-hx-original-collapse-reason]")?.textContent).toMatch(/超过两句/);
 
     expandBtn?.click();
     expect(body.querySelector("[data-hx-original-collapse-body]")).toBeNull();
     expect(body.querySelector("[data-hx-original-expand-button]")).toBeNull();
     expect(document.querySelector('[data-id="true_test@c.us_MSG10"]')?.getAttribute("data-hx-original-expanded")).toBe("1");
+    const collapseBtn = body.querySelector("[data-hx-original-collapse-button]") as HTMLButtonElement | null;
+    expect(collapseBtn?.textContent).toBe("收起原文");
+    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("Translation stays expanded in full.");
+
+    collapseBtn?.click();
+    expect(body.querySelector("[data-hx-original-collapse-body]")).toBeTruthy();
+    expect(body.querySelector("[data-hx-original-expand-button]")?.textContent).toBe("展开原文");
+    expect(body.querySelector("[data-hx-original-collapse-button]")).toBeNull();
+    expect(document.querySelector('[data-id="true_test@c.us_MSG10"]')?.getAttribute("data-hx-original-expanded")).toBeNull();
+    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("Translation stays expanded in full.");
   });
 
   it("expands WhatsApp native Read more before collecting long text", () => {
@@ -224,6 +240,31 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
 
     expect(document.querySelector('[data-id="true_test@c.us_MSG10"] [data-hx-original-expand-button]')).toBeNull();
     expect(document.querySelector('[data-id="true_test@c.us_MSG1"] [data-hx-original-expand-button]')).toBeNull();
+  });
+
+  it("does not collapse a single-word bubble even when WA splits letters into spans", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-id="true_test@c.us_WORD1" data-testid="msg-container" class="message-in">
+            <div class="copyable-text">
+              <span class="selectable-text" dir="ltr"><span>H</span><span>i</span></span>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "en", 5));
+    expect(collected.targets.length).toBe(1);
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: collected.targets[0]!.trace_id,
+      ok: true,
+      translated_text: "你好",
+      provider: "google",
+      retry_count: 0,
+      fallback_used: false
+    }]));
+    expect(document.querySelector('[data-id="true_test@c.us_WORD1"] [data-hx-original-expand-button]')).toBeNull();
+    expect(document.querySelector('[data-id="true_test@c.us_WORD1"] [data-hx-translated]')?.textContent).toBe("你好");
   });
 
   it("does not keep forcing scroll-to-bottom while the operator reads history", () => {

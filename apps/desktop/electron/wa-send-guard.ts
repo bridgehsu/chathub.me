@@ -2362,6 +2362,13 @@ export function looksLikeEnglishCompose(text: string): boolean {
   return latin / sample.length >= 0.55 && cjk / sample.length < 0.12;
 }
 
+/** 译发确认：正文含汉字（CJK）才拦截；纯数字/符号/英文等直发。 */
+export function looksLikeChineseCompose(text: string): boolean {
+  const sample = String(text || "").replace(/\s+/g, "");
+  if (!sample) return false;
+  return /[\u4e00-\u9fff]/.test(sample);
+}
+
 /* ----------------------- 发送拦截核心 ----------------------- */
 /** 权限开启时：拦截发送手势，打开译发预览弹窗（确认发送后由 readyHash 放行一次）。 */
 function tryInterceptOutboundTranslatePreview(
@@ -2375,14 +2382,16 @@ function tryInterceptOutboundTranslatePreview(
   const trimmedText = (text || "").trim();
   if (!trimmedText) return false;
   if (trimmedText === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return false;
-  // 输入框已是英文：直接放行发送，不弹确认框（显式「译发」按钮仍可打开预览）
-  if (looksLikeEnglishCompose(trimmedText)) {
+  // 仅含中文时弹译发确认；纯数字/符号/英文等直发
+  if (!looksLikeChineseCompose(trimmedText)) {
     try {
       hxConfirmBridge().dismissOutboundTranslatePreview?.();
     } catch {
       /* */
     }
-    trace.outcome = "outbound_english_passthrough";
+    trace.outcome = looksLikeEnglishCompose(trimmedText)
+      ? "outbound_english_passthrough"
+      : "outbound_non_chinese_passthrough";
     return false;
   }
   if (outboundReadyHashMatches(store, trimmedText)) {
@@ -3405,6 +3414,7 @@ function buildSendGuardDefs(): string {
     "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
     "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
     "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";",
+    "var looksLikeChineseCompose=" + looksLikeChineseCompose.toString() + ";",
     "var tryInterceptOutboundTranslatePreview=" + tryInterceptOutboundTranslatePreview.toString() + ";",
     "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
     "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",

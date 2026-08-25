@@ -251,6 +251,20 @@ CREATE TABLE "dlp_session_locks" (
 );
 
 -- CreateTable
+CREATE TABLE "dlp_recent_exclusions" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenant_id" TEXT NOT NULL,
+    "user_id" TEXT NOT NULL,
+    "account_env_id" TEXT NOT NULL,
+    "platform" TEXT NOT NULL,
+    "conversation_hash" TEXT NOT NULL,
+    "message_id" TEXT NOT NULL,
+    "source_lock_id" TEXT,
+    "created_by" TEXT,
+    "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- CreateTable
 CREATE TABLE "translation_settings" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "tenant_id" TEXT NOT NULL,
@@ -803,7 +817,7 @@ CREATE TABLE "media_files" (
 
 -- CreateTable
 CREATE TABLE "partition_snapshot_files" (
-    "id" TEXT NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    "id" TEXT NOT NULL PRIMARY KEY,
     "partition_random_key" TEXT NOT NULL,
     "file_url" TEXT NOT NULL,
     "platform" TEXT NOT NULL DEFAULT 'wa',
@@ -1074,6 +1088,12 @@ CREATE INDEX "dlp_session_locks_tenant_id_user_id_status_idx" ON "dlp_session_lo
 
 -- CreateIndex
 CREATE INDEX "dlp_session_locks_tenant_id_dedup_key_idx" ON "dlp_session_locks"("tenant_id", "dedup_key");
+
+-- CreateIndex
+CREATE INDEX "ix_dlp_recent_exclusion_scope" ON "dlp_recent_exclusions"("tenant_id", "user_id", "account_env_id", "platform", "conversation_hash");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "uq_dlp_recent_exclusion" ON "dlp_recent_exclusions"("tenant_id", "user_id", "account_env_id", "platform", "conversation_hash", "message_id");
 
 -- CreateIndex
 CREATE INDEX "ix_translation_setting_tenant_enabled" ON "translation_settings"("tenant_id", "enabled");

@@ -10,7 +10,10 @@ import {
   getRecentDlpDiagnostics,
   buildRecentDlpEnableInjection,
   checkAndApplyRecentWindowAtSend,
-  buildRecentDlpCheckAtSendInjection
+  buildRecentDlpCheckAtSendInjection,
+  readRecentMessages,
+  setExcludedMessageIds,
+  mergeExcludedMessageIds
 } from "../recent-message-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "test_l1_recent", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -32,6 +35,28 @@ function resetStore(): void {
 function buildChatFixture(messages: string[]): { compose: HTMLElement; sendBtn: HTMLElement } {
   const rows = messages
     .map((t) => `<div data-testid="msg-container" class="message-out"><span class="copyable-text">${t}</span></div>`)
+    .join("");
+  document.body.innerHTML = `
+    <div id="main">
+      <div data-testid="conversation-panel-messages">${rows}</div>
+      <footer>
+        <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+        <button data-testid="send" aria-label="Send">send</button>
+      </footer>
+    </div>`;
+  return {
+    compose: document.querySelector('[data-testid="conversation-compose-box-input"]') as HTMLElement,
+    sendBtn: document.querySelector('[data-testid="send"]') as HTMLElement
+  };
+}
+
+/** 带 WA data-id 的出站气泡（解锁豁免依赖平台 message id）。 */
+function buildChatFixtureWithIds(messages: string[]): { compose: HTMLElement; sendBtn: HTMLElement } {
+  const rows = messages
+    .map(
+      (t, i) =>
+        `<div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_EX${i}"><span class="copyable-text">${t}</span></div>`
+    )
     .join("");
   document.body.innerHTML = `
     <div id="main">
@@ -384,6 +409,57 @@ describe("M3.10.6 unlock policy", () => {
   });
 });
 
+describe("M3.10 message-id exclusions after Admin unlock", () => {
+  it("unlock snapshots only digit-bearing data-id bubbles (plain text stays in window)", () => {
+    buildChatFixtureWithIds(["hello", "world", "123", "1234", "123", "1"]);
+    installWithL1Policies({ ctx: { account_env_id: "env_wa_ex", conversation_fingerprint_hash: "conv_wa_ex" } });
+    expect(lockViaSend("ok").hit).toBe(true);
+    const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    expect(r.excluded_message_ids).toEqual([
+      "true_chat@c.us_EX2",
+      "true_chat@c.us_EX3",
+      "true_chat@c.us_EX4",
+      "true_chat@c.us_EX5"
+    ]);
+    expect(readRecentMessages()).toEqual(["hello", "world"]);
+    expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
+    expect(getRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("excluded id set caps at 50 and drops oldest (LRU)", () => {
+    installWithL1Policies();
+    let kept: string[] = [];
+    for (let i = 0; i < 55; i++) {
+      kept = mergeExcludedMessageIds([`id_${i}`]);
+    }
+    expect(kept).toHaveLength(50);
+    expect(kept[0]).toBe("id_5");
+    expect(kept[49]).toBe("id_54");
+    expect(getRecentDlpStatus().excluded_message_id_count).toBe(50);
+  });
+
+  it("draft alone at/above threshold re-locks after unlock (draft never exempted)", () => {
+    buildChatFixtureWithIds(["1234567890"]);
+    installWithL1Policies({ ctx: { account_env_id: "env_wa_ex2", conversation_fingerprint_hash: "conv_wa_ex2" } });
+    expect(lockViaSend("ok").hit).toBe(true);
+    unlockChat({ role: "Admin" });
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(readRecentMessages()).toEqual([]);
+    const again = checkAndApplyRecentWindowAtSend("9876543210");
+    expect(again.hit).toBe(true);
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("setExcludedMessageIds restores server-synced exemptions", () => {
+    buildChatFixtureWithIds(["1234567890", "hello"]);
+    installWithL1Policies();
+    setExcludedMessageIds(["true_chat@c.us_EX0"]);
+    expect(readRecentMessages()).toEqual(["hello"]);
+    expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
+  });
+});
+
 describe("M3.10 reads message body only (timestamps must NOT inflate digit count)", () => {
   // realistic WhatsApp-ish row: body text in .selectable-text + a separate time meta
   function buildRealisticChat(bodies: string[]): void {
@@ -709,6 +785,9 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var checkAndApplyRecentWindowAtSend=");
     expect(code).toContain("var bindRecentDlpSendHook=");
     expect(code).toContain("var collectRecentDlpSendTriggerText=");
+    expect(code).toContain("var snapshotRecentOutgoingMessageIds=");
+    expect(code).toContain("var mergeExcludedMessageIds=");
+    expect(code).toContain("var setExcludedMessageIds=");
   });
 
   it("check-at-send injection calls page hook without redefining store", () => {

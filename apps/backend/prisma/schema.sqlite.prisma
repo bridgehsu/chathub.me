@@ -349,6 +349,24 @@ model DlpSessionLock {
   @@map("dlp_session_locks")
 }
 
+/// 最近10条解锁后豁免的出站消息 id（跨设备同步；不含聊天原文）。
+model DlpRecentExclusion {
+  id               String   @id @default(cuid())
+  tenantId         String   @map("tenant_id")
+  userId           String   @map("user_id")
+  accountEnvId     String   @map("account_env_id")
+  platform         String // whatsapp | telegram
+  conversationHash String   @map("conversation_hash")
+  messageId        String   @map("message_id")
+  sourceLockId     String?  @map("source_lock_id")
+  createdBy        String?  @map("created_by")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@unique([tenantId, userId, accountEnvId, platform, conversationHash, messageId], map: "uq_dlp_recent_exclusion")
+  @@index([tenantId, userId, accountEnvId, platform, conversationHash], map: "ix_dlp_recent_exclusion_scope")
+  @@map("dlp_recent_exclusions")
+}
+
 model TranslationSetting {
   id                    String   @id @default(cuid())
   tenantId              String   @map("tenant_id")
@@ -1030,7 +1048,7 @@ model MediaFile {
 // Electron partition 环境包索引：分区 32 位随机码 → MinIO 文件地址。
 // 唯一键仍为 partition_random_key；platform 取值 wa | tg。
 model PartitionSnapshotFile {
-  id                 String   @id @default(dbgenerated("gen_random_uuid()"))
+  id                 String   @id @default(cuid())
   partitionRandomKey String   @unique @map("partition_random_key")
   fileUrl            String   @map("file_url")
   platform           String   @default("wa") @map("platform")

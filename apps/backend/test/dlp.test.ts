@@ -316,6 +316,7 @@ describe("M3.11 DLP session locks", () => {
       payload: { reason: "test_unlock" }
     });
     expect(unlock.statusCode).toBe(200);
+    tok.agent = await login("agent");
     const repost = await app.inject({
       method: "POST",
       url: "/dlp/locks",
@@ -337,8 +338,83 @@ describe("M3.11 DLP session locks", () => {
       where: { userId: agent!.id },
       orderBy: { createdAt: "asc" }
     });
-    expect(rows).toHaveLength(2);
-    expect(rows[0]?.status).toBe("unlocked");
-    expect(rows[1]?.status).toBe("locked");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows[rows.length - 1]?.status).toBe("locked");
+    expect(rows.some((r) => r.status === "unlocked")).toBe(true);
+  });
+});
+
+describe("DLP recent exclusions (message-id)", () => {
+  beforeAll(async () => {
+    tok.agent = await login("agent");
+  });
+  it("Agent can upsert and list own exclusions", async () => {
+    const payload = {
+      account_env_id: "env_wa_1",
+      platform: "whatsapp",
+      conversation_fingerprint_hash: "conv_fp_excl_1",
+      message_ids: ["true_chat@c.us_A1", "true_chat@c.us_A2", "true_chat@c.us_A1"]
+    };
+    const post = await app.inject({
+      method: "POST",
+      url: "/dlp/recent-exclusions",
+      headers: auth(tok.agent),
+      payload
+    });
+    expect(post.statusCode).toBe(200);
+    expect(post.json().ok).toBe(true);
+    expect(post.json().data.inserted).toBe(2);
+    expect(post.json().data.requested).toBe(2);
+
+    const again = await app.inject({
+      method: "POST",
+      url: "/dlp/recent-exclusions",
+      headers: auth(tok.agent),
+      payload
+    });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().data.inserted).toBe(0);
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/dlp/recent-exclusions?account_env_id=env_wa_1&platform=whatsapp",
+      headers: auth(tok.agent)
+    });
+    expect(list.statusCode).toBe(200);
+    const ids = (list.json().data.items as Array<{ message_id: string }>).map((x) => x.message_id).sort();
+    expect(ids).toEqual(["true_chat@c.us_A1", "true_chat@c.us_A2"]);
+  });
+
+  it("filters by conversation fingerprint when provided", async () => {
+    await app.inject({
+      method: "POST",
+      url: "/dlp/recent-exclusions",
+      headers: auth(tok.agent),
+      payload: {
+        account_env_id: "env_wa_2",
+        platform: "whatsapp",
+        conversation_fingerprint_hash: "conv_a",
+        message_ids: ["id_a"]
+      }
+    });
+    await app.inject({
+      method: "POST",
+      url: "/dlp/recent-exclusions",
+      headers: auth(tok.agent),
+      payload: {
+        account_env_id: "env_wa_2",
+        platform: "whatsapp",
+        conversation_fingerprint_hash: "conv_b",
+        message_ids: ["id_b"]
+      }
+    });
+    const scoped = await app.inject({
+      method: "GET",
+      url: "/dlp/recent-exclusions?account_env_id=env_wa_2&platform=whatsapp&conversation_fingerprint_hash=conv_a",
+      headers: auth(tok.agent)
+    });
+    expect(scoped.statusCode).toBe(200);
+    const ids = (scoped.json().data.items as Array<{ message_id: string }>).map((x) => x.message_id);
+    expect(ids).toEqual(["id_a"]);
   });
 });

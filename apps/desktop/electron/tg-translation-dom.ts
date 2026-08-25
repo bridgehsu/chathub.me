@@ -102,6 +102,29 @@ function shouldCollapseTgOriginal(input: { sameLanguage: boolean; sentenceCount:
   return !input.sameLanguage && input.hasTranslation && input.sentenceCount > 2;
 }
 
+const TG_ORIGINAL_COLLAPSE_LINE_COUNT = 2;
+
+function applyTgOriginalLineClampStyles(el: HTMLElement): void {
+  el.style.display = "-webkit-box";
+  el.style.webkitBoxOrient = "vertical";
+  el.style.webkitLineClamp = String(TG_ORIGINAL_COLLAPSE_LINE_COUNT);
+  el.style.overflow = "hidden";
+  el.style.textOverflow = "ellipsis";
+  el.style.wordBreak = "break-word";
+  el.style.whiteSpace = "normal";
+}
+
+function clearTgOriginalLineClampStyles(el: HTMLElement): void {
+  el.style.removeProperty("display");
+  el.style.removeProperty("-webkit-box-orient");
+  el.style.removeProperty("-webkit-line-clamp");
+  el.style.removeProperty("overflow");
+  el.style.removeProperty("text-overflow");
+  el.style.removeProperty("word-break");
+  el.style.removeProperty("white-space");
+  el.style.removeProperty("max-height");
+}
+
 function unwrapLegacyTgOriginalCollapse(textContainer: Element): void {
   const children = Array.from(textContainer.children) as HTMLElement[];
   for (const child of children) {
@@ -110,15 +133,18 @@ function unwrapLegacyTgOriginalCollapse(textContainer: Element): void {
       child.remove();
       continue;
     }
-    if (child.hasAttribute("data-hx-tg-original-expand-button") || child.hasAttribute("data-hx-tg-original-collapse-fade")) {
+    if (
+      child.hasAttribute("data-hx-tg-original-expand-button") ||
+      child.hasAttribute("data-hx-tg-original-collapse-button") ||
+      child.hasAttribute("data-hx-tg-original-collapse-fade")
+    ) {
       child.remove();
     }
   }
 }
 
 function clearTgOriginalCollapseCss(textContainer: HTMLElement): void {
-  textContainer.style.removeProperty("max-height");
-  textContainer.style.removeProperty("overflow");
+  clearTgOriginalLineClampStyles(textContainer);
   textContainer.removeAttribute("data-hx-tg-original-collapsible");
   textContainer.removeAttribute("data-hx-tg-original-collapsed");
 }
@@ -129,28 +155,39 @@ function restoreTgOriginalCollapse(textContainer: Element | null): void {
   if (textContainer instanceof HTMLElement) clearTgOriginalCollapseCss(textContainer);
 }
 
-function removeTgOriginalExpandButton(bubble: Element): void {
-  bubble.querySelectorAll("[data-hx-tg-original-expand-button]").forEach((n) => n.remove());
+function removeTgOriginalToggleButtons(bubble: Element): void {
+  bubble
+    .querySelectorAll("[data-hx-tg-original-expand-button],[data-hx-tg-original-collapse-button]")
+    .forEach((n) => n.remove());
 }
 
-function ensureTgOriginalExpandButton(bubble: Element, textContainer: HTMLElement, collapseKey: string): void {
-  const panel = bubble.querySelector("[data-hx-tg-translation='1']") as HTMLElement | null;
-  if (!panel) return;
-  if (panel.querySelector("[data-hx-tg-original-expand-button]")) return;
-  const night =
-    document.documentElement.classList.contains("night") ||
-    document.documentElement.classList.contains("dark");
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.textContent = "展开原文";
-  btn.setAttribute("data-hx-tg-original-expand-button", "1");
-  btn.setAttribute("data-hx-ui", "1");
+function styleTgOriginalToggleButton(btn: HTMLButtonElement, night: boolean): void {
   btn.style.cssText =
     "flex:0 0 auto;border:0;background:transparent;padding:0;margin:0 0 4px;cursor:pointer;" +
     "font:600 12px/1.35 system-ui,-apple-system,sans-serif;text-decoration:underline;text-underline-offset:3px;" +
     "text-decoration-thickness:1.5px;color:" +
     (night ? "#93c5fd" : "#2563eb") +
     ";";
+}
+
+function ensureTgOriginalToggleButton(
+  bubble: Element,
+  textContainer: HTMLElement,
+  collapseKey: string,
+  mode: "expand" | "collapse"
+): void {
+  const panel = bubble.querySelector("[data-hx-tg-translation='1']") as HTMLElement | null;
+  if (!panel) return;
+  removeTgOriginalToggleButtons(bubble);
+  const night =
+    document.documentElement.classList.contains("night") ||
+    document.documentElement.classList.contains("dark");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = mode === "expand" ? "展开原文" : "收起原文";
+  btn.setAttribute(mode === "expand" ? "data-hx-tg-original-expand-button" : "data-hx-tg-original-collapse-button", "1");
+  btn.setAttribute("data-hx-ui", "1");
+  styleTgOriginalToggleButton(btn, night);
   btn.addEventListener(
     "click",
     (ev) => {
@@ -161,9 +198,21 @@ function ensureTgOriginalExpandButton(bubble: Element, textContainer: HTMLElemen
         /* */
       }
       const store = ensureTgTransStore();
-      store.expandedOriginalKeys[collapseKey] = true;
-      clearTgOriginalCollapseCss(textContainer);
-      removeTgOriginalExpandButton(bubble);
+      if (mode === "expand") {
+        store.expandedOriginalKeys[collapseKey] = true;
+        clearTgOriginalCollapseCss(textContainer);
+        ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "collapse");
+      } else {
+        delete store.expandedOriginalKeys[collapseKey];
+        applyTgOriginalCollapse(
+          bubble,
+          textContainer,
+          readTgBubbleText(bubble),
+          false,
+          true,
+          collapseKey
+        );
+      }
     },
     true
   );
@@ -184,21 +233,25 @@ function applyTgOriginalCollapse(
   const sentenceCount = countTgMessageSentences(originalText);
   const shouldCollapse = shouldCollapseTgOriginal({ sameLanguage, sentenceCount, hasTranslation });
   const store = ensureTgTransStore();
-  if (!shouldCollapse || store.expandedOriginalKeys[collapseKey]) {
-    if (!shouldCollapse) delete store.expandedOriginalKeys[collapseKey];
+  if (!shouldCollapse) {
+    delete store.expandedOriginalKeys[collapseKey];
     clearTgOriginalCollapseCss(textContainer);
-    removeTgOriginalExpandButton(bubble);
+    removeTgOriginalToggleButtons(bubble);
+    return;
+  }
+  if (store.expandedOriginalKeys[collapseKey]) {
+    clearTgOriginalCollapseCss(textContainer);
+    ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "collapse");
     return;
   }
   if (textContainer.getAttribute("data-hx-tg-original-collapsed") === "1") {
-    ensureTgOriginalExpandButton(bubble, textContainer, collapseKey);
+    ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "expand");
     return;
   }
-  textContainer.style.maxHeight = "3.2em";
-  textContainer.style.overflow = "hidden";
+  applyTgOriginalLineClampStyles(textContainer);
   textContainer.setAttribute("data-hx-tg-original-collapsible", "1");
   textContainer.setAttribute("data-hx-tg-original-collapsed", "1");
-  ensureTgOriginalExpandButton(bubble, textContainer, collapseKey);
+  ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "expand");
 }
 
 function currentPeerId(): string {
@@ -841,7 +894,7 @@ function restoreDriver(): { restored: number } {
   document.querySelectorAll("[data-hx-tg-original-collapsible],[data-hx-tg-original-collapsed]").forEach((node) => {
     restoreTgOriginalCollapse(node);
   });
-  document.querySelectorAll("[data-hx-tg-original-expand-button]").forEach((n) => n.remove());
+  document.querySelectorAll("[data-hx-tg-original-expand-button],[data-hx-tg-original-collapse-button]").forEach((n) => n.remove());
   return { restored: n };
 }
 
@@ -884,10 +937,14 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     var countTgMessageSentences=${countTgMessageSentences.toString()};
     var shouldCollapseTgOriginal=${shouldCollapseTgOriginal.toString()};
     var unwrapLegacyTgOriginalCollapse=${unwrapLegacyTgOriginalCollapse.toString()};
+    var TG_ORIGINAL_COLLAPSE_LINE_COUNT=${TG_ORIGINAL_COLLAPSE_LINE_COUNT};
+    var applyTgOriginalLineClampStyles=${applyTgOriginalLineClampStyles.toString()};
+    var clearTgOriginalLineClampStyles=${clearTgOriginalLineClampStyles.toString()};
     var clearTgOriginalCollapseCss=${clearTgOriginalCollapseCss.toString()};
     var restoreTgOriginalCollapse=${restoreTgOriginalCollapse.toString()};
-    var removeTgOriginalExpandButton=${removeTgOriginalExpandButton.toString()};
-    var ensureTgOriginalExpandButton=${ensureTgOriginalExpandButton.toString()};
+    var removeTgOriginalToggleButtons=${removeTgOriginalToggleButtons.toString()};
+    var styleTgOriginalToggleButton=${styleTgOriginalToggleButton.toString()};
+    var ensureTgOriginalToggleButton=${ensureTgOriginalToggleButton.toString()};
     var applyTgOriginalCollapse=${applyTgOriginalCollapse.toString()};
     var panelStyleForTone=${panelStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};
@@ -952,10 +1009,14 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     var countTgMessageSentences=${countTgMessageSentences.toString()};
     var shouldCollapseTgOriginal=${shouldCollapseTgOriginal.toString()};
     var unwrapLegacyTgOriginalCollapse=${unwrapLegacyTgOriginalCollapse.toString()};
+    var TG_ORIGINAL_COLLAPSE_LINE_COUNT=${TG_ORIGINAL_COLLAPSE_LINE_COUNT};
+    var applyTgOriginalLineClampStyles=${applyTgOriginalLineClampStyles.toString()};
+    var clearTgOriginalLineClampStyles=${clearTgOriginalLineClampStyles.toString()};
     var clearTgOriginalCollapseCss=${clearTgOriginalCollapseCss.toString()};
     var restoreTgOriginalCollapse=${restoreTgOriginalCollapse.toString()};
-    var removeTgOriginalExpandButton=${removeTgOriginalExpandButton.toString()};
-    var ensureTgOriginalExpandButton=${ensureTgOriginalExpandButton.toString()};
+    var removeTgOriginalToggleButtons=${removeTgOriginalToggleButtons.toString()};
+    var styleTgOriginalToggleButton=${styleTgOriginalToggleButton.toString()};
+    var ensureTgOriginalToggleButton=${ensureTgOriginalToggleButton.toString()};
     var applyTgOriginalCollapse=${applyTgOriginalCollapse.toString()};
     var panelStyleForTone=${panelStyleForTone.toString()};
     var paintInBubblePanel=${paintInBubblePanel.toString()};

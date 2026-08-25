@@ -104,12 +104,17 @@ describe("tg translation panel matches chat bubble colors", () => {
     expect(src).toContain("shouldCollapseTgOriginal");
     expect(src).toContain("applyTgOriginalCollapse");
     expect(src).toContain("展开原文");
+    expect(src).toContain("收起原文");
+    expect(src).not.toContain("折叠原因");
     const apply = buildTgApplyTranslationResultsInjection([{ trace_id: "trace_tg_101", ok: true, translated_text: "Translated text stays fully visible." }]);
     expect(apply).toContain("applyTgOriginalCollapse");
     expect(apply).toContain("countTgMessageSentences");
     expect(apply).toContain("展开原文");
+    expect(apply).toContain("收起原文");
+    expect(apply).toContain("ensureTgOriginalToggleButton");
     expect(apply).toContain("scheduleTranslationPanelRefresh");
-    expect(apply).toContain("3.2em");
+    expect(apply).toContain("applyTgOriginalLineClampStyles");
+    expect(apply).toContain("webkitLineClamp");
   });
 
   it("does not collapse same-language or short Telegram originals", () => {

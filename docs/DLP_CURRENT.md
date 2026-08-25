@@ -144,8 +144,14 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 - Agent 不能解。
 - Admin 在后台点解锁 → `POST /dlp/locks/:id/unlock` → 桌面 `GET /dlp/locks/active` 看到 `recently_unlocked` 才真正解开。
 - **不要**在「本地已锁、后台还没锁」时自动当远程解锁（否则锁会被立刻拆掉）。
-- Admin 解锁 = **acknowledge 当前会话 + 当前风险**：同一窗口风险不再自动重锁。
-- 风险升级仍会重锁：自己又发出新气泡，且数字单元持平或增加。
+- Admin 解锁 = **按平台 message id 豁免**当前窗口内**含数字单元**的自己已发出气泡（WA `data-id` / TG `data-mid`）；**纯文字不豁免**：
+  - 解锁瞬间快照这些 id，本地跳过；并 `POST /dlp/recent-exclusions`（强制登出前同步，便于跨设备）。
+  - 启用 / 登录后 `GET /dlp/recent-exclusions` 再注入页面。
+  - 每会话豁免集合上限 **50**；超出按 LRU 删最旧。
+  - **草稿永不豁免**；解锁后若**仅草稿**数字单元 ≥ 阈值，仍会再次锁定并拦发。
+  - 无 id 的气泡无法豁免，仍计入窗口。
+  - 之后新发出的气泡照常计入；合计再达阈值会再锁。
+- 兼容：仍保留会话内 risk acknowledge（无 id 场景）；主路径以 message-id 豁免为准。
 
 ### 6.3 策略拉取
 
@@ -177,7 +183,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 出站守卫 | 发送前 L1/L2/L3 | `apps/desktop/electron/wa-send-guard.ts`、`tg-send-guard.ts` |
 | 主进程 | 拉策略、注入、drain、锁同步 | `apps/desktop/electron/main.ts` |
 | 外壳遮罩 | 全屏锁 | `apps/desktop/src/workspace/DlpSessionLockOverlay.tsx` |
-| 后端 | 规则 / 报警 / 会话锁 / 通知 | `apps/backend/src/dlp/` |
+| 后端 | 规则 / 报警 / 会话锁 / 通知 / 最近窗口豁免 | `apps/backend/src/dlp/` |
 | 后台页 | 规则 CRUD、报警、解锁 | `apps/admin-web/src/pages/security/dlp.tsx` |
 
 平台：`whatsapp` / `telegram`。Telegram 登录后走 `tgEnablePostLoginSafety` 安装 Send Guard + 最近窗口。
@@ -201,7 +207,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 早期方案 | 现行 |
 |----------|------|
 | 最近 10 条含 incoming + outgoing | **只统计自己发出的** |
-| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = acknowledge；同风险不重锁，升级才重锁 |
+| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = **message-id 豁免**窗口内已发气泡；草稿单独 ≥ 阈值仍再锁；新气泡照常计 |
 | 仅 WhatsApp | WhatsApp + Telegram 对齐 |
 | 规则硬编码 | 后台可配 + runtime 拉取 |
 | 本地锁与后台锁简单互相同步 | 仅当后台有未消费的 `recently_unlocked` 才远程解锁 |
@@ -214,6 +220,6 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 1. 打开自己发过拆分数字（累计 ≥ 9 单位）的会话 → 应锁。
 2. 同一会话里只有对方发号码、自己没发够数字 → **不应锁**。
-3. Admin 解锁后不再自动锁；自己再发新的数字气泡 → 应再锁。
+3. Admin 解锁后：已豁免的历史气泡不再计入；自己再发新的数字气泡 → 应再锁。草稿单独凑满阈值 → 也应再锁。
 4. 发送框里打手机号点发送 → L2 应替换为 `🔒`（若该规则启用）。
 5. 终端应能看到 `wa_recentdlp_sync_status` / `tg_recentdlp_sync_status`：`enabled=true`，且 `recent_messages_read` 为**自己发出的**条数。注入报错（缺函数）时这两条会变成 `*_sync_error`，窗口不会锁。

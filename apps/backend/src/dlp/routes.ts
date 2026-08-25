@@ -746,4 +746,133 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     }
     return reply.send({ ok: true, data: { sent: true } });
   });
+
+  // ── 最近10条解锁豁免（出站 message id；Agent 可读写自己的）──
+  const MAX_EXCLUSIONS_PER_SCOPE = 50;
+  const exclusionUpsertSchema = z.object({
+    account_env_id: z.string().min(1).max(128),
+    platform: z.enum(["whatsapp", "telegram"]),
+    conversation_fingerprint_hash: z.string().min(1).max(256),
+    message_ids: z.array(z.string().min(1).max(256)).min(1).max(200),
+    source_lock_id: z.string().max(64).optional()
+  });
+  const exclusionListSchema = z.object({
+    account_env_id: z.string().min(1),
+    platform: z.enum(["whatsapp", "telegram"]),
+    conversation_fingerprint_hash: z.string().min(1).optional()
+  });
+
+  app.post("/dlp/recent-exclusions", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = exclusionUpsertSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const d = parsed.data;
+    const conversationHash = hashForLookup(d.conversation_fingerprint_hash);
+    const uniqueIds = Array.from(new Set(d.message_ids.map((id) => String(id).trim()).filter(Boolean)));
+    let inserted = 0;
+    for (const messageId of uniqueIds) {
+      try {
+        await prisma.dlpRecentExclusion.create({
+          data: {
+            tenantId: u.tenant_id,
+            userId: u.sub,
+            accountEnvId: d.account_env_id,
+            platform: d.platform,
+            conversationHash,
+            messageId,
+            sourceLockId: d.source_lock_id ?? null,
+            createdBy: u.sub
+          }
+        });
+        inserted += 1;
+      } catch {
+        /* unique 冲突视为已存在 */
+      }
+    }
+    // 每会话上限：超出则删最旧
+    const all = await prisma.dlpRecentExclusion.findMany({
+      where: {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        accountEnvId: d.account_env_id,
+        platform: d.platform,
+        conversationHash
+      },
+      orderBy: { createdAt: "asc" },
+      select: { id: true }
+    });
+    if (all.length > MAX_EXCLUSIONS_PER_SCOPE) {
+      const drop = all.slice(0, all.length - MAX_EXCLUSIONS_PER_SCOPE).map((r) => r.id);
+      await prisma.dlpRecentExclusion.deleteMany({ where: { id: { in: drop } } });
+    }
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_RECENT_EXCLUSION_UPSERT",
+      reasonCode: "DLP_RECENT_EXCLUSION_UPSERT",
+      resourceType: "dlp_recent_exclusion",
+      resourceId: conversationHash.slice(0, 32),
+      metadata: {
+        success: true,
+        platform: d.platform,
+        account_env_id: d.account_env_id,
+        inserted,
+        requested: uniqueIds.length,
+        no_chat_text_logged: true
+      },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({
+      ok: true,
+      data: { inserted, requested: uniqueIds.length, conversation_hash: conversationHash }
+    });
+  });
+
+  app.get("/dlp/recent-exclusions", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = exclusionListSchema.safeParse(req.query ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const d = parsed.data;
+    const where: {
+      tenantId: string;
+      userId: string;
+      accountEnvId: string;
+      platform: string;
+      conversationHash?: string;
+    } = {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      accountEnvId: d.account_env_id,
+      platform: d.platform
+    };
+    if (d.conversation_fingerprint_hash) {
+      where.conversationHash = hashForLookup(d.conversation_fingerprint_hash);
+    }
+    const rows = await prisma.dlpRecentExclusion.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: where.conversationHash ? MAX_EXCLUSIONS_PER_SCOPE : 2000,
+      select: {
+        messageId: true,
+        conversationHash: true,
+        platform: true,
+        accountEnvId: true,
+        createdAt: true
+      }
+    });
+    return reply.send({
+      ok: true,
+      data: {
+        items: rows.map((r) => ({
+          message_id: r.messageId,
+          conversation_hash: r.conversationHash,
+          platform: r.platform,
+          account_env_id: r.accountEnvId,
+          created_at: r.createdAt
+        }))
+      }
+    });
+  });
 }
