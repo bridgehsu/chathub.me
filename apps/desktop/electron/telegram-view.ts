@@ -55,7 +55,8 @@ import {
   buildTgRecentDlpStatusInjection,
   buildTgRecentDlpDrainInjection,
   buildTgRecentDlpDiagInjection,
-  buildTgRecentDlpScanInjection
+  buildTgRecentDlpScanInjection,
+  buildTgRecentDlpCheckAtSendInjection
 } from "./tg-recent-dlp";
 import {
   buildTgAutoRedactionEnableInjection,
@@ -2229,6 +2230,10 @@ export async function tgRecentDlpDiag(): Promise<unknown> {
 
 export async function tgRecentDlpScan(): Promise<unknown> {
   return execTg(buildTgRecentDlpScanInjection());
+}
+
+export async function tgCheckRecentDlpAtSend(composeText: string): Promise<unknown> {
+  return execTg(buildTgRecentDlpCheckAtSendInjection(composeText));
 }
 
 export async function tgEnableAutoRedaction(): Promise<unknown> {

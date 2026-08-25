@@ -9,7 +9,8 @@ import {
   getRecentDlpStatus,
   getRecentDlpDiagnostics,
   buildRecentDlpEnableInjection,
-  checkAndApplyRecentWindowAtSend
+  checkAndApplyRecentWindowAtSend,
+  buildRecentDlpCheckAtSendInjection
 } from "../recent-message-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "test_l1_recent", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -708,5 +709,12 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var checkAndApplyRecentWindowAtSend=");
     expect(code).toContain("var bindRecentDlpSendHook=");
     expect(code).toContain("var collectRecentDlpSendTriggerText=");
+  });
+
+  it("check-at-send injection calls page hook without redefining store", () => {
+    const code = buildRecentDlpCheckAtSendInjection("12");
+    expect(code).toContain("__hxRecentDlpCheckAtSend");
+    expect(code).toContain("\"12\"");
+    expect(code).toContain("hook_missing");
   });
 });

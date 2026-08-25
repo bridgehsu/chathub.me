@@ -105,6 +105,7 @@ import {
   tgDrainRecentDlpEvents,
   tgRecentDlpDiag,
   tgRecentDlpScan,
+  tgCheckRecentDlpAtSend,
   tgEnableAutoRedaction,
   tgDisableAutoRedaction,
   tgConfigureBlockedTerms,
@@ -180,7 +181,8 @@ import {
   buildRecentDlpScanInjection,
   buildRecentDlpDrainInjection,
   buildRecentDlpUnlockInjection,
-  buildRecentDlpRestoreLockInjection
+  buildRecentDlpRestoreLockInjection,
+  buildRecentDlpCheckAtSendInjection
 } from "./recent-message-dlp.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
 import {
@@ -4815,6 +4817,25 @@ function registerIpc(): void {
     const text = typeof p.text === "string" ? p.text.trim() : "";
     if (!text) return { ok: false, error: "empty_text" };
     try {
+      const recentCheck = (await tgCheckRecentDlpAtSend(text)) as Record<string, unknown> | null;
+      if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+        void drainTgRecentDlp();
+        diagLog("tg_translation_outbound_recent10_blocked", {
+          locked: !!recentCheck.locked,
+          reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+          no_chat_text_logged: true
+        });
+        return {
+          ok: false,
+          error: "recent10_send_blocked",
+          reason: "recent10_send_blocked",
+          locked: !!recentCheck.locked
+        };
+      }
+    } catch {
+      /* recent dlp 未就绪时不拦译发 */
+    }
+    try {
       setTelegramVisible(true);
     } catch {
       /* ignore */
@@ -6644,6 +6665,25 @@ function registerIpc(): void {
             await execWA(buildOutboundTranslationFailedInjection(requestHash, "empty_translation"));
             continue;
           }
+          try {
+            const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(translatedText))) as Record<
+              string,
+              unknown
+            > | null;
+            if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+              void drainRecentDlp();
+              diagLog("translation_outbound_recent10_blocked", {
+                via: "auto_drain",
+                locked: !!recentCheck.locked,
+                reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+                no_chat_text_logged: true
+              });
+              await execWA(buildOutboundTranslationFailedInjection(requestHash, "recent10_send_blocked"));
+              continue;
+            }
+          } catch {
+            /* recent dlp 未就绪时不拦 */
+          }
           let ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
           if (ready && typeof ready === "object" && (ready as Record<string, unknown>).ok === false && (ready as Record<string, unknown>).reason === "replace_failed") {
             await nativeReplaceComposerText(false, translatedText);
@@ -7167,6 +7207,25 @@ function registerIpc(): void {
     if (!text) return { ok: false, error: "empty_text" };
     if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
     try {
+      try {
+        const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(text))) as Record<string, unknown> | null;
+        if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+          void drainRecentDlp();
+          diagLog("translation_outbound_recent10_blocked", {
+            locked: !!recentCheck.locked,
+            reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+            no_chat_text_logged: true
+          });
+          return {
+            ok: false,
+            error: "recent10_send_blocked",
+            reason: "recent10_send_blocked",
+            locked: !!recentCheck.locked
+          };
+        }
+      } catch {
+        /* recent dlp 未就绪时不拦译发 */
+      }
       try {
         waView.setVisible(true);
       } catch {

@@ -1183,3 +1183,17 @@ export function buildTgRecentDlpScanInjection(): string {
 export function buildTgRecentDlpDrainInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn drainTgRecentDlpEvents();})()";
 }
+
+/** 主进程译发/确认发送前：评估「草稿 + 最近已发 N 条」。 */
+export function buildTgRecentDlpCheckAtSendInjection(composeText: string): string {
+  const payload = JSON.stringify(String(composeText || ""));
+  return (
+    "(function(){try{" +
+    "var fn=window.__hxTgRecentDlpCheckAtSend;" +
+    "if(typeof fn===\"function\")return fn(" +
+    payload +
+    ");" +
+    "return{hit:false,blocked:false,locked:false,reason_code:\"hook_missing\"};" +
+    "}catch(e){return{hit:false,blocked:false,locked:false,reason_code:\"check_error\"};}})()"
+  );
+}

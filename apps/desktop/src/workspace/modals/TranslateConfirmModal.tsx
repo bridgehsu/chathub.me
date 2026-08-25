@@ -276,8 +276,17 @@ export function TranslateConfirmModal({
       }).trim();
       const res = await sender?.({ text, original_text: editedOriginal || undefined });
       if (!res || (res as { ok?: boolean }).ok === false) {
-        const failed = res as { error?: string; reason?: string } | undefined;
-        setBannerError(failed?.error || failed?.reason || "发送失败");
+        const failed = res as { error?: string; reason?: string; locked?: boolean } | undefined;
+        const code = String(failed?.reason || failed?.error || "");
+        if (code === "recent10_send_blocked") {
+          setBannerError(
+            failed?.locked
+              ? "最近10条长数字规则已触发：该条已阻止发送，会话已锁定"
+              : "最近10条长数字规则已触发：该条已阻止发送"
+          );
+        } else {
+          setBannerError(failed?.error || failed?.reason || "发送失败");
+        }
         return;
       }
       sentOk = true;
@@ -410,7 +419,7 @@ export function TranslateConfirmModal({
           })}
         </div>
         <SafetyNotice>
-          原文、发送语、回译框均可编辑；改完后点翻译，下一跳会更新。任意「发送语」均可发送；命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
+          原文、发送语、回译框均可编辑；改完后点翻译，下一跳会更新。任意「发送语」均可发送；发送时仍会检测最近10条长数字规则（命中则拦发并锁定）。命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
         </SafetyNotice>
       </div>
     </Modal>

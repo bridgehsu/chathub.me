@@ -1301,3 +1301,17 @@ export function buildRecentDlpUnlockInjection(opts?: { role?: string }): string 
 export function buildRecentDlpRestoreLockInjection(): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn restoreRemoteSessionLock();})()";
 }
+
+/** 主进程译发/确认发送前：在页面内评估「草稿 + 最近已发 N 条」，命中则锁并拦发。 */
+export function buildRecentDlpCheckAtSendInjection(composeText: string): string {
+  const payload = JSON.stringify(String(composeText || ""));
+  return (
+    "(function(){try{" +
+    "var fn=window.__hxRecentDlpCheckAtSend;" +
+    "if(typeof fn===\"function\")return fn(" +
+    payload +
+    ");" +
+    "return{hit:false,blocked:false,locked:false,reason_code:\"hook_missing\"};" +
+    "}catch(e){return{hit:false,blocked:false,locked:false,reason_code:\"check_error\"};}})()"
+  );
+}
