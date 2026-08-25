@@ -245,6 +245,7 @@ export function Tabs({
 }) {
   return (
     <AntdTabs
+      className="hx-tabs"
       items={items.map((item) => ({ key: item.key, label: item.label }))}
       activeKey={value}
       onChange={onChange}

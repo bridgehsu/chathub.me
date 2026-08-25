@@ -4,6 +4,11 @@ import { MonitorTablePanel } from "../../../../components/MonitorTablePanel";
 import { Pagination } from "../../../../components/Pagination";
 import type { ApiError } from "../../../../api/errors";
 import type { MonitorDevice } from "../../../../api/types";
+import {
+  formatMonitorDateTime,
+  formatMonitorRelativeTime,
+  truncateMiddle,
+} from "../monitorFormat";
 
 interface DeviceTableProps {
   devices: MonitorDevice[] | null;
@@ -12,18 +17,15 @@ interface DeviceTableProps {
   pageSize: number;
   loading: boolean;
   error: ApiError | null;
-  canDelete: boolean;
   canClear: boolean;
   onRetry: () => void;
   onPageChange: (page: number, pageSize: number) => void;
   onShowSoftware: (device: MonitorDevice) => void;
-  onShowFiles: (device: MonitorDevice) => void;
   onShowActivity: (device: MonitorDevice) => void;
   onClear: (device: MonitorDevice) => void;
-  onRemove: (device: MonitorDevice) => void;
 }
 
-const formatDate = (value: string) => new Date(value).toLocaleString();
+const formatDate = formatMonitorDateTime;
 
 export function DeviceTable({
   devices,
@@ -32,15 +34,12 @@ export function DeviceTable({
   pageSize,
   loading,
   error,
-  canDelete,
   canClear,
   onRetry,
   onPageChange,
   onShowSoftware,
-  onShowFiles,
   onShowActivity,
   onClear,
-  onRemove,
 }: DeviceTableProps) {
   const columns: TableColumn<MonitorDevice>[] = [
     {
@@ -55,12 +54,24 @@ export function DeviceTable({
       header: "名称",
       fixed: "left",
       width: 160,
-      render: (device) => device.name,
+      render: (device) => (
+        <button type="button" className="hx-monitor-device__name" onClick={() => onShowSoftware(device)}>
+          {device.name}
+        </button>
+      ),
     },
     {
       key: "machine_id",
       header: "机器 ID",
-      render: (device) => device.machine_id || "—",
+      render: (device) => {
+        const id = device.machine_id || "—";
+        if (id === "—") return id;
+        return (
+          <span className="hx-monitor-device__id" title={id}>
+            {truncateMiddle(id, 22)}
+          </span>
+        );
+      },
     },
     {
       key: "os",
@@ -122,20 +133,21 @@ export function DeviceTable({
     {
       key: "last_seen_at",
       header: "最后在线",
-      render: (device) => formatDate(device.last_seen_at),
+      render: (device) => (
+        <span title={formatDate(device.last_seen_at)}>
+          {formatMonitorRelativeTime(device.last_seen_at)}
+        </span>
+      ),
     },
     {
       key: "ops",
       header: "操作",
       fixed: "right",
-      width: 280,
+      width: 200,
       render: (device) => (
         <span className="hx-row" style={{ justifyContent: "center", gap: 12 }}>
           <button type="button" className="hx-monitor-op" onClick={() => onShowSoftware(device)}>
             软件
-          </button>
-          <button type="button" className="hx-monitor-op" onClick={() => onShowFiles(device)}>
-            文件
           </button>
           <button type="button" className="hx-monitor-op" onClick={() => onShowActivity(device)}>
             行为
@@ -143,15 +155,6 @@ export function DeviceTable({
           {canClear && (
             <button type="button" className="hx-monitor-op" onClick={() => onClear(device)}>
               清除
-            </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              className="hx-monitor-op hx-monitor-op--danger"
-              onClick={() => onRemove(device)}
-            >
-              删除
             </button>
           )}
         </span>

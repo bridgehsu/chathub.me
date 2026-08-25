@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Input, Modal, MonitorThemeProvider, Select } from "../components/AntdUi";
+import { Button, Input, Modal, MonitorThemeProvider, Select } from "../components/AntdUi";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   addMonitorDeviceWhitelist,
   createMonitorClearCommand,
   createMonitorCommand,
-  deleteMonitorDevice,
   getMonitorGlobalWhitelist,
   getMonitorScanConfig,
   listMonitorDeviceWhitelist,
@@ -24,6 +23,7 @@ import { can } from "../../../auth/rbac";
 import { MonitorFilterPanel } from "../../../components/MonitorFilterPanel";
 import { useAsync } from "../../../hooks/useAsync";
 import { DeviceTable } from "./components/DeviceTable";
+import { DeviceSummary } from "./components/DeviceSummary";
 import { createScanPath, ScanConfigModal, type ScanConfigForm } from "./components/ScanConfigModal";
 import {
   createWhitelistPath,
@@ -42,9 +42,7 @@ export function TerminalMonitorPage() {
   const [query, setQuery] = useState({ keyword: "", status: "" as "" | "online" | "offline" });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ tone: "success" | "danger"; message: string } | null>(null);
-  const [deletingDevice, setDeletingDevice] = useState<MonitorDevice | null>(null);
   const [clearingDevice, setClearingDevice] = useState<MonitorDevice | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [whitelistOpen, setWhitelistOpen] = useState(false);
@@ -72,6 +70,33 @@ export function TerminalMonitorPage() {
       }),
     [page, pageSize, query]
   );
+  const deviceStats = useAsync(
+    () =>
+      Promise.all([
+        listMonitorDevices({
+          page: 1,
+          page_size: 1,
+          keyword: query.keyword || undefined,
+        }),
+        listMonitorDevices({
+          page: 1,
+          page_size: 1,
+          keyword: query.keyword || undefined,
+          status: "online",
+        }),
+        listMonitorDevices({
+          page: 1,
+          page_size: 1,
+          keyword: query.keyword || undefined,
+          status: "offline",
+        }),
+      ]).then(([all, online, offline]) => ({
+        total: all.total,
+        online: online.total,
+        offline: offline.total,
+      })),
+    [query.keyword]
+  );
   const softwareList = useAsync(
     () => (softwareDeviceId ? listMonitorSoftware(softwareDeviceId) : Promise.resolve([])),
     [softwareDeviceId]
@@ -93,7 +118,6 @@ export function TerminalMonitorPage() {
         : Promise.resolve({ data: [], total: 0 }),
     [filesDeviceId, filePage, filePageSize, fileKeyword, fileKind]
   );
-  const canDelete = can(matrix, user?.role ?? null, "MONITOR_DEVICE_DELETE");
   const canClear = can(matrix, user?.role ?? null, "MONITOR_COMMAND_WRITE");
   const canAppControl = can(matrix, user?.role ?? null, "MONITOR_APP_CONTROL_WRITE");
 
@@ -103,12 +127,36 @@ export function TerminalMonitorPage() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  function applyQuery() {
-    const nextQuery = { keyword: keyword.trim(), status };
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void devices.reload();
+      void deviceStats.reload();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [devices.reload, deviceStats.reload]);
+
+  function refreshDevices() {
+    void devices.reload();
+    void deviceStats.reload();
+  }
+
+  function applyQuery(next?: { keyword: string; status: "" | "online" | "offline" }) {
+    const nextQuery = next ?? { keyword: keyword.trim(), status };
     setPage(1);
     setQuery(nextQuery);
-    if (page === 1 && query.keyword === nextQuery.keyword && query.status === nextQuery.status)
+    if (
+      page === 1 &&
+      query.keyword === nextQuery.keyword &&
+      query.status === nextQuery.status
+    ) {
       devices.reload();
+      deviceStats.reload();
+    }
+  }
+
+  function applyStatusFilter(nextStatus: "" | "online" | "offline") {
+    setStatus(nextStatus);
+    applyQuery({ keyword: keyword.trim(), status: nextStatus });
   }
 
   async function openConfig() {
@@ -161,22 +209,6 @@ export function TerminalMonitorPage() {
       setToast({ tone: "danger", message: "全局白名单保存失败，请稍后重试。" });
     } finally {
       setWhitelistSaving(false);
-    }
-  }
-
-  function removeDevice(device: MonitorDevice) {
-    setDeletingDevice(device);
-  }
-
-  async function confirmRemoveDevice() {
-    if (!deletingDevice) return;
-    try {
-      await deleteMonitorDevice(deletingDevice.id);
-      devices.reload();
-    } catch {
-      setError("终端删除失败，请稍后重试。");
-    } finally {
-      setDeletingDevice(null);
     }
   }
 
@@ -244,7 +276,6 @@ export function TerminalMonitorPage() {
             await pushDeviceWhitelist();
           }}
         />
-        {error && <Alert tone="danger">{error}</Alert>}
       </MonitorThemeProvider>
     );
   }
@@ -293,7 +324,6 @@ export function TerminalMonitorPage() {
             registerMonitorSoftwareFromFiles(filesDeviceId, fileIds).then(() => undefined)
           }
         />
-        {error && <Alert tone="danger">{error}</Alert>}
       </MonitorThemeProvider>
     );
   }
@@ -301,8 +331,12 @@ export function TerminalMonitorPage() {
   return (
     <MonitorThemeProvider>
       <div>
-        <div className="hx-page-title">终端监控</div>
-        {error && <Alert tone="danger">{error}</Alert>}
+        <div className="hx-monitor-page-header">
+          <div className="hx-page-title">终端监控</div>
+          <Button variant="secondary" disabled={devices.loading} onClick={refreshDevices}>
+            刷新
+          </Button>
+        </div>
         {toast && (
           <div
             className={`hx-monitor-toast hx-monitor-toast--${toast.tone}`}
@@ -330,6 +364,9 @@ export function TerminalMonitorPage() {
           <Input
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") applyQuery();
+            }}
             placeholder="按设备名称查询"
           />
           <Select
@@ -341,7 +378,7 @@ export function TerminalMonitorPage() {
               { value: "offline", label: "离线" },
             ]}
           />
-          <Button variant="secondary" onClick={applyQuery}>
+          <Button variant="secondary" onClick={() => applyQuery()}>
             查询
           </Button>
           <Button
@@ -349,13 +386,20 @@ export function TerminalMonitorPage() {
             onClick={() => {
               setKeyword("");
               setStatus("");
-              setPage(1);
-              setQuery({ keyword: "", status: "" });
+              applyQuery({ keyword: "", status: "" });
             }}
           >
             重置
           </Button>
         </MonitorFilterPanel>
+        <DeviceSummary
+          total={deviceStats.data?.total ?? devices.data?.total ?? 0}
+          online={deviceStats.data?.online ?? null}
+          offline={deviceStats.data?.offline ?? null}
+          statusFilter={query.status}
+          loading={devices.loading || deviceStats.loading}
+          onFilterStatus={applyStatusFilter}
+        />
         <DeviceTable
           devices={devices.data?.data ?? null}
           total={devices.data?.total ?? 0}
@@ -363,7 +407,6 @@ export function TerminalMonitorPage() {
           pageSize={pageSize}
           loading={devices.loading}
           error={devices.error}
-          canDelete={canDelete}
           canClear={canClear}
           onRetry={devices.reload}
           onPageChange={(nextPage, nextPageSize) => {
@@ -375,16 +418,12 @@ export function TerminalMonitorPage() {
               `/devices?software=${encodeURIComponent(device.id)}&device=${encodeURIComponent(device.name)}`
             )
           }
-          onShowFiles={(device) =>
+          onShowActivity={(device) =>
             navigate(
-              `/devices?files=${encodeURIComponent(device.id)}&device=${encodeURIComponent(device.name)}`
+              `/device-activity?device=${encodeURIComponent(device.id)}&name=${encodeURIComponent(device.name)}`
             )
           }
-          onShowActivity={(device) =>
-            navigate(`/device-activity?device=${encodeURIComponent(device.id)}`)
-          }
           onClear={setClearingDevice}
-          onRemove={removeDevice}
         />
         <ScanConfigModal
           open={configOpen}
@@ -418,23 +457,6 @@ export function TerminalMonitorPage() {
               </Button>
               <Button variant="secondary" onClick={() => void confirmClearDevice()}>
                 确认清除
-              </Button>
-            </div>
-          </div>
-        </Modal>
-        <Modal
-          open={deletingDevice !== null}
-          title="删除终端"
-          onClose={() => setDeletingDevice(null)}
-        >
-          <div className="hx-stack">
-            <div>确认删除终端「{deletingDevice?.name}」？删除后无法恢复。</div>
-            <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
-              <Button variant="secondary" onClick={() => setDeletingDevice(null)}>
-                取消
-              </Button>
-              <Button variant="secondary" onClick={() => void confirmRemoveDevice()}>
-                删除
               </Button>
             </div>
           </div>

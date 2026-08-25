@@ -57,14 +57,16 @@ function formatDuration(seconds: number): string {
 export function MonitorActivityPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const initialDeviceId = searchParams.get("device") ?? "";
-  const [deviceId, setDeviceId] = useState(initialDeviceId);
+  const lockedDeviceId = searchParams.get("device") ?? "";
+  const lockedDeviceName = searchParams.get("name") ?? "";
+  const isDeviceLocked = Boolean(lockedDeviceId);
+  const [deviceId, setDeviceId] = useState(lockedDeviceId);
   const [eventType, setEventType] = useState<"" | MonitorActivityEventType>("");
   const [appName, setAppName] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [query, setQuery] = useState({
-    deviceId: initialDeviceId,
+    deviceId: lockedDeviceId,
     eventType: "" as "" | MonitorActivityEventType,
     appName: "",
     dateFrom: "",
@@ -73,7 +75,10 @@ export function MonitorActivityPage() {
   const [page, setPage] = useState(1);
   const [usagePage, setUsagePage] = useState(1);
   const [activeTab, setActiveTab] = useState<"timeline" | "usage">("timeline");
-  const devices = useAsync(() => listMonitorDevices({ page: 1, page_size: 100 }), []);
+  const devices = useAsync(
+    () => (isDeviceLocked ? Promise.resolve({ data: [], total: 0 }) : listMonitorDevices({ page: 1, page_size: 100 })),
+    [isDeviceLocked]
+  );
   const activity = useAsync(
     () =>
       query.deviceId
@@ -110,14 +115,14 @@ export function MonitorActivityPage() {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDeviceId(initialDeviceId);
+    setDeviceId(lockedDeviceId);
 
-    setQuery((value) => ({ ...value, deviceId: initialDeviceId }));
+    setQuery((value) => ({ ...value, deviceId: lockedDeviceId }));
 
     setPage(1);
 
     setUsagePage(1);
-  }, [initialDeviceId]);
+  }, [lockedDeviceId]);
 
   function runQuery(next: typeof query) {
     setPage(1);
@@ -159,7 +164,8 @@ export function MonitorActivityPage() {
     });
   }
   function resetQuery() {
-    setDeviceId("");
+    const nextDeviceId = isDeviceLocked ? lockedDeviceId : "";
+    setDeviceId(nextDeviceId);
     setEventType("");
     setAppName("");
     setDateFrom("");
@@ -167,7 +173,7 @@ export function MonitorActivityPage() {
     setPage(1);
     setUsagePage(1);
     setQuery({
-      deviceId: "",
+      deviceId: nextDeviceId,
       eventType: "",
       appName: "",
       dateFrom: "",
@@ -225,6 +231,10 @@ export function MonitorActivityPage() {
     { value: "", label: "请选择终端" },
     ...(devices.data?.data ?? []).map((device) => ({ value: device.id, label: device.name })),
   ];
+  const displayDeviceName =
+    lockedDeviceName ||
+    devices.data?.data.find((device) => device.id === lockedDeviceId)?.name ||
+    lockedDeviceId;
   const totalUsageSeconds = usage.data?.total_seconds ?? 0;
   const latestEvent = activity.data?.data[0]?.event_ts;
   const usageDurationLoaded = usage.loading ? "—" : formatDuration(totalUsageSeconds);
@@ -234,18 +244,23 @@ export function MonitorActivityPage() {
     <MonitorThemeProvider>
       <div>
         <div className="hx-monitor-software-header">
-          <div className="hx-page-title">终端行为</div>
+          <div className="hx-page-title">
+            终端行为
+            {isDeviceLocked && displayDeviceName ? ` · ${displayDeviceName}` : ""}
+          </div>
           <Button variant="secondary" onClick={() => navigate("/devices")}>
             返回设备管理
           </Button>
         </div>
         <div className="hx-activity-filter-panel">
           <div className="hx-activity-filters">
-            <Select
-              value={deviceId}
-              onChange={(event) => changeDevice(event.target.value)}
-              options={deviceOptions}
-            />
+            {!isDeviceLocked && (
+              <Select
+                value={deviceId}
+                onChange={(event) => changeDevice(event.target.value)}
+                options={deviceOptions}
+              />
+            )}
             <DateRangePicker
               start={dateFrom}
               end={dateTo}
@@ -272,7 +287,14 @@ export function MonitorActivityPage() {
             </Button>
             <Button
               variant="secondary"
-              disabled={!deviceId && !eventType && !appName && !dateFrom && !dateTo}
+              disabled={
+                !isDeviceLocked &&
+                !deviceId &&
+                !eventType &&
+                !appName &&
+                !dateFrom &&
+                !dateTo
+              }
               onClick={resetQuery}
             >
               重置

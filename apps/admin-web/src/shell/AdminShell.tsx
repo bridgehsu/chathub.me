@@ -62,6 +62,9 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
   "ws-protocol": "protocolAccounts",
 };
 
+/** 侧栏不展示，但保留路由（如设备页跳转终端行为）。 */
+const SIDEBAR_HIDDEN_KEYS = new Set(["device-activity", "app-control-policies"]);
+
 export function AdminShell() {
   const nav = useAdminNav();
   const { user, matrix, logout } = useAuth();
@@ -72,6 +75,7 @@ export function AdminShell() {
     (n) =>
       n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]
   );
+  const sidebarItems = activeItems.filter((n) => !SIDEBAR_HIDDEN_KEYS.has(n.key));
   // 当前选中页若不在可见列表（如 Agent 切到被隐藏页），回退首页。
   // matrix 在恢复登录态后异步加载；加载期间不能把 URL 页面误判为无权限并重定向。
   useEffect(() => {
@@ -91,7 +95,7 @@ export function AdminShell() {
           HX 后台
         </div>
         <div className="hx-admin__navlist">
-          {activeItems.map((n) => (
+          {sidebarItems.map((n) => (
             <SidebarItem
               key={n.key}
               label={n.label}
