@@ -2054,6 +2054,27 @@ function pushTrace(store: SendGuardStore, entry: SendGuardTraceEntry): void {
   updateGuardPill(store);
 }
 
+function tryRecentWindowAtSend(composeText: string): { hit: boolean; blocked: boolean; reason_code: string } {
+  try {
+    const fn = (
+      window as unknown as {
+        __hxRecentDlpCheckAtSend?: (t: string) => { hit?: boolean; blocked?: boolean; reason_code?: string };
+      }
+    ).__hxRecentDlpCheckAtSend;
+    if (typeof fn === "function") {
+      const r = fn(composeText);
+      return {
+        hit: !!(r && r.hit),
+        blocked: !!(r && r.blocked),
+        reason_code: (r && r.reason_code) || "recent10_send"
+      };
+    }
+  } catch {
+    /* recent dlp 未注入时放行 */
+  }
+  return { hit: false, blocked: false, reason_code: "recent_dlp_unavailable" };
+}
+
 export function handleSendAttempt(e: Event): void {
   const store = ensureSendGuardStore();
   if (!store.enabled) return;
@@ -2122,6 +2143,31 @@ export function handleSendAttempt(e: Event): void {
     pushTrace(store, trace);
     return;
   }
+
+  // 最近10条长数字：发送时评估（当前草稿 + 已发出最近 N 条）→ 命中则阻止发送并由 recent-dlp 锁定/报警
+  const recentAtSend = tryRecentWindowAtSend(text);
+  if (recentAtSend.hit && recentAtSend.blocked) {
+    try {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+        (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+      }
+    } catch {
+      /* */
+    }
+    store.blockedCount = (store.blockedCount || 0) + 1;
+    store.gestureBlockedCount = (store.gestureBlockedCount || 0) + 1;
+    store.lastGestureBlocked = true;
+    store.lastBlockedAt = new Date().toISOString();
+    trace.blocked = true;
+    trace.detected = true;
+    trace.types = ["RECENT_10_WINDOW"];
+    trace.outcome = "recent10_send_blocked";
+    pushTrace(store, trace);
+    return;
+  }
+
   const policy = evaluateSendGuardPolicies(text, "outgoing", store);
   let policyAlertBuiltinBlock = false;
   if (policy.matched) {
@@ -2916,6 +2962,7 @@ function buildSendGuardDefs(): string {
     "var drainSendGuardTrace=" + drainSendGuardTrace.toString() + ";",
     "var updateGuardPill=" + updateGuardPill.toString() + ";",
     "var pushTrace=" + pushTrace.toString() + ";",
+    "var tryRecentWindowAtSend=" + tryRecentWindowAtSend.toString() + ";",
     "var finalizeSendOutcome=" + finalizeSendOutcome.toString() + ";",
     "var finalizePolicyReplaceOutcome=" + finalizePolicyReplaceOutcome.toString() + ";",
     "var classifySendGesture=" + classifySendGesture.toString() + ";",

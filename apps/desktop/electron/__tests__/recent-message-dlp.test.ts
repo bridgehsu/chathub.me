@@ -8,7 +8,8 @@ import {
   drainRecentDlpEvents,
   getRecentDlpStatus,
   getRecentDlpDiagnostics,
-  buildRecentDlpEnableInjection
+  buildRecentDlpEnableInjection,
+  checkAndApplyRecentWindowAtSend
 } from "../recent-message-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "test_l1_recent", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -16,6 +17,11 @@ const L3_RECENT_POLICIES = [{ id: "test_l3_recent", level: "LEVEL_3_ALERT_ONLY",
 
 function installWithL1Policies(opts?: Parameters<typeof installRecentDlp>[0]) {
   return installRecentDlp({ ...opts, recentPolicies: L1_RECENT_POLICIES });
+}
+
+/** 发送时触发：历史已达阈值时再发任意内容也会命中；或用 tipping compose 凑满阈值。 */
+function lockViaSend(compose = "ok") {
+  return checkAndApplyRecentWindowAtSend(compose);
 }
 
 function resetStore(): void {
@@ -140,24 +146,44 @@ describe("M3.10.2 aggregateRecentRisk (recent-10 window)", () => {
 });
 
 describe("M3.10.3/4 chat lock + interaction guards", () => {
-  it("locks the chat when recent messages contain a 10-digit number", () => {
+  it("does NOT auto-lock on install; locks at send when history + compose tip threshold", () => {
     buildChatFixture(["hi", "my number is 1234567890", "thanks"]);
     const status = installWithL1Policies() as Record<string, unknown>;
-    expect(status.locked).toBe(true);
+    expect(status.locked).toBe(false);
+    const r = lockViaSend("ok");
+    expect(r.hit).toBe(true);
+    expect(r.blocked).toBe(true);
+    expect(getRecentDlpStatus().locked).toBe(true);
     expect(getRecentDlpStatus().lock_count).toBe(1);
-    // HX safety lock overlay present (not a translation overlay)
     expect(document.querySelector("[data-hx-lock-ui]")).toBeTruthy();
   });
 
-  it("does NOT lock a clean conversation", () => {
+  it("8 prior digit units + 1 in compose → lock and block at send", () => {
+    buildChatFixture(["1", "1", "1", "1", "1", "1", "1", "1"]);
+    installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    const miss = checkAndApplyRecentWindowAtSend("hi");
+    expect(miss.hit).toBe(false);
+    expect(miss.blocked).toBe(false);
+    const hit = checkAndApplyRecentWindowAtSend("2");
+    expect(hit.hit).toBe(true);
+    expect(hit.blocked).toBe(true);
+    expect(hit.digit_unit_count).toBe(9);
+    expect(getRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("does NOT lock a clean conversation even at send", () => {
     buildChatFixture(["hello", "how are you", "see you soon"]);
-    const status = installWithL1Policies() as Record<string, unknown>;
-    expect(status.locked).toBe(false);
+    installWithL1Policies();
+    const r = lockViaSend("ok");
+    expect(r.hit).toBe(false);
+    expect(getRecentDlpStatus().locked).toBe(false);
   });
 
   it("blocks input / Enter / paste in the footer when locked", () => {
     const fx = buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     const enter = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
     fx.compose.dispatchEvent(enter);
     expect(enter.defaultPrevented).toBe(true);
@@ -171,6 +197,7 @@ describe("M3.10.3/4 chat lock + interaction guards", () => {
   it("blocks the send button click when locked", () => {
     const fx = buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fx.sendBtn.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
@@ -180,6 +207,7 @@ describe("M3.10.3/4 chat lock + interaction guards", () => {
   it("blocks copy when locked", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     const copy = new Event("copy", { bubbles: true, cancelable: true });
     document.querySelector('[data-testid="msg-container"]')!.dispatchEvent(copy);
     expect(copy.defaultPrevented).toBe(true);
@@ -188,27 +216,40 @@ describe("M3.10.3/4 chat lock + interaction guards", () => {
 });
 
 describe("M3.10.5/6 audit metadata + dedup", () => {
-  it("alert metadata includes trigger_text for admin detail", () => {
-    buildChatFixture(["my number 1234567890"]);
+  it("alert trigger_text includes prior messages and blocked compose", () => {
+    buildChatFixture(["aaa", "my number 1234567890", "bbb"]);
     installWithL1Policies();
+    lockViaSend("blocked-draft-x");
     const events = drainRecentDlpEvents();
     expect(events.length).toBeGreaterThanOrEqual(1);
     const ev = events[0];
     expect(ev.locked).toBe(true);
+    expect(ev.trigger_text).toContain("[已发送");
     expect(ev.trigger_text).toContain("1234567890");
+    expect(ev.trigger_text).toContain("[阻止发送] blocked-draft-x");
     expect(ev.no_chat_text_logged).toBe(false);
     expect(ev.no_sensitive_value_logged).toBe(true);
     expect(ev.risk_types.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("does NOT re-alert on the same risk window (dedup)", () => {
+  it("does NOT re-alert on the same risk window (dedup) when send retried", () => {
     buildChatFixture(["my number 1234567890"]);
-    installWithL1Policies(); // first scan → 1 alert
-    scanRecentWindow(); // same window → dedup
-    scanRecentWindow();
+    installWithL1Policies();
+    lockViaSend("ok");
+    expect(getRecentDlpStatus().alert_count).toBe(1);
+    lockViaSend("ok");
     const st = getRecentDlpStatus();
     expect(st.alert_count).toBe(1);
     expect(st.dedup_skipped_count).toBeGreaterThanOrEqual(1);
+  });
+
+  it("DOM scan alone does not lock or alert (send_time_only)", () => {
+    buildChatFixture(["my number 1234567890"]);
+    installWithL1Policies();
+    const scan = scanRecentWindow();
+    expect(scan.suppress_reason).toBe("send_time_only");
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(getRecentDlpStatus().alert_count).toBe(0);
   });
 });
 
@@ -216,6 +257,7 @@ describe("M3.10.6 unlock policy", () => {
   it("Agent cannot unlock", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     const r = unlockChat({ role: "Agent" }) as Record<string, unknown>;
     expect(r.unlocked).toBe(false);
     expect(r.reason_code).toBe("role_not_allowed");
@@ -225,6 +267,7 @@ describe("M3.10.6 unlock policy", () => {
   it("Admin unlock acknowledges the risk + stays unlocked even though the risky message remains (no re-lock loop)", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     expect(getRecentDlpStatus().locked).toBe(true);
     const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
     expect(r.unlocked).toBe(true);
@@ -250,6 +293,7 @@ describe("M3.10.6 unlock policy", () => {
         </footer>
       </div>`;
     installWithL1Policies();
+    lockViaSend("ok");
     expect(getRecentDlpStatus().locked).toBe(true);
     const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
     expect(r.unlocked).toBe(true);
@@ -279,9 +323,10 @@ describe("M3.10.6 unlock policy", () => {
       "1 two 3 four 5"
     ]);
     installWithL1Policies();
+    lockViaSend("ok");
     expect(getRecentDlpStatus().locked).toBe(true);
     const beforeUnlock = getRecentDlpDiagnostics();
-    expect((beforeUnlock.last_scan as { digit_unit_count: number }).digit_unit_count).toBe(14);
+    expect((beforeUnlock.last_scan as { digit_unit_count: number }).digit_unit_count).toBeGreaterThanOrEqual(9);
     unlockChat({ role: "Admin" });
     expect(getRecentDlpStatus().locked).toBe(false);
 
@@ -295,23 +340,25 @@ describe("M3.10.6 unlock policy", () => {
     expect(getRecentDlpStatus().locked).toBe(false);
   });
 
-  it("a NEW / different risk after an unlock still re-locks", () => {
+  it("a NEW / different risk after an unlock still re-locks at send", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     unlockChat({ role: "Admin" });
     expect(getRecentDlpStatus().locked).toBe(false);
-    // a different risky message arrives (different digit count → different risk_hash)
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
       '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>another 98765432109 here</span></span></div>'
     );
-    scanRecentWindow();
-    expect(getRecentDlpStatus().locked).toBe(true); // new risk → locks again
+    const r = lockViaSend("next");
+    expect(r.hit).toBe(true);
+    expect(getRecentDlpStatus().locked).toBe(true);
   });
 
-  it("re-locks after admin unlock when another split-sequence digit message is sent", () => {
+  it("re-locks after admin unlock when another split-sequence digit message is attempted at send", () => {
     buildChatFixture(["123", "1234", "123", "1"]);
     installWithL1Policies();
+    lockViaSend("ok");
     expect(getRecentDlpStatus().locked).toBe(true);
     unlockChat({ role: "Admin" });
     expect(getRecentDlpStatus().locked).toBe(false);
@@ -319,13 +366,15 @@ describe("M3.10.6 unlock policy", () => {
       "beforeend",
       '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>1</span></span></div>'
     );
-    scanRecentWindow();
+    const r = checkAndApplyRecentWindowAtSend("1");
+    expect(r.hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
   });
 
   it("unlock requests/results are recorded as audit events (no plaintext)", () => {
     buildChatFixture(["seed 1234567890"]);
     installWithL1Policies();
+    lockViaSend("ok");
     drainRecentDlpEvents();
     unlockChat({ role: "Admin" });
     const events = drainRecentDlpEvents();
@@ -358,9 +407,11 @@ describe("M3.10 reads message body only (timestamps must NOT inflate digit count
     expect(getRecentDlpStatus().locked).toBe(false);
   });
 
-  it("still locks when an actual long number is in the message body", () => {
+  it("still locks at send when an actual long number is in the message body", () => {
     buildRealisticChat(["hi", "my number is 1234567890", "thanks"]);
     installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
   });
 
@@ -442,9 +493,12 @@ describe("M3.10 diagnostics", () => {
 });
 
 describe("M3.10 RECENT_10_WINDOW policy levels", () => {
-  it("LEVEL_3_ALERT_ONLY: records alert without locking session", () => {
+  it("LEVEL_3_ALERT_ONLY: records alert without locking session at send", () => {
     buildChatFixture(["my number 1234567890"]);
     installRecentDlp({ recentPolicies: L3_RECENT_POLICIES });
+    const r = checkAndApplyRecentWindowAtSend("ok");
+    expect(r.hit).toBe(true);
+    expect(r.blocked).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(false);
     expect(document.querySelector("[data-hx-lock-ui]")).toBeFalsy();
     const events = drainRecentDlpEvents();
@@ -454,6 +508,7 @@ describe("M3.10 RECENT_10_WINDOW policy levels", () => {
     expect(events[0].policy_rule_ids).toContain("test_l3_recent");
     expect(events[0].policy_levels).toContain("LEVEL_3_ALERT_ONLY");
     expect(events[0].trigger_text).toContain("1234567890");
+    expect(events[0].trigger_text).toContain("[阻止发送]");
   });
 
   it("without policies: risk detected but no lock and no alert event", () => {
@@ -523,6 +578,8 @@ describe("RECENT_10_WINDOW outgoing-only window", () => {
         </footer>
       </div>`;
     installWithL1Policies();
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
     expect(scanRecentWindow().digit_unit_count).toBe(11);
   });
@@ -545,6 +602,8 @@ describe("RECENT_10_WINDOW outgoing-only window", () => {
     installWithL1Policies();
     expect(getRecentDlpDiagnostics().recent_messages_read).toBe(4);
     expect(getRecentDlpDiagnostics().outgoing_rows_found).toBe(4);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
     expect(scanRecentWindow().digit_unit_count).toBe(11);
   });
@@ -562,6 +621,8 @@ describe("RECENT_10_WINDOW outgoing-only window", () => {
       </div>`;
     installWithL1Policies();
     expect(getRecentDlpDiagnostics().recent_messages_read).toBe(1);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
   });
 
@@ -644,5 +705,8 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var readWaBubbleDataId=");
     expect(code).toContain("var isWaTakeoverTargetMaskActive=");
     expect(code).toContain("var isWaRecentDlpExcludedElement=");
+    expect(code).toContain("var checkAndApplyRecentWindowAtSend=");
+    expect(code).toContain("var bindRecentDlpSendHook=");
+    expect(code).toContain("var collectRecentDlpSendTriggerText=");
   });
 });

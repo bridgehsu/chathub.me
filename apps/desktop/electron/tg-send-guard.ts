@@ -534,6 +534,27 @@ function handleTgComposeInputAlert(): void {
   });
 }
 
+function tryTgRecentWindowAtSend(composeText: string): { hit: boolean; blocked: boolean; reason_code: string } {
+  try {
+    const fn = (
+      window as unknown as {
+        __hxTgRecentDlpCheckAtSend?: (t: string) => { hit?: boolean; blocked?: boolean; reason_code?: string };
+      }
+    ).__hxTgRecentDlpCheckAtSend;
+    if (typeof fn === "function") {
+      const r = fn(composeText);
+      return {
+        hit: !!(r && r.hit),
+        blocked: !!(r && r.blocked),
+        reason_code: (r && r.reason_code) || "recent10_send"
+      };
+    }
+  } catch {
+    /* */
+  }
+  return { hit: false, blocked: false, reason_code: "recent_dlp_unavailable" };
+}
+
 function handleTgSendAttempt(e: Event): void {
   const store = ensureTgSendGuardStore();
   if (!store.enabled) return;
@@ -551,6 +572,21 @@ function handleTgSendAttempt(e: Event): void {
     return;
   }
   if (trimmed === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return;
+
+  // 最近10条长数字：发送时评估（当前草稿 + 已发出最近 N 条）
+  const recentAtSend = tryTgRecentWindowAtSend(text);
+  if (recentAtSend.hit && recentAtSend.blocked) {
+    try {
+      e.preventDefault();
+      e.stopPropagation();
+      (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+    } catch {
+      /* */
+    }
+    store.blockedCount += 1;
+    showTgGuardToast("最近窗口数字规则已触发：消息已阻止并锁定会话");
+    return;
+  }
 
   const policy = evaluateTgOutgoingPolicies(text, store);
 
@@ -1053,6 +1089,7 @@ function buildTgSendGuardDefs(): string {
     "var drainTgSendGuardEvents=" + drainTgSendGuardEvents.toString() + ";",
     "var buildTgSendGuardEvent=" + buildTgSendGuardEvent.toString() + ";",
     "var evaluateTgOutgoingPolicies=" + evaluateTgOutgoingPolicies.toString() + ";",
+    "var tryTgRecentWindowAtSend=" + tryTgRecentWindowAtSend.toString() + ";",
     "var firstEl=" + firstEl.toString() + ";",
     "var getTgComposeEl=" + getTgComposeEl.toString() + ";",
     "var getTgSendButton=" + getTgSendButton.toString() + ";",
