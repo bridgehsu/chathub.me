@@ -1,5 +1,5 @@
 {
-  "scanned_files": 188,
+  "scanned_files": 190,
   "rules": [
     "send_selector_with_click",
     "input_selector_with_mutation",
@@ -54,5 +54,5 @@
     }
   ],
   "pass": false,
-  "ts": "2026-08-19T04:08:18.722Z"
+  "ts": "2026-08-25T04:02:12.182Z"
 }

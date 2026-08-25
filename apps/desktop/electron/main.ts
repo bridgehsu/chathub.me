@@ -93,10 +93,15 @@ import {
   tgDisableSendGuard,
   tgConfigureOutbound,
   tgReadCompose,
+  tgMeasureComposeAnchor,
   tgSendTranslatedText,
   tgSendGuardStatus,
   tgDrainSendGuardEvents,
   tgInstallSendGuardPolicies,
+  tgInstallOutboundConfirmDismiss,
+  tgRemoveOutboundConfirmDismiss,
+  tgInstallOutboundConfirmSession,
+  tgUninstallOutboundConfirmSession,
   tgEnableRecentDlp,
   tgDisableRecentDlp,
   tgUnlockRecentDlp,
@@ -105,6 +110,7 @@ import {
   tgDrainRecentDlpEvents,
   tgRecentDlpDiag,
   tgRecentDlpScan,
+  tgCheckRecentDlpAtSend,
   tgEnableAutoRedaction,
   tgDisableAutoRedaction,
   tgConfigureBlockedTerms,
@@ -146,6 +152,7 @@ import {
   initThemeSettingsPopup,
   relayoutThemeSettingsPopup
 } from "./theme-settings-popup";
+import { initOutboundConfirmPopup } from "./outbound-confirm-popup";
 import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
@@ -167,6 +174,10 @@ import {
   buildOutboundTranslationReadyInjection,
   buildOutboundTranslationSendInjection,
   buildOutboundTranslationFailedInjection,
+  buildOutboundConfirmDismissInstallInjection,
+  buildOutboundConfirmDismissRemoveInjection,
+  buildOutboundConfirmSessionInstallInjection,
+  buildOutboundConfirmSessionUninstallInjection,
   naturalizeOutboundChatTranslation,
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
@@ -180,7 +191,8 @@ import {
   buildRecentDlpScanInjection,
   buildRecentDlpDrainInjection,
   buildRecentDlpUnlockInjection,
-  buildRecentDlpRestoreLockInjection
+  buildRecentDlpRestoreLockInjection,
+  buildRecentDlpCheckAtSendInjection
 } from "./recent-message-dlp.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
 import {
@@ -196,6 +208,7 @@ import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFile
 import { buildSendTextInjection } from "./wa-text-send.js";
 import { buildSendVoiceNoteInjection } from "./wa-voice-send.js";
 import { buildReadComposeTextInjection } from "./wa-compose-read.js";
+import { buildWaMeasureComposeAnchorInjection } from "./wa-compose-anchor.js";
 import { buildClearComposeTextInjection } from "./wa-compose-clear.js";
 import { WhatsAppArchiveTrace, type ArchiveTraceConfig, buildActiveChatArchiveContextInjection } from "./wa-archive-trace.js";
 import { buildWaPresenceSnapshotInjection, type WaPresenceSnapshot } from "./wa-presence-heartbeat.js";
@@ -3845,6 +3858,7 @@ function registerIpc(): void {
       }
     }
   });
+  initOutboundConfirmPopup({ getMainWindow: () => win });
 
   const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await tgDrainSendGuardEvents();
@@ -4793,14 +4807,23 @@ function registerIpc(): void {
       if (!ok) diagLog("tg_sendguard_native_replace_send_failed", { reason: "tg_view_not_ready", no_chat_text_logged: true });
     }).catch(() => undefined);
   });
-  ipcMain.on("hx:tg:outbound-translate-clicked", () => {
+  ipcMain.on("hx:tg:outbound-translate-clicked", (_e, payload?: unknown) => {
     void (async () => {
       try {
-        const read = (await tgReadCompose()) as { ok?: boolean; text?: string; error?: string };
-        const text = typeof read?.text === "string" ? read.text.trim() : "";
+        const fromPayload =
+          payload && typeof payload === "object" && typeof (payload as { text?: unknown }).text === "string"
+            ? String((payload as { text: string }).text).trim()
+            : "";
+        let text = fromPayload;
+        let readError: string | undefined;
+        if (!text) {
+          const read = (await tgReadCompose()) as { ok?: boolean; text?: string; error?: string };
+          text = typeof read?.text === "string" ? read.text.trim() : "";
+          readError = read?.error;
+        }
         win?.webContents.send("hx:tg:outbound-translate-preview", {
           text,
-          error: text ? undefined : (read?.error || "empty_compose")
+          error: text ? undefined : readError || "empty_compose"
         });
       } catch (e) {
         win?.webContents.send("hx:tg:outbound-translate-preview", {
@@ -4810,10 +4833,56 @@ function registerIpc(): void {
       }
     })();
   });
+  ipcMain.on("hx:tg:outbound-translate-dismiss", () => {
+    win?.webContents.send("hx:tg:outbound-translate-preview-dismiss");
+  });
+  ipcMain.handle("hx:tg:outbound-confirm-dismiss-catcher", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const enabled = p.enabled === true;
+    const bottomReservePx = typeof p.bottom_reserve_px === "number" ? p.bottom_reserve_px : 0;
+    try {
+      if (!enabled) return await tgRemoveOutboundConfirmDismiss();
+      return await tgInstallOutboundConfirmDismiss(bottomReservePx);
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+  ipcMain.handle("hx:tg:outbound-confirm-session", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const enabled = p.enabled === true;
+    try {
+      if (!enabled) return await tgUninstallOutboundConfirmSession();
+      return await tgInstallOutboundConfirmSession();
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+  ipcMain.on("hx:tg:outbound-compose-changed", (_e, payload: unknown) => {
+    win?.webContents.send("hx:tg:outbound-compose-changed", payload);
+  });
   ipcMain.handle("hx:tg:send-translated-text", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const text = typeof p.text === "string" ? p.text.trim() : "";
     if (!text) return { ok: false, error: "empty_text" };
+    try {
+      const recentCheck = (await tgCheckRecentDlpAtSend(text)) as Record<string, unknown> | null;
+      if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+        void drainTgRecentDlp();
+        diagLog("tg_translation_outbound_recent10_blocked", {
+          locked: !!recentCheck.locked,
+          reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+          no_chat_text_logged: true
+        });
+        return {
+          ok: false,
+          error: "recent10_send_blocked",
+          reason: "recent10_send_blocked",
+          locked: !!recentCheck.locked
+        };
+      }
+    } catch {
+      /* recent dlp 未就绪时不拦译发 */
+    }
     try {
       setTelegramVisible(true);
     } catch {
@@ -6644,6 +6713,25 @@ function registerIpc(): void {
             await execWA(buildOutboundTranslationFailedInjection(requestHash, "empty_translation"));
             continue;
           }
+          try {
+            const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(translatedText))) as Record<
+              string,
+              unknown
+            > | null;
+            if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+              void drainRecentDlp();
+              diagLog("translation_outbound_recent10_blocked", {
+                via: "auto_drain",
+                locked: !!recentCheck.locked,
+                reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+                no_chat_text_logged: true
+              });
+              await execWA(buildOutboundTranslationFailedInjection(requestHash, "recent10_send_blocked"));
+              continue;
+            }
+          } catch {
+            /* recent dlp 未就绪时不拦 */
+          }
           let ready = await execWA(buildOutboundTranslationSendInjection(translatedText, requestHash));
           if (ready && typeof ready === "object" && (ready as Record<string, unknown>).ok === false && (ready as Record<string, unknown>).reason === "replace_failed") {
             await nativeReplaceComposerText(false, translatedText);
@@ -7107,6 +7195,45 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle("hx:wa:measure-compose-anchor", async () => {
+    if (!waView || waView.webContents.isDestroyed()) {
+      return { ok: false, error: "wa_disabled", platform: "whatsapp" };
+    }
+    try {
+      const page = (await execWA(buildWaMeasureComposeAnchorInjection())) as {
+        ok?: boolean;
+        error?: string;
+        left?: number;
+        top?: number;
+        width?: number;
+        height?: number;
+        bottom?: number;
+      };
+      if (!page?.ok || !(Number(page.width) > 24)) {
+        return { ok: false, error: page?.error || "no_compose", platform: "whatsapp" };
+      }
+      const view = waView.getBounds();
+      const left = Number(page.left) || 0;
+      const top = Number(page.top) || 0;
+      const bottom = Number(page.bottom) || top + (Number(page.height) || 0);
+      return {
+        ok: true,
+        width: Math.round(Number(page.width)),
+        height: Math.round(Number(page.height) || 0),
+        window_x: Math.round(view.x + left),
+        window_y: Math.round(view.y + top),
+        window_bottom: Math.round(view.y + bottom),
+        platform: "whatsapp"
+      };
+    } catch (e) {
+      return { ok: false, error: String(e), platform: "whatsapp" };
+    }
+  });
+
+  ipcMain.handle("hx:tg:measure-compose-anchor", async () => {
+    return tgMeasureComposeAnchor();
+  });
+
   ipcMain.handle("hx:wa:clear-compose-text", async () => {
     if (!waView) return { ok: false, error: "wa_disabled" };
     try {
@@ -7116,19 +7243,28 @@ function registerIpc(): void {
     }
   });
 
-  // WA 页「译发」按钮 → 读输入框 → 通知 React 弹出预览
-  ipcMain.on("hx:wa:outbound-translate-clicked", () => {
+  // WA 页「译发」/发送拦截 → 优先用页面带上的原文，否则再读输入框 → 通知 React 弹出预览
+  ipcMain.on("hx:wa:outbound-translate-clicked", (_e, payload?: unknown) => {
     void (async () => {
       try {
         if (!waView || waView.webContents.isDestroyed()) {
           win?.webContents.send("hx:wa:outbound-translate-preview", { text: "", error: "wa_disabled" });
           return;
         }
-        const read = (await execWA(buildReadComposeTextInjection())) as { ok?: boolean; text?: string; error?: string };
-        const text = typeof read?.text === "string" ? read.text.trim() : "";
+        const fromPayload =
+          payload && typeof payload === "object" && typeof (payload as { text?: unknown }).text === "string"
+            ? String((payload as { text: string }).text).trim()
+            : "";
+        let text = fromPayload;
+        let readError: string | undefined;
+        if (!text) {
+          const read = (await execWA(buildReadComposeTextInjection())) as { ok?: boolean; text?: string; error?: string };
+          text = typeof read?.text === "string" ? read.text.trim() : "";
+          readError = read?.error;
+        }
         win?.webContents.send("hx:wa:outbound-translate-preview", {
           text,
-          error: text ? undefined : (read?.error || "empty_compose")
+          error: text ? undefined : readError || "empty_compose"
         });
       } catch (e) {
         win?.webContents.send("hx:wa:outbound-translate-preview", {
@@ -7137,6 +7273,35 @@ function registerIpc(): void {
         });
       }
     })();
+  });
+  ipcMain.on("hx:wa:outbound-translate-dismiss", () => {
+    win?.webContents.send("hx:wa:outbound-translate-preview-dismiss");
+  });
+  ipcMain.handle("hx:wa:outbound-confirm-dismiss-catcher", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const enabled = p.enabled === true;
+    const bottomReservePx = typeof p.bottom_reserve_px === "number" ? p.bottom_reserve_px : 0;
+    if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
+    try {
+      if (!enabled) return await execWA(buildOutboundConfirmDismissRemoveInjection());
+      return await execWA(buildOutboundConfirmDismissInstallInjection(bottomReservePx));
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+  ipcMain.handle("hx:wa:outbound-confirm-session", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const enabled = p.enabled === true;
+    if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
+    try {
+      if (!enabled) return await execWA(buildOutboundConfirmSessionUninstallInjection());
+      return await execWA(buildOutboundConfirmSessionInstallInjection());
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  });
+  ipcMain.on("hx:wa:outbound-compose-changed", (_e, payload: unknown) => {
+    win?.webContents.send("hx:wa:outbound-compose-changed", payload);
   });
   ipcMain.on("hx:wa:native-replace-and-send", (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -7167,6 +7332,25 @@ function registerIpc(): void {
     if (!text) return { ok: false, error: "empty_text" };
     if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
     try {
+      try {
+        const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(text))) as Record<string, unknown> | null;
+        if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+          void drainRecentDlp();
+          diagLog("translation_outbound_recent10_blocked", {
+            locked: !!recentCheck.locked,
+            reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+            no_chat_text_logged: true
+          });
+          return {
+            ok: false,
+            error: "recent10_send_blocked",
+            reason: "recent10_send_blocked",
+            locked: !!recentCheck.locked
+          };
+        }
+      } catch {
+        /* recent dlp 未就绪时不拦译发 */
+      }
       try {
         waView.setVisible(true);
       } catch {

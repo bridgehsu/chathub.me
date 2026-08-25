@@ -218,6 +218,28 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(document.getElementById("hx-outbound-translate-btn")).toBeNull();
   });
 
+  it("does not intercept Enter when compose text already looks like English", () => {
+    const fx = buildComposeFixture("Hello, how are you today?");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "auto" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(bridge.requestOutboundTranslate).not.toHaveBeenCalled();
+  });
+
+  it("still intercepts Chinese compose for outbound translate preview", () => {
+    const fx = buildComposeFixture("请帮我确认一下订单");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
   it("does not intercept Enter when outbound ready hash matches compose with zero-width chars", () => {
     const fx = buildComposeFixture("hello\u200b");
     installSendGuard();

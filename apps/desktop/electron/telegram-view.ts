@@ -45,8 +45,13 @@ import {
   buildTgSendTranslatedTextInjection,
   buildTgSendGuardStatusInjection,
   buildTgSendGuardDrainInjection,
-  buildTgSendGuardPolicyInstallInjection
+  buildTgSendGuardPolicyInstallInjection,
+  buildTgOutboundConfirmDismissInstallInjection,
+  buildTgOutboundConfirmDismissRemoveInjection,
+  buildTgOutboundConfirmSessionInstallInjection,
+  buildTgOutboundConfirmSessionUninstallInjection
 } from "./tg-send-guard";
+import { buildTgMeasureComposeAnchorInjection } from "./tg-compose-anchor.js";
 import {
   buildTgRecentDlpEnableInjection,
   buildTgRecentDlpDisableInjection,
@@ -55,7 +60,8 @@ import {
   buildTgRecentDlpStatusInjection,
   buildTgRecentDlpDrainInjection,
   buildTgRecentDlpDiagInjection,
-  buildTgRecentDlpScanInjection
+  buildTgRecentDlpScanInjection,
+  buildTgRecentDlpCheckAtSendInjection
 } from "./tg-recent-dlp";
 import {
   buildTgAutoRedactionEnableInjection,
@@ -2181,6 +2187,51 @@ export async function tgReadCompose(): Promise<unknown> {
   return execTg(buildTgReadComposeInjection());
 }
 
+/** 译发确认对齐：输入栏相对 TG 页坐标 + 视图 bounds → 主窗口坐标。 */
+export async function tgMeasureComposeAnchor(): Promise<{
+  ok: boolean;
+  error?: string;
+  width?: number;
+  height?: number;
+  window_x?: number;
+  window_y?: number;
+  window_bottom?: number;
+  platform?: string;
+}> {
+  try {
+    if (!isCurrentTgViewLive() || !tgView || tgView.webContents.isDestroyed()) {
+      return { ok: false, error: "tg_disabled", platform: "telegram" };
+    }
+    const page = (await execTg(buildTgMeasureComposeAnchorInjection())) as {
+      ok?: boolean;
+      error?: string;
+      left?: number;
+      top?: number;
+      width?: number;
+      height?: number;
+      bottom?: number;
+    };
+    if (!page?.ok || !(Number(page.width) > 24)) {
+      return { ok: false, error: page?.error || "no_compose", platform: "telegram" };
+    }
+    const view = tgView.getBounds();
+    const left = Number(page.left) || 0;
+    const top = Number(page.top) || 0;
+    const bottom = Number(page.bottom) || top + (Number(page.height) || 0);
+    return {
+      ok: true,
+      width: Math.round(Number(page.width)),
+      height: Math.round(Number(page.height) || 0),
+      window_x: Math.round(view.x + left),
+      window_y: Math.round(view.y + top),
+      window_bottom: Math.round(view.y + bottom),
+      platform: "telegram"
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e), platform: "telegram" };
+  }
+}
+
 export async function tgSendTranslatedText(text: string): Promise<unknown> {
   return execTg(buildTgSendTranslatedTextInjection(text));
 }
@@ -2197,6 +2248,22 @@ export async function tgInstallSendGuardPolicies(
   rules: import("./wa-send-guard.js").SendGuardPolicyRule[]
 ): Promise<unknown> {
   return execTg(buildTgSendGuardPolicyInstallInjection(rules));
+}
+
+export async function tgInstallOutboundConfirmDismiss(bottomReservePx = 0): Promise<unknown> {
+  return execTg(buildTgOutboundConfirmDismissInstallInjection(bottomReservePx));
+}
+
+export async function tgRemoveOutboundConfirmDismiss(): Promise<unknown> {
+  return execTg(buildTgOutboundConfirmDismissRemoveInjection());
+}
+
+export async function tgInstallOutboundConfirmSession(): Promise<unknown> {
+  return execTg(buildTgOutboundConfirmSessionInstallInjection());
+}
+
+export async function tgUninstallOutboundConfirmSession(): Promise<unknown> {
+  return execTg(buildTgOutboundConfirmSessionUninstallInjection());
 }
 
 export async function tgEnableRecentDlp(opts?: import("./tg-recent-dlp.js").TgRecentDlpInstallOpts): Promise<unknown> {
@@ -2229,6 +2296,10 @@ export async function tgRecentDlpDiag(): Promise<unknown> {
 
 export async function tgRecentDlpScan(): Promise<unknown> {
   return execTg(buildTgRecentDlpScanInjection());
+}
+
+export async function tgCheckRecentDlpAtSend(composeText: string): Promise<unknown> {
+  return execTg(buildTgRecentDlpCheckAtSendInjection(composeText));
 }
 
 export async function tgEnableAutoRedaction(): Promise<unknown> {

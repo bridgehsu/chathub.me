@@ -4,8 +4,17 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("hxWaBridge", {
-  requestOutboundTranslate: () => {
-    ipcRenderer.send("hx:wa:outbound-translate-clicked");
+  requestOutboundTranslate: (text?: string) => {
+    ipcRenderer.send("hx:wa:outbound-translate-clicked", typeof text === "string" ? { text } : undefined);
+  },
+  dismissOutboundTranslatePreview: () => {
+    ipcRenderer.send("hx:wa:outbound-translate-dismiss");
+  },
+  outboundComposeChanged: (payload: { text: string }) => {
+    ipcRenderer.send("hx:wa:outbound-compose-changed", payload);
+  },
+  outboundConfirmAction: (payload: { type: string; text?: string }) => {
+    ipcRenderer.send("hx:outbound-confirm:action", payload);
   },
   requestNativeReplaceAndSend: (text: string) => {
     ipcRenderer.send("hx:wa:native-replace-and-send", { text });

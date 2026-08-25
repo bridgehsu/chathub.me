@@ -5,23 +5,22 @@ import {
   hopLabel,
   langForChainRole,
   makeEmptyHop,
-  makeOriginalHop,
+  makeSendHop,
   oppositeChainRole,
   resolveConfirmSendText
 } from "./translateConfirmChain";
 
 describe("translateConfirmChain", () => {
-  it("toggles source ↔ send and maps languages", () => {
-    expect(oppositeChainRole("source")).toBe("send");
-    expect(oppositeChainRole("send")).toBe("source");
+  it("toggles send ↔ verify and maps languages", () => {
+    expect(oppositeChainRole("send")).toBe("verify");
+    expect(oppositeChainRole("verify")).toBe("send");
     expect(langForChainRole("send", "zh", "en")).toBe("en");
-    expect(langForChainRole("source", "zh", "en")).toBe("zh");
+    expect(langForChainRole("verify", "zh", "en")).toBe("zh");
   });
 
-  it("labels original vs send", () => {
-    expect(hopLabel("source")).toBe("原文语");
+  it("labels send vs verify", () => {
     expect(hopLabel("send")).toBe("发送语");
-    expect(hopLabel("source")).toBe("原文语");
+    expect(hopLabel("verify")).toBe("回译校对");
   });
 
   it("defaults undetectable source lang to zh", () => {
@@ -30,16 +29,15 @@ describe("translateConfirmChain", () => {
     expect(defaultOutboundSourceLang("en")).toBe("en");
   });
 
-  it("updates the next hop and drops stale chain after it", () => {
-    const original = makeOriginalHop("你好", "zh");
-    const send = { ...makeEmptyHop("send", "en"), loading: false, text: "Hello" };
-    const back = { ...makeEmptyHop("source", "zh"), loading: false, text: "你好啊" };
-    const hops = [original, send, back];
-    const next = { ...makeEmptyHop("send", "en"), loading: false, text: "Hi there" };
+  it("keeps at most two hops", () => {
+    const send = makeSendHop("Hello", "en");
+    const verify = { ...makeEmptyHop("verify", "zh"), loading: false, text: "你好" };
+    const hops = [send, verify];
+    const next = { ...makeEmptyHop("verify", "zh"), loading: false, text: "你好啊" };
     const out = applyNextHop(hops, 0, next);
     expect(out).toHaveLength(2);
-    expect(out[1]?.text).toBe("Hi there");
-    expect(out[1]?.id).toBe(send.id);
+    expect(out[1]?.text).toBe("你好啊");
+    expect(out[1]?.id).toBe(verify.id);
   });
 
   it("prefers live textarea value over stale hop text when confirming send", () => {
