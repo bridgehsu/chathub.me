@@ -239,6 +239,7 @@ CREATE TABLE "dlp_session_locks" (
     "status" TEXT NOT NULL DEFAULT 'locked',
     "rule_ids" TEXT,
     "lock_reason" TEXT,
+    "pending_exclusion_message_ids" TEXT,
     "metadata_encrypted" TEXT NOT NULL,
     "dedup_key" TEXT,
     "alert_id" TEXT,

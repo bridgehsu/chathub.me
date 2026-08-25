@@ -337,12 +337,71 @@ function readWaBubbleDataId(row: Element): string {
       const own = row.getAttribute("data-id") || "";
       if (own) return own;
     }
+    // WA 现行 DOM：data-id 可能在祖先，也可能在 msg-container 的子节点上。
     const host = row.closest ? row.closest("[data-id]") : null;
-    if (host && host.getAttribute) return host.getAttribute("data-id") || "";
+    if (host && host.getAttribute) {
+      const hid = host.getAttribute("data-id") || "";
+      if (hid) return hid;
+    }
+    const inner = row.querySelector ? row.querySelector("[data-id]") : null;
+    if (inner && inner.getAttribute) {
+      const iid = inner.getAttribute("data-id") || "";
+      if (iid) return iid;
+    }
   } catch {
     /* */
   }
   return "";
+}
+
+/**
+ * WA message id 归一化：`true_<jid>_<msgid>` / `false_<jid>_<msgid>` → `<msgid>`。
+ * 解锁快照与发送时 DOM 可能一个给短 id、一个给完整 MsgKey，必须统一才能命中豁免。
+ */
+export function normalizeWaExclusionMessageId(id: string): string {
+  const raw = String(id || "").trim();
+  if (!raw) return "";
+  if (raw.indexOf("hxfp:") === 0) return raw;
+  if (raw.indexOf("true_") === 0 || raw.indexOf("false_") === 0) {
+    const idx = raw.lastIndexOf("_");
+    if (idx > 0 && idx < raw.length - 1) return raw.slice(idx + 1);
+  }
+  return raw;
+}
+
+function isExcludedOutgoingId(excluded: string[], id: string): boolean {
+  const raw = String(id || "").trim();
+  if (!raw) return false;
+  const norm = normalizeWaExclusionMessageId(raw);
+  for (let i = 0; i < (excluded || []).length; i++) {
+    const ex = String(excluded[i] || "").trim();
+    if (!ex) continue;
+    if (ex === raw || ex === norm) return true;
+    const exNorm = normalizeWaExclusionMessageId(ex);
+    if (exNorm && (exNorm === norm || exNorm === raw)) return true;
+    // 短 msgid 与完整 MsgKey 后缀互认（长度门槛避免误伤）
+    if (norm.length >= 10 && (ex === norm || ex.endsWith("_" + norm) || exNorm === norm)) return true;
+    if (exNorm.length >= 10 && (raw.endsWith("_" + exNorm) || norm === exNorm || norm.endsWith(exNorm))) return true;
+  }
+  return false;
+}
+
+/** 无平台 data-id 时：用正文指纹作稳定豁免键（不可逆；仅用于豁免匹配）。 */
+function syntheticWaExclusionId(text: string): string {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  return "hxfp:" + hashStr("waexcl|" + t);
+}
+
+/**
+ * 出站气泡豁免 id：优先平台 data-id（归一化）。
+ * 仅当该气泡没有平台 id 时才用正文指纹——有平台 id 的消息绝不能靠正文豁免，
+ * 否则解锁后所有相同文案（如后续再发的「123」）都会被永久跳过。
+ */
+function exclusionIdForWaOutgoing(row: Element, text: string): string {
+  const platformId = readWaBubbleDataId(row) || "";
+  if (platformId) return normalizeWaExclusionMessageId(platformId);
+  return syntheticWaExclusionId(text);
 }
 
 /** 仅自己发出的气泡。收信 / 系统消息不计入最近窗口。 */
@@ -398,7 +457,7 @@ export function readRecentMessages(): string[] {
   return readRecentOutgoingEntries().map((e) => e.text);
 }
 
-/** 出站气泡条目（含 data-id）；已豁免的不返回。 */
+/** 出站气泡条目（含 data-id / 指纹 id）；已豁免的不返回。 */
 export function readRecentOutgoingEntries(): { id: string; text: string }[] {
   const store = ensureRecentDlpStore();
   const windowSize = store.dlpWindowSize || RECENT_WINDOW_SIZE;
@@ -408,34 +467,66 @@ export function readRecentOutgoingEntries(): { id: string; text: string }[] {
   for (const el of rows) {
     const txt = messageTextOf(el);
     if (!txt || !txt.trim()) continue;
-    const id = readWaBubbleDataId(el) || "";
-    if (id && excluded.indexOf(id) >= 0) continue;
+    const id = exclusionIdForWaOutgoing(el, txt);
+    if (isExcludedOutgoingId(excluded, id)) continue;
     entries.push({ id, text: txt });
   }
   return entries.slice(-windowSize);
 }
 
-/** 解锁快照：窗口内**含数字单元**的出站气泡 id（纯文字不豁免；无 id 跳过）。 */
+/** 解锁快照：窗口内**含数字单元**的出站气泡 id（纯文字不豁免）。 */
 export function snapshotRecentOutgoingMessageIds(): string[] {
+  return snapshotRecentOutgoingExclusionState().excluded_message_ids;
+}
+
+/** 主进程同步用：快照豁免 id + 作用域（不改锁定状态）。 */
+export function snapshotRecentOutgoingExclusionState(): {
+  excluded_message_ids: string[];
+  outgoing_rows: number;
+  digit_bubbles: number;
+  digit_without_platform_id: number;
+  conversation_key: string;
+  conversation_fingerprint_hash: string;
+  account_env_id: string;
+  platform: "whatsapp";
+} {
+  const store = ensureRecentDlpStore();
   const windowSize = recentDlpWindowSize();
   const rows = listWaOutgoingMessageRows().slice(-windowSize);
   const ids: string[] = [];
+  let digitBubbles = 0;
+  let digitWithoutPlatformId = 0;
   for (const el of rows) {
     const txt = messageTextOf(el);
     if (!txt || !txt.trim()) continue;
     if (detectNumericRisk(txt).digit_unit_count <= 0) continue;
-    const id = readWaBubbleDataId(el) || "";
+    digitBubbles += 1;
+    const platformId = readWaBubbleDataId(el) || "";
+    if (!platformId) digitWithoutPlatformId += 1;
+    const id = exclusionIdForWaOutgoing(el, txt);
     if (!id) continue;
     if (ids.indexOf(id) < 0) ids.push(id);
   }
-  return ids;
+  const ctxHash =
+    (store.ctx && store.ctx.conversation_fingerprint_hash) ||
+    hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
+  return {
+    excluded_message_ids: ids,
+    outgoing_rows: rows.length,
+    digit_bubbles: digitBubbles,
+    digit_without_platform_id: digitWithoutPlatformId,
+    conversation_key: currentConversationKey(),
+    conversation_fingerprint_hash: ctxHash,
+    account_env_id: (store.ctx && store.ctx.account_env_id) || "",
+    platform: "whatsapp"
+  };
 }
 
 export function mergeExcludedMessageIds(ids: string[]): string[] {
   const store = ensureRecentDlpStore();
   if (!store.excludedMessageIds) store.excludedMessageIds = [];
   for (let i = 0; i < (ids || []).length; i++) {
-    const id = String(ids[i] || "").trim();
+    const id = normalizeWaExclusionMessageId(String(ids[i] || "").trim());
     if (!id) continue;
     if (store.excludedMessageIds.indexOf(id) < 0) store.excludedMessageIds.push(id);
   }
@@ -447,7 +538,7 @@ export function setExcludedMessageIds(ids: string[]): string[] {
   const store = ensureRecentDlpStore();
   const next: string[] = [];
   for (let i = 0; i < (ids || []).length; i++) {
-    const id = String(ids[i] || "").trim();
+    const id = normalizeWaExclusionMessageId(String(ids[i] || "").trim());
     if (!id) continue;
     if (next.indexOf(id) < 0) next.push(id);
   }
@@ -1083,23 +1174,24 @@ export function unlockChat(opts?: { role?: string }): Record<string, unknown> {
   store.lockRiskTypes = [];
   store.lockReason = null;
   store.lastAppliedAgg = null;
-  const excludedIds = snapshotRecentOutgoingMessageIds();
+  const snap = snapshotRecentOutgoingExclusionState();
+  const excludedIds = snap.excluded_message_ids;
   mergeExcludedMessageIds(excludedIds);
   uninstallLockGuards();
   hideLockOverlay();
   recordDlpEvent(store, buildRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCKED", store));
-  const ctxHash =
-    (store.ctx && store.ctx.conversation_fingerprint_hash) ||
-    hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
   return {
     unlocked: true,
     reason_code: reqAgg.risk_detected ? "admin_unlocked_acknowledged_risk" : "admin_unlocked",
     role,
     acknowledged_risk: !!reqAgg.risk_detected,
     excluded_message_ids: excludedIds,
-    conversation_key: currentConversationKey(),
-    conversation_fingerprint_hash: ctxHash,
-    account_env_id: (store.ctx && store.ctx.account_env_id) || "",
+    exclusion_digit_without_platform_id: snap.digit_without_platform_id,
+    exclusion_digit_bubbles: snap.digit_bubbles,
+    exclusion_outgoing_rows: snap.outgoing_rows,
+    conversation_key: snap.conversation_key,
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash,
+    account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
     platform: "whatsapp",
     no_chat_text_logged: true
   };
@@ -1184,8 +1276,9 @@ export function installRecentDlp(opts?: RecentDlpInstallOpts): Record<string, un
   store.dlpWindowSize =
     typeof opts?.windowSize === "number" && opts.windowSize > 0 ? opts.windowSize : RECENT_WINDOW_SIZE;
   store.recentPolicies = Array.isArray(opts?.recentPolicies) ? opts.recentPolicies.slice() : [];
-  if (Array.isArray(opts?.excludedMessageIds)) {
-    setExcludedMessageIds(opts.excludedMessageIds);
+  // 只合并非空豁免；空数组不得清空（策略轮询 / unknown env 曾把解锁豁免冲掉）。
+  if (Array.isArray(opts?.excludedMessageIds) && opts.excludedMessageIds.length > 0) {
+    mergeExcludedMessageIds(opts.excludedMessageIds);
   }
   store.enabled = true;
   store.installed = true;
@@ -1294,10 +1387,15 @@ function buildRecentDlpDefs(): string {
     "var messageTextOf=" + messageTextOf.toString() + ";",
     "var listWaMessageRows=" + listWaMessageRows.toString() + ";",
     "var readWaBubbleDataId=" + readWaBubbleDataId.toString() + ";",
+    "var normalizeWaExclusionMessageId=" + normalizeWaExclusionMessageId.toString() + ";",
+    "var isExcludedOutgoingId=" + isExcludedOutgoingId.toString() + ";",
+    "var syntheticWaExclusionId=" + syntheticWaExclusionId.toString() + ";",
+    "var exclusionIdForWaOutgoing=" + exclusionIdForWaOutgoing.toString() + ";",
     "var isWaOutgoingMessage=" + isWaOutgoingMessage.toString() + ";",
     "var listWaOutgoingMessageRows=" + listWaOutgoingMessageRows.toString() + ";",
     "var readRecentOutgoingEntries=" + readRecentOutgoingEntries.toString() + ";",
     "var snapshotRecentOutgoingMessageIds=" + snapshotRecentOutgoingMessageIds.toString() + ";",
+    "var snapshotRecentOutgoingExclusionState=" + snapshotRecentOutgoingExclusionState.toString() + ";",
     "var mergeExcludedMessageIds=" + mergeExcludedMessageIds.toString() + ";",
     "var setExcludedMessageIds=" + setExcludedMessageIds.toString() + ";",
     "var currentConversationKey=" + currentConversationKey.toString() + ";",
@@ -1369,26 +1467,43 @@ export function buildRecentDlpDrainInjection(): string {
 export function buildRecentDlpUnlockInjection(opts?: { role?: string }): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn unlockChat(" + JSON.stringify(opts || {}) + ");})()";
 }
+export function buildRecentDlpSnapshotExclusionsInjection(): string {
+  return "(function(){" + buildRecentDlpDefs() + "\nreturn snapshotRecentOutgoingExclusionState();})()";
+}
 export function buildRecentDlpRestoreLockInjection(): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn restoreRemoteSessionLock();})()";
 }
 
-/** 主进程写入/合并豁免 id（换设备拉取后注入）。 */
+/** 主进程写入/合并豁免 id（换设备拉取后注入）。空列表不改动，避免误清空。 */
 export function buildRecentDlpSetExclusionsInjection(ids: string[]): string {
   return (
     "(function(){" +
     buildRecentDlpDefs() +
-    "\nreturn setExcludedMessageIds(" +
+    "\nreturn mergeExcludedMessageIds(" +
     JSON.stringify(ids || []) +
     ");})()"
   );
 }
 
-/** 主进程译发/确认发送前：在页面内评估「草稿 + 最近已发 N 条」，命中则锁并拦发。 */
-export function buildRecentDlpCheckAtSendInjection(composeText: string): string {
+/** 主进程译发/确认发送前：先合并豁免 id，再评估「草稿 + 最近已发 N 条」。 */
+export function buildRecentDlpCheckAtSendInjection(
+  composeText: string,
+  excludedMessageIds?: string[]
+): string {
   const payload = JSON.stringify(String(composeText || ""));
+  const excl = Array.isArray(excludedMessageIds)
+    ? excludedMessageIds.filter((x) => typeof x === "string" && !!String(x).trim())
+    : [];
+  const mergePrefix =
+    excl.length > 0
+      ? buildRecentDlpDefs() +
+        "\nmergeExcludedMessageIds(" +
+        JSON.stringify(excl) +
+        ");\n"
+      : "";
   return (
     "(function(){try{" +
+    mergePrefix +
     "var fn=window.__hxRecentDlpCheckAtSend;" +
     "if(typeof fn===\"function\")return fn(" +
     payload +

@@ -13,7 +13,8 @@ import {
   buildRecentDlpCheckAtSendInjection,
   readRecentMessages,
   setExcludedMessageIds,
-  mergeExcludedMessageIds
+  mergeExcludedMessageIds,
+  normalizeWaExclusionMessageId
 } from "../recent-message-dlp.js";
 
 const L1_RECENT_POLICIES = [{ id: "test_l1_recent", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
@@ -355,6 +356,8 @@ describe("M3.10.6 unlock policy", () => {
     expect((beforeUnlock.last_scan as { digit_unit_count: number }).digit_unit_count).toBeGreaterThanOrEqual(9);
     unlockChat({ role: "Admin" });
     expect(getRecentDlpStatus().locked).toBe(false);
+    // 解锁后含数字气泡已豁免，窗口内有效数字单元归零；纯文字滑动不得重锁。
+    expect(readRecentMessages().every((m) => detectNumericRisk(m).digit_unit_count === 0)).toBe(true);
 
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
@@ -362,7 +365,7 @@ describe("M3.10.6 unlock policy", () => {
     );
     scanRecentWindow();
     const afterClean = getRecentDlpDiagnostics();
-    expect((afterClean.last_scan as { digit_unit_count: number }).digit_unit_count).toBe(10);
+    expect((afterClean.last_scan as { digit_unit_count: number }).digit_unit_count).toBe(0);
     expect(getRecentDlpStatus().locked).toBe(false);
   });
 
@@ -381,18 +384,23 @@ describe("M3.10.6 unlock policy", () => {
     expect(getRecentDlpStatus().locked).toBe(true);
   });
 
-  it("re-locks after admin unlock when another split-sequence digit message is attempted at send", () => {
+  it("re-locks after admin unlock when a new digit sequence reaches threshold at send", () => {
     buildChatFixture(["123", "1234", "123", "1"]);
     installWithL1Policies();
     lockViaSend("ok");
     expect(getRecentDlpStatus().locked).toBe(true);
     unlockChat({ role: "Admin" });
     expect(getRecentDlpStatus().locked).toBe(false);
+    // 旧数字气泡已豁免；需新的数字序列（或草稿≥阈值）才重锁。
     document.querySelector('[data-testid="conversation-panel-messages"]')!.insertAdjacentHTML(
       "beforeend",
-      '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>1</span></span></div>'
+      [
+        '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>987</span></span></div>',
+        '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>6543</span></span></div>',
+        '<div data-testid="msg-container" class="message-out"><span class="selectable-text"><span>21</span></span></div>'
+      ].join("")
     );
-    const r = checkAndApplyRecentWindowAtSend("1");
+    const r = checkAndApplyRecentWindowAtSend("0");
     expect(r.hit).toBe(true);
     expect(getRecentDlpStatus().locked).toBe(true);
   });
@@ -410,18 +418,23 @@ describe("M3.10.6 unlock policy", () => {
 });
 
 describe("M3.10 message-id exclusions after Admin unlock", () => {
+  it("normalizeWaExclusionMessageId strips WA MsgKey prefix", () => {
+    expect(normalizeWaExclusionMessageId("true_120363@g.us_3EB0C11795AB3048BEFB27")).toBe(
+      "3EB0C11795AB3048BEFB27"
+    );
+    expect(normalizeWaExclusionMessageId("false_chat@c.us_IN1")).toBe("IN1");
+    expect(normalizeWaExclusionMessageId("3EB0SHORT")).toBe("3EB0SHORT");
+    expect(normalizeWaExclusionMessageId("hxfp:abc")).toBe("hxfp:abc");
+  });
+
   it("unlock snapshots only digit-bearing data-id bubbles (plain text stays in window)", () => {
     buildChatFixtureWithIds(["hello", "world", "123", "1234", "123", "1"]);
     installWithL1Policies({ ctx: { account_env_id: "env_wa_ex", conversation_fingerprint_hash: "conv_wa_ex" } });
     expect(lockViaSend("ok").hit).toBe(true);
     const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
     expect(r.unlocked).toBe(true);
-    expect(r.excluded_message_ids).toEqual([
-      "true_chat@c.us_EX2",
-      "true_chat@c.us_EX3",
-      "true_chat@c.us_EX4",
-      "true_chat@c.us_EX5"
-    ]);
+    // 归一化为短 msgid，避免 true_/false_ MsgKey 与后端短 id 对不上
+    expect(r.excluded_message_ids).toEqual(["EX2", "EX3", "EX4", "EX5"]);
     expect(readRecentMessages()).toEqual(["hello", "world"]);
     expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
     expect(getRecentDlpStatus().locked).toBe(false);
@@ -456,6 +469,105 @@ describe("M3.10 message-id exclusions after Admin unlock", () => {
     installWithL1Policies();
     setExcludedMessageIds(["true_chat@c.us_EX0"]);
     expect(readRecentMessages()).toEqual(["hello"]);
+    expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
+  });
+
+  it("short backend exclusion ids match full MsgKey in DOM (re-login path)", () => {
+    // 复现：阈值 9 → 三条 123 上锁 → 解锁存短 id → 重登注入短 id → 再发 123 不应锁
+    buildChatFixtureWithIds(["123", "123", "123"]);
+    installWithL1Policies({
+      ctx: { account_env_id: "env_short_id", conversation_fingerprint_hash: "conv_short_id" }
+    });
+    expect(lockViaSend("ok").hit).toBe(true);
+    unlockChat({ role: "Admin" });
+    expect(getRecentDlpStatus().locked).toBe(false);
+    // 模拟后端 / 本地缓存只存短 msgid（真实 WA 常见）
+    setExcludedMessageIds(["EX0", "EX1", "EX2"]);
+    expect(readRecentMessages()).toEqual([]);
+    const again = checkAndApplyRecentWindowAtSend("123");
+    expect(again.hit).toBe(false);
+    expect(getRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("reads data-id from descendant when msg-container itself has none", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-out">
+            <div data-id="true_chat@c.us_NESTED1"><span class="copyable-text">123</span></div>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <div data-id="true_chat@c.us_NESTED2"><span class="copyable-text">1234</span></div>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <div data-id="true_chat@c.us_NESTED3"><span class="copyable-text">123</span></div>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <div data-id="true_chat@c.us_NESTED4"><span class="copyable-text">1</span></div>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies({ ctx: { account_env_id: "env_nested", conversation_fingerprint_hash: "conv_nested" } });
+    expect(lockViaSend("ok").hit).toBe(true);
+    const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    expect(r.excluded_message_ids).toEqual(["NESTED1", "NESTED2", "NESTED3", "NESTED4"]);
+    expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
+  });
+
+  it("new identical text after unlock still counts (only unlocked message ids are exempt)", () => {
+    buildChatFixtureWithIds(["123", "123", "123"]);
+    installWithL1Policies({
+      ctx: { account_env_id: "env_id_only", conversation_fingerprint_hash: "conv_id_only" }
+    });
+    expect(lockViaSend("ok").hit).toBe(true);
+    unlockChat({ role: "Admin" });
+    expect(readRecentMessages()).toEqual([]);
+    // 三条历史已按 message id 豁免；草稿 123 单独不够阈值
+    expect(checkAndApplyRecentWindowAtSend("123").hit).toBe(false);
+    // 模拟新发出的三条 123（新 data-id），应再次累计触阈
+    buildChatFixtureWithIds(["123", "123", "123", "123", "123", "123"]);
+    // EX0..EX2 已豁免；EX3..EX5 为新消息
+    setExcludedMessageIds(["EX0", "EX1", "EX2"]);
+    expect(readRecentMessages()).toEqual(["123", "123", "123"]);
+    expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(true);
+  });
+
+  it("falls back to text fingerprint when digit bubble has no platform data-id", () => {
+    // 勾号识别出站，但无 data-id（现行 DOM 偶发）
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-out">
+            <span class="copyable-text">123</span><span data-icon="msg-dblcheck"></span>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <span class="copyable-text">1234</span><span data-icon="msg-dblcheck"></span>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <span class="copyable-text">123</span><span data-icon="msg-dblcheck"></span>
+          </div>
+          <div data-testid="msg-container" class="message-out">
+            <span class="copyable-text">1</span><span data-icon="msg-dblcheck"></span>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies({ ctx: { account_env_id: "env_fp", conversation_fingerprint_hash: "conv_fp" } });
+    expect(lockViaSend("ok").hit).toBe(true);
+    const r = unlockChat({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    const ids = r.excluded_message_ids as string[];
+    expect(ids).toHaveLength(3); // 两条相同 "123" 共用同一指纹
+    expect(ids.every((id) => id.startsWith("hxfp:"))).toBe(true);
+    expect(Number(r.exclusion_digit_without_platform_id)).toBeGreaterThan(0);
     expect(checkAndApplyRecentWindowAtSend("ok").hit).toBe(false);
   });
 });
@@ -780,6 +892,10 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var isAcknowledgedRisk=");
     expect(code).toContain("var evaluateRecentWindowPolicies=");
     expect(code).toContain("var readWaBubbleDataId=");
+    expect(code).toContain("var normalizeWaExclusionMessageId=");
+    expect(code).toContain("var isExcludedOutgoingId=");
+    expect(code).toContain("var syntheticWaExclusionId=");
+    expect(code).toContain("var exclusionIdForWaOutgoing=");
     expect(code).toContain("var isWaTakeoverTargetMaskActive=");
     expect(code).toContain("var isWaRecentDlpExcludedElement=");
     expect(code).toContain("var checkAndApplyRecentWindowAtSend=");
@@ -788,6 +904,7 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("var snapshotRecentOutgoingMessageIds=");
     expect(code).toContain("var mergeExcludedMessageIds=");
     expect(code).toContain("var setExcludedMessageIds=");
+    expect(code).toContain("querySelector(\"[data-id]\")");
   });
 
   it("check-at-send injection calls page hook without redefining store", () => {
@@ -795,5 +912,12 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("__hxRecentDlpCheckAtSend");
     expect(code).toContain("\"12\"");
     expect(code).toContain("hook_missing");
+  });
+
+  it("check-at-send injection merges exclusions before hook when provided", () => {
+    const code = buildRecentDlpCheckAtSendInjection("123", ["EX0", "EX1"]);
+    expect(code).toContain("mergeExcludedMessageIds");
+    expect(code).toContain("EX0");
+    expect(code).toContain("__hxRecentDlpCheckAtSend");
   });
 });

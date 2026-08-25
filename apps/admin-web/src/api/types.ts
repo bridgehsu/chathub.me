@@ -259,6 +259,9 @@ export interface DlpSessionLock {
   status: string;
   rule_ids: string[];
   lock_reason: string | null;
+  /** 锁定时挂在会话锁上的待豁免出站 message id（列表接口返回，页面可不展示）。 */
+  pending_exclusion_message_ids?: string[];
+  pending_exclusion_count?: number;
   metadata: Record<string, unknown>;
   alert_id: string | null;
   locked_at: string;

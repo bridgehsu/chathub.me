@@ -51,11 +51,16 @@ import {
   buildTgOutboundConfirmSessionInstallInjection,
   buildTgOutboundConfirmSessionUninstallInjection
 } from "./tg-send-guard";
+import {
+  buildTgDeleteGuardEnableInjection,
+  buildTgDeleteGuardDrainInjection
+} from "./tg-delete-guard";
 import { buildTgMeasureComposeAnchorInjection } from "./tg-compose-anchor.js";
 import {
   buildTgRecentDlpEnableInjection,
   buildTgRecentDlpDisableInjection,
   buildTgRecentDlpUnlockInjection,
+  buildTgRecentDlpSnapshotExclusionsInjection,
   buildTgRecentDlpRestoreLockInjection,
   buildTgRecentDlpStatusInjection,
   buildTgRecentDlpDrainInjection,
@@ -658,9 +663,9 @@ async function settleTelegramViewport(
   const js =
     forceW > 0 || forceH > 0
       ? buildTgViewportSettleJs({
-          forceW: forceW > 0 ? forceW : undefined,
-          forceH: forceH > 0 ? forceH : undefined
-        })
+        forceW: forceW > 0 ? forceW : undefined,
+        forceH: forceH > 0 ? forceH : undefined
+      })
       : TG_VIEWPORT_SETTLE_JS;
   try {
     const settle = await wc.executeJavaScript(js, true);
@@ -1010,12 +1015,12 @@ async function createTelegramView(
         policyRules,
         recentDlp: recentCfg
           ? {
-              autoLock: true,
-              threshold: recentCfg.threshold,
-              windowSize: recentCfg.windowSize,
-              recentPolicies: recentCfg.recentPolicies,
-              excludedMessageIds
-            }
+            autoLock: true,
+            threshold: recentCfg.threshold,
+            windowSize: recentCfg.windowSize,
+            recentPolicies: recentCfg.recentPolicies,
+            excludedMessageIds
+          }
           : undefined
       };
       if (!tgSafetyDesired.enabled) {
@@ -1217,22 +1222,22 @@ async function createTelegramView(
             /* ignore — 仍按原空白壳尝试急救 */
           }
           if (allowBlankFix && !entry.loginUiLatched) {
-          depsRef?.diagLog("tg_blank_shell_detected", {
-            win_w: typeof p.winW === "number" ? p.winW : -1,
-            win_h: typeof p.winH === "number" ? p.winH : -1,
-            page_w: typeof p.pageW === "number" ? p.pageW : -1,
-            page_h: typeof p.pageH === "number" ? p.pageH : -1,
-            page_display: typeof p.pageDisplay === "string" ? p.pageDisplay.slice(0, 24) : "",
-            no_chat_text_logged: true
-          });
-          void wc
-            .executeJavaScript(TG_DOM_DUMP_JS, true)
-            .then((dump) => logTgDomDump("before_blank_shell_fix", dump))
-            .catch(() => undefined);
-          // 自定义布局关闭时：不插入白壳急救 CSS，保留 Telegram Web 原生样式
-          if (TG_CUSTOM_LAYOUT_ENABLED) {
-            try {
-              await wc.insertCSS(`
+            depsRef?.diagLog("tg_blank_shell_detected", {
+              win_w: typeof p.winW === "number" ? p.winW : -1,
+              win_h: typeof p.winH === "number" ? p.winH : -1,
+              page_w: typeof p.pageW === "number" ? p.pageW : -1,
+              page_h: typeof p.pageH === "number" ? p.pageH : -1,
+              page_display: typeof p.pageDisplay === "string" ? p.pageDisplay.slice(0, 24) : "",
+              no_chat_text_logged: true
+            });
+            void wc
+              .executeJavaScript(TG_DOM_DUMP_JS, true)
+              .then((dump) => logTgDomDump("before_blank_shell_fix", dump))
+              .catch(() => undefined);
+            // 自定义布局关闭时：不插入白壳急救 CSS，保留 Telegram Web 原生样式
+            if (TG_CUSTOM_LAYOUT_ENABLED) {
+              try {
+                await wc.insertCSS(`
               html, body {
                 height: 100% !important; max-height: 100% !important; min-height: 0 !important;
                 overflow: hidden !important; background-color: #0e0e0e !important;
@@ -1260,13 +1265,13 @@ async function createTelegramView(
                 max-height: 100% !important; min-width: 0 !important;
               }
             `);
-            } catch {
-              /* ignore */
+              } catch {
+                /* ignore */
+              }
             }
-          }
-          void wc
-            .executeJavaScript(
-              `(() => {
+            void wc
+              .executeJavaScript(
+                `(() => {
                 try {
                   // 急救前再挡一次：扫码/登录 UI 已挂则绝不改 auth / page-chats
                   if (document.querySelector(${JSON.stringify(TG_QR_MARK_SELECTOR)})) {
@@ -1371,62 +1376,62 @@ async function createTelegramView(
                   pageDisplay: page2 ? (window.getComputedStyle(page2).display||"") : ""
                 };
               })()`,
-              true
-            )
-            .then(async (r: unknown) => {
-              const o = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
-              if (o.aborted === true) {
-                depsRef?.diagLog("tg_blank_shell_aborted", {
-                  reason: typeof o.reason === "string" ? o.reason.slice(0, 40) : "unknown",
-                  no_chat_text_logged: true
-                });
-                return;
-              }
-              depsRef?.diagLog("tg_blank_shell_resize", {
-                col_left_w: typeof p.colLeftW === "number" ? p.colLeftW : -1,
-                col_left_h: typeof p.colLeftH === "number" ? p.colLeftH : -1,
-                win_w: typeof o.winW === "number" ? o.winW : -1,
-                win_h: typeof o.winH === "number" ? o.winH : -1,
-                page_w: typeof o.pageW === "number" ? o.pageW : -1,
-                page_h: typeof o.pageH === "number" ? o.pageH : -1,
-                page_display: typeof o.pageDisplay === "string" ? o.pageDisplay.slice(0, 24) : "",
-                no_chat_text_logged: true
-              });
-              // 强制布局后再探一次 + 全量 dump
-              if (!wc.isDestroyed()) {
-                await new Promise<void>((resolve) => setTimeout(resolve, 400));
-                try {
-                  const dump2 = await wc.executeJavaScript(TG_DOM_DUMP_JS, true);
-                  logTgDomDump("after_blank_shell_fix", dump2);
-                } catch {
-                  /* ignore */
-                }
-                try {
-                  const probe2 = await wc.executeJavaScript(TG_UI_PROBE_JS, true);
-                  const p2 =
-                    probe2 && typeof probe2 === "object" ? (probe2 as Record<string, unknown>) : {};
-                  depsRef?.diagLog("tg_ui_probe_after_blank_fix", {
-                    sessionReady: Boolean(p2.sessionReady),
-                    hasChatlist: Boolean(p2.hasChatlist),
-                    page_w: typeof p2.pageW === "number" ? p2.pageW : -1,
-                    page_display: typeof p2.pageDisplay === "string" ? p2.pageDisplay.slice(0, 24) : "",
-                    body_len: typeof p2.bodyTextLen === "number" ? p2.bodyTextLen : -1,
+                true
+              )
+              .then(async (r: unknown) => {
+                const o = r && typeof r === "object" ? (r as Record<string, unknown>) : {};
+                if (o.aborted === true) {
+                  depsRef?.diagLog("tg_blank_shell_aborted", {
+                    reason: typeof o.reason === "string" ? o.reason.slice(0, 40) : "unknown",
                     no_chat_text_logged: true
                   });
-                  if (p2.sessionReady) {
-                    entry.sessionReady = true;
-                    if (currentTgEnvironmentHash === environmentHash) {
-                      await alignTelegramUiAfterSessionReady(entry, "blank_shell_fix");
-                      await enablePostLoginSafetyIfNeeded("blank_shell_fix");
-                      sendCurrentStatus("loaded");
-                    }
-                  }
-                } catch {
-                  /* ignore */
+                  return;
                 }
-              }
-            })
-            .catch(() => undefined);
+                depsRef?.diagLog("tg_blank_shell_resize", {
+                  col_left_w: typeof p.colLeftW === "number" ? p.colLeftW : -1,
+                  col_left_h: typeof p.colLeftH === "number" ? p.colLeftH : -1,
+                  win_w: typeof o.winW === "number" ? o.winW : -1,
+                  win_h: typeof o.winH === "number" ? o.winH : -1,
+                  page_w: typeof o.pageW === "number" ? o.pageW : -1,
+                  page_h: typeof o.pageH === "number" ? o.pageH : -1,
+                  page_display: typeof o.pageDisplay === "string" ? o.pageDisplay.slice(0, 24) : "",
+                  no_chat_text_logged: true
+                });
+                // 强制布局后再探一次 + 全量 dump
+                if (!wc.isDestroyed()) {
+                  await new Promise<void>((resolve) => setTimeout(resolve, 400));
+                  try {
+                    const dump2 = await wc.executeJavaScript(TG_DOM_DUMP_JS, true);
+                    logTgDomDump("after_blank_shell_fix", dump2);
+                  } catch {
+                    /* ignore */
+                  }
+                  try {
+                    const probe2 = await wc.executeJavaScript(TG_UI_PROBE_JS, true);
+                    const p2 =
+                      probe2 && typeof probe2 === "object" ? (probe2 as Record<string, unknown>) : {};
+                    depsRef?.diagLog("tg_ui_probe_after_blank_fix", {
+                      sessionReady: Boolean(p2.sessionReady),
+                      hasChatlist: Boolean(p2.hasChatlist),
+                      page_w: typeof p2.pageW === "number" ? p2.pageW : -1,
+                      page_display: typeof p2.pageDisplay === "string" ? p2.pageDisplay.slice(0, 24) : "",
+                      body_len: typeof p2.bodyTextLen === "number" ? p2.bodyTextLen : -1,
+                      no_chat_text_logged: true
+                    });
+                    if (p2.sessionReady) {
+                      entry.sessionReady = true;
+                      if (currentTgEnvironmentHash === environmentHash) {
+                        await alignTelegramUiAfterSessionReady(entry, "blank_shell_fix");
+                        await enablePostLoginSafetyIfNeeded("blank_shell_fix");
+                        sendCurrentStatus("loaded");
+                      }
+                    }
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              })
+              .catch(() => undefined);
           } // allowBlankFix
         }
         if (p.sessionReady && currentTgEnvironmentHash === environmentHash) {
@@ -1670,10 +1675,10 @@ export function setTelegramBounds(
   const prevBounds = lastGoodTgBounds;
   const boundsUnchanged = Boolean(
     prevBounds &&
-      prevBounds.x === bounds.x &&
-      prevBounds.y === bounds.y &&
-      prevBounds.width === bounds.width &&
-      prevBounds.height === bounds.height
+    prevBounds.x === bounds.x &&
+    prevBounds.y === bounds.y &&
+    prevBounds.width === bounds.width &&
+    prevBounds.height === bounds.height
   );
   safeTgViewSetBounds(view, bounds);
   if (!isCurrentTgViewLive()) return { ok: false };
@@ -2251,6 +2256,22 @@ export async function tgDrainSendGuardEvents(): Promise<unknown> {
   return execTg(buildTgSendGuardDrainInjection());
 }
 
+export async function tgEnableDeleteGuard(opts?: {
+  ctx?: {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    account_env_id?: string;
+    conversation_fingerprint_hash?: string;
+  };
+}): Promise<unknown> {
+  return execTg(buildTgDeleteGuardEnableInjection({ ctx: opts?.ctx }));
+}
+
+export async function tgDrainDeleteGuardEvents(): Promise<unknown> {
+  return execTg(buildTgDeleteGuardDrainInjection());
+}
+
 export async function tgInstallSendGuardPolicies(
   rules: import("./wa-send-guard.js").SendGuardPolicyRule[]
 ): Promise<unknown> {
@@ -2283,6 +2304,10 @@ export async function tgDisableRecentDlp(): Promise<unknown> {
 
 export async function tgUnlockRecentDlp(opts?: { role?: string }): Promise<unknown> {
   return execTg(buildTgRecentDlpUnlockInjection(opts));
+}
+
+export async function tgSnapshotRecentExclusions(): Promise<unknown> {
+  return execTg(buildTgRecentDlpSnapshotExclusionsInjection());
 }
 
 export async function tgRestoreRecentDlpLock(): Promise<unknown> {
@@ -2351,4 +2376,5 @@ export async function tgEnablePostLoginSafety(opts?: {
   if (opts?.recentDlp) {
     await tgEnableRecentDlp({ ...opts.recentDlp, ctx: opts?.ctx });
   }
+  await tgEnableDeleteGuard({ ctx: opts?.ctx });
 }

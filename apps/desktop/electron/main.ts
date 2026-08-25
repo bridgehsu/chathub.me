@@ -97,6 +97,8 @@ import {
   tgSendTranslatedText,
   tgSendGuardStatus,
   tgDrainSendGuardEvents,
+  tgDrainDeleteGuardEvents,
+  tgEnableDeleteGuard,
   tgInstallSendGuardPolicies,
   tgInstallOutboundConfirmDismiss,
   tgRemoveOutboundConfirmDismiss,
@@ -105,12 +107,14 @@ import {
   tgEnableRecentDlp,
   tgDisableRecentDlp,
   tgUnlockRecentDlp,
+  tgSnapshotRecentExclusions,
   tgRestoreRecentDlpLock,
   tgRecentDlpStatus,
   tgDrainRecentDlpEvents,
   tgRecentDlpDiag,
   tgRecentDlpScan,
   tgCheckRecentDlpAtSend,
+  tgSetRecentDlpExclusions,
   tgEnableAutoRedaction,
   tgDisableAutoRedaction,
   tgConfigureBlockedTerms,
@@ -181,8 +185,12 @@ import {
   naturalizeOutboundChatTranslation,
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
+import {
+  buildWaDeleteGuardEnableInjection,
+  buildWaDeleteGuardDrainInjection
+} from "./wa-delete-guard.js";
 import { DEFAULT_DLP_POLICIES } from "./dlp-policy-engine.js";
-import { isDlpLockActionType, shouldHonorRemoteDlpUnlock } from "./dlp-session-lock.js";
+import { isDlpLockActionType, shouldHonorRemoteDlpUnlock, filterActionableRemoteUnlocks, staleRemoteUnlockIds } from "./dlp-session-lock.js";
 import {
   buildRecentDlpEnableInjection,
   buildRecentDlpDisableInjection,
@@ -191,8 +199,10 @@ import {
   buildRecentDlpScanInjection,
   buildRecentDlpDrainInjection,
   buildRecentDlpUnlockInjection,
+  buildRecentDlpSnapshotExclusionsInjection,
   buildRecentDlpRestoreLockInjection,
-  buildRecentDlpCheckAtSendInjection
+  buildRecentDlpCheckAtSendInjection,
+  buildRecentDlpSetExclusionsInjection
 } from "./recent-message-dlp.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
 import {
@@ -628,12 +638,12 @@ async function applyTakeoverMaskNow(): Promise<void> {
       views.length === 0 && waView
         ? [applyTakeoverMaskToWc(waView.webContents)]
         : views.map((entry) => {
-            try {
-              return applyTakeoverMaskToWc(entry.view.webContents);
-            } catch {
-              return Promise.resolve();
-            }
-          });
+          try {
+            return applyTakeoverMaskToWc(entry.view.webContents);
+          } catch {
+            return Promise.resolve();
+          }
+        });
     let tgContents: WebContents[] = [];
     try {
       tgContents = listTelegramWebContents();
@@ -920,10 +930,10 @@ async function stopWaPresenceHeartbeatAndFlush(
     opts?.flush !== undefined
       ? opts.flush
       : reason === "client_quit" ||
-        reason === "clear_session" ||
-        reason === "wa_logout" ||
-        reason === "wa_environments_closed" ||
-        reason === "wa_login_page";
+      reason === "clear_session" ||
+      reason === "wa_logout" ||
+      reason === "wa_environments_closed" ||
+      reason === "wa_login_page";
   if (flush && cfg) {
     await flushWaPresenceOffline(reason, {
       envId: opts?.envId,
@@ -1305,9 +1315,9 @@ async function stopTgPresenceHeartbeatAndFlush(
     opts?.flush !== undefined
       ? opts.flush
       : reason === "tg_environments_closed" ||
-        reason === "tg_environment_closed" ||
-        reason === "hx_logout" ||
-        reason === "client_quit";
+      reason === "tg_environment_closed" ||
+      reason === "hx_logout" ||
+      reason === "client_quit";
   if (flush && cfg) {
     await flushTgPresenceOffline(reason, {
       envId: opts?.envId,
@@ -1534,6 +1544,8 @@ function buildRecentDlpInstallConfig(policies: SendGuardPolicyRule[]): {
 
 let recentDlpConfigCache: ReturnType<typeof buildRecentDlpInstallConfig> = null;
 let runRefreshSendGuardPoliciesRef: (() => Promise<void>) | null = null;
+/** 登录后启用删除守卫时，确保周期 drain（可能早于 sendguard-enable） */
+let ensureWaDeleteGuardDrainTimerRef: (() => void) | null = null;
 
 async function fetchBackendDlpPolicies(): Promise<SendGuardPolicyRule[] | null> {
   const token = await backendPolicyAccessToken();
@@ -1607,7 +1619,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   }
   const actionType = typeof ev.action_type === "string" ? ev.action_type : "";
   const policyAction = typeof ev.policy_action === "string" ? ev.policy_action : "";
-  if (actionType === "DLP_POLICY_LEVEL3_ALERT_ONLY" || actionType === "DLP_LEVEL_3_ALERT_ONLY" || actionType === "RECENT_MESSAGE_DLP_ALERT_ONLY") {
+  if (actionType === "DLP_POLICY_LEVEL3_ALERT_ONLY" || actionType === "DLP_LEVEL_3_ALERT_ONLY" || actionType === "RECENT_MESSAGE_DLP_ALERT_ONLY" || actionType === "DELETE_GUARD_BLOCKED") {
     level = "LEVEL_3_ALERT_ONLY";
   } else if (
     actionType === "DLP_POLICY_REPLACED_AND_SENT_PLACEHOLDER" ||
@@ -1620,7 +1632,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     level = "LEVEL_1_LOCK_CHAT";
   }
   if (!level) {
-    if (policyAction === "alert_only" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
+    if (policyAction === "alert_only" || policyAction === "block_delete" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
     else if (policyAction === "replace_with_placeholder" || actionType.includes("LEVEL_2")) level = "LEVEL_2_REPLACE_AND_ALERT";
     else if (policyAction === "lock_chat" || actionType.includes("LEVEL_1")) level = "LEVEL_1_LOCK_CHAT";
   }
@@ -1628,9 +1640,12 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   const alertSource =
     typeof ev.source === "string"
       ? ev.source
-      : actionType.includes("RECENT_MESSAGE")
-        ? "desktop_recent_dlp"
-        : "desktop_send_guard";
+      : actionType === "DELETE_GUARD_BLOCKED"
+        ? "desktop_delete_guard"
+        : actionType.includes("RECENT_MESSAGE")
+          ? "desktop_recent_dlp"
+          : "desktop_send_guard";
+  if (policyAction === "block_delete" && !level) level = "LEVEL_3_ALERT_ONLY";
   const sensitiveTypes = Array.isArray(ev.sensitive_types)
     ? ev.sensitive_types.filter((x): x is string => typeof x === "string")
     : Array.isArray(ev.risk_types)
@@ -1694,6 +1709,55 @@ let sessionLockBackendPosted = false;
 let sessionLockLocalStartedAt: number | null = null;
 let runDlpSessionLockSync: (() => Promise<void>) | null = null;
 let lastDlpForceLogoutAt = 0;
+let appliedRemoteUnlockIdsHydrated = false;
+
+function appliedRemoteUnlockIdsPath(): string {
+  return path.join(app.getPath("userData"), "dlp-applied-remote-unlock-ids.json");
+}
+
+function hydrateAppliedRemoteUnlockIds(): void {
+  if (appliedRemoteUnlockIdsHydrated) return;
+  appliedRemoteUnlockIdsHydrated = true;
+  try {
+    const file = appliedRemoteUnlockIdsPath();
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { ids?: unknown };
+    if (!Array.isArray(raw?.ids)) return;
+    for (const id of raw.ids) {
+      if (typeof id === "string" && id.trim()) appliedRemoteUnlockIds.add(id.trim());
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function persistAppliedRemoteUnlockIds(): void {
+  try {
+    const ids = Array.from(appliedRemoteUnlockIds).slice(-200);
+    fs.writeFileSync(appliedRemoteUnlockIdsPath(), JSON.stringify({ version: 1, ids }), "utf8");
+  } catch {
+    /* ignore */
+  }
+}
+
+function markRemoteUnlockIdsApplied(ids: string[]): void {
+  hydrateAppliedRemoteUnlockIds();
+  for (const id of ids) {
+    if (id) appliedRemoteUnlockIds.add(id);
+  }
+  if (appliedRemoteUnlockIds.size > 200) {
+    const keep = Array.from(appliedRemoteUnlockIds).slice(-200);
+    appliedRemoteUnlockIds.clear();
+    for (const id of keep) appliedRemoteUnlockIds.add(id);
+  }
+  persistAppliedRemoteUnlockIds();
+}
+
+function noteLocalSessionLockStarted(reason: string): void {
+  if (sessionLockLocalStartedAt) return;
+  sessionLockLocalStartedAt = Date.now();
+  diagLog("dlp_local_lock_started_at", { reason, no_chat_text_logged: true });
+}
 
 function requestDesktopForceLogout(reason: string): void {
   const now = Date.now();
@@ -1743,10 +1807,10 @@ async function fetchDlpActiveLocks(force = false): Promise<DlpActiveLocksSnapsho
       locked: Array.isArray(body.data?.locked) ? body.data!.locked : [],
       recently_unlocked: Array.isArray(body.data?.recently_unlocked)
         ? body.data!.recently_unlocked.map((row) => ({
-            id: row.id,
-            dedup_key: row.dedup_key,
-            unlocked_at: typeof row.unlocked_at === "string" ? row.unlocked_at : null
-          }))
+          id: row.id,
+          dedup_key: row.dedup_key,
+          unlocked_at: typeof row.unlocked_at === "string" ? row.unlocked_at : null
+        }))
         : []
     };
     dlpActiveLocksCache = { at: now, data };
@@ -1823,14 +1887,54 @@ async function applyRemoteUnlockFromDesktop(
   const token = await backendPolicyAccessToken();
   if (!token) return { ok: false, reason: "no_token" };
   try {
+    hydrateAppliedRemoteUnlockIds();
     const active = await fetchDlpActiveLocks(true);
-    const unlocked = (active?.recently_unlocked ?? []).filter(
-      (row): row is { id: string } => typeof row.id === "string" && !appliedRemoteUnlockIds.has(row.id)
-    );
-    if (!unlocked.length) return { ok: true, applied: false };
-    let waUnlock: unknown = null;
+    // 二次过滤：即使调用方误判，也不要对「早于本轮上锁」的旧解锁 force logout。
+    const unlocked = filterActionableRemoteUnlocks({
+      pendingUnlocks: active?.recently_unlocked ?? [],
+      appliedUnlockIds: appliedRemoteUnlockIds,
+      localLockStartedAt: sessionLockLocalStartedAt
+    });
+    if (!unlocked.length) {
+      diagLog("dlp_remote_unlock_apply_skip", {
+        reason: "no_actionable_unlock",
+        pending: (active?.recently_unlocked ?? []).length,
+        has_local_started_at: !!sessionLockLocalStartedAt,
+        no_chat_text_logged: true
+      });
+      return { ok: true, applied: false };
+    }
+    // 豁免已由 Admin unlock 接口先落库；桌面只拉取线上 ids 注入页面，再解锁并强制登出。
+    const waEnv = String(currentWaAccountEnvId || "").trim();
+    const tgEnv = String(getCurrentTgAccountEnvId() || "").trim();
+    const [waIds, tgIds] = await Promise.all([
+      waEnv && waEnv !== "unknown" ? fetchBackendRecentExclusionIds("whatsapp", waEnv) : Promise.resolve([]),
+      tgEnv && tgEnv !== "unknown" ? fetchBackendRecentExclusionIds("telegram", tgEnv) : Promise.resolve([])
+    ]);
+    diagLog("dlp_remote_unlock_exclusions_from_backend", {
+      wa_count: waIds.length,
+      tg_count: tgIds.length,
+      no_chat_text_logged: true
+    });
+    if (waIds.length) {
+      try {
+        await deps.execWA(buildRecentDlpSetExclusionsInjection(waIds));
+      } catch {
+        /* ignore */
+      }
+      clearPendingLockExclusions("whatsapp", waEnv);
+    }
+    if (tgIds.length) {
+      try {
+        await tgSetRecentDlpExclusions(tgIds);
+      } catch {
+        /* ignore */
+      }
+      clearPendingLockExclusions("telegram", tgEnv);
+    }
+
     try {
-      waUnlock = await deps.execWA(buildRecentDlpUnlockInjection({ role: "Admin" }));
+      await deps.execWA(buildRecentDlpUnlockInjection({ role: "Admin" }));
     } catch {
       /* ignore */
     }
@@ -1839,22 +1943,12 @@ async function applyRemoteUnlockFromDesktop(
     } catch {
       /* ignore */
     }
-    let tgUnlock: unknown = null;
     try {
-      tgUnlock = await deps.tgUnlockRecentDlp({ role: "Admin" });
+      await deps.tgUnlockRecentDlp({ role: "Admin" });
     } catch {
       /* ignore */
     }
-    // 强制登出前先同步豁免 id（跨设备）；草稿永不豁免。
-    await syncRecentExclusionsFromUnlockResult(waUnlock, currentWaAccountEnvId);
-    await syncRecentExclusionsFromUnlockResult(tgUnlock, getCurrentTgAccountEnvId());
-    for (const row of unlocked) {
-      appliedRemoteUnlockIds.add(row.id);
-    }
-    if (appliedRemoteUnlockIds.size > 200) {
-      appliedRemoteUnlockIds.clear();
-      for (const row of unlocked) appliedRemoteUnlockIds.add(row.id);
-    }
+    markRemoteUnlockIdsApplied(unlocked.map((row) => row.id));
     sessionLockBackendPosted = false;
     sessionLockLocalStartedAt = null;
     invalidateDlpActiveLocksCache();
@@ -1882,15 +1976,37 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
   tg_recent_dlp_locked: boolean;
   backend_locked: boolean;
 }> {
+  hydrateAppliedRemoteUnlockIds();
   const active = await fetchDlpActiveLocks(true);
   const backendLocked = (active?.locked.length ?? 0) > 0;
   let local = await deps.readLocalLockState();
   const localAny = local.waRecentLocked || local.waPolicyLocked || local.tgRecentLocked;
 
+  // 本地未锁：窗口内旧 recently_unlocked 一律视为已消费，防止下一轮发送触阈误踢。
+  if (!localAny) {
+    const leftoverIds = (active?.recently_unlocked ?? [])
+      .map((row) => (typeof row.id === "string" ? row.id.trim() : ""))
+      .filter((id) => !!id && !appliedRemoteUnlockIds.has(id));
+    if (leftoverIds.length) {
+      markRemoteUnlockIdsApplied(leftoverIds);
+      diagLog("dlp_idle_remote_unlock_marked_applied", {
+        count: leftoverIds.length,
+        no_chat_text_logged: true
+      });
+    }
+    sessionLockLocalStartedAt = null;
+  }
+
   if (backendLocked && !localAny) {
     await applyRemoteLockFromDesktop(deps);
+    noteLocalSessionLockStarted("remote_lock_applied");
     local = await deps.readLocalLockState();
+  } else if (backendLocked && localAny) {
+    noteLocalSessionLockStarted("backend_and_local_locked");
   } else if (!backendLocked && localAny) {
+    // 发送触阈上锁：先打本轮起点，再判断。旧 recently_unlocked 会因早于 startedAt / 已 applied 被拒。
+    // 只有 Admin 在本轮上锁之后点的解锁才会 honor → force logout。
+    noteLocalSessionLockStarted("local_locked_before_unlock_check");
     const decision = shouldHonorRemoteDlpUnlock({
       backendLocked,
       localLocked: localAny,
@@ -1904,16 +2020,41 @@ async function syncSessionLockWithBackend(deps: SessionLockSyncDeps): Promise<{
       await applyRemoteUnlockFromDesktop(deps);
       local = await deps.readLocalLockState();
     } else {
-      // 后台无锁但本地有锁：视为新一轮锁定，允许再次 POST；绝不把旧 recently_unlocked 当解锁。
-      if (sessionLockBackendPosted) {
-        diagLog("dlp_stale_remote_unlock_ignored", {
-          pending: (active?.recently_unlocked ?? []).length,
-          posted: sessionLockBackendPosted,
+      const staleIds = staleRemoteUnlockIds({
+        pendingUnlocks: active?.recently_unlocked ?? [],
+        appliedUnlockIds: appliedRemoteUnlockIds,
+        localLockStartedAt: sessionLockLocalStartedAt
+      });
+      if (staleIds.length) {
+        markRemoteUnlockIdsApplied(staleIds);
+        diagLog("dlp_stale_remote_unlock_marked_applied", {
+          count: staleIds.length,
           no_chat_text_logged: true
         });
       }
-      sessionLockBackendPosted = false;
+      const pendingUnapplied = (active?.recently_unlocked ?? []).filter(
+        (row): row is { id: string } =>
+          typeof row.id === "string" && !!row.id && !appliedRemoteUnlockIds.has(row.id)
+      );
+      if (!pendingUnapplied.length) {
+        if (sessionLockBackendPosted) {
+          diagLog("dlp_stale_remote_unlock_ignored", {
+            pending: 0,
+            posted: sessionLockBackendPosted,
+            no_chat_text_logged: true
+          });
+        }
+      } else {
+        diagLog("dlp_remote_unlock_not_honored", {
+          pending: pendingUnapplied.length,
+          posted: sessionLockBackendPosted,
+          has_local_started_at: !!sessionLockLocalStartedAt,
+          no_chat_text_logged: true
+        });
+      }
     }
+  } else if (!localAny) {
+    // startedAt 已在上方清空
   }
 
   const locked =
@@ -1952,6 +2093,216 @@ async function publishDlpSessionLockState(opts?: { forceBroadcast?: boolean }): 
 }
 
 /** Admin 解锁后：把窗口内出站 message id 同步到后台（跨设备豁免）。 */
+const MAX_LOCAL_RECENT_EXCLUSIONS = 50;
+
+function recentExclusionCachePath(): string {
+  return path.join(app.getPath("userData"), "recent-dlp-exclusions-cache.json");
+}
+
+function pendingLockExclusionPath(): string {
+  return path.join(app.getPath("userData"), "pending-dlp-lock-exclusions.json");
+}
+
+type PendingLockExclusionSnap = {
+  platform: "whatsapp" | "telegram";
+  account_env_id: string;
+  conversation_fingerprint_hash: string;
+  excluded_message_ids: string[];
+  captured_at: number;
+};
+
+function loadPendingLockExclusions(platform: "whatsapp" | "telegram"): PendingLockExclusionSnap | null {
+  try {
+    const file = pendingLockExclusionPath();
+    if (!fs.existsSync(file)) return null;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      scopes?: Record<string, PendingLockExclusionSnap>;
+    };
+    const envId =
+      platform === "whatsapp" ? String(currentWaAccountEnvId || "").trim() : String(getCurrentTgAccountEnvId() || "").trim();
+    if (!envId) return null;
+    const row = raw?.scopes?.[exclusionCacheScopeKey(platform, envId)];
+    if (!row || !Array.isArray(row.excluded_message_ids) || !row.excluded_message_ids.length) return null;
+    return row;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingLockExclusions(snap: PendingLockExclusionSnap): void {
+  const envId = String(snap.account_env_id || "").trim();
+  if (!envId || !snap.excluded_message_ids.length) return;
+  try {
+    const file = pendingLockExclusionPath();
+    let scopes: Record<string, PendingLockExclusionSnap> = {};
+    if (fs.existsSync(file)) {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { scopes?: Record<string, PendingLockExclusionSnap> };
+      if (raw?.scopes && typeof raw.scopes === "object") scopes = raw.scopes;
+    }
+    scopes[exclusionCacheScopeKey(snap.platform, envId)] = {
+      ...snap,
+      account_env_id: envId,
+      excluded_message_ids: mergeRecentExclusionIdLists([], snap.excluded_message_ids),
+      captured_at: Date.now()
+    };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, scopes }, null, 0), "utf8");
+  } catch (e) {
+    diagLog("pending_lock_exclusion_write_error", { error: String(e), no_chat_text_logged: true });
+  }
+}
+
+function clearPendingLockExclusions(platform: "whatsapp" | "telegram", accountEnvId: string): void {
+  const envId = String(accountEnvId || "").trim();
+  if (!envId) return;
+  try {
+    const file = pendingLockExclusionPath();
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { scopes?: Record<string, PendingLockExclusionSnap> };
+    if (!raw?.scopes) return;
+    delete raw.scopes[exclusionCacheScopeKey(platform, envId)];
+    fs.writeFileSync(file, JSON.stringify({ version: 1, scopes: raw.scopes }, null, 0), "utf8");
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 上锁瞬间快照 digit 气泡 id，供解锁时即使 DOM 读不到也能落库。 */
+async function captureExclusionsAtLock(
+  platform: "whatsapp" | "telegram",
+  snapResult: unknown,
+  fallbackEnvId: string | null | undefined
+): Promise<void> {
+  const ids = collectExclusionIds(snapResult);
+  const s = snapResult && typeof snapResult === "object" ? (snapResult as Record<string, unknown>) : {};
+  const envId = resolveRecentExclusionAccountEnvId(s.account_env_id, fallbackEnvId);
+  const convHash =
+    (typeof s.conversation_fingerprint_hash === "string" && s.conversation_fingerprint_hash.trim()) ||
+    (typeof s.conversation_key === "string" && s.conversation_key.trim()) ||
+    "__account_scope__";
+  if (!ids.length || !envId || envId === "unknown") {
+    diagLog("dlp_lock_exclusion_snapshot_empty", {
+      platform,
+      id_count: ids.length,
+      has_env: !!envId && envId !== "unknown",
+      outgoing_rows: typeof s.outgoing_rows === "number" ? s.outgoing_rows : 0,
+      digit_bubbles: typeof s.digit_bubbles === "number" ? s.digit_bubbles : 0,
+      no_chat_text_logged: true
+    });
+    return;
+  }
+  savePendingLockExclusions({
+    platform,
+    account_env_id: envId,
+    conversation_fingerprint_hash: convHash,
+    excluded_message_ids: ids,
+    captured_at: Date.now()
+  });
+  // 仅写入 pending；正式豁免缓存/后端要等 Admin 解锁时再落库。
+  diagLog("dlp_lock_exclusion_snapshot_saved", {
+    platform,
+    id_count: ids.length,
+    no_chat_text_logged: true
+  });
+}
+
+function mergeSnapWithPendingLockExclusions(
+  liveSnap: unknown,
+  platform: "whatsapp" | "telegram"
+): Record<string, unknown> {
+  const pending = loadPendingLockExclusions(platform);
+  const live = liveSnap && typeof liveSnap === "object" ? (liveSnap as Record<string, unknown>) : {};
+  const liveIds = collectExclusionIds(live);
+  const pendingIds = pending?.excluded_message_ids || [];
+  const ids = mergeRecentExclusionIdLists(pendingIds, liveIds);
+  return {
+    ...live,
+    unlocked: true,
+    platform,
+    excluded_message_ids: ids,
+    account_env_id:
+      resolveRecentExclusionAccountEnvId(live.account_env_id, pending?.account_env_id || null) ||
+      (platform === "whatsapp" ? currentWaAccountEnvId : getCurrentTgAccountEnvId()) ||
+      "",
+    conversation_fingerprint_hash:
+      (typeof live.conversation_fingerprint_hash === "string" && live.conversation_fingerprint_hash.trim()) ||
+      (typeof live.conversation_key === "string" && live.conversation_key.trim()) ||
+      pending?.conversation_fingerprint_hash ||
+      "__account_scope__"
+  };
+}
+
+function exclusionCacheScopeKey(platform: string, accountEnvId: string): string {
+  return `${platform}|${String(accountEnvId || "").trim()}`;
+}
+
+function mergeRecentExclusionIdLists(existing: string[], incoming: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of [...existing, ...incoming]) {
+    const id = String(raw || "").trim();
+    if (!id) continue;
+    const idx = out.indexOf(id);
+    if (idx >= 0) out.splice(idx, 1);
+    out.push(id);
+    while (out.length > MAX_LOCAL_RECENT_EXCLUSIONS) out.shift();
+  }
+  return out;
+}
+
+function rememberLocalRecentExclusions(
+  platform: "whatsapp" | "telegram",
+  accountEnvId: string,
+  messageIds: string[]
+): void {
+  const envId = String(accountEnvId || "").trim();
+  const ids = mergeRecentExclusionIdLists([], messageIds);
+  if (!envId || !ids.length) return;
+  try {
+    const file = recentExclusionCachePath();
+    let scopes: Record<string, { message_ids: string[]; updated_at: number }> = {};
+    if (fs.existsSync(file)) {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+        scopes?: Record<string, { message_ids?: string[]; updated_at?: number }>;
+      };
+      if (raw && typeof raw === "object" && raw.scopes && typeof raw.scopes === "object") {
+        for (const [k, v] of Object.entries(raw.scopes)) {
+          const prev = Array.isArray(v?.message_ids)
+            ? v.message_ids.filter((x): x is string => typeof x === "string" && !!x.trim())
+            : [];
+          scopes[k] = { message_ids: prev, updated_at: Number(v?.updated_at) || 0 };
+        }
+      }
+    }
+    const key = exclusionCacheScopeKey(platform, envId);
+    const prev = scopes[key]?.message_ids || [];
+    scopes[key] = {
+      message_ids: mergeRecentExclusionIdLists(prev, ids),
+      updated_at: Date.now()
+    };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, scopes }, null, 0), "utf8");
+  } catch (e) {
+    diagLog("recent_exclusion_cache_write_error", { error: String(e), no_chat_text_logged: true });
+  }
+}
+
+function loadLocalRecentExclusions(platform: "whatsapp" | "telegram", accountEnvId: string): string[] {
+  const envId = String(accountEnvId || "").trim();
+  if (!envId) return [];
+  try {
+    const file = recentExclusionCachePath();
+    if (!fs.existsSync(file)) return [];
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      scopes?: Record<string, { message_ids?: string[] }>;
+    };
+    const row = raw?.scopes?.[exclusionCacheScopeKey(platform, envId)];
+    if (!row || !Array.isArray(row.message_ids)) return [];
+    return row.message_ids
+      .filter((x): x is string => typeof x === "string" && !!x.trim())
+      .slice(-MAX_LOCAL_RECENT_EXCLUSIONS);
+  } catch {
+    return [];
+  }
+}
+
 async function postBackendRecentExclusions(opts: {
   account_env_id: string;
   platform: "whatsapp" | "telegram";
@@ -2007,7 +2358,9 @@ async function fetchBackendRecentExclusionIds(
 ): Promise<string[]> {
   const token = await backendPolicyAccessToken();
   const envId = String(accountEnvId || "").trim();
-  if (!token || !envId) return [];
+  // "unknown" 会落到错误缓存键；规则校验只认线上库，无 token / 失败时返回 []。
+  if (!envId || envId === "unknown") return [];
+  if (!token) return [];
   try {
     const qs = new URLSearchParams({ account_env_id: envId, platform });
     const res = await fetch(`${backendBaseUrl()}/dlp/recent-exclusions?${qs.toString()}`, {
@@ -2022,15 +2375,130 @@ async function fetchBackendRecentExclusionIds(
     };
     const items = body?.data?.items;
     if (!Array.isArray(items)) return [];
-    const ids: string[] = [];
+    const remoteIds: string[] = [];
     for (const row of items) {
       const id = typeof row?.message_id === "string" ? row.message_id.trim() : "";
-      if (id && ids.indexOf(id) < 0) ids.push(id);
+      if (id && remoteIds.indexOf(id) < 0) remoteIds.push(id);
     }
-    return ids;
+    // 本地缓存仅作诊断/离线旁路，不参与规则判断。
+    if (remoteIds.length) rememberLocalRecentExclusions(platform, envId, remoteIds);
+    return remoteIds.slice(0, MAX_LOCAL_RECENT_EXCLUSIONS);
   } catch {
     return [];
   }
+}
+
+/** 发送前：拉取线上/本地豁免 → 注入页面 → 再跑规则检测。 */
+async function runWaRecentDlpCheckAtSendWithExclusions(
+  exec: (code: string) => Promise<unknown>,
+  composeText: string
+): Promise<Record<string, unknown> | null> {
+  const envId = currentWaAccountEnvId || "";
+  const excludedMessageIds = await fetchBackendRecentExclusionIds("whatsapp", envId);
+  if (excludedMessageIds.length) {
+    diagLog("recentdlp_check_exclusions_loaded", {
+      count: excludedMessageIds.length,
+      no_chat_text_logged: true
+    });
+  }
+  try {
+    return (await exec(
+      buildRecentDlpCheckAtSendInjection(composeText, excludedMessageIds)
+    )) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshWaRecentExclusionsIntoPage(
+  exec: (code: string) => Promise<unknown>
+): Promise<number> {
+  const envId = currentWaAccountEnvId || "";
+  if (!envId || envId === "unknown") return 0;
+  const ids = await fetchBackendRecentExclusionIds("whatsapp", envId);
+  if (!ids.length) return 0;
+  try {
+    await exec(buildRecentDlpSetExclusionsInjection(ids));
+  } catch {
+    return 0;
+  }
+  return ids.length;
+}
+
+function resolveRecentExclusionAccountEnvId(
+  fromResult: unknown,
+  fallback: string | null | undefined
+): string {
+  const raw = typeof fromResult === "string" ? fromResult.trim() : "";
+  const fb = String(fallback || "").trim();
+  if (raw && raw !== "unknown") return raw;
+  if (fb && fb !== "unknown") return fb;
+  return raw || fb || "";
+}
+
+function collectExclusionIds(value: unknown): string[] {
+  if (!value || typeof value !== "object") return [];
+  const ids = (value as Record<string, unknown>).excluded_message_ids;
+  if (!Array.isArray(ids)) return [];
+  return ids.filter((x): x is string => typeof x === "string" && !!String(x).trim()).map((x) => String(x).trim());
+}
+
+/** Admin 远程解锁：合并 unlock 返回值与解锁前快照，避免空 ids 导致永不入库。 */
+function mergeUnlockResultWithExclusionSnap(
+  unlockResult: unknown,
+  snapResult: unknown,
+  platform: "whatsapp" | "telegram"
+): Record<string, unknown> {
+  const u =
+    unlockResult && typeof unlockResult === "object" ? (unlockResult as Record<string, unknown>) : {};
+  const s = snapResult && typeof snapResult === "object" ? (snapResult as Record<string, unknown>) : {};
+  const ids = Array.from(new Set([...collectExclusionIds(u), ...collectExclusionIds(s)]));
+  const unlocked = u.unlocked === true || ids.length > 0;
+  const pickStr = (...vals: unknown[]): string => {
+    for (const v of vals) {
+      if (typeof v === "string" && v.trim() && v.trim() !== "unknown") return v.trim();
+    }
+    for (const v of vals) {
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return "";
+  };
+  return {
+    ...s,
+    ...u,
+    unlocked,
+    excluded_message_ids: ids,
+    platform: u.platform === "telegram" || s.platform === "telegram" ? "telegram" : platform,
+    conversation_fingerprint_hash: pickStr(
+      u.conversation_fingerprint_hash,
+      s.conversation_fingerprint_hash,
+      u.conversation_key,
+      s.conversation_key
+    ),
+    conversation_key: pickStr(u.conversation_key, s.conversation_key),
+    account_env_id: pickStr(u.account_env_id, s.account_env_id),
+    exclusion_digit_without_platform_id:
+      typeof u.exclusion_digit_without_platform_id === "number"
+        ? u.exclusion_digit_without_platform_id
+        : typeof s.digit_without_platform_id === "number"
+          ? s.digit_without_platform_id
+          : typeof s.exclusion_digit_without_platform_id === "number"
+            ? s.exclusion_digit_without_platform_id
+            : 0,
+    exclusion_digit_bubbles:
+      typeof u.exclusion_digit_bubbles === "number"
+        ? u.exclusion_digit_bubbles
+        : typeof s.digit_bubbles === "number"
+          ? s.digit_bubbles
+          : 0,
+    exclusion_outgoing_rows:
+      typeof u.exclusion_outgoing_rows === "number"
+        ? u.exclusion_outgoing_rows
+        : typeof s.outgoing_rows === "number"
+          ? s.outgoing_rows
+          : 0,
+    no_chat_text_logged: true
+  };
 }
 
 async function syncRecentExclusionsFromUnlockResult(
@@ -2038,26 +2506,71 @@ async function syncRecentExclusionsFromUnlockResult(
   fallbackAccountEnvId: string | null | undefined
 ): Promise<void> {
   const r = unlockResult && typeof unlockResult === "object" ? (unlockResult as Record<string, unknown>) : null;
-  if (!r || r.unlocked !== true) return;
+  if (!r) {
+    diagLog("recent_exclusion_sync_skip", { reason: "no_unlock_result", no_chat_text_logged: true });
+    return;
+  }
   const ids = Array.isArray(r.excluded_message_ids)
     ? r.excluded_message_ids.filter((x): x is string => typeof x === "string" && !!String(x).trim())
     : [];
-  if (!ids.length) return;
-  const accountEnvId =
-    (typeof r.account_env_id === "string" && r.account_env_id.trim()) ||
-    String(fallbackAccountEnvId || "").trim();
-  const convHash =
-    typeof r.conversation_fingerprint_hash === "string" ? r.conversation_fingerprint_hash.trim() : "";
   const platform = r.platform === "telegram" ? "telegram" : "whatsapp";
-  if (!accountEnvId || !convHash) {
-    diagLog("recent_exclusion_sync_skip", { reason: "missing_scope", platform, no_chat_text_logged: true });
+  // 解锁前快照即可入库：有 ids 就持久化，不依赖 unlocked 标志（避免先 unlock 再写库的竞态）。
+  if (!ids.length) {
+    const skipMeta: Record<string, string | number | boolean> = {
+      reason: "empty_ids",
+      platform,
+      unlocked: r.unlocked === true,
+      no_chat_text_logged: true
+    };
+    if (typeof r.exclusion_digit_without_platform_id === "number") {
+      skipMeta.digit_without_platform_id = r.exclusion_digit_without_platform_id;
+    }
+    if (typeof r.exclusion_digit_bubbles === "number") {
+      skipMeta.digit_bubbles = r.exclusion_digit_bubbles;
+    }
+    if (typeof r.exclusion_outgoing_rows === "number") {
+      skipMeta.outgoing_rows = r.exclusion_outgoing_rows;
+    }
+    diagLog("recent_exclusion_sync_skip", skipMeta);
     return;
   }
-  await postBackendRecentExclusions({
+  const accountEnvId = resolveRecentExclusionAccountEnvId(r.account_env_id, fallbackAccountEnvId);
+  let convHash =
+    (typeof r.conversation_fingerprint_hash === "string" && r.conversation_fingerprint_hash.trim()) ||
+    (typeof r.conversation_key === "string" && r.conversation_key.trim()) ||
+    "";
+  // 无会话 hash 时仍按账号范围落库，保证 GET by account 能拉回豁免。
+  if (!convHash) convHash = "__account_scope__";
+  diagLog("recent_exclusion_sync_begin", {
+    platform,
+    id_count: ids.length,
+    digit_bubbles: typeof r.exclusion_digit_bubbles === "number" ? r.exclusion_digit_bubbles : 0,
+    outgoing_rows: typeof r.exclusion_outgoing_rows === "number" ? r.exclusion_outgoing_rows : 0,
+    has_account_env_id: !!accountEnvId,
+    has_conv_hash: !!convHash,
+    unlocked: r.unlocked === true,
+    no_chat_text_logged: true
+  });
+  if (!accountEnvId || accountEnvId === "unknown") {
+    diagLog("recent_exclusion_sync_skip", {
+      reason: "missing_account_env_id",
+      platform,
+      no_chat_text_logged: true
+    });
+    return;
+  }
+  rememberLocalRecentExclusions(platform, accountEnvId, ids);
+  const posted = await postBackendRecentExclusions({
     account_env_id: accountEnvId,
     platform,
     conversation_fingerprint_hash: convHash,
     message_ids: ids
+  });
+  diagLog("recent_exclusion_sync_done", {
+    platform,
+    id_count: ids.length,
+    posted,
+    no_chat_text_logged: true
   });
 }
 
@@ -2080,12 +2593,36 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
       : typeof ev.attempted_message_hash === "string"
         ? ev.attempted_message_hash
         : undefined;
-  const payload = {
+  const platform: "whatsapp" | "telegram" =
+    ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp";
+  let pendingIds = Array.isArray(ev.pending_exclusion_message_ids)
+    ? ev.pending_exclusion_message_ids
+        .filter((x): x is string => typeof x === "string" && !!String(x).trim())
+        .map((x) => String(x).trim())
+    : [];
+  let accountEnvId = typeof ev.account_env_id === "string" ? ev.account_env_id.trim() : "";
+  let convHash =
+    typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash.trim() : "";
+  if (!pendingIds.length || !accountEnvId || !convHash) {
+    const pending = loadPendingLockExclusions(platform);
+    if (pending) {
+      if (!pendingIds.length) pendingIds = pending.excluded_message_ids.slice();
+      if (!accountEnvId) accountEnvId = String(pending.account_env_id || "").trim();
+      if (!convHash) convHash = String(pending.conversation_fingerprint_hash || "").trim();
+    }
+  }
+  if (!accountEnvId) {
+    accountEnvId =
+      platform === "telegram"
+        ? String(getCurrentTgAccountEnvId() || "").trim()
+        : String(currentWaAccountEnvId || "").trim();
+  }
+  if (!convHash) convHash = "__account_scope__";
+  const payload: Record<string, unknown> = {
     lock_source: lockSource,
-    platform: ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp",
-    account_env_id: typeof ev.account_env_id === "string" ? ev.account_env_id : undefined,
-    conversation_fingerprint_hash:
-      typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
+    platform,
+    account_env_id: accountEnvId || undefined,
+    conversation_fingerprint_hash: convHash || undefined,
     rule_ids: ruleIds,
     lock_reason: typeof ev.reason_code === "string" ? ev.reason_code : actionType || "level1_lock",
     sensitive_types: Array.isArray(ev.sensitive_types)
@@ -2098,6 +2635,9 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
     risk_hash: riskHash,
     trigger_text: typeof ev.trigger_text === "string" ? ev.trigger_text.trim().slice(0, 4096) : undefined
   };
+  if (pendingIds.length) {
+    payload.pending_exclusion_message_ids = Array.from(new Set(pendingIds)).slice(0, 200);
+  }
   const active = await fetchDlpActiveLocks(true);
   if (shouldSuppressBackendDlpLock(active)) {
     diagLog("backend_dlp_lock_post_suppressed", { reason: "backend_already_locked" });
@@ -2123,9 +2663,13 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
       if (res.status === 401) backendAccessToken = null;
       return false;
     }
-    diagLog("backend_dlp_lock_posted", { lock_source: lockSource, no_chat_text_logged: true });
+    diagLog("backend_dlp_lock_posted", {
+      lock_source: lockSource,
+      pending_exclusion_count: pendingIds.length,
+      no_chat_text_logged: true
+    });
     sessionLockBackendPosted = true;
-    if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+    noteLocalSessionLockStarted("lock_event");
     return true;
   } catch (e) {
     diagLog("backend_dlp_lock_post_error", { error: String(e) });
@@ -2814,13 +3358,13 @@ function partitionSnapshotReport(state: string, reason?: string): void {
  */
 async function downloadAndPeekRemoteEnvBundle(raw: Record<string, unknown>): Promise<
   | {
-      ok: true;
-      path: string;
-      format: "partition-only" | "env-bundle";
-      has_fingerprint: boolean;
-      fingerprint: Record<string, unknown> | null;
-      proxy: Record<string, unknown> | null;
-    }
+    ok: true;
+    path: string;
+    format: "partition-only" | "env-bundle";
+    has_fingerprint: boolean;
+    fingerprint: Record<string, unknown> | null;
+    proxy: Record<string, unknown> | null;
+  }
   | { ok: false; error: string }
 > {
   const remotePartitionKey =
@@ -2881,9 +3425,9 @@ async function restorePartitionSnapshotRemote(
   const partitionKey =
     typeof raw.partition_persist_key === "string"
       ? raw.partition_persist_key
-          .trim()
-          .replace(/^persist:/, "")
-          .replace(/^hx-(?:whatsapp|telegram)-/, "")
+        .trim()
+        .replace(/^persist:/, "")
+        .replace(/^hx-(?:whatsapp|telegram)-/, "")
       : "";
   const token =
     typeof raw.access_token === "string"
@@ -3543,152 +4087,152 @@ async function createWhatsAppView(
   if (inflight) return inflight;
 
   const createPromise = (async (): Promise<CachedWaView | null> => {
-  // await 间隙内再次检查，避免双开
-  const raced = cachedWaViews.get(environmentHash);
-  if (raced) return raced;
+    // await 间隙内再次检查，避免双开
+    const raced = cachedWaViews.get(environmentHash);
+    if (raced) return raced;
 
-  // 对齐 example：用 webPreferences.partition 建视图，避免先 session.fromPartition()
-  // 缓存空 Session，随后把刚导入的 IndexedDB 登录态冲掉。
-  const ua = environmentUserAgent(fingerprint ?? null);
-  const digest = fingerprintConfigDigest(fingerprint);
-  const runtime = buildFingerprintRuntime({
-    partitionHash: environmentHash,
-    fingerprint,
-    uaApplied: ua,
-    rebuildRequired: false
-  });
-  const again = cachedWaViews.get(environmentHash);
-  if (again) return again;
-  const view = new WebContentsView({
-    webPreferences: {
+    // 对齐 example：用 webPreferences.partition 建视图，避免先 session.fromPartition()
+    // 缓存空 Session，随后把刚导入的 IndexedDB 登录态冲掉。
+    const ua = environmentUserAgent(fingerprint ?? null);
+    const digest = fingerprintConfigDigest(fingerprint);
+    const runtime = buildFingerprintRuntime({
+      partitionHash: environmentHash,
+      fingerprint,
+      uaApplied: ua,
+      rebuildRequired: false
+    });
+    const again = cachedWaViews.get(environmentHash);
+    if (again) return again;
+    const view = new WebContentsView({
+      webPreferences: {
+        partition,
+        preload: path.join(__dirname, "wa-preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+    const ses = view.webContents.session;
+    ses.setUserAgent(ua);
+    applySessionPermissionPolicy(ses, fingerprint);
+    applySessionPortScanProtection(ses, fingerprint);
+    const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
+    const entry: CachedWaView = {
+      view,
       partition,
-      preload: path.join(__dirname, "wa-preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true
+      environmentHash,
+      accountEnvId,
+      createdAt: Date.now(),
+      lastActivatedAt: 0,
+      lastLoadError: null,
+      fingerprintDigest: digest,
+      fingerprintRuntime: runtime,
+      proxyConfigured
+    };
+    // 同 hash 旧视图（竞态残留）先销毁，再挂新视图
+    const stale = cachedWaViews.get(environmentHash);
+    if (stale && stale.view !== view) {
+      destroyCachedWaView(stale);
     }
-  });
-  const ses = view.webContents.session;
-  ses.setUserAgent(ua);
-  applySessionPermissionPolicy(ses, fingerprint);
-  applySessionPortScanProtection(ses, fingerprint);
-  const proxyConfigured = await applyWaSessionProxy(ses, proxy ?? null);
-  const entry: CachedWaView = {
-    view,
-    partition,
-    environmentHash,
-    accountEnvId,
-    createdAt: Date.now(),
-    lastActivatedAt: 0,
-    lastLoadError: null,
-    fingerprintDigest: digest,
-    fingerprintRuntime: runtime,
-    proxyConfigured
-  };
-  // 同 hash 旧视图（竞态残留）先销毁，再挂新视图
-  const stale = cachedWaViews.get(environmentHash);
-  if (stale && stale.view !== view) {
-    destroyCachedWaView(stale);
-  }
-  cachedWaViews.set(environmentHash, entry);
-  win!.contentView.addChildView(view);
-  view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-  view.setVisible(false);
-  // 随外壳主题设底色，避免 Mac 上改高度时 WebContentsView 露出色块
-  try {
-    view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
-  } catch {
-    /* ignore */
-  }
+    cachedWaViews.set(environmentHash, entry);
+    win!.contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    view.setVisible(false);
+    // 随外壳主题设底色，避免 Mac 上改高度时 WebContentsView 露出色块
+    try {
+      view.setBackgroundColor(webThemeViewBackground(getPreferredWebTheme()));
+    } catch {
+      /* ignore */
+    }
 
-  const wc = view.webContents;
-  installWaExternalLinkHandlers(wc);
-  installWaExpandEscapeHandler(wc);
-  const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
-  const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
-  const injectFingerprintPolicies = (): void => {
-    if (wc.isDestroyed()) return;
-    void wc.executeJavaScript(webrtcInjection, true).catch((e: unknown) => {
-      diagLog("fingerprint_webrtc_inject_error", { error: String(e), no_chat_text_logged: true });
-      if (entry.fingerprintRuntime) {
-        entry.fingerprintRuntime = {
-          ...entry.fingerprintRuntime,
-          last_error: "webrtc_inject_failed"
-        };
-        if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
-      }
+    const wc = view.webContents;
+    installWaExternalLinkHandlers(wc);
+    installWaExpandEscapeHandler(wc);
+    const webrtcInjection = buildWebRtcPolicyInjection(runtime.webrtc_policy);
+    const privacyInjection = buildPrivacyApiInjection(fingerprint ?? null);
+    const injectFingerprintPolicies = (): void => {
+      if (wc.isDestroyed()) return;
+      void wc.executeJavaScript(webrtcInjection, true).catch((e: unknown) => {
+        diagLog("fingerprint_webrtc_inject_error", { error: String(e), no_chat_text_logged: true });
+        if (entry.fingerprintRuntime) {
+          entry.fingerprintRuntime = {
+            ...entry.fingerprintRuntime,
+            last_error: "webrtc_inject_failed"
+          };
+          if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
+        }
+      });
+      void wc.executeJavaScript(privacyInjection, true).catch((e: unknown) => {
+        diagLog("fingerprint_privacy_inject_error", { error: String(e), no_chat_text_logged: true });
+        if (entry.fingerprintRuntime) {
+          entry.fingerprintRuntime = {
+            ...entry.fingerprintRuntime,
+            last_error: "privacy_inject_failed"
+          };
+          if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
+        }
+      });
+    };
+    wc.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) injectFingerprintPolicies();
     });
-    void wc.executeJavaScript(privacyInjection, true).catch((e: unknown) => {
-      diagLog("fingerprint_privacy_inject_error", { error: String(e), no_chat_text_logged: true });
-      if (entry.fingerprintRuntime) {
-        entry.fingerprintRuntime = {
-          ...entry.fingerprintRuntime,
-          last_error: "privacy_inject_failed"
-        };
-        if (currentWaEnvironmentHash === environmentHash) sendStatus(resolveWaViewState(entry, wc));
-      }
+    wc.on("dom-ready", () => {
+      injectFingerprintPolicies();
     });
-  };
-  wc.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
-    if (isMainFrame) injectFingerprintPolicies();
-  });
-  wc.on("dom-ready", () => {
-    injectFingerprintPolicies();
-  });
-  const sendCurrentStatus = (state: string): void => {
-    if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
-  };
-  const auditCtx = { account_env_id: accountEnvId || "unknown" };
-  let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
-  const clearLoginWatch = (): void => {
-    if (loginWatchTimer) {
-      clearInterval(loginWatchTimer);
-      loginWatchTimer = null;
-    }
-  };
-  // destroyCachedWaView 在 close() 前先从 map 移除 entry；此检查比 isDestroyed() 更早生效，
-  // 可阻断 probeWaUi() await gap 中 view 被销毁后 callback 恢复时的 use-after-free。
-  const isWcValid = (): boolean =>
-    !wc.isDestroyed() && cachedWaViews.get(environmentHash)?.view.webContents === wc;
-  const enablePostLoginSafety = (): void => {
-    if (!isWcValid()) return;
-    // 登录后 webpack 模块才齐，再套一次主题（扫码页时 UserPrefs 往往还没有）
-    applyThemeToWaWebContents(wc);
-    // 常驻默认脱敏：仅在已进入会话壳（非扫码页）后启用，避免 privacy-gate 扫 body 把二维码区域 visibility:hidden。
-    if (RESIDENT_REDACTION) {
-      wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
-        .then((result: unknown) => {
-          diagLog("resident_redaction_enabled");
-          void auditVisibleRedaction("VISIBLE_REDACTION_AUTO_APPLIED", result);
-        })
-        .catch((e: unknown) => diagLog("resident_redaction_error", { error: String(e) }));
-    }
-    if (sendGuardDesired) {
-      wc.executeJavaScript(buildSendGuardEnableInjection({ ctx: auditCtx, policyRules: sendGuardPolicyCache }), true)
-        .then(() => {
-          diagLog("sendguard_reenabled_after_load");
-          return wc.executeJavaScript(
-            buildOutboundTranslationConfigInjection({
-              enabled: outboundTranslationDesired.enabled,
-              target_lang: outboundTranslationDesired.target_lang,
-              source_lang: outboundTranslationDesired.source_lang
-            }),
-            true
-          );
-        })
-        .then(() => diagLog("outbound_translation_reconfigured_after_load", {
-          enabled: outboundTranslationDesired.enabled,
-          no_chat_text_logged: true
-        }))
-        .catch((e: unknown) => diagLog("sendguard_reenable_error", { error: String(e) }));
-    }
-    if (recentDlpDesired) {
-      const cfg = recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache);
-      void fetchBackendRecentExclusionIds("whatsapp", accountEnvId || currentWaAccountEnvId || "unknown").then(
-        (excludedMessageIds) => {
-          const recentOpts = cfg
-            ? {
+    const sendCurrentStatus = (state: string): void => {
+      if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
+    };
+    const auditCtx = { account_env_id: accountEnvId || "unknown" };
+    let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
+    const clearLoginWatch = (): void => {
+      if (loginWatchTimer) {
+        clearInterval(loginWatchTimer);
+        loginWatchTimer = null;
+      }
+    };
+    // destroyCachedWaView 在 close() 前先从 map 移除 entry；此检查比 isDestroyed() 更早生效，
+    // 可阻断 probeWaUi() await gap 中 view 被销毁后 callback 恢复时的 use-after-free。
+    const isWcValid = (): boolean =>
+      !wc.isDestroyed() && cachedWaViews.get(environmentHash)?.view.webContents === wc;
+    const enablePostLoginSafety = (): void => {
+      if (!isWcValid()) return;
+      // 登录后 webpack 模块才齐，再套一次主题（扫码页时 UserPrefs 往往还没有）
+      applyThemeToWaWebContents(wc);
+      // 常驻默认脱敏：仅在已进入会话壳（非扫码页）后启用，避免 privacy-gate 扫 body 把二维码区域 visibility:hidden。
+      if (RESIDENT_REDACTION) {
+        wc.executeJavaScript(buildAutoEnableInjection({ debounceMs: 150, minIntervalMs: 600 }), true)
+          .then((result: unknown) => {
+            diagLog("resident_redaction_enabled");
+            void auditVisibleRedaction("VISIBLE_REDACTION_AUTO_APPLIED", result);
+          })
+          .catch((e: unknown) => diagLog("resident_redaction_error", { error: String(e) }));
+      }
+      if (sendGuardDesired) {
+        wc.executeJavaScript(buildSendGuardEnableInjection({ ctx: auditCtx, policyRules: sendGuardPolicyCache }), true)
+          .then(() => {
+            diagLog("sendguard_reenabled_after_load");
+            return wc.executeJavaScript(
+              buildOutboundTranslationConfigInjection({
+                enabled: outboundTranslationDesired.enabled,
+                target_lang: outboundTranslationDesired.target_lang,
+                source_lang: outboundTranslationDesired.source_lang
+              }),
+              true
+            );
+          })
+          .then(() => diagLog("outbound_translation_reconfigured_after_load", {
+            enabled: outboundTranslationDesired.enabled,
+            no_chat_text_logged: true
+          }))
+          .catch((e: unknown) => diagLog("sendguard_reenable_error", { error: String(e) }));
+      }
+      if (recentDlpDesired) {
+        const cfg = recentDlpConfigCache || buildRecentDlpInstallConfig(sendGuardPolicyCache);
+        void fetchBackendRecentExclusionIds("whatsapp", accountEnvId || currentWaAccountEnvId || "unknown").then(
+          (excludedMessageIds) => {
+            const recentOpts = cfg
+              ? {
                 autoLock: true,
                 ctx: auditCtx,
                 threshold: cfg.threshold,
@@ -3696,168 +4240,179 @@ async function createWhatsAppView(
                 recentPolicies: cfg.recentPolicies,
                 excludedMessageIds
               }
-            : { ctx: auditCtx, excludedMessageIds };
-          return wc.executeJavaScript(buildRecentDlpEnableInjection(recentOpts), true);
+              : { ctx: auditCtx, excludedMessageIds };
+            return wc.executeJavaScript(buildRecentDlpEnableInjection(recentOpts), true);
+          }
+        )
+          .then(() => diagLog("recentdlp_reenabled_after_load"))
+          .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
+      }
+      // 删除守卫：登录后常驻（与会话安全栈一并启用）
+      wc.executeJavaScript(buildWaDeleteGuardEnableInjection({ ctx: auditCtx }), true)
+        .then(() => {
+          diagLog("deleteguard_reenabled_after_load", { platform: "whatsapp", no_chat_text_logged: true });
+          try {
+            ensureWaDeleteGuardDrainTimerRef?.();
+          } catch {
+            /* */
+          }
+        })
+        .catch((e: unknown) => diagLog("deleteguard_reenable_error", { error: String(e), platform: "whatsapp" }));
+      // pending（本次 deferred）优先；否则用 desired（reload 后恢复）
+      if (currentWaEnvironmentHash === environmentHash) {
+        if (archiveTraceDesired && !archiveTracePending) archiveTracePending = archiveTraceDesired;
+        void tryStartArchiveTraceAndPresence("post_login_safety").then((ok) => {
+          if (!ok) scheduleArchiveTraceDeferredRetry("post_login_safety_wait");
+        });
+      }
+    };
+    const probeWaUi = (): Promise<{
+      loginLikely?: boolean;
+      sessionReady?: boolean;
+      pane?: boolean;
+      main?: boolean;
+      canvas?: number;
+      chatCells?: number;
+      hasQr?: boolean;
+      pending?: number;
+    }> => wc.executeJavaScript(WA_UI_PROBE_JS, true).catch(() => ({ loginLikely: true }));
+    const scheduleLoginWatch = (): void => {
+      clearLoginWatch();
+      let ticks = 0;
+      loginWatchTimer = setInterval(() => {
+        ticks += 1;
+        if (wc.isDestroyed() || ticks > 150) {
+          clearLoginWatch();
+          return;
         }
-      )
-        .then(() => diagLog("recentdlp_reenabled_after_load"))
-        .catch((e: unknown) => diagLog("recentdlp_reenable_error", { error: String(e) }));
-    }
-    // pending（本次 deferred）优先；否则用 desired（reload 后恢复）
-    if (currentWaEnvironmentHash === environmentHash) {
-      if (archiveTraceDesired && !archiveTracePending) archiveTracePending = archiveTraceDesired;
-      void tryStartArchiveTraceAndPresence("post_login_safety").then((ok) => {
-        if (!ok) scheduleArchiveTraceDeferredRetry("post_login_safety_wait");
-      });
-    }
-  };
-  const probeWaUi = (): Promise<{
-    loginLikely?: boolean;
-    sessionReady?: boolean;
-    pane?: boolean;
-    main?: boolean;
-    canvas?: number;
-    chatCells?: number;
-    hasQr?: boolean;
-    pending?: number;
-  }> => wc.executeJavaScript(WA_UI_PROBE_JS, true).catch(() => ({ loginLikely: true }));
-  const scheduleLoginWatch = (): void => {
-    clearLoginWatch();
-    let ticks = 0;
-    loginWatchTimer = setInterval(() => {
-      ticks += 1;
-      if (wc.isDestroyed() || ticks > 150) {
-        clearLoginWatch();
+        void probeWaUi().then((probe) => {
+          // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
+          if (!isWcValid()) { clearLoginWatch(); return; }
+          // 前约 30 秒每轮记 canvas，便于判断二维码是否渲染出来。
+          if (ticks <= 15) {
+            diagLog("wa_login_watch", {
+              tick: ticks,
+              canvas: Number(probe.canvas || 0),
+              chatCells: Number(probe.chatCells || 0),
+              hasQr: Boolean(probe.hasQr),
+              pending: Number(probe.pending || 0),
+              loginLikely: Boolean(probe.loginLikely)
+            });
+          }
+          if (probe.sessionReady) {
+            clearLoginWatch();
+            diagLog("wa_login_completed_enable_safety", {
+              pane: Boolean(probe.pane),
+              main: Boolean(probe.main),
+              canvas: Number(probe.canvas || 0),
+              chatCells: Number(probe.chatCells || 0)
+            });
+            enablePostLoginSafety();
+          }
+        });
+      }, 2000);
+    };
+    // 将 clearLoginWatch 注册到 entry，destroyCachedWaView 在 close() 前调用，防止 loginWatchTimer 回调触达已销毁 WebContents。
+    entry.cleanup = () => clearLoginWatch();
+    wc.on("did-start-loading", () => {
+      entry.lastLoadError = null;
+      clearLoginWatch();
+      sendCurrentStatus("loading");
+    });
+    wc.on("did-finish-load", () => {
+      const url = wc.getURL();
+      // 失败后常落到 chrome-error://… 并触发 finish；不能误报「已加载」。
+      if (!isWhatsAppDocumentUrl(url)) {
+        if (!entry.lastLoadError) {
+          entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
+        }
+        sendCurrentStatus("error");
         return;
       }
+      entry.lastLoadError = null;
+      sendCurrentStatus("loaded");
+      applyThemeToWaWebContents(wc);
+      void applyPrefersColorScheme(wc, getPreferredWebTheme());
       void probeWaUi().then((probe) => {
         // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
-        if (!isWcValid()) { clearLoginWatch(); return; }
-        // 前约 30 秒每轮记 canvas，便于判断二维码是否渲染出来。
-        if (ticks <= 15) {
-          diagLog("wa_login_watch", {
-            tick: ticks,
-            canvas: Number(probe.canvas || 0),
-            chatCells: Number(probe.chatCells || 0),
-            hasQr: Boolean(probe.hasQr),
-            pending: Number(probe.pending || 0),
-            loginLikely: Boolean(probe.loginLikely)
-          });
+        if (!isWcValid()) return;
+        diagLog("wa_ui_probe", {
+          loginLikely: Boolean(probe.loginLikely),
+          sessionReady: Boolean(probe.sessionReady),
+          pane: Boolean(probe.pane),
+          main: Boolean(probe.main),
+          canvas: Number(probe.canvas || 0),
+          chatCells: Number(probe.chatCells || 0),
+          hasQr: Boolean(probe.hasQr),
+          pending: Number(probe.pending || 0)
+        });
+        if (!probe.sessionReady) {
+          // 扫码页卸掉可能干扰的注入（脱敏 / sendguard），避免 Admin 等账号环境卡在 loading。
+          void wc
+            .executeJavaScript(buildAutoDisableInjection(), true)
+            .then(() => diagLog("resident_redaction_deferred_login"))
+            .catch(() => diagLog("resident_redaction_deferred_login"));
+          void wc
+            .executeJavaScript(buildSendGuardDisableInjection(), true)
+            .then(() => diagLog("sendguard_stripped_on_login"))
+            .catch(() => undefined);
+          // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety / deferredRetry 会再 start
+          try {
+            if (archiveTraceDesired) archiveTracePending = archiveTraceDesired;
+            archiveTrace.stop();
+            stopWaPresenceHeartbeatAndFlush("wa_login_page", {
+              flush: true,
+              envId: accountEnvId || currentWaAccountEnvId || undefined
+            }).catch(() => undefined);
+            scheduleArchiveTraceDeferredRetry("wa_login_page");
+          } catch {
+            /* ignore */
+          }
+          scheduleLoginWatch();
+          return;
         }
-        if (probe.sessionReady) {
-          clearLoginWatch();
-          diagLog("wa_login_completed_enable_safety", {
-            pane: Boolean(probe.pane),
-            main: Boolean(probe.main),
-            canvas: Number(probe.canvas || 0),
-            chatCells: Number(probe.chatCells || 0)
-          });
-          enablePostLoginSafety();
-        }
+        enablePostLoginSafety();
       });
-    }, 2000);
-  };
-  // 将 clearLoginWatch 注册到 entry，destroyCachedWaView 在 close() 前调用，防止 loginWatchTimer 回调触达已销毁 WebContents。
-  entry.cleanup = () => clearLoginWatch();
-  wc.on("did-start-loading", () => {
-    entry.lastLoadError = null;
-    clearLoginWatch();
-    sendCurrentStatus("loading");
-  });
-  wc.on("did-finish-load", () => {
-    const url = wc.getURL();
-    // 失败后常落到 chrome-error://… 并触发 finish；不能误报「已加载」。
-    if (!isWhatsAppDocumentUrl(url)) {
-      if (!entry.lastLoadError) {
-        entry.lastLoadError = { code: -2, desc: "ERR_FAILED" };
-      }
+    });
+    wc.on("destroyed", () => clearLoginWatch());
+    wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
+      // -3 ERR_ABORTED：被新导航打断，忽略。
+      if (!isMainFrame || code === -3) return;
+      entry.lastLoadError = { code, desc };
+      diagLog("wa_load_failed", { code, desc });
       sendCurrentStatus("error");
-      return;
-    }
-    entry.lastLoadError = null;
-    sendCurrentStatus("loaded");
-    applyThemeToWaWebContents(wc);
-    void applyPrefersColorScheme(wc, getPreferredWebTheme());
-    void probeWaUi().then((probe) => {
-      // probeWaUi() 是 async；await 期间 destroyCachedWaView 可能已被调用，先校验 wc 仍有效。
-      if (!isWcValid()) return;
-      diagLog("wa_ui_probe", {
-        loginLikely: Boolean(probe.loginLikely),
-        sessionReady: Boolean(probe.sessionReady),
-        pane: Boolean(probe.pane),
-        main: Boolean(probe.main),
-        canvas: Number(probe.canvas || 0),
-        chatCells: Number(probe.chatCells || 0),
-        hasQr: Boolean(probe.hasQr),
-        pending: Number(probe.pending || 0)
+    });
+    wc.on("render-process-gone", (_e, details) => {
+      diagLog("wa_render_gone", { reason: details.reason });
+      recordCrashReport({
+        type: "renderer_crashed",
+        process: "whatsapp_webcontents",
+        reason: details.reason,
+        exit_code: details.exitCode
       });
-      if (!probe.sessionReady) {
-        // 扫码页卸掉可能干扰的注入（脱敏 / sendguard），避免 Admin 等账号环境卡在 loading。
-        void wc
-          .executeJavaScript(buildAutoDisableInjection(), true)
-          .then(() => diagLog("resident_redaction_deferred_login"))
-          .catch(() => diagLog("resident_redaction_deferred_login"));
-        void wc
-          .executeJavaScript(buildSendGuardDisableInjection(), true)
-          .then(() => diagLog("sendguard_stripped_on_login"))
-          .catch(() => undefined);
-        // 卸掉页面注入，但保留 desired；登录完成后 enablePostLoginSafety / deferredRetry 会再 start
-        try {
-          if (archiveTraceDesired) archiveTracePending = archiveTraceDesired;
-          archiveTrace.stop();
-          stopWaPresenceHeartbeatAndFlush("wa_login_page", {
-            flush: true,
-            envId: accountEnvId || currentWaAccountEnvId || undefined
-          }).catch(() => undefined);
-          scheduleArchiveTraceDeferredRetry("wa_login_page");
-        } catch {
-          /* ignore */
-        }
-        scheduleLoginWatch();
-        return;
+      const wasCurrent = currentWaEnvironmentHash === environmentHash;
+      cachedWaViews.delete(environmentHash);
+      if (wasCurrent) {
+        setCurrentWaView(null);
+        sendStatus("crashed");
       }
-      enablePostLoginSafety();
     });
-  });
-  wc.on("destroyed", () => clearLoginWatch());
-  wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
-    // -3 ERR_ABORTED：被新导航打断，忽略。
-    if (!isMainFrame || code === -3) return;
-    entry.lastLoadError = { code, desc };
-    diagLog("wa_load_failed", { code, desc });
-    sendCurrentStatus("error");
-  });
-  wc.on("render-process-gone", (_e, details) => {
-    diagLog("wa_render_gone", { reason: details.reason });
-    recordCrashReport({
-      type: "renderer_crashed",
-      process: "whatsapp_webcontents",
-      reason: details.reason,
-      exit_code: details.exitCode
+    wc.on("page-title-updated", () => {
+      if (currentWaEnvironmentHash !== environmentHash) return;
+      sendStatus(resolveWaViewState(entry, wc));
     });
-    const wasCurrent = currentWaEnvironmentHash === environmentHash;
-    cachedWaViews.delete(environmentHash);
-    if (wasCurrent) {
-      setCurrentWaView(null);
-      sendStatus("crashed");
-    }
-  });
-  wc.on("page-title-updated", () => {
-    if (currentWaEnvironmentHash !== environmentHash) return;
-    sendStatus(resolveWaViewState(entry, wc));
-  });
 
-  wc.setUserAgent(ua);
-  void wc.loadURL(WA_URL);
-  diagLog("wa_view_created", {
-    environment_hash: environmentHash,
-    fingerprint_digest: digest,
-    webrtc_policy: runtime.webrtc_policy,
-    bluetooth_policy: runtime.bluetooth_policy,
-    diagnosticVersion: DIAGNOSTIC_VERSION,
-    no_chat_text_logged: true
-  });
-  return entry;
+    wc.setUserAgent(ua);
+    void wc.loadURL(WA_URL);
+    diagLog("wa_view_created", {
+      environment_hash: environmentHash,
+      fingerprint_digest: digest,
+      webrtc_policy: runtime.webrtc_policy,
+      bluetooth_policy: runtime.bluetooth_policy,
+      diagnosticVersion: DIAGNOSTIC_VERSION,
+      no_chat_text_logged: true
+    });
+    return entry;
   })();
 
   inflightWaCreates.set(environmentHash, createPromise);
@@ -3982,15 +4537,37 @@ function registerIpc(): void {
 
   const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await tgDrainSendGuardEvents();
+    let deleteRes: unknown = [];
+    try {
+      deleteRes = await tgDrainDeleteGuardEvents();
+    } catch {
+      deleteRes = [];
+    }
     if (res && typeof res === "object" && !Array.isArray(res) && typeof (res as { error?: unknown }).error === "string") {
       diagLog("tg_sendguard_drain_error", {
         error: String((res as { error: string }).error).slice(0, 160),
         no_chat_text_logged: true
       });
     }
-    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    const events = [
+      ...(Array.isArray(res) ? (res as Record<string, unknown>[]) : []),
+      ...(Array.isArray(deleteRes) ? (deleteRes as Record<string, unknown>[]) : [])
+    ];
     let queuedTotal = 0;
     let lockTriggered = false;
+    const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
+    if (hasLockEvent) {
+      try {
+        const snap = await tgSnapshotRecentExclusions();
+        await captureExclusionsAtLock("telegram", snap, getCurrentTgAccountEnvId());
+      } catch (e) {
+        diagLog("tg_dlp_lock_exclusion_snapshot_error", {
+          error: String(e).slice(0, 120),
+          source: "send_guard",
+          no_chat_text_logged: true
+        });
+      }
+    }
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
@@ -4051,7 +4628,7 @@ function registerIpc(): void {
       }
     }
     if (lockTriggered) {
-      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      noteLocalSessionLockStarted("lock_event");
       void publishDlpSessionLockState({ forceBroadcast: true });
     }
     try {
@@ -4067,6 +4644,18 @@ function registerIpc(): void {
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
     let lockTriggered = false;
+    const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
+    if (hasLockEvent) {
+      try {
+        const snap = await tgSnapshotRecentExclusions();
+        await captureExclusionsAtLock("telegram", snap, getCurrentTgAccountEnvId());
+      } catch (e) {
+        diagLog("tg_dlp_lock_exclusion_snapshot_error", {
+          error: String(e).slice(0, 120),
+          no_chat_text_logged: true
+        });
+      }
+    }
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
@@ -4101,7 +4690,7 @@ function registerIpc(): void {
       }
     }
     if (lockTriggered) {
-      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      noteLocalSessionLockStarted("lock_event");
       void publishDlpSessionLockState({ forceBroadcast: true });
     }
     try {
@@ -4115,7 +4704,7 @@ function registerIpc(): void {
   const ensureTgSendGuardDrainTimer = (): void => {
     if (!tgSendGuardTimer) {
       tgSendGuardTimer = setInterval(() => {
-        if (!tgSendGuardDesired) return;
+        // 即使 sendguard desired 关着，也要 drain 删除守卫事件
         void drainTgSendGuard();
       }, 2000);
     }
@@ -4259,13 +4848,13 @@ function registerIpc(): void {
     const proxy =
       payload && typeof payload === "object"
         ? ({
-            enabled: (payload as EnvProxyConfig).enabled === true,
-            type: typeof (payload as EnvProxyConfig).type === "string" ? (payload as EnvProxyConfig).type : "http",
-            host: typeof (payload as EnvProxyConfig).host === "string" ? (payload as EnvProxyConfig).host : "",
-            port: typeof (payload as EnvProxyConfig).port === "string" ? (payload as EnvProxyConfig).port : "",
-            username: typeof (payload as EnvProxyConfig).username === "string" ? (payload as EnvProxyConfig).username : "",
-            password: typeof (payload as EnvProxyConfig).password === "string" ? (payload as EnvProxyConfig).password : ""
-          } satisfies EnvProxyConfig)
+          enabled: (payload as EnvProxyConfig).enabled === true,
+          type: typeof (payload as EnvProxyConfig).type === "string" ? (payload as EnvProxyConfig).type : "http",
+          host: typeof (payload as EnvProxyConfig).host === "string" ? (payload as EnvProxyConfig).host : "",
+          port: typeof (payload as EnvProxyConfig).port === "string" ? (payload as EnvProxyConfig).port : "",
+          username: typeof (payload as EnvProxyConfig).username === "string" ? (payload as EnvProxyConfig).username : "",
+          password: typeof (payload as EnvProxyConfig).password === "string" ? (payload as EnvProxyConfig).password : ""
+        } satisfies EnvProxyConfig)
         : null;
     if (!proxy?.enabled || !proxy.host || !proxy.port) {
       return { ok: false, error: "proxy_not_configured" };
@@ -4779,6 +5368,25 @@ function registerIpc(): void {
       ctx: tgAuditContext(),
       policyRules: sendGuardPolicyCache
     });
+    try {
+      const dg = await tgEnableDeleteGuard({ ctx: tgAuditContext() });
+      const dgObj = dg && typeof dg === "object" ? (dg as Record<string, unknown>) : {};
+      diagLog("tg_deleteguard_enabled_with_sendguard", {
+        platform: "telegram",
+        ok: dgObj.ok === true,
+        version: typeof dgObj.version === "string" ? dgObj.version : "",
+        inject_badge: dgObj.inject_badge === true,
+        hard_block: dgObj.hard_block === true,
+        error: typeof dgObj.error === "string" ? String(dgObj.error).slice(0, 120) : "",
+        no_chat_text_logged: true
+      });
+    } catch (e: unknown) {
+      diagLog("tg_deleteguard_enable_with_sendguard_error", {
+        error: String(e).slice(0, 160),
+        platform: "telegram",
+        no_chat_text_logged: true
+      });
+    }
     ensureTgSendGuardDrainTimer();
     startSendGuardPolicyPoll();
     const o = out && typeof out === "object" ? (out as Record<string, unknown>) : {};
@@ -4882,8 +5490,17 @@ function registerIpc(): void {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
     const role = typeof p.role === "string" ? p.role : "Agent";
     diagLog("tg_recentdlp_unlock_requested", { role });
+    let snap: unknown = null;
+    try {
+      snap = await tgSnapshotRecentExclusions();
+    } catch {
+      /* ignore */
+    }
     const r = await tgUnlockRecentDlp({ role });
-    await syncRecentExclusionsFromUnlockResult(r, getCurrentTgAccountEnvId());
+    await syncRecentExclusionsFromUnlockResult(
+      mergeUnlockResultWithExclusionSnap(r, snap, "telegram"),
+      getCurrentTgAccountEnvId()
+    );
     await drainTgRecentDlp();
     return r;
   });
@@ -5088,15 +5705,15 @@ function registerIpc(): void {
     const out =
       result && typeof result === "object"
         ? (result as {
-            requests?: Array<{
-              kind?: string;
-              mime_type?: string;
-              content_base64?: string;
-              byte_length?: number;
-              message_id?: string;
-            }>;
-            errors?: unknown[];
-          })
+          requests?: Array<{
+            kind?: string;
+            mime_type?: string;
+            content_base64?: string;
+            byte_length?: number;
+            message_id?: string;
+          }>;
+          errors?: unknown[];
+        })
         : null;
     if (!out?.requests?.length) return result;
     for (const req of out.requests) {
@@ -5107,10 +5724,10 @@ function registerIpc(): void {
         const mime = String(req.mime_type || "").toLowerCase();
         const ext =
           mime.includes("webm") ? "webm"
-          : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
-          : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
-          : mime.includes("wav") ? "wav"
-          : "ogg";
+            : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
+              : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
+                : mime.includes("wav") ? "wav"
+                  : "ogg";
         const wav = await convertAnyAudioToLinear16Wav(raw, ext);
         req.content_base64 = wav.toString("base64");
         req.mime_type = "audio/wav";
@@ -5209,12 +5826,12 @@ function registerIpc(): void {
         captureId: fileCaptureId,
         type:
           mediaType === "video" ? "video"
-          : mediaType === "file" || mediaType === "document" ? "file"
-          : mediaType === "audio" ? "voice"
-          : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
-            || /^application\//i.test(resolvedMime)
-            ? "file"
-          : "image"
+            : mediaType === "file" || mediaType === "document" ? "file"
+              : mediaType === "audio" ? "voice"
+                : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
+                  || /^application\//i.test(resolvedMime)
+                  ? "file"
+                  : "image"
       });
       const result = await tgSendMedia({
         base64: buffer.toString("base64"),
@@ -5222,12 +5839,12 @@ function registerIpc(): void {
         fileName: resolvedName,
         mediaKind:
           mediaType === "video" ? "video"
-          : mediaType === "file" || mediaType === "document" ? "file"
-          : mediaType === "audio" ? "audio"
-          : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
-            || /^application\//i.test(resolvedMime)
-            ? "file"
-          : "image"
+            : mediaType === "file" || mediaType === "document" ? "file"
+              : mediaType === "audio" ? "audio"
+                : /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(resolvedName)
+                  || /^application\//i.test(resolvedMime)
+                  ? "file"
+                  : "image"
       });
       const sent = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).sent);
       let fileArchive: { ok?: boolean; url?: string; error?: string } | null = null;
@@ -5913,12 +6530,12 @@ function registerIpc(): void {
     const probe = await waView.webContents
       .executeJavaScript(WA_UI_PROBE_JS, true)
       .catch(() => ({ loginLikely: true })) as {
-      loginLikely?: boolean;
-      sessionReady?: boolean;
-      hasMe?: boolean;
-      chatCells?: number;
-      hasQr?: boolean;
-    };
+        loginLikely?: boolean;
+        sessionReady?: boolean;
+        hasMe?: boolean;
+        chatCells?: number;
+        hasQr?: boolean;
+      };
     if (probe?.loginLikely !== false) {
       archiveTracePending = config;
       scheduleArchiveTraceDeferredRetry("ipc_deferred_login");
@@ -6372,10 +6989,10 @@ function registerIpc(): void {
           const mime = String(req.mime_type || "").toLowerCase();
           const ext =
             mime.includes("webm") ? "webm"
-            : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
-            : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
-            : mime.includes("wav") ? "wav"
-            : "ogg";
+              : mime.includes("mpeg") || mime.includes("mp3") ? "mp3"
+                : mime.includes("mp4") || mime.includes("m4a") ? "m4a"
+                  : mime.includes("wav") ? "wav"
+                    : "ogg";
           const wav = await convertAnyAudioToLinear16Wav(raw, ext);
           req.content_base64 = wav.toString("base64");
           req.mime_type = "audio/wav";
@@ -6514,6 +7131,7 @@ function registerIpc(): void {
           auto_lock: Boolean(waStatus?.auto_lock),
           observer_running: Boolean(waStatus?.observer_running),
           recent_policy_count: Number(waStatus?.recent_policy_count ?? 0),
+          excluded_message_id_count: Number(waStatus?.excluded_message_id_count ?? 0),
           lock_count: Number(waStatus?.lock_count ?? 0),
           alert_count: Number(waStatus?.alert_count ?? 0),
           main_present: Boolean(waDiag?.main_present),
@@ -6648,9 +7266,26 @@ function registerIpc(): void {
   // 取出页面缓冲的 metadata-only 事件 → 追加本地队列 + diagLog 计数。绝不写任何原文。
   const drainSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await execWA(buildSendGuardDrainInjection());
-    const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
+    const deleteRes = await execWA(buildWaDeleteGuardDrainInjection());
+    const events = [
+      ...(Array.isArray(res) ? (res as Record<string, unknown>[]) : []),
+      ...(Array.isArray(deleteRes) ? (deleteRes as Record<string, unknown>[]) : [])
+    ];
     let queuedTotal = 0;
     let lockTriggered = false;
+    const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
+    if (hasLockEvent) {
+      try {
+        const snap = await execWA(buildRecentDlpSnapshotExclusionsInjection());
+        await captureExclusionsAtLock("whatsapp", snap, currentWaAccountEnvId);
+      } catch (e) {
+        diagLog("dlp_lock_exclusion_snapshot_error", {
+          error: String(e).slice(0, 120),
+          source: "send_guard",
+          no_chat_text_logged: true
+        });
+      }
+    }
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
@@ -6673,17 +7308,26 @@ function registerIpc(): void {
           action_type: String((ev as Record<string, unknown>).action_type ?? "unknown"),
           severity: String((ev as Record<string, unknown>).severity ?? "none"),
           sent_to_platform: String((ev as Record<string, unknown>).sent_to_platform ?? false),
+          source: String((ev as Record<string, unknown>).source ?? "desktop_send_guard"),
           original_sent_to_platform: false,
           no_chat_text_logged: true
         });
       }
     }
     if (lockTriggered) {
-      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      noteLocalSessionLockStarted("lock_event");
       void publishDlpSessionLockState({ forceBroadcast: true });
     }
     try { queuedTotal = fs.readFileSync(sendGuardQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
     return { drained: events.length, queued_total: queuedTotal };
+  };
+  ensureWaDeleteGuardDrainTimerRef = () => {
+    if (!sendGuardTimer) {
+      sendGuardTimer = setInterval(() => {
+        void drainSendGuard();
+        if (sendGuardDesired) void drainSendGuardTrace();
+      }, 2000);
+    }
   };
   // 每次发送手势的决策轨迹（metadata-only，无原文）→ 打印到终端，真机直接看哪层失败。
   const drainSendGuardTrace = async (): Promise<number> => {
@@ -6857,10 +7501,7 @@ function registerIpc(): void {
             continue;
           }
           try {
-            const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(translatedText))) as Record<
-              string,
-              unknown
-            > | null;
+            const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, translatedText);
             if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
               void drainRecentDlp();
               diagLog("translation_outbound_recent10_blocked", {
@@ -6982,10 +7623,31 @@ function registerIpc(): void {
 
   // ── M3.10 最近 10 条消息数字 DLP 锁定（仅测试会话，手动启用）──
   const drainRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
+    // 每次 drain 前刷新豁免到页面，保证页内 send-guard 检测也能跳过已豁免气泡（只认线上）。
+    if (recentDlpDesired) {
+      try {
+        const n = await refreshWaRecentExclusionsIntoPage(execWA);
+        if (n > 0) {
+          diagLog("recentdlp_exclusions_refreshed", { count: n, no_chat_text_logged: true });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     const res = await execWA(buildRecentDlpDrainInjection());
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
     let lockTriggered = false;
+    const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
+    // 上锁前先快照 digit 气泡 id，并随 lock POST 写入会话锁表 pending 字段。
+    if (hasLockEvent) {
+      try {
+        const snap = await execWA(buildRecentDlpSnapshotExclusionsInjection());
+        await captureExclusionsAtLock("whatsapp", snap, currentWaAccountEnvId);
+      } catch (e) {
+        diagLog("dlp_lock_exclusion_snapshot_error", { error: String(e).slice(0, 120), no_chat_text_logged: true });
+      }
+    }
     if (events.length) {
       try {
         const queued: Record<string, unknown>[] = [];
@@ -7017,7 +7679,7 @@ function registerIpc(): void {
       }
     }
     if (lockTriggered) {
-      if (!sessionLockLocalStartedAt) sessionLockLocalStartedAt = Date.now();
+      noteLocalSessionLockStarted("lock_event");
       void publishDlpSessionLockState({ forceBroadcast: true });
     }
     try { queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
@@ -7065,8 +7727,22 @@ function registerIpc(): void {
     const pp = (p as Record<string, unknown>) || {};
     const role = typeof pp.role === "string" ? pp.role : "Agent";
     diagLog("recentdlp_unlock_requested", { role });
+    let snap: unknown = null;
+    try {
+      snap = await execWA(buildRecentDlpSnapshotExclusionsInjection());
+    } catch {
+      /* ignore */
+    }
+    // 先落库/缓存豁免，再 unlock。
+    await syncRecentExclusionsFromUnlockResult(
+      mergeUnlockResultWithExclusionSnap({ unlocked: true, platform: "whatsapp" }, snap, "whatsapp"),
+      currentWaAccountEnvId
+    );
     const r = await execWA(buildRecentDlpUnlockInjection({ role }));
-    await syncRecentExclusionsFromUnlockResult(r, currentWaAccountEnvId);
+    await syncRecentExclusionsFromUnlockResult(
+      mergeUnlockResultWithExclusionSnap(r, snap, "whatsapp"),
+      currentWaAccountEnvId
+    );
     await drainRecentDlp();
     return r;
   });
@@ -7261,7 +7937,7 @@ function registerIpc(): void {
           filename: injectionPayload.fileName,
           type: mediaType === "video" ? "video" : mediaType === "file" ? "document" : "image"
         };
-      await archiveTrace.seedOutboundMedia(seedMedia);
+        await archiveTrace.seedOutboundMedia(seedMedia);
         if (mediaType === "file") {
           result = await execWA(buildSendDocumentInjection({
             base64: injectionPayload.base64,
@@ -7482,7 +8158,7 @@ function registerIpc(): void {
     if (!waView || waView.webContents.isDestroyed()) return { ok: false, error: "wa_disabled" };
     try {
       try {
-        const recentCheck = (await execWA(buildRecentDlpCheckAtSendInjection(text))) as Record<string, unknown> | null;
+        const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, text);
         if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
           void drainRecentDlp();
           diagLog("translation_outbound_recent10_blocked", {

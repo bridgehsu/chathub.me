@@ -16,6 +16,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 |------|----------|--------|----------|
 | **发送守卫（Send Guard）** | 点发送 / 回车 / 粘贴发送前 | **当前输入框**里即将发出的文本 | L2 替换占位符再发；L1 锁会话；L3 仅报警 |
 | **最近窗口（Recent 10）** | **发送时**（与 Send Guard 同手势） | **当前草稿** + 最近 N 条自己已发出的历史气泡 | 合计数字单元达阈值 → **阻止本条发送**；L1 再锁会话；L2/L3 报警不锁 |
+| **删除守卫（Delete Guard）** | 本客户端点删除/撤回菜单或确认前 | **要删的消息原文**（多选时看全部勾选） | **任一条**含数字 → **阻止整次删除** + 弹窗 + **L3**（原因「违规删除」，`trigger_text`=所有含数字原文，多条用 `[1]…\\n[2]…`） |
 
 对方发来的消息**不计入**最近窗口，也不会因此触发 `RECENT_10_WINDOW`。DOM 观察扫描仅更新诊断，**不再**因历史气泡自动锁/报警。
 
@@ -73,6 +74,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | `seed_l2_phone` | 手机号替换发送 | L2 | `SENSITIVE_TYPE` | `PHONE`，仅出站 |
 | `seed_l2_email` | 邮箱替换发送 | L2 | `SENSITIVE_TYPE` | `EMAIL`，仅出站 |
 | `seed_l3_keywords` | 观察关键词报警 | L3 | `KEYWORD` | 充值 / 钱包 / 私下联系 |
+| `seed_l3_delete_has_digit` | 违规删除 | L3 | `CUSTOM` | 删除前正文含数字（由 Delete Guard 硬编码检测，不走发送评估） |
 
 实际租户规则以后台启用列表为准；seed 只是默认起点。
 
@@ -143,15 +145,20 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 - Agent 不能解。
 - Admin 在后台点解锁 → `POST /dlp/locks/:id/unlock` → 桌面 `GET /dlp/locks/active` 看到 `recently_unlocked` 才真正解开。
-- **不要**在「本地已锁、后台还没锁」时自动当远程解锁（否则锁会被立刻拆掉）。
-- Admin 解锁 = **按平台 message id 豁免**当前窗口内**含数字单元**的自己已发出气泡（WA `data-id` / TG `data-mid`）；**纯文字不豁免**：
-  - 解锁瞬间快照这些 id，本地跳过；并 `POST /dlp/recent-exclusions`（强制登出前同步，便于跨设备）。
-  - 启用 / 登录后 `GET /dlp/recent-exclusions` 再注入页面。
-  - 每会话豁免集合上限 **50**；超出按 LRU 删最旧。
+- **强制退出登录只允许发生在 Admin 远程解锁应用成功时**；发送触阈上锁只应锁定会话并上报报警/锁定记录，不得踢出。
+- **不要**在「本地已锁、后台还没锁」时把窗口内旧 `recently_unlocked` 当成新解锁（否则会误踢且锁记录写不上）。本地未锁时会把陈旧解锁标记为已应用。
+- Admin 解锁 = **按平台 message id 豁免**锁定时快照的出站数字气泡（WA `data-id` / TG `data-mid`）；**纯文字不豁免**：
+  - **上锁时**：桌面快照待豁免 message id，随 `POST /dlp/locks` 写入会话锁表字段 `pending_exclusion_message_ids`。
+  - **Admin 解锁时**：后端先把 pending ids 写入 `dlp_recent_exclusions`，再改锁状态并强制登出；桌面**不再**在解锁瞬间 `POST /dlp/recent-exclusions`。
+  - 桌面解锁后 / 重登后：规则检测**只认线上** `GET /dlp/recent-exclusions`（不合并本地缓存作权威判断）。
+  - 同一账号环境 + 平台豁免集合上限 **50**；超出按 `created_at` 删最旧。
   - **草稿永不豁免**；解锁后若**仅草稿**数字单元 ≥ 阈值，仍会再次锁定并拦发。
-  - 无 id 的气泡无法豁免，仍计入窗口。
+  - 优先读平台 id（WA 含子孙节点 `data-id`；TG 含子孙 `data-mid`）；仍无平台 id 时用正文指纹 `hxfp:…`（不可逆，仅匹配）。
+  - WA：`true_<jid>_<msgid>` / `false_<jid>_<msgid>` 与短 `msgid` 统一归一化后再匹配。
+  - **只豁免锁定快照里的那些 message id**；之后再发的相同文案（如新的「123」）照常计入，除非再次锁定后解锁。
+  - 无平台 id 时才用正文指纹 `hxfp:…`（同文案会共用指纹，属兜底局限）。
   - 之后新发出的气泡照常计入；合计再达阈值会再锁。
-- 兼容：仍保留会话内 risk acknowledge（无 id 场景）；主路径以 message-id 豁免为准。
+- 兼容：仍保留会话内 risk acknowledge；主路径以 message-id / 指纹豁免为准。
 
 ### 6.3 策略拉取
 
@@ -181,6 +188,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | TG 最近窗口 | 同上 | `apps/desktop/electron/tg-recent-dlp.ts` |
 | 注入序列化 | 去掉 CJS `exports.*` | `apps/desktop/electron/injection-serialize.ts` |
 | 出站守卫 | 发送前 L1/L2/L3 | `apps/desktop/electron/wa-send-guard.ts`、`tg-send-guard.ts` |
+| 删除守卫 | 删除前含数字拦截 + L3 | `apps/desktop/electron/wa-delete-guard.ts`、`tg-delete-guard.ts`；方案见 `docs/DELETE_GUARD_PLAN.md` |
 | 主进程 | 拉策略、注入、drain、锁同步 | `apps/desktop/electron/main.ts` |
 | 外壳遮罩 | 全屏锁 | `apps/desktop/src/workspace/DlpSessionLockOverlay.tsx` |
 | 后端 | 规则 / 报警 / 会话锁 / 通知 / 最近窗口豁免 | `apps/backend/src/dlp/` |
@@ -207,7 +215,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 早期方案 | 现行 |
 |----------|------|
 | 最近 10 条含 incoming + outgoing | **只统计自己发出的** |
-| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = **message-id 豁免**窗口内已发气泡；草稿单独 ≥ 阈值仍再锁；新气泡照常计 |
+| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = 锁定时 pending message-id 先落库再解锁；草稿单独 ≥ 阈值仍再锁；新气泡照常计 |
 | 仅 WhatsApp | WhatsApp + Telegram 对齐 |
 | 规则硬编码 | 后台可配 + runtime 拉取 |
 | 本地锁与后台锁简单互相同步 | 仅当后台有未消费的 `recently_unlocked` 才远程解锁 |

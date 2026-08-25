@@ -139,7 +139,7 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(scan.suppress_reason).toBe("send_time_only");
   });
 
-  it("re-locks after admin unlock when a new risky message is attempted at send", () => {
+  it("re-locks after admin unlock when a new digit sequence reaches threshold at send", () => {
     buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
     lockViaSend("ok");
@@ -150,9 +150,13 @@ describe("tg-recent-dlp DOM fallback", () => {
     const inner = document.querySelector("#column-center .bubbles-inner");
     inner?.insertAdjacentHTML(
       "beforeend",
-      `<div class="bubble is-out" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
+      [
+        `<div class="bubble is-out" data-mid="991"><div class="bubble-content"><div class="message"><div class="text-content">987</div></div></div></div>`,
+        `<div class="bubble is-out" data-mid="992"><div class="bubble-content"><div class="message"><div class="text-content">6543</div></div></div></div>`,
+        `<div class="bubble is-out" data-mid="993"><div class="bubble-content"><div class="message"><div class="text-content">21</div></div></div></div>`
+      ].join("")
     );
-    expect(checkAndApplyTgRecentWindowAtSend("1").hit).toBe(true);
+    expect(checkAndApplyTgRecentWindowAtSend("0").hit).toBe(true);
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 

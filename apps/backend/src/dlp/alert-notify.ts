@@ -105,6 +105,7 @@ export async function buildRuleSummary(
   ruleIds: string[]
 ): Promise<string> {
   if (!ruleIds.length) return "—";
+  if (ruleIds.includes("seed_l3_delete_has_digit")) return "违规删除";
   const policies = await prisma.dlpPolicy.findMany({
     where: { tenantId, id: { in: ruleIds }, deletedAt: null },
     select: { id: true, name: true, ruleType: true }

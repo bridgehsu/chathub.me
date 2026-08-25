@@ -189,6 +189,10 @@ function formatLockReason(lock: DlpSessionLock, policyById: Map<string, DlpPolic
 }
 
 function formatAlertReason(alert: DlpAlert, policyById: Map<string, DlpPolicy>): string {
+  const rc = typeof alert.metadata?.reason_code === "string" ? alert.metadata.reason_code : "";
+  if (rc === "违规删除" || rc === "DELETE_VIOLATION") return "违规删除";
+  if (alert.rule_ids?.includes("seed_l3_delete_has_digit")) return "违规删除";
+  if (alert.source === "desktop_delete_guard") return "违规删除";
   return formatRuleHitReason(alert.rule_ids, policyById, alert.metadata);
 }
 

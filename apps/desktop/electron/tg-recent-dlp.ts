@@ -210,12 +210,30 @@ function readTgBubbleMessageId(bubble: Element): string {
   try {
     const own = bubble.getAttribute && bubble.getAttribute("data-mid");
     if (own) return String(own);
+    const host = bubble.closest ? bubble.closest("[data-mid]") : null;
+    if (host && host.getAttribute) {
+      const hid = host.getAttribute("data-mid") || "";
+      if (hid) return String(hid);
+    }
     const inner = bubble.querySelector && bubble.querySelector("[data-mid]");
     if (inner && inner.getAttribute) return String(inner.getAttribute("data-mid") || "");
   } catch {
     /* */
   }
   return "";
+}
+
+/** 无平台 data-mid 时：用正文指纹作稳定豁免键（不可逆；仅用于豁免匹配）。 */
+function syntheticTgExclusionId(text: string): string {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  return "hxfp:" + hashStr("tgexcl|" + t);
+}
+
+function exclusionIdForTgOutgoing(bubble: Element, text: string): string {
+  const platformId = readTgBubbleMessageId(bubble) || "";
+  if (platformId) return platformId;
+  return syntheticTgExclusionId(text);
 }
 
 function getRoot(): Element | null {
@@ -275,27 +293,57 @@ export function readTgRecentOutgoingEntries(): { id: string; text: string }[] {
   for (const b of bubbles) {
     const txt = messageTextOf(b);
     if (!txt) continue;
-    const id = readTgBubbleMessageId(b);
+    const id = exclusionIdForTgOutgoing(b, txt);
     if (id && excluded.indexOf(id) >= 0) continue;
     entries.push({ id, text: txt });
   }
   return entries.slice(-windowSize);
 }
 
-/** 解锁快照：窗口内**含数字单元**的出站气泡 id（纯文字不豁免；无 id 跳过）。 */
+/** 解锁快照：窗口内**含数字单元**的出站气泡 id（纯文字不豁免）。 */
 export function snapshotTgRecentOutgoingMessageIds(): string[] {
+  return snapshotTgRecentOutgoingExclusionState().excluded_message_ids;
+}
+
+export function snapshotTgRecentOutgoingExclusionState(): {
+  excluded_message_ids: string[];
+  outgoing_rows: number;
+  digit_bubbles: number;
+  digit_without_platform_id: number;
+  conversation_key: string;
+  conversation_fingerprint_hash: string;
+  account_env_id: string;
+  platform: "telegram";
+} {
+  const store = ensureTgRecentDlpStore();
   const windowSize = tgRecentDlpWindowSize();
   const bubbles = listTgOutgoingBubbles().slice(-windowSize);
   const ids: string[] = [];
+  let digitBubbles = 0;
+  let digitWithoutPlatformId = 0;
   for (const b of bubbles) {
     const txt = messageTextOf(b);
     if (!txt) continue;
     if (detectNumericRisk(txt).digit_unit_count <= 0) continue;
-    const id = readTgBubbleMessageId(b);
+    digitBubbles += 1;
+    const platformId = readTgBubbleMessageId(b) || "";
+    if (!platformId) digitWithoutPlatformId += 1;
+    const id = exclusionIdForTgOutgoing(b, txt);
     if (!id) continue;
     if (ids.indexOf(id) < 0) ids.push(id);
   }
-  return ids;
+  const ctxHash =
+    (store.ctx && store.ctx.conversation_fingerprint_hash) || currentConversationKey();
+  return {
+    excluded_message_ids: ids,
+    outgoing_rows: bubbles.length,
+    digit_bubbles: digitBubbles,
+    digit_without_platform_id: digitWithoutPlatformId,
+    conversation_key: currentConversationKey(),
+    conversation_fingerprint_hash: ctxHash,
+    account_env_id: (store.ctx && store.ctx.account_env_id) || "",
+    platform: "telegram"
+  };
 }
 
 export function mergeTgExcludedMessageIds(ids: string[]): string[] {
@@ -972,22 +1020,24 @@ export function unlockTgRecentDlp(opts?: { role?: string }): Record<string, unkn
   store.lockRiskTypes = [];
   store.lockReason = null;
   store.lastAppliedAgg = null;
-  const excludedIds = snapshotTgRecentOutgoingMessageIds();
+  const snap = snapshotTgRecentOutgoingExclusionState();
+  const excludedIds = snap.excluded_message_ids;
   mergeTgExcludedMessageIds(excludedIds);
   uninstallLockGuards();
   hideLockOverlay();
   recordDlpEvent(store, buildTgRecentDlpMetadata(reqAgg, "RECENT_MESSAGE_DLP_UNLOCKED", store));
-  const ctxHash =
-    (store.ctx && store.ctx.conversation_fingerprint_hash) || currentConversationKey();
   return {
     unlocked: true,
     reason_code: reqAgg.risk_detected ? "admin_unlocked_acknowledged_risk" : "admin_unlocked",
     role,
     acknowledged_risk: !!reqAgg.risk_detected,
     excluded_message_ids: excludedIds,
-    conversation_key: currentConversationKey(),
-    conversation_fingerprint_hash: ctxHash,
-    account_env_id: (store.ctx && store.ctx.account_env_id) || "",
+    exclusion_digit_without_platform_id: snap.digit_without_platform_id,
+    exclusion_digit_bubbles: snap.digit_bubbles,
+    exclusion_outgoing_rows: snap.outgoing_rows,
+    conversation_key: snap.conversation_key,
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash,
+    account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
     platform: "telegram",
     no_chat_text_logged: true
   };
@@ -1071,8 +1121,8 @@ export function installTgRecentDlp(opts?: TgRecentDlpInstallOpts): Record<string
   store.recentPolicies = Array.isArray(opts?.recentPolicies)
     ? opts.recentPolicies.slice()
     : (store.recentPolicies || []);
-  if (Array.isArray(opts?.excludedMessageIds)) {
-    setTgExcludedMessageIds(opts.excludedMessageIds);
+  if (Array.isArray(opts?.excludedMessageIds) && opts.excludedMessageIds.length > 0) {
+    mergeTgExcludedMessageIds(opts.excludedMessageIds);
   }
   store.enabled = true;
   store.installed = true;
@@ -1180,8 +1230,11 @@ function buildDefs(): string {
     "var isTgTakeoverTargetMaskActive=" + inj(isTgTakeoverTargetMaskActive) + ";",
     "var messageTextOf=" + inj(messageTextOf) + ";",
     "var readTgBubbleMessageId=" + inj(readTgBubbleMessageId) + ";",
+    "var syntheticTgExclusionId=" + inj(syntheticTgExclusionId) + ";",
+    "var exclusionIdForTgOutgoing=" + inj(exclusionIdForTgOutgoing) + ";",
     "var readTgRecentOutgoingEntries=" + inj(readTgRecentOutgoingEntries) + ";",
     "var snapshotTgRecentOutgoingMessageIds=" + inj(snapshotTgRecentOutgoingMessageIds) + ";",
+    "var snapshotTgRecentOutgoingExclusionState=" + inj(snapshotTgRecentOutgoingExclusionState) + ";",
     "var mergeTgExcludedMessageIds=" + inj(mergeTgExcludedMessageIds) + ";",
     "var setTgExcludedMessageIds=" + inj(setTgExcludedMessageIds) + ";",
     "var readTgRecentMessages=" + inj(readTgRecentMessages) + ";",
@@ -1240,6 +1293,10 @@ export function buildTgRecentDlpUnlockInjection(opts?: { role?: string }): strin
   return "(function(){" + buildDefs() + "\nreturn unlockTgRecentDlp(" + JSON.stringify(opts || {}) + ");})()";
 }
 
+export function buildTgRecentDlpSnapshotExclusionsInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn snapshotTgRecentOutgoingExclusionState();})()";
+}
+
 export function buildTgRecentDlpRestoreLockInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn restoreRemoteTgSessionLock();})()";
 }
@@ -1278,7 +1335,7 @@ export function buildTgRecentDlpSetExclusionsInjection(ids: string[]): string {
   return (
     "(function(){" +
     buildDefs() +
-    "\nreturn setTgExcludedMessageIds(" +
+    "\nreturn mergeTgExcludedMessageIds(" +
     JSON.stringify(ids || []) +
     ");})()"
   );

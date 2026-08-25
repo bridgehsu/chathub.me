@@ -13,6 +13,11 @@ import {
   readDlpNotifySettings,
   saveDlpNotifySettings
 } from "./notify-settings.js";
+import {
+  MAX_RECENT_EXCLUSIONS_PER_ACCOUNT,
+  persistPendingExclusionsFromSessionLocks,
+  upsertRecentExclusionMessageIds
+} from "./recent-exclusions.js";
 
 /*
  * M3.11 DLP API。conditions/action_config/metadata 加密存储；hash 用 HMAC；绝不存原文。
@@ -116,7 +121,9 @@ const lockCreateSchema = z.object({
   counts: z.record(z.number()).default({}),
   reason_code: z.string().optional(),
   risk_hash: z.string().optional(),
-  trigger_text: z.string().max(4096).optional()
+  trigger_text: z.string().max(4096).optional(),
+  /** 锁定时桌面快照的待豁免出站 message id；解锁时先落库再解锁。 */
+  pending_exclusion_message_ids: z.array(z.string().min(1).max(256)).max(200).optional()
 });
 
 const unlockSchema = z.object({
@@ -551,7 +558,8 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         reason_code: body.reason_code ?? null
       },
       dedupKey: body.dedup_key ?? sessionLockDedupKey(u.sub),
-      alertId: body.alert_id ?? null
+      alertId: body.alert_id ?? null,
+      pendingExclusionMessageIds: body.pending_exclusion_message_ids ?? null
     });
     if (lockCreated && !body.alert_id) {
       const lockMeta = {
@@ -672,6 +680,13 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     }
     const now = new Date();
     const unlockReason = parsed.data.reason ?? "admin_unlock";
+    // 先把锁定行上挂的 pending message id 落入豁免表，完成后再解锁（桌面重登只认线上库）。
+    const exclusionPersist = await persistPendingExclusionsFromSessionLocks({
+      prisma,
+      tenantId: u.tenant_id,
+      userId: existing.userId,
+      unlockedBy: u.sub
+    });
     await prisma.dlpSessionLock.updateMany({
       where: { tenantId: u.tenant_id, userId: existing.userId, status: "locked" },
       data: {
@@ -702,7 +717,16 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       reasonCode: "DLP_SESSION_UNLOCK",
       resourceType: "dlp_session_lock",
       resourceId: existing.id,
-      metadata: { success: true, target_user_id: existing.userId, platform: existing.platform, bulk_unlock: true, force_logout: true },
+      metadata: {
+        success: true,
+        target_user_id: existing.userId,
+        platform: existing.platform,
+        bulk_unlock: true,
+        force_logout: true,
+        exclusion_locks: exclusionPersist.locks,
+        exclusion_inserted: exclusionPersist.inserted,
+        no_chat_text_logged: true
+      },
       ip: req.ip,
       userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
     });
@@ -747,8 +771,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, data: { sent: true } });
   });
 
-  // ── 最近10条解锁豁免（出站 message id；Agent 可读写自己的）──
-  const MAX_EXCLUSIONS_PER_SCOPE = 50;
+  // ── 最近10条解锁豁免（出站 message id；主路径由 unlock 从 lock.pending 写入；Agent 仍可补写）──
   const exclusionUpsertSchema = z.object({
     account_env_id: z.string().min(1).max(128),
     platform: z.enum(["whatsapp", "telegram"]),
@@ -767,44 +790,19 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
     const u = req.user!;
     const d = parsed.data;
-    const conversationHash = hashForLookup(d.conversation_fingerprint_hash);
-    const uniqueIds = Array.from(new Set(d.message_ids.map((id) => String(id).trim()).filter(Boolean)));
-    let inserted = 0;
-    for (const messageId of uniqueIds) {
-      try {
-        await prisma.dlpRecentExclusion.create({
-          data: {
-            tenantId: u.tenant_id,
-            userId: u.sub,
-            accountEnvId: d.account_env_id,
-            platform: d.platform,
-            conversationHash,
-            messageId,
-            sourceLockId: d.source_lock_id ?? null,
-            createdBy: u.sub
-          }
-        });
-        inserted += 1;
-      } catch {
-        /* unique 冲突视为已存在 */
-      }
-    }
-    // 每会话上限：超出则删最旧
-    const all = await prisma.dlpRecentExclusion.findMany({
-      where: {
-        tenantId: u.tenant_id,
-        userId: u.sub,
-        accountEnvId: d.account_env_id,
-        platform: d.platform,
-        conversationHash
-      },
-      orderBy: { createdAt: "asc" },
-      select: { id: true }
+    const result = await upsertRecentExclusionMessageIds({
+      prisma,
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      accountEnvId: d.account_env_id,
+      platform: d.platform,
+      conversationHashOrFingerprint: d.conversation_fingerprint_hash,
+      conversationHashAlreadyHashed: false,
+      messageIds: d.message_ids,
+      sourceLockId: d.source_lock_id ?? null,
+      createdBy: u.sub
     });
-    if (all.length > MAX_EXCLUSIONS_PER_SCOPE) {
-      const drop = all.slice(0, all.length - MAX_EXCLUSIONS_PER_SCOPE).map((r) => r.id);
-      await prisma.dlpRecentExclusion.deleteMany({ where: { id: { in: drop } } });
-    }
+    const conversationHash = hashForLookup(d.conversation_fingerprint_hash);
     await writeAudit(prisma, {
       tenantId: u.tenant_id,
       userId: u.sub,
@@ -817,8 +815,8 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         success: true,
         platform: d.platform,
         account_env_id: d.account_env_id,
-        inserted,
-        requested: uniqueIds.length,
+        inserted: result.inserted,
+        requested: result.requested,
         no_chat_text_logged: true
       },
       ip: req.ip,
@@ -826,7 +824,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     });
     return reply.send({
       ok: true,
-      data: { inserted, requested: uniqueIds.length, conversation_hash: conversationHash }
+      data: { inserted: result.inserted, requested: result.requested, conversation_hash: conversationHash }
     });
   });
 
@@ -853,7 +851,7 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
     const rows = await prisma.dlpRecentExclusion.findMany({
       where,
       orderBy: { createdAt: "desc" },
-      take: where.conversationHash ? MAX_EXCLUSIONS_PER_SCOPE : 2000,
+      take: where.conversationHash ? MAX_RECENT_EXCLUSIONS_PER_ACCOUNT : MAX_RECENT_EXCLUSIONS_PER_ACCOUNT,
       select: {
         messageId: true,
         conversationHash: true,

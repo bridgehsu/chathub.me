@@ -330,6 +330,8 @@ model DlpSessionLock {
   status            String    @default("locked") // locked | unlocked
   ruleIds           String?   @map("rule_ids") // JSON string[]
   lockReason        String?   @map("lock_reason")
+  /// 锁定时桌面快照的待豁免出站 message id（JSON string[]）；Admin 解锁时先写入 dlp_recent_exclusions 再解锁。
+  pendingExclusionMessageIds String? @map("pending_exclusion_message_ids")
   metadataEncrypted String    @map("metadata_encrypted")
   dedupKey          String?   @map("dedup_key")
   alertId           String?   @map("alert_id")

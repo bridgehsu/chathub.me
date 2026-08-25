@@ -47,7 +47,7 @@ describe("M3.11 DLP policies API + RBAC", () => {
   it("seed: Admin sees 7 default policies", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/policies", headers: auth(tok.admin) });
     expect(r.statusCode).toBe(200);
-    expect(r.json().data.length).toBe(7);
+    expect(r.json().data.length).toBe(8);
   });
   it("Manager can read policies (read-only)", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/policies", headers: auth(tok.manager) });
@@ -283,6 +283,49 @@ describe("M3.11 DLP session locks", () => {
     tok.agent = await login("agent");
     const freshMe = await app.inject({ method: "GET", url: "/auth/me", headers: auth(tok.agent) });
     expect(freshMe.statusCode).toBe(200);
+  });
+  it("Admin unlock persists pending exclusion ids from lock before unlock", async () => {
+    const create = await app.inject({
+      method: "POST",
+      url: "/dlp/locks",
+      headers: auth(tok.agent),
+      payload: {
+        lock_source: "recent_message_dlp",
+        platform: "whatsapp",
+        account_env_id: "env_pending_excl",
+        conversation_fingerprint_hash: "conv_pending_excl",
+        rule_ids: [],
+        lock_reason: "test_lock",
+        sensitive_types: ["NUMERIC_SEQUENCE"],
+        counts: { NUMERIC_SEQUENCE: 1 },
+        risk_hash: "rh_pending_excl",
+        pending_exclusion_message_ids: ["true_chat@c.us_P1", "true_chat@c.us_P2", "true_chat@c.us_P1"]
+      }
+    });
+    expect(create.statusCode).toBe(201);
+    expect(create.json().data.pending_exclusion_count).toBe(2);
+    expect(create.json().data.pending_exclusion_message_ids).toEqual([
+      "true_chat@c.us_P1",
+      "true_chat@c.us_P2"
+    ]);
+    const lockId = create.json().data.id as string;
+    const unlock = await app.inject({
+      method: "POST",
+      url: `/dlp/locks/${lockId}/unlock`,
+      headers: auth(tok.admin),
+      payload: { reason: "test_unlock_excl" }
+    });
+    expect(unlock.statusCode).toBe(200);
+    expect(unlock.json().data.status).toBe("unlocked");
+    tok.agent = await login("agent");
+    const list = await app.inject({
+      method: "GET",
+      url: "/dlp/recent-exclusions?account_env_id=env_pending_excl&platform=whatsapp",
+      headers: auth(tok.agent)
+    });
+    expect(list.statusCode).toBe(200);
+    const ids = (list.json().data.items as Array<{ message_id: string }>).map((x) => x.message_id).sort();
+    expect(ids).toEqual(["true_chat@c.us_P1", "true_chat@c.us_P2"]);
   });
   it("Agent can read active locks for remote unlock polling", async () => {
     const r = await app.inject({ method: "GET", url: "/dlp/locks/active", headers: auth(tok.agent) });

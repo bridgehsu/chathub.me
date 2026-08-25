@@ -326,5 +326,16 @@ export const DEFAULT_DLP_POLICIES: DlpPolicy[] = [
     conditions: { keywords: ["充值", "钱包", "私下联系"] },
     actions: ["alert_only", "backend_alert"],
     scan_direction: "all"
+  },
+  {
+    id: "seed_l3_delete_has_digit",
+    name: "违规删除",
+    level: "LEVEL_3_ALERT_ONLY",
+    rule_type: "CUSTOM",
+    enabled: true,
+    priority: 25,
+    conditions: {},
+    actions: ["block_delete", "backend_alert"],
+    scan_direction: "all"
   }
 ];

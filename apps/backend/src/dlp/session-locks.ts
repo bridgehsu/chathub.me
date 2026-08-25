@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { decryptJson, encryptJson, hashForLookup } from "../common/utils/encryption.js";
+import { serializePendingExclusionMessageIds } from "./recent-exclusions.js";
 
 export type SessionLockRow = {
   id: string;
@@ -14,6 +15,7 @@ export type SessionLockRow = {
   status: string;
   ruleIds: string | null;
   lockReason: string | null;
+  pendingExclusionMessageIds: string | null;
   metadataEncrypted: string;
   dedupKey: string | null;
   alertId: string | null;
@@ -31,6 +33,20 @@ export function sessionLockDedupKey(userId: string): string {
 }
 
 export function toSessionLockDto(row: SessionLockRow): Record<string, unknown> {
+  let pendingIds: string[] = [];
+  if (row.pendingExclusionMessageIds) {
+    try {
+      const parsed = JSON.parse(row.pendingExclusionMessageIds) as unknown;
+      if (Array.isArray(parsed)) {
+        pendingIds = parsed
+          .map((x) => String(x || "").trim())
+          .filter((id) => !!id)
+          .slice(0, 200);
+      }
+    } catch {
+      pendingIds = [];
+    }
+  }
   return {
     id: row.id,
     user_id: row.userId,
@@ -43,6 +59,8 @@ export function toSessionLockDto(row: SessionLockRow): Record<string, unknown> {
     status: row.status,
     rule_ids: row.ruleIds ? JSON.parse(row.ruleIds) : [],
     lock_reason: row.lockReason,
+    pending_exclusion_count: pendingIds.length,
+    pending_exclusion_message_ids: pendingIds,
     metadata: decryptJson<Record<string, unknown>>(row.metadataEncrypted),
     dedup_key: row.dedupKey,
     alert_id: row.alertId,
@@ -70,6 +88,7 @@ export async function upsertSessionLock(input: {
   metadata?: Record<string, unknown>;
   dedupKey?: string | null;
   alertId?: string | null;
+  pendingExclusionMessageIds?: string[] | null;
 }): Promise<{ row: SessionLockRow; created: boolean }> {
   const {
     prisma,
@@ -84,7 +103,8 @@ export async function upsertSessionLock(input: {
     ruleIds = [],
     lockReason,
     metadata = {},
-    alertId
+    alertId,
+    pendingExclusionMessageIds
   } = input;
   const canonicalDedup = sessionLockDedupKey(userId);
   const conversationHash = conversationFingerprintHash ? hashForLookup(conversationFingerprintHash) : null;
@@ -94,6 +114,7 @@ export async function upsertSessionLock(input: {
     no_sensitive_value_logged: true
   });
   const ruleIdsJson = JSON.stringify(ruleIds);
+  const pendingJson = serializePendingExclusionMessageIds(pendingExclusionMessageIds);
   const now = new Date();
 
   const active = await prisma.dlpSessionLock.findFirst({
@@ -112,6 +133,7 @@ export async function upsertSessionLock(input: {
         lockSource,
         ruleIds: ruleIds.length ? ruleIdsJson : active.ruleIds,
         lockReason: lockReason ?? active.lockReason,
+        pendingExclusionMessageIds: pendingJson ?? active.pendingExclusionMessageIds,
         metadataEncrypted: metaBlob,
         alertId: alertId ?? active.alertId,
         dedupKey: canonicalDedup,
@@ -134,6 +156,7 @@ export async function upsertSessionLock(input: {
       status: "locked",
       ruleIds: ruleIdsJson,
       lockReason: lockReason ?? null,
+      pendingExclusionMessageIds: pendingJson,
       metadataEncrypted: metaBlob,
       dedupKey: canonicalDedup,
       alertId: alertId ?? null

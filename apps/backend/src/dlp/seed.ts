@@ -24,7 +24,8 @@ export const DEFAULT_DLP_SEED: SeedPolicy[] = [
   { id: "seed_l1_mnemonic", name: "助记词外泄锁定", level: "LEVEL_1_LOCK_CHAT", ruleType: "SENSITIVE_TYPE", priority: 95, conditions: { sensitive_types: ["MNEMONIC"] }, actions: ["lock_chat", "require_admin_unlock", "backend_alert"], scanDirection: "all" },
   { id: "seed_l2_phone", name: "手机号替换发送", level: "LEVEL_2_REPLACE_AND_ALERT", ruleType: "SENSITIVE_TYPE", priority: 60, conditions: { sensitive_types: ["PHONE"] }, actions: ["replace_with_placeholder", "block_send", "backend_alert"], placeholder: "🔒", scanDirection: "outgoing" },
   { id: "seed_l2_email", name: "邮箱替换发送", level: "LEVEL_2_REPLACE_AND_ALERT", ruleType: "SENSITIVE_TYPE", priority: 60, conditions: { sensitive_types: ["EMAIL"] }, actions: ["replace_with_placeholder", "block_send", "backend_alert"], placeholder: "🔒", scanDirection: "outgoing" },
-  { id: "seed_l3_keywords", name: "观察关键词报警", level: "LEVEL_3_ALERT_ONLY", ruleType: "KEYWORD", priority: 20, conditions: { keywords: ["充值", "钱包", "私下联系"] }, actions: ["alert_only", "backend_alert"], scanDirection: "all" }
+  { id: "seed_l3_keywords", name: "观察关键词报警", level: "LEVEL_3_ALERT_ONLY", ruleType: "KEYWORD", priority: 20, conditions: { keywords: ["充值", "钱包", "私下联系"] }, actions: ["alert_only", "backend_alert"], scanDirection: "all" },
+  { id: "seed_l3_delete_has_digit", name: "违规删除", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 25, conditions: {}, actions: ["block_delete", "backend_alert"], scanDirection: "all" }
 ];
 
 export async function seedDlpPolicies(prisma: PrismaClient, tenantId: string): Promise<void> {
