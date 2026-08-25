@@ -134,6 +134,98 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     };
   });
 
+  it("collapses long inbound originals while keeping translated text fully visible", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const target = collected.targets.find((row) => row.redacted_text.includes("第一段：打包功能验证"));
+    expect(target).toBeTruthy();
+
+    run(buildApplyTranslationResultsInjection([{
+      trace_id: target!.trace_id,
+      ok: true,
+      translated_text: "Translation stays expanded in full.",
+      provider: "google",
+      retry_count: 0,
+      fallback_used: false
+    }]));
+
+    const body = document.querySelector('[data-id="true_test@c.us_MSG10"] .copyable-text') as HTMLElement;
+    const collapseBody = body.querySelector("[data-hx-original-collapse-body]") as HTMLElement | null;
+    const expandBtn = body.querySelector("[data-hx-original-expand-button]") as HTMLButtonElement | null;
+    const reasonBtn = body.querySelector("[data-hx-original-collapse-reason-button]") as HTMLButtonElement | null;
+    expect(collapseBody).toBeTruthy();
+    expect(expandBtn?.textContent).toBe("展开原文");
+    expect(reasonBtn?.textContent).toBe("折叠原因");
+    expect(expandBtn?.style.color).toMatch(/^(#2563eb|#93c5fd|rgb\(37,\s*99,\s*235\)|rgb\(147,\s*197,\s*253\))$/i);
+    expect(expandBtn?.style.textDecoration).toContain("underline");
+    expect(body.querySelector("[data-hx-translated]")?.textContent).toBe("Translation stays expanded in full.");
+
+    reasonBtn?.click();
+    expect(body.querySelector("[data-hx-original-collapse-reason]")?.textContent).toMatch(/超过两句/);
+
+    expandBtn?.click();
+    expect(body.querySelector("[data-hx-original-collapse-body]")).toBeNull();
+    expect(body.querySelector("[data-hx-original-expand-button]")).toBeNull();
+    expect(document.querySelector('[data-id="true_test@c.us_MSG10"]')?.getAttribute("data-hx-original-expanded")).toBe("1");
+  });
+
+  it("expands WhatsApp native Read more before collecting long text", () => {
+    const bubble = document.querySelector('[data-id="true_test@c.us_MSG10"]') as HTMLElement;
+    const copyable = bubble.querySelector(".copyable-text") as HTMLElement;
+    const native = document.createElement("span");
+    native.setAttribute("role", "button");
+    native.textContent = "Read more";
+    let clicked = 0;
+    native.addEventListener("click", () => {
+      clicked += 1;
+      native.remove();
+      const extra = document.createElement("span");
+      extra.className = "selectable-text";
+      extra.setAttribute("dir", "ltr");
+      extra.textContent = "第四段：展开后的完整内容";
+      copyable.appendChild(extra);
+    });
+    copyable.appendChild(native);
+
+    const first = run<{ targets: TranslationTarget[]; skipped: number }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    expect(clicked).toBe(1);
+    expect(first.targets.some((row) => row.redacted_text.includes("第四段：展开后的完整内容"))).toBe(false);
+
+    const second = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const longTarget = second.targets.find((row) => row.redacted_text.includes("第四段：展开后的完整内容"));
+    expect(longTarget).toBeTruthy();
+  });
+
+  it("does not collapse same-language or short originals", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("en", "auto", 20));
+    const longTarget = collected.targets.find((row) => row.redacted_text.includes("第一段：打包功能验证"));
+    const shortTarget = collected.targets.find((row) => row.redacted_text.includes("Hello, test message one"));
+    expect(longTarget).toBeTruthy();
+    expect(shortTarget).toBeTruthy();
+
+    run(buildApplyTranslationResultsInjection([
+      {
+        trace_id: longTarget!.trace_id,
+        ok: true,
+        translated_text: "Same language placeholder",
+        provider: "google",
+        retry_count: 0,
+        fallback_used: false,
+        skipped_same_language: true
+      },
+      {
+        trace_id: shortTarget!.trace_id,
+        ok: true,
+        translated_text: "Short translation",
+        provider: "google",
+        retry_count: 0,
+        fallback_used: false
+      }
+    ]));
+
+    expect(document.querySelector('[data-id="true_test@c.us_MSG10"] [data-hx-original-expand-button]')).toBeNull();
+    expect(document.querySelector('[data-id="true_test@c.us_MSG1"] [data-hx-original-expand-button]')).toBeNull();
+  });
+
   it("does not keep forcing scroll-to-bottom while the operator reads history", () => {
     const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 2));
     const messagePanel = document.querySelector('[data-testid="conversation-panel-messages"]') as HTMLElement;

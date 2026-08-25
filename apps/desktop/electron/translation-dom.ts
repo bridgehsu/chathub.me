@@ -211,6 +211,256 @@ function createRetranslateIconButton(bubble: HTMLElement, onClick: () => void): 
   return retry;
 }
 
+function countMessageSentences(text: string): number {
+  const raw = String(text || "").replace(/\r/g, "\n");
+  if (!raw.trim()) return 0;
+  const paragraphs = raw
+    .split(/\n+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let count = 0;
+  for (const part of paragraphs) {
+    const pieces = part.match(/[^。！？；.!?\n]+(?:[。！？；.!?]+|$)|…+/g) || [];
+    const valid = pieces
+      .map((piece) => piece.trim())
+      .filter(Boolean);
+    count += valid.length;
+  }
+  return count;
+}
+
+function shouldCollapseOriginal(input: {
+  sameLanguage: boolean;
+  sentenceCount: number;
+  hasTranslation: boolean;
+}): boolean {
+  return !input.sameLanguage && input.hasTranslation && input.sentenceCount > 2;
+}
+
+/** WhatsApp 长文自带「阅读更多 / Read more」控件 */
+function isWaNativeReadMoreControl(el: Element | null): boolean {
+  if (!el) return false;
+  try {
+    if (el.closest("[data-hx-ui],[data-hx-original-expand-button],[data-hx-original-collapse-reason-button]")) return false;
+    const aria = (el.getAttribute("aria-label") || "").trim();
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    const sample = (aria || text).slice(0, 48);
+    if (!sample) return false;
+    if (/^(Read less|Show less|收起|查看更少)$/i.test(sample)) return false;
+    return /^(Read more|See more|阅读更多|查看更多|続きを読む|Mehr lesen)$/i.test(sample)
+      || (/read more|see more|阅读更多|查看更多/i.test(sample) && sample.length <= 32);
+  } catch {
+    return false;
+  }
+}
+
+function findWaNativeReadMoreButton(scope: Element | null): HTMLElement | null {
+  if (!scope) return null;
+  const candidates = Array.from(
+    scope.querySelectorAll(
+      '[data-testid="read-more"], [data-testid*="read-more" i], span[role="button"], div[role="button"], button, a'
+    )
+  ) as HTMLElement[];
+  for (const el of candidates) {
+    if (!isWaNativeReadMoreControl(el)) continue;
+    // 优先点可点击根节点
+    const clickable = (el.closest("button,[role='button'],a") as HTMLElement | null) || el;
+    if (isWaNativeReadMoreControl(clickable) || clickable.contains(el)) return clickable;
+  }
+  return null;
+}
+
+/** 展开 WA 原生长文折叠；返回是否点到了控件 */
+function expandWaNativeReadMore(scope: Element | null, maxClicks = 3): boolean {
+  if (!scope) return false;
+  let clicked = false;
+  for (let i = 0; i < maxClicks; i++) {
+    const btn = findWaNativeReadMoreButton(scope);
+    if (!btn) break;
+    try {
+      btn.click();
+      clicked = true;
+    } catch {
+      break;
+    }
+  }
+  return clicked;
+}
+
+function restoreOriginalCollapseDom(container: Element): void {
+  const children = Array.from(container.children) as HTMLElement[];
+  for (const child of children) {
+    if (child.hasAttribute("data-hx-original-collapse-body")) {
+      while (child.firstChild) container.insertBefore(child.firstChild, child);
+      child.remove();
+      continue;
+    }
+    if (
+      child.hasAttribute("data-hx-original-expand-button") ||
+      child.hasAttribute("data-hx-original-collapse-fade") ||
+      child.hasAttribute("data-hx-original-collapse-actions") ||
+      child.hasAttribute("data-hx-original-collapse-reason")
+    ) {
+      child.remove();
+    }
+  }
+  if (container instanceof HTMLElement) {
+    container.removeAttribute("data-hx-original-collapsible");
+    container.removeAttribute("data-hx-original-collapsed");
+  }
+}
+
+function originalExpandLinkColor(host?: Element | null): string {
+  return hxThemePalette(host).dark ? "#93c5fd" : "#2563eb";
+}
+
+function styleOriginalExpandLink(btn: HTMLElement, host?: Element | null): void {
+  btn.style.border = "0";
+  btn.style.background = "transparent";
+  btn.style.padding = "2px 0";
+  btn.style.margin = "0";
+  btn.style.cursor = "pointer";
+  btn.style.font = "600 12px/1.35 system-ui, -apple-system, sans-serif";
+  btn.style.color = originalExpandLinkColor(host || btn);
+  btn.style.textDecoration = "underline";
+  btn.style.textUnderlineOffset = "3px";
+  btn.style.textDecorationThickness = "1.5px";
+}
+
+function createOriginalExpandButton(host: HTMLElement, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "展开原文";
+  btn.setAttribute("data-hx-original-expand-button", "");
+  btn.setAttribute("data-hx-ui", "1");
+  styleOriginalExpandLink(btn, host);
+  btn.addEventListener("click", (ev) => {
+    try {
+      ev.preventDefault();
+      ev.stopPropagation();
+    } catch {
+      /* */
+    }
+    onClick();
+  });
+  return btn;
+}
+
+function createOriginalCollapseReasonButton(host: HTMLElement, reasonHost: HTMLElement): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "折叠原因";
+  btn.setAttribute("data-hx-original-collapse-reason-button", "");
+  btn.setAttribute("data-hx-ui", "1");
+  btn.setAttribute("title", "查看为何折叠原文");
+  styleOriginalExpandLink(btn, host);
+  btn.style.fontWeight = "500";
+  btn.style.opacity = "0.92";
+  btn.addEventListener("click", (ev) => {
+    try {
+      ev.preventDefault();
+      ev.stopPropagation();
+    } catch {
+      /* */
+    }
+    let tip = reasonHost.querySelector("[data-hx-original-collapse-reason]") as HTMLElement | null;
+    if (tip) {
+      tip.remove();
+      return;
+    }
+    tip = document.createElement("div");
+    tip.setAttribute("data-hx-original-collapse-reason", "");
+    tip.setAttribute("data-hx-ui", "1");
+    tip.textContent = "原文与译文不同语，且原文超过两句，已自动折叠原文；译文保持完整显示。点击「展开原文」可一次展开全部原文（含 WhatsApp 自带长文折叠）。";
+    tip.style.display = "block";
+    tip.style.marginTop = "4px";
+    tip.style.font = "12px/1.45 system-ui, -apple-system, sans-serif";
+    tip.style.color = hxThemePalette(host).muted;
+    tip.style.whiteSpace = "normal";
+    reasonHost.appendChild(tip);
+  });
+  return btn;
+}
+
+function applyCollapsedOriginalUi(
+  bubble: HTMLElement,
+  container: HTMLElement,
+  originalText: string,
+  sameLanguage: boolean,
+  hasTranslation: boolean
+): void {
+  restoreOriginalCollapseDom(container);
+  if (bubble.querySelector('[data-testid="quoted-message"]')) return;
+  const sentenceCount = countMessageSentences(originalText);
+  const collapsible = shouldCollapseOriginal({ sameLanguage, sentenceCount, hasTranslation });
+  if (!collapsible) {
+    bubble.removeAttribute("data-hx-original-expanded");
+    return;
+  }
+  container.setAttribute("data-hx-original-collapsible", "1");
+  if (bubble.getAttribute("data-hx-original-expanded") === "1") {
+    // 已展开我们的折叠时，仍补一次 WA 原生展开，避免残留「阅读更多」
+    expandWaNativeReadMore(bubble);
+    return;
+  }
+  const originalNodes = Array.from(container.childNodes);
+  if (!originalNodes.length) return;
+  const body = document.createElement("div");
+  body.setAttribute("data-hx-original-collapse-body", "");
+  body.style.display = "block";
+  body.style.position = "relative";
+  body.style.overflow = "hidden";
+  body.style.maxHeight = "3.2em";
+  body.style.whiteSpace = "normal";
+  body.style.pointerEvents = "auto";
+  for (const node of originalNodes) body.appendChild(node);
+  const fade = document.createElement("span");
+  fade.setAttribute("data-hx-original-collapse-fade", "");
+  fade.setAttribute("data-hx-ui", "1");
+  fade.style.position = "absolute";
+  fade.style.left = "0";
+  fade.style.right = "0";
+  fade.style.bottom = "0";
+  fade.style.height = "1.4em";
+  fade.style.pointerEvents = "none";
+  fade.style.background = "linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0.92))";
+  if (hxThemePalette(bubble).dark) {
+    fade.style.background = "linear-gradient(to bottom, rgba(15,23,42,0), rgba(15,23,42,0.96))";
+  }
+  body.appendChild(fade);
+  container.appendChild(body);
+  const actions = document.createElement("div");
+  actions.setAttribute("data-hx-original-collapse-actions", "");
+  actions.setAttribute("data-hx-ui", "1");
+  actions.style.display = "flex";
+  actions.style.flexWrap = "wrap";
+  actions.style.alignItems = "center";
+  actions.style.gap = "12px";
+  actions.style.marginTop = "4px";
+  actions.appendChild(
+    createOriginalExpandButton(bubble, () => {
+      bubble.setAttribute("data-hx-original-expanded", "1");
+      restoreOriginalCollapseDom(container);
+      expandWaNativeReadMore(bubble);
+      // WA 原生展开可能异步刷新 DOM；短延迟再点一次兜底
+      try {
+        setTimeout(() => {
+          try {
+            expandWaNativeReadMore(bubble);
+          } catch {
+            /* */
+          }
+        }, 80);
+      } catch {
+        /* */
+      }
+    })
+  );
+  actions.appendChild(createOriginalCollapseReasonButton(bubble, actions));
+  container.appendChild(actions);
+  container.setAttribute("data-hx-original-collapsed", "1");
+}
+
 function isEmojiOnlyText(value: string): boolean {
   const compact = value.replace(/\s+/g, "");
   if (!compact) return false;
@@ -977,6 +1227,14 @@ function targetDriver(opts: { targetLang: string; sourceLang?: string; limit: nu
     const hasMediaButton = ensureMediaTranslationButton(bubble);
     if (manualRetryRequested) {
       bubble.querySelectorAll("[data-hx-translation-divider],[data-hx-translated],[data-hx-translation-failure],[data-hx-translation-controls],[data-hx-language-low-confidence],[data-hx-quote-translation-slot]").forEach((n) => n.remove());
+      bubble.removeAttribute("data-hx-wa-expand-pass");
+      bubble.removeAttribute("data-hx-original-expanded");
+    }
+    // WhatsApp 长文自带「阅读更多」：先展开再采集，避免首译只拿到截断正文
+    if (expandWaNativeReadMore(bubble) && bubble.getAttribute("data-hx-wa-expand-pass") !== "1") {
+      bubble.setAttribute("data-hx-wa-expand-pass", "1");
+      out.skipped++;
+      continue;
     }
     const quoteSelectors = '[data-testid="quoted-message"],[data-testid="quoted-mention"],.quoted-mention,[aria-label*="Quoted"],[aria-label*="引用"]';
     const primaryQuoteSelector = '[data-testid="quoted-message"],[data-testid="quoted-mention"],.quoted-mention';
@@ -1128,6 +1386,7 @@ function targetDriver(opts: { targetLang: string; sourceLang?: string; limit: nu
 }
 
 function removeExistingTranslation(container: Element): void {
+  restoreOriginalCollapseDom(container);
   // 只清当前挂载点的直接译文子节点；引用 slot 由引用 segment 管理，清正文时不得删掉
   Array.from(container.children).forEach((node) => {
     const el = node as HTMLElement;
@@ -1328,6 +1587,16 @@ function applyDriver(results: TranslationApplyResult[]) {
       }
       continue;
     }
+    applyCollapsedOriginalUi(
+      bubble,
+      container,
+      Array.from(container.childNodes)
+        .map((node) => (node.textContent || ""))
+        .join("\n")
+        .trim(),
+      !!result.skipped_same_language,
+      !!(result.ok && result.translated_text)
+    );
     // 译文/提示与刷新图标同一行：文案在左，图标在右
     const row = document.createElement("span");
     row.setAttribute("data-hx-translation-controls", "");
@@ -1375,6 +1644,8 @@ function restoreDriver() {
     bubble.removeAttribute("data-hx-provider-status");
     bubble.removeAttribute("data-hx-retranslate-requested");
     bubble.removeAttribute("data-hx-blocked-terms");
+    bubble.removeAttribute("data-hx-wa-expand-pass");
+    bubble.removeAttribute("data-hx-original-expanded");
     restored++;
   });
   return { restored, no_chat_text_logged: true, no_dom_html_logged: true };
@@ -2861,6 +3132,9 @@ export const buildCollectTranslationTargetsInjection = (targetLang: string, sour
   + ";var relativeLuminance=" + relativeLuminance.toString()
   + ";var isDarkSurface=" + isDarkSurface.toString()
   + ";var hxThemePalette=" + hxThemePalette.toString()
+  + ";var isWaNativeReadMoreControl=" + isWaNativeReadMoreControl.toString()
+  + ";var findWaNativeReadMoreButton=" + findWaNativeReadMoreButton.toString()
+  + ";var expandWaNativeReadMore=" + expandWaNativeReadMore.toString()
   + ";var styleTranslationControlsRow=" + styleTranslationControlsRow.toString()
   + ";var styleTranslationActionButton=" + styleTranslationActionButton.toString()
   + ";var mediaMessageIdKeys=" + mediaMessageIdKeys.toString()
@@ -2888,6 +3162,17 @@ export const buildApplyTranslationResultsInjection = (results: TranslationApplyR
   + ";var RETRANSLATE_ICON_SVG=" + JSON.stringify(RETRANSLATE_ICON_SVG)
   + ";var styleRetranslateIconButton=" + styleRetranslateIconButton.toString()
   + ";var createRetranslateIconButton=" + createRetranslateIconButton.toString()
+  + ";var countMessageSentences=" + countMessageSentences.toString()
+  + ";var shouldCollapseOriginal=" + shouldCollapseOriginal.toString()
+  + ";var isWaNativeReadMoreControl=" + isWaNativeReadMoreControl.toString()
+  + ";var findWaNativeReadMoreButton=" + findWaNativeReadMoreButton.toString()
+  + ";var expandWaNativeReadMore=" + expandWaNativeReadMore.toString()
+  + ";var restoreOriginalCollapseDom=" + restoreOriginalCollapseDom.toString()
+  + ";var originalExpandLinkColor=" + originalExpandLinkColor.toString()
+  + ";var styleOriginalExpandLink=" + styleOriginalExpandLink.toString()
+  + ";var createOriginalExpandButton=" + createOriginalExpandButton.toString()
+  + ";var createOriginalCollapseReasonButton=" + createOriginalCollapseReasonButton.toString()
+  + ";var applyCollapsedOriginalUi=" + applyCollapsedOriginalUi.toString()
   + ";var removeExistingTranslation=" + removeExistingTranslation.toString()
   + ";var appendTranslationDivider=" + appendTranslationDivider.toString()
   + ";var isUserReadingHistory=" + isUserReadingHistory.toString()
@@ -2899,7 +3184,7 @@ export const buildConfigureBlockedTermsInjection = (terms: BlockedTermPatternInj
   + ";return configureBlockedTermsDriver(" + JSON.stringify({ terms }) + ");})()";
 
 export const buildRestoreTranslationInjection = (): string =>
-  "(function(){var removeExistingTranslation=" + removeExistingTranslation.toString() + ";return (" + restoreDriver.toString() + ")();})()";
+  "(function(){var restoreOriginalCollapseDom=" + restoreOriginalCollapseDom.toString() + ";var removeExistingTranslation=" + removeExistingTranslation.toString() + ";return (" + restoreDriver.toString() + ")();})()";
 
 export const buildTranslationDomStatusInjection = (): string =>
   "(" + statusDriver.toString() + ")()";
