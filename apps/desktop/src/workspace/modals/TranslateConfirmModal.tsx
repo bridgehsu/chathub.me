@@ -37,7 +37,7 @@ export interface TranslateConfirmModalProps {
 
 /**
  * 发送翻译预览：先展示原文，再展示译文。
- * 发送语 ↔ 源语可反复互译；仅发送语可发送。原文只读，其后文本可改后再译下一跳。
+ * 发送语 ↔ 源语可反复互译；仅发送语可发送。三个框（含原文）均可编辑后再译下一跳。
  */
 export function TranslateConfirmModal({
   open,
@@ -270,7 +270,11 @@ export function TranslateConfirmModal({
       await new Promise((r) => setTimeout(r, 180));
       const sender =
         platform === "telegram" ? window.hx?.tg?.sendTranslatedText : window.hx?.wa?.sendTranslatedText;
-      const res = await sender?.({ text, original_text: original.trim() || undefined });
+      const editedOriginal = resolveConfirmSendText({
+        textareaValue: textareaRefs.current[0]?.value,
+        hopText: hopsRef.current[0]?.text || original
+      }).trim();
+      const res = await sender?.({ text, original_text: editedOriginal || undefined });
       if (!res || (res as { ok?: boolean }).ok === false) {
         const failed = res as { error?: string; reason?: string } | undefined;
         setBannerError(failed?.error || failed?.reason || "发送失败");
@@ -323,7 +327,6 @@ export function TranslateConfirmModal({
           {hops.map((hop, index) => {
             const nextRole = oppositeChainRole(hop.role);
             const nextLang = langForChainRole(nextRole, resolvedSourceLang() || langs.source_lang, sendLang);
-            const canEdit = index > 0;
             const canSend = hop.role === "send" && !hop.blocked && !!hop.text.trim();
             return (
               <div key={hop.id}>
@@ -346,7 +349,7 @@ export function TranslateConfirmModal({
                       </span>
                     </IconButton>
                     <div className="hx-translate-hop__title">
-                      {hopLabel(hop.role)}
+                      {index === 0 ? "原文" : hopLabel(hop.role)}
                       <span className="hx-lang-pill">
                         {displayLang(hop.lang || (hop.role === "send" ? sendLang : langs.source_lang))}
                       </span>
@@ -370,24 +373,20 @@ export function TranslateConfirmModal({
                     </div>
                   ) : (
                     <div className="hx-translate-hop__body">
-                      {canEdit ? (
-                        <div
-                          ref={(el) => {
-                            textareaRefs.current[index] = el?.querySelector("textarea") ?? null;
-                          }}
-                        >
-                          <Textarea
-                            value={hop.text}
-                            disabled={hop.loading || sending}
-                            onChange={(e) => updateHopText(index, e.target.value)}
-                            onInput={(e) => updateHopText(index, e.currentTarget.value)}
-                            onCompositionEnd={(e) => updateHopText(index, e.currentTarget.value)}
-                            rows={3}
-                          />
-                        </div>
-                      ) : (
-                        <div className="hx-translate-hop__readonly">{hop.text.trim() || "（无内容）"}</div>
-                      )}
+                      <div
+                        ref={(el) => {
+                          textareaRefs.current[index] = el?.querySelector("textarea") ?? null;
+                        }}
+                      >
+                        <Textarea
+                          value={hop.text}
+                          disabled={hop.loading || sending}
+                          onChange={(e) => updateHopText(index, e.target.value)}
+                          onInput={(e) => updateHopText(index, e.currentTarget.value)}
+                          onCompositionEnd={(e) => updateHopText(index, e.currentTarget.value)}
+                          rows={3}
+                        />
+                      </div>
                       {hop.error ? <Alert tone="danger">{hop.error}</Alert> : null}
                       {!hop.error && hop.qualityWarning ? <Alert tone="warning">{hop.qualityWarning}</Alert> : null}
                       <div className="hx-translate-hop__actions">
@@ -411,7 +410,7 @@ export function TranslateConfirmModal({
           })}
         </div>
         <SafetyNotice>
-          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。任意「发送语」均可发送；命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
+          原文、发送语、回译框均可编辑；改完后点翻译，下一跳会更新。任意「发送语」均可发送；命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
         </SafetyNotice>
       </div>
     </Modal>
