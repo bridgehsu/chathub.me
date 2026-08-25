@@ -1656,6 +1656,10 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     source: alertSource,
     platform:
       ev.platform === "telegram" || ev.platform === "whatsapp" ? ev.platform : "whatsapp",
+    account_env_id:
+      typeof ev.account_env_id === "string" && ev.account_env_id.trim() && ev.account_env_id !== "unknown"
+        ? ev.account_env_id.trim()
+        : undefined,
     conversation_fingerprint_hash: typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash : undefined,
     rule_ids: ruleIds,
     action_taken: policyAction || actionType || "alert_only",
@@ -1670,7 +1674,13 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     sensitive_types: sensitiveTypes,
     counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => typeof v === "number")),
     reason_code: typeof ev.reason_code === "string" ? ev.reason_code : undefined,
-    trigger_text: triggerText
+    trigger_text: triggerText,
+    pending_exclusion_message_ids: Array.isArray(ev.pending_exclusion_message_ids)
+      ? ev.pending_exclusion_message_ids
+          .filter((x): x is string => typeof x === "string" && !!String(x).trim())
+          .map((x) => String(x).trim())
+          .slice(0, 200)
+      : undefined
   };
   try {
     const res = await fetch(`${backendBaseUrl()}/dlp/alerts`, {
@@ -2179,13 +2189,23 @@ async function captureExclusionsAtLock(
     (typeof s.conversation_fingerprint_hash === "string" && s.conversation_fingerprint_hash.trim()) ||
     (typeof s.conversation_key === "string" && s.conversation_key.trim()) ||
     "__account_scope__";
-  if (!ids.length || !envId || envId === "unknown") {
+  if (!ids.length) {
     diagLog("dlp_lock_exclusion_snapshot_empty", {
       platform,
-      id_count: ids.length,
+      id_count: 0,
       has_env: !!envId && envId !== "unknown",
       outgoing_rows: typeof s.outgoing_rows === "number" ? s.outgoing_rows : 0,
       digit_bubbles: typeof s.digit_bubbles === "number" ? s.digit_bubbles : 0,
+      no_chat_text_logged: true
+    });
+    return;
+  }
+  if (!envId || envId === "unknown") {
+    diagLog("dlp_lock_exclusion_snapshot_empty", {
+      platform,
+      id_count: ids.length,
+      has_env: false,
+      reason: "missing_account_env_id",
       no_chat_text_logged: true
     });
     return;
@@ -2197,38 +2217,11 @@ async function captureExclusionsAtLock(
     excluded_message_ids: ids,
     captured_at: Date.now()
   });
-  // 仅写入 pending；正式豁免缓存/后端要等 Admin 解锁时再落库。
   diagLog("dlp_lock_exclusion_snapshot_saved", {
     platform,
     id_count: ids.length,
     no_chat_text_logged: true
   });
-}
-
-function mergeSnapWithPendingLockExclusions(
-  liveSnap: unknown,
-  platform: "whatsapp" | "telegram"
-): Record<string, unknown> {
-  const pending = loadPendingLockExclusions(platform);
-  const live = liveSnap && typeof liveSnap === "object" ? (liveSnap as Record<string, unknown>) : {};
-  const liveIds = collectExclusionIds(live);
-  const pendingIds = pending?.excluded_message_ids || [];
-  const ids = mergeRecentExclusionIdLists(pendingIds, liveIds);
-  return {
-    ...live,
-    unlocked: true,
-    platform,
-    excluded_message_ids: ids,
-    account_env_id:
-      resolveRecentExclusionAccountEnvId(live.account_env_id, pending?.account_env_id || null) ||
-      (platform === "whatsapp" ? currentWaAccountEnvId : getCurrentTgAccountEnvId()) ||
-      "",
-    conversation_fingerprint_hash:
-      (typeof live.conversation_fingerprint_hash === "string" && live.conversation_fingerprint_hash.trim()) ||
-      (typeof live.conversation_key === "string" && live.conversation_key.trim()) ||
-      pending?.conversation_fingerprint_hash ||
-      "__account_scope__"
-  };
 }
 
 function exclusionCacheScopeKey(platform: string, accountEnvId: string): string {
@@ -2281,25 +2274,6 @@ function rememberLocalRecentExclusions(
     fs.writeFileSync(file, JSON.stringify({ version: 1, scopes }, null, 0), "utf8");
   } catch (e) {
     diagLog("recent_exclusion_cache_write_error", { error: String(e), no_chat_text_logged: true });
-  }
-}
-
-function loadLocalRecentExclusions(platform: "whatsapp" | "telegram", accountEnvId: string): string[] {
-  const envId = String(accountEnvId || "").trim();
-  if (!envId) return [];
-  try {
-    const file = recentExclusionCachePath();
-    if (!fs.existsSync(file)) return [];
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
-      scopes?: Record<string, { message_ids?: string[] }>;
-    };
-    const row = raw?.scopes?.[exclusionCacheScopeKey(platform, envId)];
-    if (!row || !Array.isArray(row.message_ids)) return [];
-    return row.message_ids
-      .filter((x): x is string => typeof x === "string" && !!x.trim())
-      .slice(-MAX_LOCAL_RECENT_EXCLUSIONS);
-  } catch {
-    return [];
   }
 }
 
@@ -2574,6 +2548,73 @@ async function syncRecentExclusionsFromUnlockResult(
   });
 }
 
+async function postBackendDlpLockFromRecentSendCheck(
+  check: Record<string, unknown> | null | undefined,
+  platform: "whatsapp" | "telegram",
+  snapFallback?: () => Promise<unknown>
+): Promise<void> {
+  if (!check || check.locked !== true) return;
+  let pendingIds = Array.isArray(check.pending_exclusion_message_ids)
+    ? check.pending_exclusion_message_ids
+        .filter((x): x is string => typeof x === "string" && !!String(x).trim())
+        .map((x) => String(x).trim())
+    : [];
+  let accountEnvId =
+    typeof check.account_env_id === "string" && check.account_env_id !== "unknown"
+      ? check.account_env_id.trim()
+      : "";
+  let convHash =
+    typeof check.conversation_fingerprint_hash === "string"
+      ? check.conversation_fingerprint_hash.trim()
+      : "";
+  if ((!pendingIds.length || !accountEnvId) && snapFallback) {
+    try {
+      const snap = await snapFallback();
+      if (!pendingIds.length) pendingIds = collectExclusionIds(snap);
+      const s = snap && typeof snap === "object" ? (snap as Record<string, unknown>) : {};
+      if (!accountEnvId) {
+        accountEnvId = resolveRecentExclusionAccountEnvId(
+          s.account_env_id,
+          platform === "telegram" ? getCurrentTgAccountEnvId() : currentWaAccountEnvId
+        );
+      }
+      if (!convHash) {
+        convHash =
+          (typeof s.conversation_fingerprint_hash === "string" && s.conversation_fingerprint_hash.trim()) ||
+          (typeof s.conversation_key === "string" && s.conversation_key.trim()) ||
+          "";
+      }
+      if (pendingIds.length && accountEnvId && accountEnvId !== "unknown") {
+        await captureExclusionsAtLock(platform, snap, accountEnvId);
+      }
+    } catch (e) {
+      diagLog("dlp_lock_send_check_snapshot_error", {
+        error: String(e).slice(0, 120),
+        platform,
+        no_chat_text_logged: true
+      });
+    }
+  }
+  noteLocalSessionLockStarted("lock_event");
+  await postBackendDlpLock({
+    action_type: "RECENT_MESSAGE_DLP_LOCKED",
+    platform,
+    account_env_id: accountEnvId || undefined,
+    conversation_fingerprint_hash: convHash || undefined,
+    pending_exclusion_message_ids: pendingIds,
+    policy_rule_ids: Array.isArray(check.matched_policy_ids)
+      ? check.matched_policy_ids.filter((x): x is string => typeof x === "string")
+      : [],
+    policy_levels: ["LEVEL_1_LOCK_CHAT"],
+    policy_action: "lock_chat",
+    reason_code: typeof check.reason_code === "string" ? check.reason_code : "recent10_send_blocked",
+    risk_hash: typeof check.risk_hash === "string" ? check.risk_hash : undefined,
+    policy_counts:
+      typeof check.digit_unit_count === "number" ? { digit_unit_count: check.digit_unit_count } : {},
+    sensitive_types: ["NUMERIC_SEQUENCE"]
+  });
+}
+
 async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean> {
   const token = await backendPolicyAccessToken();
   if (!token) return false;
@@ -2600,7 +2641,13 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
         .filter((x): x is string => typeof x === "string" && !!String(x).trim())
         .map((x) => String(x).trim())
     : [];
+  if (!pendingIds.length && Array.isArray(ev.excluded_message_ids)) {
+    pendingIds = ev.excluded_message_ids
+      .filter((x): x is string => typeof x === "string" && !!String(x).trim())
+      .map((x) => String(x).trim());
+  }
   let accountEnvId = typeof ev.account_env_id === "string" ? ev.account_env_id.trim() : "";
+  if (accountEnvId === "unknown") accountEnvId = "";
   let convHash =
     typeof ev.conversation_fingerprint_hash === "string" ? ev.conversation_fingerprint_hash.trim() : "";
   if (!pendingIds.length || !accountEnvId || !convHash) {
@@ -2638,8 +2685,10 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
   if (pendingIds.length) {
     payload.pending_exclusion_message_ids = Array.from(new Set(pendingIds)).slice(0, 200);
   }
+  const hasPending = pendingIds.length > 0;
   const active = await fetchDlpActiveLocks(true);
-  if (shouldSuppressBackendDlpLock(active)) {
+  // 已有后台锁时：若本事件带 pending ids，仍允许 POST 以补写豁免 id（alert L1 可能先建了空 pending 锁）。
+  if (shouldSuppressBackendDlpLock(active) && !hasPending) {
     diagLog("backend_dlp_lock_post_suppressed", { reason: "backend_already_locked" });
     return false;
   }
@@ -2648,7 +2697,7 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
     diagLog("backend_dlp_lock_post_suppressed", { reason: "local_not_locked" });
     return false;
   }
-  if (sessionLockBackendPosted) {
+  if (sessionLockBackendPosted && !hasPending) {
     diagLog("backend_dlp_lock_post_suppressed", { reason: "already_posted_this_incident" });
     return false;
   }
@@ -2666,10 +2715,14 @@ async function postBackendDlpLock(ev: Record<string, unknown>): Promise<boolean>
     diagLog("backend_dlp_lock_posted", {
       lock_source: lockSource,
       pending_exclusion_count: pendingIds.length,
+      pending_update: shouldSuppressBackendDlpLock(active) || sessionLockBackendPosted,
       no_chat_text_logged: true
     });
     sessionLockBackendPosted = true;
     noteLocalSessionLockStarted("lock_event");
+    if (hasPending && accountEnvId) {
+      clearPendingLockExclusions(platform, accountEnvId);
+    }
     return true;
   } catch (e) {
     diagLog("backend_dlp_lock_post_error", { error: String(e) });
@@ -7503,11 +7556,19 @@ function registerIpc(): void {
           try {
             const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, translatedText);
             if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+              if (recentCheck.locked === true) {
+                await postBackendDlpLockFromRecentSendCheck(recentCheck, "whatsapp", () =>
+                  execWA(buildRecentDlpSnapshotExclusionsInjection())
+                );
+              }
               void drainRecentDlp();
               diagLog("translation_outbound_recent10_blocked", {
                 via: "auto_drain",
                 locked: !!recentCheck.locked,
                 reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+                pending_exclusion_count: Array.isArray(recentCheck.pending_exclusion_message_ids)
+                  ? recentCheck.pending_exclusion_message_ids.length
+                  : 0,
                 no_chat_text_logged: true
               });
               await execWA(buildOutboundTranslationFailedInjection(requestHash, "recent10_send_blocked"));
@@ -7654,15 +7715,34 @@ function registerIpc(): void {
         for (const ev of events) {
           const actionType = String(ev.action_type ?? "");
           const hasRules = Array.isArray(ev.policy_rule_ids) && ev.policy_rule_ids.length > 0;
+          let evOut: Record<string, unknown> = ev;
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
-            await postBackendDlpLock(ev);
+            const pending = loadPendingLockExclusions("whatsapp");
+            const fromEv = collectExclusionIds(ev);
+            const pendingIds = fromEv.length
+              ? fromEv
+              : pending?.excluded_message_ids || [];
+            if (pendingIds.length) {
+              evOut = {
+                ...ev,
+                pending_exclusion_message_ids: pendingIds,
+                account_env_id:
+                  resolveRecentExclusionAccountEnvId(ev.account_env_id, pending?.account_env_id || currentWaAccountEnvId) ||
+                  ev.account_env_id,
+                conversation_fingerprint_hash:
+                  (typeof ev.conversation_fingerprint_hash === "string" && ev.conversation_fingerprint_hash.trim()) ||
+                  pending?.conversation_fingerprint_hash ||
+                  ev.conversation_fingerprint_hash
+              };
+            }
+            await postBackendDlpLock(evOut);
           }
           let backendSynced = false;
           if (hasRules) {
-            backendSynced = await postBackendDlpAlert(ev);
+            backendSynced = await postBackendDlpAlert(evOut);
           }
-          const auditEvent = stripTriggerTextForLocalStore(ev);
+          const auditEvent = stripTriggerTextForLocalStore(evOut);
           const auditStatus = await auditSafetyRawEvent(auditEvent, "recent_message_dlp");
           queued.push({ ...auditEvent, backend_synced: backendSynced, audit_sync_status: auditStatus });
         }
@@ -8160,10 +8240,18 @@ function registerIpc(): void {
       try {
         const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, text);
         if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+          if (recentCheck.locked === true) {
+            await postBackendDlpLockFromRecentSendCheck(recentCheck, "whatsapp", () =>
+              execWA(buildRecentDlpSnapshotExclusionsInjection())
+            );
+          }
           void drainRecentDlp();
           diagLog("translation_outbound_recent10_blocked", {
             locked: !!recentCheck.locked,
             reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+            pending_exclusion_count: Array.isArray(recentCheck.pending_exclusion_message_ids)
+              ? recentCheck.pending_exclusion_message_ids.length
+              : 0,
             no_chat_text_logged: true
           });
           return {

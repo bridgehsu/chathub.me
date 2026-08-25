@@ -43,6 +43,8 @@ interface RecentDlpMetadata {
   sensitive_counts?: Record<string, number>;
   risk_hash?: string;
   trigger_text?: string;
+  /** 锁定瞬间快照的出站数字气泡 id，供主进程随 POST /dlp/locks 写入 pending。 */
+  pending_exclusion_message_ids?: string[];
   no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
@@ -712,6 +714,9 @@ export interface RecentWindowAtSendResult {
   highest_level: string;
   reason_code: string;
   prior_message_count: number;
+  pending_exclusion_message_ids?: string[];
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
 }
 
 /**
@@ -761,6 +766,7 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
   // 已因同一风险锁定：仍阻止发送，不再重复报警
   if (store.lastAlertHash === agg.risk_hash && store.locked) {
     store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
+    const snapDup = snapshotRecentOutgoingExclusionState();
     return {
       hit: true,
       blocked: true,
@@ -771,7 +777,10 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
       matched_policy_ids: match.ids,
       highest_level: match.highestLevel,
       reason_code: "duplicate_risk_hash",
-      prior_message_count: prior.length
+      prior_message_count: prior.length,
+      pending_exclusion_message_ids: snapDup.excluded_message_ids,
+      account_env_id: snapDup.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
+      conversation_fingerprint_hash: snapDup.conversation_fingerprint_hash
     };
   }
 
@@ -799,6 +808,7 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
     );
   }
 
+  const snap = snapshotRecentOutgoingExclusionState();
   return {
     hit: true,
     blocked: true,
@@ -809,7 +819,10 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
     matched_policy_ids: match.ids,
     highest_level: match.highestLevel,
     reason_code: agg.reason_code,
-    prior_message_count: prior.length
+    prior_message_count: prior.length,
+    pending_exclusion_message_ids: snap.excluded_message_ids,
+    account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash
   };
 }
 
@@ -830,6 +843,7 @@ function buildRecentDlpMetadata(
     triggerText?: string;
     locked?: boolean;
     policyMatch?: RecentWindowPolicyMatch;
+    pendingExclusionMessageIds?: string[];
   }
 ): RecentDlpMetadata {
   const ctx = store.ctx || {};
@@ -839,6 +853,9 @@ function buildRecentDlpMetadata(
   const policyMatch = opts?.policyMatch || evaluateRecentWindowPolicies(agg);
   const snippet = (opts?.triggerText || "").slice(0, 4096);
   const locked = opts?.locked === true;
+  const pendingIds = Array.isArray(opts?.pendingExclusionMessageIds)
+    ? opts!.pendingExclusionMessageIds!.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
   return {
     platform: "whatsapp",
     tenant_id: ctx.tenant_id || "unknown",
@@ -866,6 +883,7 @@ function buildRecentDlpMetadata(
     sensitive_counts: { digit_unit_count: agg.digit_unit_count },
     risk_hash: agg.risk_hash,
     trigger_text: snippet || undefined,
+    pending_exclusion_message_ids: pendingIds.length ? pendingIds : undefined,
     no_chat_text_logged: !snippet,
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
@@ -1058,12 +1076,15 @@ function applyRecentWindowLock(agg: AggregateRisk, match: RecentWindowPolicyMatc
   installLockGuards();
   showLockOverlay(agg);
   if (!wasLocked) store.lockCount = (store.lockCount || 0) + 1;
+  // 上锁瞬间快照 digit 气泡 id，挂到事件上（主进程随 lock POST 写入 pending，不依赖事后 DOM）。
+  const snap = snapshotRecentOutgoingExclusionState();
   recordDlpEvent(
     store,
     buildRecentDlpMetadata(agg, recentWindowActionType(agg, match), store, {
       triggerText,
       locked: true,
-      policyMatch: match
+      policyMatch: match,
+      pendingExclusionMessageIds: snap.excluded_message_ids
     })
   );
 }
@@ -1485,7 +1506,7 @@ export function buildRecentDlpSetExclusionsInjection(ids: string[]): string {
   );
 }
 
-/** 主进程译发/确认发送前：先合并豁免 id，再评估「草稿 + 最近已发 N 条」。 */
+/** 主进程译发/确认发送前：始终注入最新 defs 后直接评估（不依赖页内旧 hook）。 */
 export function buildRecentDlpCheckAtSendInjection(
   composeText: string,
   excludedMessageIds?: string[]
@@ -1494,21 +1515,16 @@ export function buildRecentDlpCheckAtSendInjection(
   const excl = Array.isArray(excludedMessageIds)
     ? excludedMessageIds.filter((x) => typeof x === "string" && !!String(x).trim())
     : [];
-  const mergePrefix =
-    excl.length > 0
-      ? buildRecentDlpDefs() +
-        "\nmergeExcludedMessageIds(" +
-        JSON.stringify(excl) +
-        ");\n"
-      : "";
+  const mergeLine =
+    excl.length > 0 ? "mergeExcludedMessageIds(" + JSON.stringify(excl) + ");\n" : "";
   return (
     "(function(){try{" +
-    mergePrefix +
-    "var fn=window.__hxRecentDlpCheckAtSend;" +
-    "if(typeof fn===\"function\")return fn(" +
+    buildRecentDlpDefs() +
+    "\n" +
+    mergeLine +
+    "return checkAndApplyRecentWindowAtSend(" +
     payload +
     ");" +
-    "return{hit:false,blocked:false,locked:false,reason_code:\"hook_missing\"};" +
     "}catch(e){return{hit:false,blocked:false,locked:false,reason_code:\"check_error\"};}})()"
   );
 }

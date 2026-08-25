@@ -59,6 +59,7 @@ interface TgRecentDlpMetadata {
   sensitive_counts?: Record<string, number>;
   risk_hash?: string;
   trigger_text?: string;
+  pending_exclusion_message_ids?: string[];
   no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
@@ -541,6 +542,9 @@ export interface TgRecentWindowAtSendResult {
   highest_level: string;
   reason_code: string;
   prior_message_count: number;
+  pending_exclusion_message_ids?: string[];
+  account_env_id?: string;
+  conversation_fingerprint_hash?: string;
 }
 
 export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecentWindowAtSendResult {
@@ -587,6 +591,7 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
   if (store.lastAlertHash === agg.risk_hash && store.locked) {
     store.dedupSkippedCount = (store.dedupSkippedCount || 0) + 1;
     store.lastSuppressReason = "duplicate_risk_hash";
+    const snapDup = snapshotTgRecentOutgoingExclusionState();
     return {
       hit: true,
       blocked: true,
@@ -597,7 +602,10 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
       matched_policy_ids: match.ids,
       highest_level: match.highestLevel,
       reason_code: "duplicate_risk_hash",
-      prior_message_count: prior.length
+      prior_message_count: prior.length,
+      pending_exclusion_message_ids: snapDup.excluded_message_ids,
+      account_env_id: snapDup.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
+      conversation_fingerprint_hash: snapDup.conversation_fingerprint_hash
     };
   }
 
@@ -626,6 +634,7 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
     );
   }
 
+  const snap = snapshotTgRecentOutgoingExclusionState();
   return {
     hit: true,
     blocked: true,
@@ -636,7 +645,10 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
     matched_policy_ids: match.ids,
     highest_level: match.highestLevel,
     reason_code: agg.reason_code,
-    prior_message_count: prior.length
+    prior_message_count: prior.length,
+    pending_exclusion_message_ids: snap.excluded_message_ids,
+    account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash
   };
 }
 
@@ -658,6 +670,7 @@ function buildTgRecentDlpMetadata(
     triggerText?: string;
     locked?: boolean;
     policyMatch?: TgRecentWindowPolicyMatch;
+    pendingExclusionMessageIds?: string[];
   }
 ): TgRecentDlpMetadata {
   const ctx = store.ctx || {};
@@ -665,6 +678,9 @@ function buildTgRecentDlpMetadata(
   const policyMatch = opts?.policyMatch || evaluateTgRecentWindowPolicies(agg);
   const snippet = (opts?.triggerText || "").slice(0, 4096);
   const locked = opts?.locked === true;
+  const pendingIds = Array.isArray(opts?.pendingExclusionMessageIds)
+    ? opts!.pendingExclusionMessageIds!.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
   return {
     platform: "telegram",
     tenant_id: ctx.tenant_id || "unknown",
@@ -692,6 +708,7 @@ function buildTgRecentDlpMetadata(
     sensitive_counts: { digit_unit_count: agg.digit_unit_count },
     risk_hash: agg.risk_hash,
     trigger_text: snippet || undefined,
+    pending_exclusion_message_ids: pendingIds.length ? pendingIds : undefined,
     no_chat_text_logged: !snippet,
     no_sensitive_value_logged: true,
     timestamp: new Date().toISOString()
@@ -903,12 +920,14 @@ function applyTgRecentWindowLock(agg: AggregateRisk, match: TgRecentWindowPolicy
   installLockGuards();
   showLockOverlay(agg);
   if (!wasLocked) store.lockCount = (store.lockCount || 0) + 1;
+  const snap = snapshotTgRecentOutgoingExclusionState();
   recordDlpEvent(
     store,
     buildTgRecentDlpMetadata(agg, tgRecentWindowActionType(agg, match), store, {
       triggerText,
       locked: true,
-      policyMatch: match
+      policyMatch: match,
+      pendingExclusionMessageIds: snap.excluded_message_ids
     })
   );
 }
@@ -1317,16 +1336,15 @@ export function buildTgRecentDlpDrainInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn drainTgRecentDlpEvents();})()";
 }
 
-/** 主进程译发/确认发送前：评估「草稿 + 最近已发 N 条」。 */
+/** 主进程译发/确认发送前：始终注入最新 defs 后直接评估。 */
 export function buildTgRecentDlpCheckAtSendInjection(composeText: string): string {
   const payload = JSON.stringify(String(composeText || ""));
   return (
     "(function(){try{" +
-    "var fn=window.__hxTgRecentDlpCheckAtSend;" +
-    "if(typeof fn===\"function\")return fn(" +
+    buildDefs() +
+    "\nreturn checkAndApplyTgRecentWindowAtSend(" +
     payload +
     ");" +
-    "return{hit:false,blocked:false,locked:false,reason_code:\"hook_missing\"};" +
     "}catch(e){return{hit:false,blocked:false,locked:false,reason_code:\"check_error\"};}})()"
   );
 }

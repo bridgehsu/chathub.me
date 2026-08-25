@@ -259,6 +259,28 @@ describe("M3.10.5/6 audit metadata + dedup", () => {
     expect(ev.risk_types.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("lock event carries pending_exclusion_message_ids for digit outgoing bubbles", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_A1"><span class="copyable-text">111</span></div>
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_A2"><span class="copyable-text">222</span></div>
+          <div data-testid="msg-container" class="message-out" data-id="true_chat@c.us_A3"><span class="copyable-text">333</span></div>
+        </div>
+        <footer>
+          <div contenteditable="true" data-testid="conversation-compose-box-input"></div>
+          <button data-testid="compose-btn-send"></button>
+        </footer>
+      </div>`;
+    installWithL1Policies({ ctx: { account_env_id: "env_test" } });
+    lockViaSend("ok");
+    const events = drainRecentDlpEvents();
+    expect(events.length).toBeGreaterThanOrEqual(1);
+    const pending = events[0].pending_exclusion_message_ids || [];
+    expect(pending.length).toBeGreaterThanOrEqual(3);
+    expect(pending).toEqual(expect.arrayContaining(["A1", "A2", "A3"]));
+  });
+
   it("does NOT re-alert on the same risk window (dedup) when send retried", () => {
     buildChatFixture(["my number 1234567890"]);
     installWithL1Policies();

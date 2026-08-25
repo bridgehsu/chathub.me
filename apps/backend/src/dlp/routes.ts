@@ -83,6 +83,7 @@ const alertSchema = z.object({
   severity: z.string().default("high"),
   source: z.string().default("client"),
   platform: z.string().default("whatsapp"),
+  account_env_id: z.string().max(128).optional(),
   conversation_fingerprint_hash: z.string().optional(),
   rule_ids: z.array(z.string()).default([]),
   action_taken: z.string().optional(),
@@ -93,7 +94,9 @@ const alertSchema = z.object({
   sensitive_types: z.array(z.string()).default([]),
   counts: z.record(z.number()).default({}),
   reason_code: z.string().optional(),
-  trigger_text: z.string().max(4096).optional()
+  trigger_text: z.string().max(4096).optional(),
+  /** 锁定时待豁免出站 message id；L1 建会话锁时一并写入。 */
+  pending_exclusion_message_ids: z.array(z.string().min(1).max(256)).max(200).optional()
 });
 
 const pageQuerySchema = z.object({
@@ -365,6 +368,26 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
             }
           });
         }
+        if (resolvedLevel === "LEVEL_1_LOCK_CHAT" && (a.pending_exclusion_message_ids?.length || a.account_env_id)) {
+          const alertUser = await prisma.user.findUnique({ where: { id: u.sub }, select: { username: true } });
+          await upsertSessionLock({
+            prisma,
+            tenantId: u.tenant_id,
+            userId: u.sub,
+            username: alertUser?.username ?? null,
+            role: u.role,
+            platform: a.platform,
+            accountEnvId: a.account_env_id ?? null,
+            conversationFingerprintHash: a.conversation_fingerprint_hash ?? null,
+            lockSource: a.source?.includes("recent") ? "recent_message_dlp" : "send_guard",
+            ruleIds: a.rule_ids,
+            lockReason: a.reason_code ?? a.action_taken ?? "level1_lock",
+            metadata: { sensitive_types: a.sensitive_types, counts: a.counts, risk_hash: a.risk_hash ?? null, level: resolvedLevel },
+            dedupKey: sessionLockDedupKey(u.sub),
+            alertId: existing.id,
+            pendingExclusionMessageIds: a.pending_exclusion_message_ids ?? null
+          });
+        }
         return reply.status(200).send({ ok: true, data: { id: existing.id, deduped: true } });
       }
     }
@@ -410,13 +433,15 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
         username: alertUser?.username ?? null,
         role: u.role,
         platform: a.platform,
+        accountEnvId: a.account_env_id ?? null,
         conversationFingerprintHash: a.conversation_fingerprint_hash ?? null,
-        lockSource: a.source === "desktop_send_guard" ? "send_guard" : "send_guard",
+        lockSource: a.source?.includes("recent") ? "recent_message_dlp" : "send_guard",
         ruleIds: a.rule_ids,
         lockReason: a.reason_code ?? a.action_taken ?? "level1_lock",
         metadata: { sensitive_types: a.sensitive_types, counts: a.counts, risk_hash: a.risk_hash ?? null, level: resolvedLevel },
         dedupKey: sessionLockDedupKey(u.sub),
-        alertId: created.id
+        alertId: created.id,
+        pendingExclusionMessageIds: a.pending_exclusion_message_ids ?? null
       });
     }
     void dispatchDlpAlertNotification(prisma, {
