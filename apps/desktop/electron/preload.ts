@@ -147,6 +147,7 @@ const wa = {
     status: () => ipcRenderer.invoke("hx:wa:archive-trace-status")
   },
   readComposeText: () => ipcRenderer.invoke("hx:wa:read-compose-text"),
+  measureComposeAnchor: () => ipcRenderer.invoke("hx:wa:measure-compose-anchor"),
   clearComposeText: () => ipcRenderer.invoke("hx:wa:clear-compose-text"),
   sendTranslatedText: (input: { text: string; original_text?: string }) => ipcRenderer.invoke("hx:wa:send-translated-text", input),
   onOutboundTranslatePreview: (cb: (p: { text: string; error?: string }) => void) => {
@@ -154,6 +155,20 @@ const wa = {
     ipcRenderer.on("hx:wa:outbound-translate-preview", handler);
     return () => ipcRenderer.removeListener("hx:wa:outbound-translate-preview", handler);
   },
+  onOutboundTranslatePreviewDismiss: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:wa:outbound-translate-preview-dismiss", handler);
+    return () => ipcRenderer.removeListener("hx:wa:outbound-translate-preview-dismiss", handler);
+  },
+  onOutboundComposeChanged: (cb: (p: { text: string }) => void) => {
+    const handler = (_e: unknown, p: { text: string }) => cb(p || { text: "" });
+    ipcRenderer.on("hx:wa:outbound-compose-changed", handler);
+    return () => ipcRenderer.removeListener("hx:wa:outbound-compose-changed", handler);
+  },
+  setOutboundConfirmDismissCatcher: (input: { enabled: boolean; bottom_reserve_px?: number }) =>
+    ipcRenderer.invoke("hx:wa:outbound-confirm-dismiss-catcher", input),
+  setOutboundConfirmSession: (input: { enabled: boolean }) =>
+    ipcRenderer.invoke("hx:wa:outbound-confirm-session", input),
   onStatus: (cb: (p: WaStatus) => void) => {
     const handler = (_e: unknown, p: WaStatus) => cb(p);
     ipcRenderer.on("hx:wa:status", handler);
@@ -338,6 +353,21 @@ const tg = {
     ipcRenderer.on("hx:tg:outbound-translate-preview", handler);
     return () => ipcRenderer.removeListener("hx:tg:outbound-translate-preview", handler);
   },
+  onOutboundTranslatePreviewDismiss: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("hx:tg:outbound-translate-preview-dismiss", handler);
+    return () => ipcRenderer.removeListener("hx:tg:outbound-translate-preview-dismiss", handler);
+  },
+  onOutboundComposeChanged: (cb: (p: { text: string }) => void) => {
+    const handler = (_e: unknown, p: { text: string }) => cb(p || { text: "" });
+    ipcRenderer.on("hx:tg:outbound-compose-changed", handler);
+    return () => ipcRenderer.removeListener("hx:tg:outbound-compose-changed", handler);
+  },
+  setOutboundConfirmDismissCatcher: (input: { enabled: boolean; bottom_reserve_px?: number }) =>
+    ipcRenderer.invoke("hx:tg:outbound-confirm-dismiss-catcher", input),
+  setOutboundConfirmSession: (input: { enabled: boolean }) =>
+    ipcRenderer.invoke("hx:tg:outbound-confirm-session", input),
+  measureComposeAnchor: () => ipcRenderer.invoke("hx:tg:measure-compose-anchor"),
   sendTranslatedText: (input: { text: string; original_text?: string }) =>
     ipcRenderer.invoke("hx:tg:send-translated-text", input)
 };
@@ -359,6 +389,20 @@ const ui = {
     const handler = () => cb();
     ipcRenderer.on("hx:ui:theme-popup-closed", handler);
     return () => ipcRenderer.removeListener("hx:ui:theme-popup-closed", handler);
+  },
+  openOutboundConfirm: (input: {
+    bounds: { x: number; y: number; width: number; height: number };
+    snap: unknown;
+  }) => ipcRenderer.invoke("hx:outbound-confirm:open", input),
+  updateOutboundConfirm: (input: {
+    bounds?: { x: number; y: number; width: number; height: number };
+    snap: unknown;
+  }) => ipcRenderer.invoke("hx:outbound-confirm:update", input),
+  closeOutboundConfirm: () => ipcRenderer.invoke("hx:outbound-confirm:close"),
+  onOutboundConfirmAction: (cb: (p: { type: string; text?: string }) => void) => {
+    const handler = (_e: unknown, p: { type: string; text?: string }) => cb(p || { type: "" });
+    ipcRenderer.on("hx:outbound-confirm:action", handler);
+    return () => ipcRenderer.removeListener("hx:outbound-confirm:action", handler);
   }
 };
 

@@ -6,11 +6,28 @@
  */
 import { redactText } from "./redaction.js";
 import { hashStr } from "./wa-visible-redaction.js";
-import { detectOutboundSensitiveTypes, SEND_GUARD_PLACEHOLDER, type SendGuardPolicyRule } from "./wa-send-guard.js";
+import {
+  detectOutboundSensitiveTypes,
+  SEND_GUARD_PLACEHOLDER,
+  type SendGuardPolicyRule
+} from "./wa-send-guard.js";
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.1";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.3";
+
+/**
+ * 必须在本文件内定义（勿 import）：注入用 Function.toString()，
+ * CJS 编译后的 import 调用会变成 `wa_send_guard_js_1.xxx`，页面里会 ReferenceError。
+ * 启发式与 WA `looksLikeEnglishCompose` / renderer `looksLikeTargetLanguage(..., "en")` 对齐。
+ */
+function looksLikeEnglishCompose(text: string): boolean {
+  const sample = String(text || "").replace(/\s+/g, "");
+  if (!sample) return false;
+  const latin = (sample.match(/[A-Za-z]/g) || []).length;
+  const cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+  return latin / sample.length >= 0.55 && cjk / sample.length < 0.12;
+}
 
 type TgSendGuardCtx = {
   user_id?: string;
@@ -615,21 +632,7 @@ function handleTgSendAttempt(e: Event): void {
     });
     if (recorded) showTgGuardToast("三级规则已报警（原文已放行）");
     if (!builtinHit) {
-      if (store.outboundTranslationEnabled && trimmed) {
-        try {
-          e.preventDefault();
-          e.stopPropagation();
-          (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
-        } catch {
-          /* */
-        }
-        try {
-          const bridge = (window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge;
-          bridge?.requestOutboundTranslate?.();
-        } catch {
-          /* */
-        }
-      }
+      tryInterceptTgOutboundTranslatePreview(store, e, trimmed);
       return;
     }
     // 同时命中内置敏感类型时继续走替换拦截
@@ -639,21 +642,7 @@ function handleTgSendAttempt(e: Event): void {
     (policy.matched && (policy.action === "lock_chat" || policy.action === "replace_with_placeholder")) ||
     builtinHit;
   if (!shouldBlock) {
-    if (store.outboundTranslationEnabled && trimmed) {
-      try {
-        e.preventDefault();
-        e.stopPropagation();
-        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
-      } catch {
-        /* */
-      }
-      try {
-        const bridge = (window as unknown as { hxTgBridge?: { requestOutboundTranslate?: () => void } }).hxTgBridge;
-        bridge?.requestOutboundTranslate?.();
-      } catch {
-        /* */
-      }
-    }
+    tryInterceptTgOutboundTranslatePreview(store, e, trimmed);
     return;
   }
 
@@ -754,6 +743,160 @@ function showTgGuardToast(msg: string): void {
   } catch {
     /* */
   }
+}
+
+function requestTgOutboundTranslatePreview(text?: string): void {
+  try {
+    const bridge = (
+      window as unknown as { hxTgBridge?: { requestOutboundTranslate?: (t?: string) => void } }
+    ).hxTgBridge;
+    // 带上拦截时已读到的原文，避免主进程二次读框为空导致壳层不弹确认
+    bridge?.requestOutboundTranslate?.(typeof text === "string" ? text : undefined);
+  } catch {
+    /* */
+  }
+}
+
+const TG_OUTBOUND_CONFIRM_DISMISS_ID = "hx-tg-outbound-confirm-dismiss";
+
+function hxTgConfirmBridge(): {
+  dismissOutboundTranslatePreview?: () => void;
+  outboundConfirmAction?: (p: { type: string; text?: string }) => void;
+  outboundComposeChanged?: (p: { text: string }) => void;
+} {
+  const w = window as unknown as { hxTgBridge?: Record<string, unknown> };
+  return (w.hxTgBridge || {}) as {
+    dismissOutboundTranslatePreview?: () => void;
+    outboundConfirmAction?: (p: { type: string; text?: string }) => void;
+    outboundComposeChanged?: (p: { text: string }) => void;
+  };
+}
+
+function installTgOutboundComposeWatch(): void {
+  const store = ensureTgSendGuardStore() as TgSendGuardStore & {
+    outboundConfirmComposeHandler?: ((e: Event) => void) | null;
+    outboundConfirmLastText?: string;
+  };
+  if (store.outboundConfirmComposeHandler) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const handler = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        const text = readTgComposeText().trim();
+        if (text === (store.outboundConfirmLastText || "")) return;
+        store.outboundConfirmLastText = text;
+        hxTgConfirmBridge().outboundComposeChanged?.({ text });
+      } catch {
+        /* */
+      }
+    }, 220);
+  };
+  store.outboundConfirmComposeHandler = handler;
+  for (const ev of ["input", "compositionend", "keyup"]) {
+    window.addEventListener(ev, handler, true);
+  }
+}
+
+function removeTgOutboundComposeWatch(): void {
+  const store = ensureTgSendGuardStore() as TgSendGuardStore & {
+    outboundConfirmComposeHandler?: ((e: Event) => void) | null;
+    outboundConfirmLastText?: string;
+  };
+  if (store.outboundConfirmComposeHandler) {
+    for (const ev of ["input", "compositionend", "keyup"]) {
+      window.removeEventListener(ev, store.outboundConfirmComposeHandler, true);
+    }
+    store.outboundConfirmComposeHandler = null;
+  }
+  store.outboundConfirmLastText = "";
+}
+
+/** 译发确认打开时：透明点按层（无黑遮罩），点聊天区关闭确认条。 */
+export function installTgOutboundConfirmDismissCatcher(bottomReservePx = 0): Record<string, unknown> {
+  try {
+    removeTgOutboundConfirmDismissCatcher();
+    const el = document.createElement("div");
+    el.id = TG_OUTBOUND_CONFIRM_DISMISS_ID;
+    el.setAttribute("data-hx-ui", "1");
+    el.setAttribute("aria-hidden", "true");
+    const bottom = Math.max(0, Math.round(Number(bottomReservePx) || 0));
+    el.style.cssText =
+      "position:fixed;left:0;right:0;top:0;bottom:" +
+      bottom +
+      "px;z-index:2147483000;background:transparent;cursor:default;";
+    const onDown = (e: Event) => {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      } catch {
+        /* */
+      }
+      hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
+    };
+    el.addEventListener("pointerdown", onDown, true);
+    el.addEventListener("mousedown", onDown, true);
+    el.addEventListener("click", onDown, true);
+    document.documentElement.appendChild(el);
+    return { ok: true, bottom_reserve_px: bottom, platform: "telegram" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function removeTgOutboundConfirmDismissCatcher(): Record<string, unknown> {
+  try {
+    const el = document.getElementById(TG_OUTBOUND_CONFIRM_DISMISS_ID);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    return { ok: true, platform: "telegram" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function installTgOutboundConfirmSession(): Record<string, unknown> {
+  try {
+    // 仅透明点按层；不监听原生输入改写确认框（发送手势再次拦截 / 关闭后才重置）
+    installTgOutboundConfirmDismissCatcher(0);
+    removeTgOutboundComposeWatch();
+    return { ok: true, platform: "telegram" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function uninstallTgOutboundConfirmSession(): Record<string, unknown> {
+  try {
+    removeTgOutboundComposeWatch();
+    removeTgOutboundConfirmDismissCatcher();
+    return { ok: true, platform: "telegram" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 非敏感发送：英文直发；否则拦截并打开译发确认。返回是否已拦截。 */
+function tryInterceptTgOutboundTranslatePreview(store: TgSendGuardStore, e: Event, trimmed: string): boolean {
+  if (!store.outboundTranslationEnabled || !trimmed) return false;
+  if (looksLikeEnglishCompose(trimmed)) {
+    // 确认条开着时：英文走原生发送，顺带关掉确认（不改写确认内容）
+    try {
+      hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
+    } catch {
+      /* */
+    }
+    return false;
+  }
+  try {
+    e.preventDefault();
+    e.stopPropagation();
+    (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+  } catch {
+    /* */
+  }
+  requestTgOutboundTranslatePreview(trimmed);
+  return true;
 }
 
 function removeTgOutboundButton(): void {
@@ -1082,6 +1225,16 @@ function buildTgSendGuardDefs(): string {
     "var redactText=" + redactText.toString() + ";",
     "var hashStr=" + hashStr.toString() + ";",
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
+    "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";", // local fn — never import
+    "var requestTgOutboundTranslatePreview=" + requestTgOutboundTranslatePreview.toString() + ";",
+    "var installTgOutboundConfirmDismissCatcher=" + installTgOutboundConfirmDismissCatcher.toString() + ";",
+    "var removeTgOutboundConfirmDismissCatcher=" + removeTgOutboundConfirmDismissCatcher.toString() + ";",
+    "var hxTgConfirmBridge=" + hxTgConfirmBridge.toString() + ";",
+    "var installTgOutboundComposeWatch=" + installTgOutboundComposeWatch.toString() + ";",
+    "var removeTgOutboundComposeWatch=" + removeTgOutboundComposeWatch.toString() + ";",
+    "var installTgOutboundConfirmSession=" + installTgOutboundConfirmSession.toString() + ";",
+    "var uninstallTgOutboundConfirmSession=" + uninstallTgOutboundConfirmSession.toString() + ";",
+    "var tryInterceptTgOutboundTranslatePreview=" + tryInterceptTgOutboundTranslatePreview.toString() + ";",
     "var ensureTgSendGuardStore=" + ensureTgSendGuardStore.toString() + ";",
     "var sendGuardPolicyToDlp=" + sendGuardPolicyToDlp.toString() + ";",
     "var recordTgSendGuardEvent=" + recordTgSendGuardEvent.toString() + ";",
@@ -1178,4 +1331,26 @@ export function buildTgSendGuardPolicyInstallInjection(rules: SendGuardPolicyRul
     JSON.stringify(rules || []) +
     ");})()"
   );
+}
+
+export function buildTgOutboundConfirmDismissInstallInjection(bottomReservePx = 0): string {
+  return (
+    "(function(){" +
+    buildTgSendGuardDefs() +
+    "\nreturn installTgOutboundConfirmDismissCatcher(" +
+    JSON.stringify(Math.max(0, Math.round(bottomReservePx || 0))) +
+    ");})()"
+  );
+}
+
+export function buildTgOutboundConfirmDismissRemoveInjection(): string {
+  return "(function(){" + buildTgSendGuardDefs() + "\nreturn removeTgOutboundConfirmDismissCatcher();})()";
+}
+
+export function buildTgOutboundConfirmSessionInstallInjection(): string {
+  return "(function(){" + buildTgSendGuardDefs() + "\nreturn installTgOutboundConfirmSession();})()";
+}
+
+export function buildTgOutboundConfirmSessionUninstallInjection(): string {
+  return "(function(){" + buildTgSendGuardDefs() + "\nreturn uninstallTgOutboundConfirmSession();})()";
 }

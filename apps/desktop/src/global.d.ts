@@ -411,6 +411,16 @@ interface HxWaBridge {
     error?: string;
     reason?: string;
   }>;
+  measureComposeAnchor?(): Promise<{
+    ok?: boolean;
+    error?: string;
+    width?: number;
+    height?: number;
+    window_x?: number;
+    window_y?: number;
+    window_bottom?: number;
+    platform?: string;
+  }>;
   clearComposeText(): Promise<{ ok?: boolean; cleared?: boolean; error?: string; reason?: string }>;
   sendTranslatedText(input: {
     text: string;
@@ -423,6 +433,13 @@ interface HxWaBridge {
     send_clicked?: boolean;
   }>;
   onOutboundTranslatePreview(cb: (p: { text: string; error?: string }) => void): HxUnsubscribe;
+  onOutboundTranslatePreviewDismiss?(cb: () => void): HxUnsubscribe;
+  onOutboundComposeChanged?(cb: (p: { text: string }) => void): HxUnsubscribe;
+  setOutboundConfirmDismissCatcher?(input: {
+    enabled: boolean;
+    bottom_reserve_px?: number;
+  }): Promise<Record<string, unknown>>;
+  setOutboundConfirmSession?(input: { enabled: boolean }): Promise<Record<string, unknown>>;
 }
 
 // —— 材料 / 更新 / TTS ——————————————————————————————————————
@@ -665,6 +682,23 @@ declare global {
       }): Promise<{ ok?: boolean; error?: string }>;
     };
     onOutboundTranslatePreview?(cb: (p: { text: string; error?: string }) => void): HxUnsubscribe;
+    onOutboundTranslatePreviewDismiss?(cb: () => void): HxUnsubscribe;
+    onOutboundComposeChanged?(cb: (p: { text: string }) => void): HxUnsubscribe;
+    setOutboundConfirmDismissCatcher?(input: {
+      enabled: boolean;
+      bottom_reserve_px?: number;
+    }): Promise<Record<string, unknown>>;
+    setOutboundConfirmSession?(input: { enabled: boolean }): Promise<Record<string, unknown>>;
+    measureComposeAnchor?(): Promise<{
+      ok?: boolean;
+      error?: string;
+      width?: number;
+      height?: number;
+      window_x?: number;
+      window_y?: number;
+      window_bottom?: number;
+      platform?: string;
+    }>;
     sendTranslatedText?(input: {
       text: string;
       original_text?: string;
@@ -726,6 +760,16 @@ declare global {
         raiseThemePopup(): Promise<{ ok?: boolean }>;
         onThemePicked(cb: (theme: "light" | "dark") => void): () => void;
         onThemePopupClosed(cb: () => void): () => void;
+        openOutboundConfirm?(input: {
+          bounds: { x: number; y: number; width: number; height: number };
+          snap: unknown;
+        }): Promise<{ ok?: boolean; error?: string }>;
+        updateOutboundConfirm?(input: {
+          bounds?: { x: number; y: number; width: number; height: number };
+          snap: unknown;
+        }): Promise<{ ok?: boolean; error?: string }>;
+        closeOutboundConfirm?(): Promise<{ ok?: boolean }>;
+        onOutboundConfirmAction?(cb: (p: { type: string; text?: string }) => void): () => void;
       };
       dlp?: {
         sessionLockStatus(): Promise<{

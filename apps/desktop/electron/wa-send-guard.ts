@@ -1515,6 +1515,427 @@ function outboundReadyHashMatches(store: SendGuardStore, text: string): boolean 
   return !!natural && ready === hashStr(natural);
 }
 
+const OUTBOUND_CONFIRM_ROOT_ID = "hx-outbound-confirm-root";
+const OUTBOUND_CONFIRM_DISMISS_ID = "hx-outbound-confirm-dismiss";
+
+type OutboundConfirmBoxSnap = {
+  text: string;
+  lang_label: string;
+  loading: boolean;
+  error: string | null;
+  can_send?: boolean;
+  sending?: boolean;
+};
+
+export type OutboundConfirmOverlaySnap = {
+  send: OutboundConfirmBoxSnap;
+  verify: OutboundConfirmBoxSnap;
+  banner_error?: string | null;
+};
+
+function hxConfirmBridge(): {
+  dismissOutboundTranslatePreview?: () => void;
+  outboundConfirmAction?: (p: { type: string; text?: string }) => void;
+  outboundComposeChanged?: (p: { text: string }) => void;
+} {
+  const w = window as unknown as {
+    hxWaBridge?: Record<string, unknown>;
+    hxTgBridge?: Record<string, unknown>;
+  };
+  return (w.hxWaBridge || w.hxTgBridge || {}) as {
+    dismissOutboundTranslatePreview?: () => void;
+    outboundConfirmAction?: (p: { type: string; text?: string }) => void;
+    outboundComposeChanged?: (p: { text: string }) => void;
+  };
+}
+
+function measureComposeBottomInset(): number {
+  try {
+    const compose = getComposeEl() as HTMLElement | null;
+    if (compose && typeof compose.getBoundingClientRect === "function") {
+      const r = compose.getBoundingClientRect();
+      if (r.width > 8 && r.height > 8) {
+        return Math.max(56, Math.round(window.innerHeight - r.top + 10));
+      }
+    }
+  } catch {
+    /* */
+  }
+  return 72;
+}
+
+function ensureOutboundConfirmStyle(): void {
+  if (document.getElementById("hx-outbound-confirm-style")) return;
+  const style = document.createElement("style");
+  style.id = "hx-outbound-confirm-style";
+  style.textContent =
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    "{position:fixed;left:10px;right:10px;z-index:2147483645;pointer-events:auto;font:13px/1.4 system-ui,-apple-system,sans-serif;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__panel{background:#1a2332;color:#e7ecf3;border:1px solid #2d3a4f;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #2d3a4f;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__title{flex:1;font-weight:600;font-size:13px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__btn{border:0;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__btn--ghost{background:transparent;color:#8b9bb4;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__btn--primary{background:#1fd18e;color:#062016;font-weight:600;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__btn--secondary{background:#243044;color:#e7ecf3;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__btn:disabled{opacity:.5;cursor:not-allowed;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__body{padding:10px;display:flex;flex-direction:column;gap:8px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__banner{color:#fca5a5;font-size:12px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__row{display:flex;align-items:stretch;gap:8px;overflow-x:auto;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__box{flex:1 1 220px;min-width:200px;border:1px solid #2d3a4f;border-radius:10px;background:#121a26;padding:8px;display:flex;flex-direction:column;gap:6px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__label{display:flex;align-items:center;gap:6px;color:#8b9bb4;font-size:12px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__pill{border:1px solid #2d3a4f;border-radius:999px;padding:1px 7px;font-size:11px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__ta{width:100%;min-height:72px;resize:vertical;box-sizing:border-box;border-radius:8px;border:1px solid #2d3a4f;background:#0f1419;color:#e7ecf3;padding:8px;font:inherit;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__err{color:#fca5a5;font-size:12px;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__actions{display:flex;gap:6px;flex-wrap:wrap;}" +
+    "#" +
+    OUTBOUND_CONFIRM_ROOT_ID +
+    " .hx-oc__link{align-self:center;color:#8b9bb4;font-size:16px;padding:0 2px;flex:0 0 auto;}";
+  document.documentElement.appendChild(style);
+}
+
+function wireOutboundConfirmPanel(root: HTMLElement): void {
+  root.onclick = (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!t) return;
+    const act = t.closest("[data-hx-oc-act]") as HTMLElement | null;
+    if (!act) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const type = act.getAttribute("data-hx-oc-act") || "";
+    const bridge = hxConfirmBridge();
+    if (type === "cancel" || type === "dismiss") {
+      bridge.dismissOutboundTranslatePreview?.();
+      return;
+    }
+    if (type === "send") {
+      const ta = root.querySelector('[data-hx-oc-role="send"] textarea') as HTMLTextAreaElement | null;
+      bridge.outboundConfirmAction?.({ type: "send", text: ta?.value || "" });
+      return;
+    }
+    if (type === "to-verify") {
+      const ta = root.querySelector('[data-hx-oc-role="send"] textarea') as HTMLTextAreaElement | null;
+      bridge.outboundConfirmAction?.({ type: "to-verify", text: ta?.value || "" });
+      return;
+    }
+    if (type === "to-send") {
+      const ta = root.querySelector('[data-hx-oc-role="verify"] textarea') as HTMLTextAreaElement | null;
+      bridge.outboundConfirmAction?.({ type: "to-send", text: ta?.value || "" });
+    }
+  };
+  root.oninput = (e) => {
+    const t = e.target as HTMLTextAreaElement | null;
+    if (!t || t.tagName !== "TEXTAREA") return;
+    const box = t.closest("[data-hx-oc-role]") as HTMLElement | null;
+    const role = box?.getAttribute("data-hx-oc-role") || "";
+    const bridge = hxConfirmBridge();
+    if (role === "send") bridge.outboundConfirmAction?.({ type: "edit-send", text: t.value });
+    if (role === "verify") bridge.outboundConfirmAction?.({ type: "edit-verify", text: t.value });
+  };
+}
+
+function renderOutboundConfirmHtml(snap: OutboundConfirmOverlaySnap): string {
+  const send = snap.send || { text: "", lang_label: "—", loading: false, error: null };
+  const verify = snap.verify || { text: "", lang_label: "—", loading: false, error: null };
+  const banner = snap.banner_error ? `<div class="hx-oc__banner">${escapeConfirmHtml(snap.banner_error)}</div>` : "";
+  const sendDisabled = send.loading || send.sending || send.can_send === false || !String(send.text || "").trim();
+  return (
+    '<div class="hx-oc__panel" role="dialog" aria-label="确认发送翻译内容">' +
+    '<div class="hx-oc__head"><div class="hx-oc__title">确认发送翻译内容</div>' +
+    '<button type="button" class="hx-oc__btn hx-oc__btn--ghost" data-hx-oc-act="cancel">取消</button>' +
+    '<button type="button" class="hx-oc__btn hx-oc__btn--ghost" data-hx-oc-act="dismiss" aria-label="关闭">✕</button></div>' +
+    '<div class="hx-oc__body">' +
+    banner +
+    '<div class="hx-oc__row">' +
+    '<section class="hx-oc__box" data-hx-oc-role="send"><div class="hx-oc__label">发送语<span class="hx-oc__pill">' +
+    escapeConfirmHtml(send.lang_label) +
+    "</span></div><textarea class=\"hx-oc__ta\" " +
+    (send.loading || send.sending ? "disabled " : "") +
+    ">" +
+    escapeConfirmHtml(send.text) +
+    "</textarea>" +
+    (send.error ? '<div class="hx-oc__err">' + escapeConfirmHtml(send.error) + "</div>" : "") +
+    '<div class="hx-oc__actions"><button type="button" class="hx-oc__btn hx-oc__btn--secondary" data-hx-oc-act="to-verify" ' +
+    (send.loading || send.sending || !String(send.text || "").trim() ? "disabled" : "") +
+    ">" +
+    (send.loading ? "翻译中…" : "翻译为回译") +
+    '</button><button type="button" class="hx-oc__btn hx-oc__btn--primary" data-hx-oc-act="send" ' +
+    (sendDisabled ? "disabled" : "") +
+    ">" +
+    (send.sending ? "发送中…" : "发送") +
+    "</button></div></section>" +
+    '<div class="hx-oc__link" aria-hidden>⇄</div>' +
+    '<section class="hx-oc__box" data-hx-oc-role="verify"><div class="hx-oc__label">回译校对<span class="hx-oc__pill">' +
+    escapeConfirmHtml(verify.lang_label) +
+    "</span></div><textarea class=\"hx-oc__ta\" " +
+    (verify.loading || send.sending ? "disabled " : "") +
+    ">" +
+    escapeConfirmHtml(verify.text) +
+    "</textarea>" +
+    (verify.error ? '<div class="hx-oc__err">' + escapeConfirmHtml(verify.error) + "</div>" : "") +
+    '<div class="hx-oc__actions"><button type="button" class="hx-oc__btn hx-oc__btn--secondary" data-hx-oc-act="to-send" ' +
+    (verify.loading || send.sending || !String(verify.text || "").trim() ? "disabled" : "") +
+    ">" +
+    (verify.loading ? "翻译中…" : "翻译为发送语") +
+    "</button></div></section>" +
+    "</div></div></div>"
+  );
+}
+
+function escapeConfirmHtml(s: string): string {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function installOutboundComposeWatch(): void {
+  const store = ensureSendGuardStore() as SendGuardStore & {
+    outboundConfirmComposeHandler?: ((e: Event) => void) | null;
+    outboundConfirmLastText?: string;
+  };
+  if (store.outboundConfirmComposeHandler) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const handler = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        const text = readComposeText(getComposeEl()).trim();
+        if (text === (store.outboundConfirmLastText || "")) return;
+        store.outboundConfirmLastText = text;
+        hxConfirmBridge().outboundComposeChanged?.({ text });
+      } catch {
+        /* */
+      }
+    }, 220);
+  };
+  store.outboundConfirmComposeHandler = handler;
+  for (const ev of ["input", "compositionend", "keyup"]) {
+    window.addEventListener(ev, handler, true);
+  }
+}
+
+function removeOutboundComposeWatch(): void {
+  const store = ensureSendGuardStore() as SendGuardStore & {
+    outboundConfirmComposeHandler?: ((e: Event) => void) | null;
+    outboundConfirmLastText?: string;
+  };
+  if (store.outboundConfirmComposeHandler) {
+    for (const ev of ["input", "compositionend", "keyup"]) {
+      window.removeEventListener(ev, store.outboundConfirmComposeHandler, true);
+    }
+    store.outboundConfirmComposeHandler = null;
+  }
+  store.outboundConfirmLastText = "";
+}
+
+/** 译发确认浮层：挂在原生输入框上方（不压缩 WebContentsView）。 */
+export function mountOutboundConfirmOverlay(snap?: OutboundConfirmOverlaySnap): Record<string, unknown> {
+  try {
+    ensureOutboundConfirmStyle();
+    removeOutboundConfirmDismissCatcher();
+    let root = document.getElementById(OUTBOUND_CONFIRM_ROOT_ID) as HTMLElement | null;
+    if (!root) {
+      root = document.createElement("div");
+      root.id = OUTBOUND_CONFIRM_ROOT_ID;
+      root.setAttribute("data-hx-ui", "1");
+      document.documentElement.appendChild(root);
+      wireOutboundConfirmPanel(root);
+    }
+    const bottom = measureComposeBottomInset();
+    root.style.bottom = bottom + "px";
+    const payload: OutboundConfirmOverlaySnap = snap || {
+      send: { text: "", lang_label: "—", loading: true, error: null, can_send: false },
+      verify: { text: "", lang_label: "—", loading: true, error: null }
+    };
+    root.innerHTML = renderOutboundConfirmHtml(payload);
+
+    // 透明点按层在浮层下方：点聊天区关闭；不盖住浮层与输入框
+    const dismiss = document.createElement("div");
+    dismiss.id = OUTBOUND_CONFIRM_DISMISS_ID;
+    dismiss.setAttribute("data-hx-ui", "1");
+    dismiss.setAttribute("aria-hidden", "true");
+    dismiss.style.cssText =
+      "position:fixed;left:0;right:0;top:0;bottom:" +
+      bottom +
+      "px;z-index:2147483640;background:transparent;";
+    const onDown = (e: Event) => {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      } catch {
+        /* */
+      }
+      hxConfirmBridge().dismissOutboundTranslatePreview?.();
+    };
+    dismiss.addEventListener("pointerdown", onDown, true);
+    dismiss.addEventListener("mousedown", onDown, true);
+    document.documentElement.appendChild(dismiss);
+
+    installOutboundComposeWatch();
+    const store = ensureSendGuardStore() as SendGuardStore & { outboundConfirmLastText?: string };
+    store.outboundConfirmLastText = readComposeText(getComposeEl()).trim();
+    return { ok: true, bottom_inset_px: bottom };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function updateOutboundConfirmOverlay(snap: OutboundConfirmOverlaySnap): Record<string, unknown> {
+  try {
+    const root = document.getElementById(OUTBOUND_CONFIRM_ROOT_ID) as HTMLElement | null;
+    if (!root) return mountOutboundConfirmOverlay(snap);
+    const bottom = measureComposeBottomInset();
+    root.style.bottom = bottom + "px";
+    const sendTa = root.querySelector('[data-hx-oc-role="send"] textarea') as HTMLTextAreaElement | null;
+    const verifyTa = root.querySelector('[data-hx-oc-role="verify"] textarea') as HTMLTextAreaElement | null;
+    const active = document.activeElement;
+    const keepSend = active === sendTa ? sendTa?.selectionStart : null;
+    const keepVerify = active === verifyTa ? verifyTa?.selectionStart : null;
+    root.innerHTML = renderOutboundConfirmHtml(snap);
+    if (keepSend != null) {
+      const ta = root.querySelector('[data-hx-oc-role="send"] textarea') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus();
+        try {
+          ta.setSelectionRange(keepSend, keepSend);
+        } catch {
+          /* */
+        }
+      }
+    } else if (keepVerify != null) {
+      const ta = root.querySelector('[data-hx-oc-role="verify"] textarea') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus();
+        try {
+          ta.setSelectionRange(keepVerify, keepVerify);
+        } catch {
+          /* */
+        }
+      }
+    }
+    const dismiss = document.getElementById(OUTBOUND_CONFIRM_DISMISS_ID);
+    if (dismiss) dismiss.style.bottom = bottom + "px";
+    return { ok: true, bottom_inset_px: bottom };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function unmountOutboundConfirmOverlay(): Record<string, unknown> {
+  try {
+    removeOutboundComposeWatch();
+    removeOutboundConfirmDismissCatcher();
+    const root = document.getElementById(OUTBOUND_CONFIRM_ROOT_ID);
+    if (root && root.parentNode) root.parentNode.removeChild(root);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 译发确认会话：透明点按层（浮层 UI 由独立 WebContentsView 负责）。不监听原生输入改写确认框。 */
+export function installOutboundConfirmSession(): Record<string, unknown> {
+  try {
+    installOutboundConfirmDismissCatcher(0);
+    removeOutboundComposeWatch();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function uninstallOutboundConfirmSession(): Record<string, unknown> {
+  try {
+    removeOutboundComposeWatch();
+    removeOutboundConfirmDismissCatcher();
+    unmountOutboundConfirmOverlay();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** @deprecated 保留给旧调用；新路径走 mountOutboundConfirmOverlay */
+export function installOutboundConfirmDismissCatcher(bottomReservePx = 0): Record<string, unknown> {
+  try {
+    removeOutboundConfirmDismissCatcher();
+    const el = document.createElement("div");
+    el.id = OUTBOUND_CONFIRM_DISMISS_ID;
+    el.setAttribute("data-hx-ui", "1");
+    el.setAttribute("aria-hidden", "true");
+    const bottom = Math.max(0, Math.round(Number(bottomReservePx) || 0));
+    el.style.cssText =
+      "position:fixed;left:0;right:0;top:0;bottom:" +
+      bottom +
+      "px;z-index:2147483000;background:transparent;cursor:default;";
+    const onDown = (e: Event) => {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+      } catch {
+        /* */
+      }
+      hxConfirmBridge().dismissOutboundTranslatePreview?.();
+    };
+    el.addEventListener("pointerdown", onDown, true);
+    el.addEventListener("mousedown", onDown, true);
+    el.addEventListener("click", onDown, true);
+    document.documentElement.appendChild(el);
+    return { ok: true, bottom_reserve_px: bottom };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export function removeOutboundConfirmDismissCatcher(): Record<string, unknown> {
+  try {
+    const el = document.getElementById(OUTBOUND_CONFIRM_DISMISS_ID);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** 「译发」按钮：固定悬浮在 WA 发送按钮正上方（body + fixed），避免插入 footer 被重排乱跳。 */
 function removeOutboundTranslateButton(): void {
   try {
@@ -1932,6 +2353,15 @@ function finalizePolicyReplaceOutcome(store: SendGuardStore, policy: SendGuardPo
   }
 }
 
+/** 与 renderer `looksLikeTargetLanguage(..., "en")` 对齐：输入已是英文则不弹译发确认。 */
+export function looksLikeEnglishCompose(text: string): boolean {
+  const sample = String(text || "").replace(/\s+/g, "");
+  if (!sample) return false;
+  const latin = (sample.match(/[A-Za-z]/g) || []).length;
+  const cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+  return latin / sample.length >= 0.55 && cjk / sample.length < 0.12;
+}
+
 /* ----------------------- 发送拦截核心 ----------------------- */
 /** 权限开启时：拦截发送手势，打开译发预览弹窗（确认发送后由 readyHash 放行一次）。 */
 function tryInterceptOutboundTranslatePreview(
@@ -1945,6 +2375,16 @@ function tryInterceptOutboundTranslatePreview(
   const trimmedText = (text || "").trim();
   if (!trimmedText) return false;
   if (trimmedText === (store.placeholder || SEND_GUARD_PLACEHOLDER)) return false;
+  // 输入框已是英文：直接放行发送，不弹确认框（显式「译发」按钮仍可打开预览）
+  if (looksLikeEnglishCompose(trimmedText)) {
+    try {
+      hxConfirmBridge().dismissOutboundTranslatePreview?.();
+    } catch {
+      /* */
+    }
+    trace.outcome = "outbound_english_passthrough";
+    return false;
+  }
   if (outboundReadyHashMatches(store, trimmedText)) {
     store.outboundTranslationReadyHash = null;
     return false;
@@ -1971,9 +2411,11 @@ function tryInterceptOutboundTranslatePreview(
   if (!inCooldown) {
     store.outboundPreviewCooldownUntil = now + 800;
     try {
-      const bridge = (window as unknown as { hxWaBridge?: { requestOutboundTranslate?: () => void } }).hxWaBridge;
+      const bridge = (
+        window as unknown as { hxWaBridge?: { requestOutboundTranslate?: (t?: string) => void } }
+      ).hxWaBridge;
       if (bridge && typeof bridge.requestOutboundTranslate === "function") {
-        bridge.requestOutboundTranslate();
+        bridge.requestOutboundTranslate(trimmedText);
       }
     } catch {
       /* */
@@ -2945,8 +3387,24 @@ function buildSendGuardDefs(): string {
     "var isAsciiChatText=" + isAsciiChatText.toString() + ";",
     "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
     "var outboundReadyHashMatches=" + outboundReadyHashMatches.toString() + ";",
+    "var hxConfirmBridge=" + hxConfirmBridge.toString() + ";",
+    "var measureComposeBottomInset=" + measureComposeBottomInset.toString() + ";",
+    "var ensureOutboundConfirmStyle=" + ensureOutboundConfirmStyle.toString() + ";",
+    "var wireOutboundConfirmPanel=" + wireOutboundConfirmPanel.toString() + ";",
+    "var renderOutboundConfirmHtml=" + renderOutboundConfirmHtml.toString() + ";",
+    "var escapeConfirmHtml=" + escapeConfirmHtml.toString() + ";",
+    "var installOutboundComposeWatch=" + installOutboundComposeWatch.toString() + ";",
+    "var removeOutboundComposeWatch=" + removeOutboundComposeWatch.toString() + ";",
+    "var mountOutboundConfirmOverlay=" + mountOutboundConfirmOverlay.toString() + ";",
+    "var updateOutboundConfirmOverlay=" + updateOutboundConfirmOverlay.toString() + ";",
+    "var unmountOutboundConfirmOverlay=" + unmountOutboundConfirmOverlay.toString() + ";",
+    "var installOutboundConfirmSession=" + installOutboundConfirmSession.toString() + ";",
+    "var uninstallOutboundConfirmSession=" + uninstallOutboundConfirmSession.toString() + ";",
+    "var installOutboundConfirmDismissCatcher=" + installOutboundConfirmDismissCatcher.toString() + ";",
+    "var removeOutboundConfirmDismissCatcher=" + removeOutboundConfirmDismissCatcher.toString() + ";",
     "var removeOutboundTranslateButton=" + removeOutboundTranslateButton.toString() + ";",
     "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
+    "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";",
     "var tryInterceptOutboundTranslatePreview=" + tryInterceptOutboundTranslatePreview.toString() + ";",
     "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
     "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",
@@ -3055,4 +3513,46 @@ export function buildOutboundTranslationFailedInjection(requestHash?: string, re
   const hashArg = JSON.stringify(requestHash || "");
   const reasonArg = JSON.stringify(reason || "provider_failed");
   return "(function(){" + buildSendGuardDefs() + "\nreturn markOutboundTranslationFailed(" + hashArg + "," + reasonArg + ");})()";
+}
+
+export function buildOutboundConfirmDismissInstallInjection(bottomReservePx = 0): string {
+  return (
+    "(function(){" +
+    buildSendGuardDefs() +
+    "\nreturn installOutboundConfirmDismissCatcher(" +
+    JSON.stringify(Math.max(0, Math.round(bottomReservePx || 0))) +
+    ");})()"
+  );
+}
+
+export function buildOutboundConfirmDismissRemoveInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn removeOutboundConfirmDismissCatcher();})()";
+}
+
+export function buildOutboundConfirmMountInjection(snap?: OutboundConfirmOverlaySnap): string {
+  return (
+    "(function(){" +
+    buildSendGuardDefs() +
+    "\nreturn mountOutboundConfirmOverlay(" +
+    JSON.stringify(snap || null) +
+    ");})()"
+  );
+}
+
+export function buildOutboundConfirmUpdateInjection(snap: OutboundConfirmOverlaySnap): string {
+  return (
+    "(function(){" + buildSendGuardDefs() + "\nreturn updateOutboundConfirmOverlay(" + JSON.stringify(snap) + ");})()"
+  );
+}
+
+export function buildOutboundConfirmUnmountInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn unmountOutboundConfirmOverlay();})()";
+}
+
+export function buildOutboundConfirmSessionInstallInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn installOutboundConfirmSession();})()";
+}
+
+export function buildOutboundConfirmSessionUninstallInjection(): string {
+  return "(function(){" + buildSendGuardDefs() + "\nreturn uninstallOutboundConfirmSession();})()";
 }
