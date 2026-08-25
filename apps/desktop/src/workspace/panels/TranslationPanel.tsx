@@ -581,7 +581,7 @@ export function TranslationPanel({
       </div>
       {operationResult && <Alert tone={operationResult.includes("失败") || operationResult.includes("不能") ? "warning" : "success"}>{operationResult}</Alert>}
       {checkResult && <Alert tone={checkResult.tone}>{checkResult.text}</Alert>}
-      <Alert tone="info">接收翻译可自动扫描可见消息；发送时若账号开启翻译预览功能，会弹出译发确认框。敏感内容会被拦截，不会发送原文。</Alert>
+      <Alert tone="info">接收翻译可自动扫描可见消息；发送时若账号开启翻译预览功能，非英文内容会弹出译发确认条（英文直发）。敏感内容会被拦截，不会发送原文。</Alert>
     </div>
   );
 }

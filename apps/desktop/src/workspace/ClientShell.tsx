@@ -148,8 +148,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [fingerprintInfoEnvId, setFingerprintInfoEnvId] = useState<string | null>(null);
   const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
-  const [outboundSending, setOutboundSending] = useState(false);
   const outboundPreviewSuppressRef = useRef(false);
+  const imColRef = useRef<HTMLDivElement | null>(null);
   const autoReceiveTranslationRunningRef = useRef(false);
   const autoReceiveTgTranslationRunningRef = useRef(false);
   const mediaTranslationRunningRef = useRef(false);
@@ -663,9 +663,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     fingerprintInfoEnvId !== null ||
     ws.activePanel !== null ||
     ws.sessionConfigOpen ||
-    ws.translateConfirmOpen ||
-    // 译发预览弹窗期间隐藏 WA；确认发送前会先露出 WA，避免 replace_failed
-    (Boolean(outboundPreview) && !outboundSending) ||
+    // 译发确认改为底部 dock，不藏 WebContentsView，避免黑屏
     ws.ttsGenerateOpen;
 
   // Mac：抽屉一开就同步藏原生 IM 视图（setVisible + 移出屏外，避免仍盖住设置/TTS）
@@ -814,11 +812,23 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       if (!text) return;
       setOutboundPreview({ original: text });
     });
+    const closePreview = () => {
+      if (outboundPreviewSuppressRef.current) return;
+      setOutboundPreview(null);
+      ws.closeTranslateConfirm();
+    };
+    const offWaDismiss = window.hx?.wa?.onOutboundTranslatePreviewDismiss?.(closePreview);
+    const offTgDismiss = window.hx?.tg?.onOutboundTranslatePreviewDismiss?.(closePreview);
     return () => {
       offWa?.();
       offTg?.();
+      offWaDismiss?.();
+      offTgDismiss?.();
     };
-  }, [waMode, activePlatform]);
+  }, [waMode, activePlatform, ws.closeTranslateConfirm]);
+
+  // 译发浮层打开时：IM 内透明点按层由 TranslateConfirmModal 经 setOutboundConfirmSession 安装
+  const translateConfirmOpen = Boolean(outboundPreview) || ws.translateConfirmOpen;
 
   useEffect(() => {
     if (!waMode || activePlatform !== "whatsapp" || !defaultTranslationSettings.recvOn) return;
@@ -1755,7 +1765,12 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           )}
         </div>
         {waMode ? (
-          <div className="hx-shell__col" aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}>
+          <div
+            ref={imColRef}
+            className={cls("hx-shell__col", "hx-shell__col--im")}
+            aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}
+          >
+            <div className="hx-im-host">
             {!hasSelectedSession ? (
               <div className="hx-wa hx-wa--empty" style={{ justifyContent: "center", alignItems: "center", padding: "var(--hx-space-6)" }}>
                 <EmptyState
@@ -1805,20 +1820,67 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                 }}
               />
             )}
+            </div>
+            <TranslateConfirmModal
+              open={translateConfirmOpen}
+              original={outboundPreview?.original ?? ws.composer}
+              accountEnvId={selectedAccountEnvId}
+              platform={activePlatform}
+              anchorRef={imColRef}
+              onCancel={() => {
+                outboundPreviewSuppressRef.current = false;
+                setOutboundPreview(null);
+                ws.closeTranslateConfirm();
+              }}
+              onBeforeSend={() => {
+                outboundPreviewSuppressRef.current = true;
+              }}
+              onSent={() => {
+                outboundPreviewSuppressRef.current = true;
+                setOutboundPreview(null);
+                ws.closeTranslateConfirm();
+                window.setTimeout(() => {
+                  outboundPreviewSuppressRef.current = false;
+                }, 1600);
+              }}
+              onSendSettled={() => {
+                window.setTimeout(() => {
+                  outboundPreviewSuppressRef.current = false;
+                }, 800);
+              }}
+            />
           </div>
         ) : (
           <>
             <div className="hx-shell__col" aria-label="会话列表">
               <ConversationList envId={ws.selectedEnvId} envLoginStatus={env?.loginStatus ?? "offline"} selectedConversationId={ws.selectedConversationId} onSelect={ws.setSelectedConversationId} />
             </div>
-            <div className="hx-shell__col" aria-label="聊天区">
+            <div ref={imColRef} className={cls("hx-shell__col", "hx-shell__col--im")} aria-label="聊天区">
+              <div className="hx-im-host">
               <ChatArea
                 conversationId={ws.selectedConversationId}
                 envId={ws.selectedEnvId}
                 envLoggedOut={envLoggedOut}
                 composer={ws.composer}
                 onComposer={ws.setComposer}
-                onEnter={ws.openTranslateConfirm}
+                onEnter={() => {
+                  if (looksLikeTargetLanguage(ws.composer, "en")) return;
+                  ws.openTranslateConfirm();
+                }}
+              />
+              </div>
+              <TranslateConfirmModal
+                open={ws.translateConfirmOpen}
+                original={ws.composer}
+                accountEnvId={selectedAccountEnvId}
+                platform={activePlatform}
+                anchorRef={imColRef}
+                onCancel={() => {
+                  ws.closeTranslateConfirm();
+                }}
+                onSent={() => {
+                  ws.closeTranslateConfirm();
+                }}
               />
             </div>
           </>
@@ -1964,38 +2026,6 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           </div>
         ) : null}
       </Modal>
-
-      <TranslateConfirmModal
-        open={Boolean(outboundPreview) || ws.translateConfirmOpen}
-        original={outboundPreview?.original ?? ws.composer}
-        accountEnvId={selectedAccountEnvId}
-        platform={activePlatform}
-        onCancel={() => {
-          outboundPreviewSuppressRef.current = false;
-          setOutboundSending(false);
-          setOutboundPreview(null);
-          ws.closeTranslateConfirm();
-        }}
-        onBeforeSend={() => {
-          outboundPreviewSuppressRef.current = true;
-          setOutboundSending(true);
-        }}
-        onSent={() => {
-          outboundPreviewSuppressRef.current = true;
-          setOutboundSending(false);
-          setOutboundPreview(null);
-          ws.closeTranslateConfirm();
-          window.setTimeout(() => {
-            outboundPreviewSuppressRef.current = false;
-          }, 1600);
-        }}
-        onSendSettled={() => {
-          window.setTimeout(() => {
-            outboundPreviewSuppressRef.current = false;
-            setOutboundSending(false);
-          }, 800);
-        }}
-      />
 
       <TtsGenerateModal
         open={ws.ttsGenerateOpen}

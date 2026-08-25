@@ -39,7 +39,8 @@ swapped = swapped
   // PG 的 BIGSERIAL 主键在 SQLite 必须降级为 Int：SQLite 只有恰好声明为
   // `INTEGER PRIMARY KEY` 的列才是 rowid 别名并自动赋值，`BIGINT PRIMARY KEY` 不是，
   // 插入时不给 id 会直接违反 NOT NULL。仅影响 @id + autoincrement 的列。
-  .replace(/(\s+)\bBigInt(\s+@id\s+@default\(autoincrement\(\)\))/g, "$1Int$2");
+  .replace(/(\s+)\bBigInt(\s+@id\s+@default\(autoincrement\(\)\))/g, "$1Int$2")
+  .replace(/@default\(dbgenerated\("gen_random_uuid\(\)"\)\)/g, "@default(cuid())");
 
 const header =
   "// ⚠️ 生成物，请勿手改 —— 由 scripts/prepare-sqlite.mjs 从 schema.prisma 派生（provider 换为 sqlite）。\n" +

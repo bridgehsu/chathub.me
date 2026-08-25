@@ -9,6 +9,26 @@ import {
 
 const src = readFileSync(join(__dirname, "../tg-translation-dom.ts"), "utf8");
 
+function run<T>(code: string): T {
+  return eval(code) as T;
+}
+
+function primeTgStore(rows: Array<{ trace_id: string; key: string; mid: string; message_id: string }>): void {
+  (window as unknown as {
+    __hxTgTrans?: {
+      byTrace: Record<string, { key: string; mid: string; message_id: string; text: string }>;
+      byKey: Record<string, unknown>;
+      expandedOriginalKeys: Record<string, true>;
+      timer: ReturnType<typeof setInterval> | null;
+    };
+  }).__hxTgTrans = {
+    byTrace: Object.fromEntries(rows.map((row) => [row.trace_id, { key: row.key, mid: row.mid, message_id: row.message_id, text: "" }])),
+    byKey: {},
+    expandedOriginalKeys: {},
+    timer: null
+  };
+}
+
 describe("tg-translation-dom blocked/protected term parity", () => {
   it("injects blocked term patterns like WA", () => {
     expect(src).toContain("configureBlockedTermsDriver");
@@ -77,5 +97,62 @@ describe("tg translation panel matches chat bubble colors", () => {
     const colors = sampleTgBubbleColors(bubble);
     expect(colors.bg.toLowerCase()).toContain("eeffde");
     expect(colors.color.replace(/\s/g, "").toLowerCase()).toMatch(/#000000|rgb\(0,0,0\)/);
+  });
+
+  it("injects Telegram original-collapse helpers into apply flow", () => {
+    expect(src).toContain("countTgMessageSentences");
+    expect(src).toContain("shouldCollapseTgOriginal");
+    expect(src).toContain("applyTgOriginalCollapse");
+    expect(src).toContain("展开原文");
+    expect(src).toContain("收起原文");
+    expect(src).not.toContain("折叠原因");
+    const apply = buildTgApplyTranslationResultsInjection([{ trace_id: "trace_tg_101", ok: true, translated_text: "Translated text stays fully visible." }]);
+    expect(apply).toContain("applyTgOriginalCollapse");
+    expect(apply).toContain("countTgMessageSentences");
+    expect(apply).toContain("展开原文");
+    expect(apply).toContain("收起原文");
+    expect(apply).toContain("ensureTgOriginalToggleButton");
+    expect(apply).toContain("scheduleTranslationPanelRefresh");
+    expect(apply).toContain("applyTgOriginalLineClampStyles");
+    expect(apply).toContain("webkitLineClamp");
+  });
+
+  it("does not collapse same-language or short Telegram originals", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="chat active" data-peer-id="peer_2">
+          <div class="bubbles">
+            <div class="bubbles-inner">
+              <div class="bubble" data-mid="201">
+                <div class="bubble-content"><div class="message"><div class="text-content">第一句。\n第二句。\n第三句。</div></div></div>
+              </div>
+              <div class="bubble" data-mid="202">
+                <div class="bubble-content"><div class="message"><div class="text-content">Short message only.</div></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    primeTgStore([
+      { trace_id: "trace_tg_201", key: "peer_2|201", mid: "201", message_id: "tg_201" },
+      { trace_id: "trace_tg_202", key: "peer_2|202", mid: "202", message_id: "tg_202" }
+    ]);
+
+    run(buildTgApplyTranslationResultsInjection([
+      {
+        trace_id: "trace_tg_201",
+        ok: true,
+        translated_text: "已是目标语言，未调用翻译",
+        skipped_same_language: true
+      },
+      {
+        trace_id: "trace_tg_202",
+        ok: true,
+        translated_text: "短消息译文"
+      }
+    ]));
+
+    expect(document.querySelector('.bubble[data-mid="201"] [data-hx-tg-original-expand-button]')).toBeNull();
+    expect(document.querySelector('.bubble[data-mid="202"] [data-hx-tg-original-expand-button]')).toBeNull();
   });
 });

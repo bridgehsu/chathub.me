@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { Modal, Button, Textarea, IconButton, SafetyNotice, Alert, IconTranslate } from "@hx/ui";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { translateReceived } from "../../api/translationApi";
 import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api/translationLang";
 import { readGlobalLanguageSettings } from "../../api/translationSettings";
@@ -12,10 +11,9 @@ import { useAuth } from "../../auth/AuthContext";
 import {
   applyNextHop,
   defaultOutboundSourceLang,
-  hopLabel,
   langForChainRole,
   makeEmptyHop,
-  makeOriginalHop,
+  makeSendHop,
   oppositeChainRole,
   resolveConfirmSendText,
   type TranslateChainHop
@@ -25,25 +23,43 @@ export interface TranslateConfirmModalProps {
   open: boolean;
   original: string;
   accountEnvId: string;
-  /** 当前平台：决定译发 API 与写回哪一侧 WebContentsView */
   platform?: "whatsapp" | "telegram";
+  /** IM 列容器：用于计算浮层 bounds（悬浮在输入框上方） */
+  anchorRef?: RefObject<HTMLElement | null>;
   onCancel: () => void;
-  /** 确认发送前调用：用于先露出 IM 视图 */
   onBeforeSend?: () => void;
   onSent: () => void;
-  /** 发送失败或取消进行中状态时通知壳层（用于恢复译发预览抑制） */
   onSendSettled?: () => void;
 }
 
+type OverlaySnap = {
+  send: {
+    text: string;
+    lang_label: string;
+    loading: boolean;
+    error: string | null;
+    can_send?: boolean;
+    sending?: boolean;
+  };
+  verify: {
+    text: string;
+    lang_label: string;
+    loading: boolean;
+    error: string | null;
+  };
+  banner_error?: string | null;
+};
+
 /**
- * 发送翻译预览：先展示原文，再展示译文。
- * 发送语 ↔ 源语可反复互译；仅发送语可发送。原文只读，其后文本可改后再译下一跳。
+ * 译发确认：仅两框（发送语 ↔ 回译），原文留在原生输入框。
+ * 浮层由独立 WebContentsView 叠在 IM 上，不压缩聊天区、无遮罩。
  */
 export function TranslateConfirmModal({
   open,
   original,
   accountEnvId,
   platform = "whatsapp",
+  anchorRef,
   onCancel,
   onBeforeSend,
   onSent,
@@ -56,20 +72,17 @@ export function TranslateConfirmModal({
   const [sending, setSending] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const hopsRef = useRef<TranslateChainHop[]>([]);
-  const textareaRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
-  const editedHopIdsRef = useRef<Set<string>>(new Set());
   const sourceLangRef = useRef(defaultOutboundSourceLang(langs.source_lang));
-  /** 弹窗打开世代：effect 重跑时递增，用于作废进行中的自动翻译链。 */
   const openGenRef = useRef(0);
-  /** 发送进行中：避免 original 抖动时重置翻译链 */
   const sendingRef = useRef(false);
-  /** 本次打开是否已自动触发「发送语 → 原文语」第三跳。 */
-  const autoThirdHopDoneRef = useRef(false);
+  const autoVerifyDoneRef = useRef(false);
+  const originalRef = useRef(original);
+  originalRef.current = original;
 
   const resolvedSourceLang = (): string =>
     sourceLangRef.current || defaultOutboundSourceLang(langs.source_lang);
 
-  function isOpenGenerationStale(gen: number): boolean {
+  function isStale(gen: number): boolean {
     return gen !== openGenRef.current;
   }
 
@@ -81,205 +94,320 @@ export function TranslateConfirmModal({
     });
   }
 
-  function applyNextHopKeepEdited(
-    prev: TranslateChainHop[],
-    fromIndex: number,
-    next: TranslateChainHop
-  ): TranslateChainHop[] {
-    const existing = prev[fromIndex + 1];
-    if (existing && editedHopIdsRef.current.has(existing.id) && existing.text.trim()) {
-      return applyNextHop(prev, fromIndex, { ...next, text: existing.text, blocked: false, qualityWarning: null, error: null });
-    }
-    return applyNextHop(prev, fromIndex, next);
+  function buildSnap(nextHops = hopsRef.current, nextSending = sendingRef.current, nextBanner = bannerError): OverlaySnap {
+    const send = nextHops.find((h) => h.role === "send");
+    const verify = nextHops.find((h) => h.role === "verify");
+    return {
+      send: {
+        text: send?.text || "",
+        lang_label: displayLang(send?.lang || sendLang),
+        loading: !!send?.loading,
+        error: send?.error || null,
+        can_send: !!send && !send.blocked && !!send.text.trim(),
+        sending: nextSending
+      },
+      verify: {
+        text: verify?.text || "",
+        lang_label: displayLang(verify?.lang || resolvedSourceLang()),
+        loading: !!verify?.loading,
+        error: verify?.error || null
+      },
+      banner_error: nextBanner
+    };
   }
 
-  async function translateHop(fromIndex: number, gen = openGenRef.current): Promise<void> {
-    const from = hopsRef.current[fromIndex];
-    if (!from) return;
-    const text = from.text.trim();
-    if (!text) {
-      setBannerError("请先输入要翻译的内容");
+  function measureBoundsFallback(): { x: number; y: number; width: number; height: number } {
+    const el = anchorRef?.current;
+    const r = el?.getBoundingClientRect();
+    const width = Math.max(320, Math.round((r?.width || window.innerWidth) - 24));
+    const height = 220;
+    const x = Math.round((r?.left || 0) + 12);
+    const bottomGap = 64;
+    const y = Math.round((r?.bottom || window.innerHeight) - bottomGap - height);
+    return { x, y: Math.max(48, y), width, height };
+  }
+
+  /** 与 WA/TG 原生输入栏同宽、贴在输入框上方（坐标来自主进程测量）。 */
+  async function measureBounds(): Promise<{ x: number; y: number; width: number; height: number }> {
+    const height = 220;
+    const gap = 8;
+    try {
+      const bridge = platform === "telegram" ? window.hx?.tg : window.hx?.wa;
+      const a = await bridge?.measureComposeAnchor?.();
+      if (
+        a?.ok &&
+        typeof a.width === "number" &&
+        a.width > 40 &&
+        typeof a.window_x === "number" &&
+        typeof a.window_y === "number"
+      ) {
+        const width = Math.max(280, Math.round(a.width));
+        const x = Math.round(a.window_x);
+        const y = Math.round(a.window_y - height - gap);
+        return { x, y: Math.max(48, y), width, height };
+      }
+    } catch {
+      /* fallback */
+    }
+    return measureBoundsFallback();
+  }
+
+  async function syncOverlay(snap?: OverlaySnap) {
+    const payload = snap || buildSnap();
+    const bounds = await measureBounds();
+    if (!window.hx?.ui?.updateOutboundConfirm) {
+      await window.hx?.ui?.openOutboundConfirm?.({ bounds, snap: payload });
       return;
     }
+    await window.hx.ui.updateOutboundConfirm({ bounds, snap: payload });
+  }
 
-    const nextRole = oppositeChainRole(from.role);
-    let sourceLang = resolvedSourceLang();
-    const nextLang = langForChainRole(nextRole, sourceLang || langs.source_lang, sendLang);
-    const placeholder = makeEmptyHop(nextRole, nextLang);
-    patchHops((prev) =>
-      applyNextHop(prev, fromIndex, { ...placeholder, loading: true, text: prev[fromIndex + 1]?.text || "" })
-    );
-    setBannerError(null);
-
+  async function translateText(opts: {
+    text: string;
+    fromLang: string;
+    toLang: string;
+    gen: number;
+  }): Promise<{ text: string; detected?: string } | { error: string }> {
+    const text = opts.text.trim();
+    if (!text) return { error: "请先输入要翻译的内容" };
     try {
       const loaded = await loadDesktopTranslationPolicy(apiClient);
-      if (isOpenGenerationStale(gen)) return;
+      if (isStale(opts.gen)) return { error: "stale" };
       const policy = resolveDesktopTranslationPolicy(loaded.policy, {
-        source_lang: sourceLang || langs.source_lang,
-        target_lang: nextLang
+        source_lang: opts.fromLang,
+        target_lang: opts.toLang
       });
       if (
         !policy.translation_allowed &&
-        !looksLikeTargetLanguage(text, nextLang) &&
-        !langsEquivalent(from.lang || sourceLang, nextLang)
+        !looksLikeTargetLanguage(text, opts.toLang) &&
+        !langsEquivalent(opts.fromLang, opts.toLang)
       ) {
-        throw new Error(policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译");
+        return { error: policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译" };
       }
-
-      const skipApi =
-        langsEquivalent(from.lang || sourceLang, nextLang) || looksLikeTargetLanguage(text, nextLang);
-      if (skipApi) {
-        if (isOpenGenerationStale(gen)) return;
-        patchHops((prev) => applyNextHopKeepEdited(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
-        return;
+      if (langsEquivalent(opts.fromLang, opts.toLang) || looksLikeTargetLanguage(text, opts.toLang)) {
+        return { text };
       }
-
       invalidateRulesCache();
       const prep = await prepareForTranslate({
         redactedText: text,
-        targetLang: nextLang,
-        sourceLang: from.lang || sourceLang || langs.source_lang
+        targetLang: opts.toLang,
+        sourceLang: opts.fromLang
       });
-      if (isOpenGenerationStale(gen)) return;
+      if (isStale(opts.gen)) return { error: "stale" };
       const result = await translateReceived({
         redacted_text: prep.textToTranslate,
-        target_lang: nextLang,
-        source_lang: from.lang || sourceLang || langs.source_lang,
+        target_lang: opts.toLang,
+        source_lang: opts.fromLang,
         fallback_provider: policy.fallback_provider,
         retry_count_limit: policy.retry_limit,
         direction: "outbound_preview",
         platform,
         account_env_id: accountEnvId
       });
-      if (isOpenGenerationStale(gen)) return;
-
-      if (!sourceLangRef.current && result.detected_source_lang) {
+      if (isStale(opts.gen)) return { error: "stale" };
+      if (result.detected_source_lang && !sourceLangRef.current) {
         sourceLangRef.current = result.detected_source_lang;
-        sourceLang = result.detected_source_lang;
       }
-
-      if (langsEquivalent(result.detected_source_lang, nextLang)) {
-        patchHops((prev) => applyNextHopKeepEdited(prev, fromIndex, { ...placeholder, loading: false, text, lang: nextLang }));
-        return;
+      if (langsEquivalent(result.detected_source_lang, opts.toLang)) {
+        return { text, detected: result.detected_source_lang };
       }
-
       const gated = await gateTranslatedText({
         translatedText: result.translated_text,
-        targetLang: nextLang,
-        sourceLang: from.lang || sourceLang || langs.source_lang,
+        targetLang: opts.toLang,
+        sourceLang: opts.fromLang,
         originalCharCount: text.length,
         direction: "outbound_preview",
         provider: "google",
         placeholders: prep.placeholders,
         expectedProtectedTerms: prep.expectedProtectedTerms
       });
-      if (isOpenGenerationStale(gen)) return;
+      if (isStale(opts.gen)) return { error: "stale" };
       const st = gated.displayResult.status;
-      const sendBlocked = st === "unsafe_sensitive_in_result" || st === "empty_translation";
-      const qualityWarning =
-        st === "blocked_term_detected"
-          ? gated.matchedBlockedTerms.length
-            ? `翻译结果含有黑名单词（${gated.matchedBlockedTerms.join("、")}），请确认后仍可发送`
-            : "翻译结果含有黑名单词，请确认后仍可发送"
-          : gated.displayResult.warningMessage;
-      const outText = gated.restoredText || result.translated_text || "";
-      patchHops((prev) =>
-        applyNextHopKeepEdited(prev, fromIndex, {
-          ...placeholder,
-          loading: false,
-          text: outText,
-          lang: nextLang,
-          blocked: sendBlocked,
-          qualityWarning,
-          error: sendBlocked ? qualityWarning || "翻译结果不可用，请重试" : null
-        })
-      );
+      if (st === "unsafe_sensitive_in_result" || st === "empty_translation") {
+        return { error: gated.displayResult.warningMessage || "翻译结果不可用，请重试" };
+      }
+      return {
+        text: gated.restoredText || result.translated_text || "",
+        detected: result.detected_source_lang
+      };
     } catch (e) {
-      if (isOpenGenerationStale(gen)) return;
       const msg = e instanceof Error ? e.message : String(e);
-      const friendly = /UNSAFE|敏感|sensitive/i.test(msg) ? "内容含敏感信息，已拦截，不能翻译发送" : msg || "翻译失败";
-      patchHops((prev) =>
-        applyNextHop(prev, fromIndex, {
-          ...placeholder,
-          loading: false,
-          text: prev[fromIndex + 1]?.text || "",
-          error: friendly
-        })
-      );
-      setBannerError(friendly);
+      return { error: /UNSAFE|敏感|sensitive/i.test(msg) ? "内容含敏感信息，已拦截，不能翻译发送" : msg || "翻译失败" };
     }
   }
 
-  useEffect(() => {
-    if (!open) {
-      hopsRef.current = [];
+  async function runInitialChain(src: string, gen: number) {
+    const sourceLang = resolvedSourceLang();
+    const sendPlaceholder = { ...makeEmptyHop("send", sendLang), loading: true };
+    hopsRef.current = [sendPlaceholder];
+    setHops([sendPlaceholder]);
+    setBannerError(null);
+    void syncOverlay(buildSnap([sendPlaceholder], false, null));
+
+    const sendRes = await translateText({ text: src, fromLang: sourceLang, toLang: sendLang, gen });
+    if (isStale(gen)) return;
+    if ("error" in sendRes) {
+      const failed = { ...sendPlaceholder, loading: false, error: sendRes.error === "stale" ? null : sendRes.error };
+      hopsRef.current = [failed];
+      setHops([failed]);
+      if (sendRes.error !== "stale") setBannerError(sendRes.error);
+      void syncOverlay(buildSnap([failed], false, sendRes.error === "stale" ? null : sendRes.error));
       return;
     }
-    if (sendingRef.current) return;
-    // 多跳过程中 original 抖动（Send Guard 再次上报）不得重建链路
-    if (hopsRef.current.length > 1) return;
-    const gen = ++openGenRef.current;
-    autoThirdHopDoneRef.current = false;
-    editedHopIdsRef.current = new Set();
-    textareaRefs.current = [];
-    const initialSource = defaultOutboundSourceLang(langs.source_lang);
-    sourceLangRef.current = initialSource;
-    const text = original.trim();
-    const first = makeOriginalHop(text, initialSource);
-    hopsRef.current = [first];
-    setHops([first]);
-    setSending(false);
-    setBannerError(text ? null : "输入框为空，请先输入要发送的内容");
-    if (!text) return;
-    void translateHop(0, gen);
-    // 打开/原文变化时重建链路；translateHop 读 hopsRef，勿放入依赖
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, original, accountEnvId, langs.source_lang, sendLang, platform]);
+    const sendHop = makeSendHop(sendRes.text, sendLang);
+    const verifyPlaceholder = { ...makeEmptyHop("verify", sourceLang), loading: true };
+    const mid = [sendHop, verifyPlaceholder];
+    hopsRef.current = mid;
+    setHops(mid);
+    void syncOverlay(buildSnap(mid, false, null));
 
-  /** 第二跳（发送语）翻译完成后，自动触发第三跳（原文语回译）。 */
-  useEffect(() => {
-    if (!open || autoThirdHopDoneRef.current || hops.length !== 2) return;
-    const sendHop = hops[1];
-    if (!sendHop || sendHop.role !== "send" || sendHop.loading || sendHop.error || !sendHop.text.trim()) return;
-    autoThirdHopDoneRef.current = true;
-    void translateHop(1, openGenRef.current);
-  }, [open, hops]);
-
-  async function handleSend(index: number) {
-    const hop = hopsRef.current[index];
-    const payload = resolveConfirmSendText({
-      textareaValue: textareaRefs.current[index]?.value,
-      hopText: hop?.text
+    const verifyRes = await translateText({
+      text: sendRes.text,
+      fromLang: sendLang,
+      toLang: sourceLangRef.current || sourceLang,
+      gen
     });
-    const text = payload.trim();
+    if (isStale(gen)) return;
+    autoVerifyDoneRef.current = true;
+    if ("error" in verifyRes) {
+      const verifyFailed = {
+        ...verifyPlaceholder,
+        loading: false,
+        error: verifyRes.error === "stale" ? null : verifyRes.error
+      };
+      const out = [sendHop, verifyFailed];
+      hopsRef.current = out;
+      setHops(out);
+      void syncOverlay(buildSnap(out, false, null));
+      return;
+    }
+    const verifyHop: TranslateChainHop = {
+      ...verifyPlaceholder,
+      loading: false,
+      text: verifyRes.text,
+      lang: sourceLangRef.current || sourceLang
+    };
+    const out = [sendHop, verifyHop];
+    hopsRef.current = out;
+    setHops(out);
+    void syncOverlay(buildSnap(out, false, null));
+  }
+
+  async function translateHop(fromRole: "send" | "verify", liveText?: string) {
+    const gen = openGenRef.current;
+    const fromIndex = hopsRef.current.findIndex((h) => h.role === fromRole);
+    const from = hopsRef.current[fromIndex];
+    if (!from) return;
+    const text = resolveConfirmSendText({ textareaValue: liveText, hopText: from.text }).trim();
+    if (!text) {
+      setBannerError("请先输入要翻译的内容");
+      void syncOverlay(buildSnap(hopsRef.current, sendingRef.current, "请先输入要翻译的内容"));
+      return;
+    }
+    const nextRole = oppositeChainRole(from.role);
+    const sourceLang = resolvedSourceLang();
+    const nextLang = langForChainRole(nextRole, sourceLang, sendLang);
+    const placeholder = { ...makeEmptyHop(nextRole, nextLang), loading: true, text: hopsRef.current[fromIndex + 1]?.text || "" };
+    // 更新 from 文本 + 写入下一框，且不超过 2 框
+    const withFrom = hopsRef.current.map((h, i) => (i === fromIndex ? { ...h, text, error: null } : h));
+    const nextHops = applyNextHop(withFrom, fromIndex === -1 ? 0 : fromIndex, placeholder).slice(0, 2);
+    // 若 from 是 verify（右→左），下一跳是 send，应替换 hops[0]
+    let working = nextHops;
+    if (fromRole === "verify") {
+      working = [
+        { ...placeholder, role: "send", lang: sendLang },
+        { ...from, text, role: "verify" }
+      ];
+    }
+    hopsRef.current = working;
+    setHops(working);
+    setBannerError(null);
+    void syncOverlay(buildSnap(working, false, null));
+
+    const fromLang = fromRole === "send" ? sendLang : sourceLang;
+    const toLang = fromRole === "send" ? sourceLang : sendLang;
+    const res = await translateText({ text, fromLang, toLang, gen });
+    if (isStale(gen)) return;
+    if ("error" in res) {
+      const errHop = {
+        ...(fromRole === "send" ? working[1] : working[0]),
+        loading: false,
+        error: res.error === "stale" ? null : res.error,
+        text: fromRole === "send" ? working[1]?.text || "" : working[0]?.text || ""
+      } as TranslateChainHop;
+      const out =
+        fromRole === "send"
+          ? [working[0]!, { ...errHop, role: "verify" as const, lang: sourceLang }]
+          : [{ ...errHop, role: "send" as const, lang: sendLang }, working[1]!];
+      hopsRef.current = out;
+      setHops(out);
+      void syncOverlay(buildSnap(out, false, null));
+      return;
+    }
+    const filled: TranslateChainHop = {
+      id: (fromRole === "send" ? working[1]?.id : working[0]?.id) || makeEmptyHop(nextRole, nextLang).id,
+      role: fromRole === "send" ? "verify" : "send",
+      lang: toLang,
+      text: res.text,
+      collapsed: false,
+      loading: false,
+      error: null,
+      blocked: false,
+      qualityWarning: null
+    };
+    const out =
+      fromRole === "send"
+        ? [{ ...working[0]!, text, loading: false }, filled]
+        : [filled, { ...working[1]!, text, loading: false }];
+    hopsRef.current = out;
+    setHops(out);
+    void syncOverlay(buildSnap(out, false, null));
+  }
+
+  async function handleSend(liveText?: string) {
+    const sendHop = hopsRef.current.find((h) => h.role === "send");
+    const text = resolveConfirmSendText({ textareaValue: liveText, hopText: sendHop?.text }).trim();
     if (!text) {
       setBannerError("发送内容为空");
+      void syncOverlay(buildSnap(hopsRef.current, false, "发送内容为空"));
       return;
     }
     const langGate = assertSendTextMatchesAllowedLanguages(text, user?.allowed_send_languages);
     if (!langGate.ok) {
       setBannerError(langGate.message);
+      void syncOverlay(buildSnap(hopsRef.current, false, langGate.message));
       return;
     }
     setSending(true);
     sendingRef.current = true;
     setBannerError(null);
+    void syncOverlay(buildSnap(hopsRef.current, true, null));
     let sentOk = false;
     try {
       onBeforeSend?.();
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 120));
       const sender =
         platform === "telegram" ? window.hx?.tg?.sendTranslatedText : window.hx?.wa?.sendTranslatedText;
-      const res = await sender?.({ text, original_text: original.trim() || undefined });
+      const res = await sender?.({ text, original_text: originalRef.current || undefined });
       if (!res || (res as { ok?: boolean }).ok === false) {
-        const failed = res as { error?: string; reason?: string } | undefined;
-        setBannerError(failed?.error || failed?.reason || "发送失败");
+        const failed = res as { error?: string; reason?: string; locked?: boolean } | undefined;
+        const code = String(failed?.reason || failed?.error || "");
+        const msg =
+          code === "recent10_send_blocked"
+            ? failed?.locked
+              ? "最近10条长数字规则已触发：该条已阻止发送，会话已锁定"
+              : "最近10条长数字规则已触发：该条已阻止发送"
+            : failed?.error || failed?.reason || "发送失败";
+        setBannerError(msg);
+        void syncOverlay(buildSnap(hopsRef.current, false, msg));
         return;
       }
       sentOk = true;
       onSent();
     } catch (e) {
-      setBannerError(e instanceof Error ? e.message : "发送失败");
+      const msg = e instanceof Error ? e.message : "发送失败";
+      setBannerError(msg);
+      void syncOverlay(buildSnap(hopsRef.current, false, msg));
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -287,133 +415,95 @@ export function TranslateConfirmModal({
     }
   }
 
-  function updateHopText(index: number, text: string) {
-    const hop = hopsRef.current[index];
-    if (hop) editedHopIdsRef.current.add(hop.id);
-    patchHops((prev) =>
-      prev.map((item, i) =>
-        i === index ? { ...item, text, error: null, blocked: false, qualityWarning: null } : item
-      )
-    );
-  }
+  // 打开 / 原文变化：重建两框（不继续延伸）
+  useEffect(() => {
+    if (!open) {
+      hopsRef.current = [];
+      setHops([]);
+      void window.hx?.ui?.closeOutboundConfirm?.();
+      return;
+    }
+    if (sendingRef.current) return;
+    const gen = ++openGenRef.current;
+    autoVerifyDoneRef.current = false;
+    sourceLangRef.current = defaultOutboundSourceLang(langs.source_lang);
+    setSending(false);
+    const text = original.trim();
+    if (!text) {
+      setBannerError("输入框为空，请先输入要发送的内容");
+      const empty = [
+        { ...makeEmptyHop("send", sendLang), loading: false, text: "" },
+        { ...makeEmptyHop("verify", resolvedSourceLang()), loading: false, text: "" }
+      ];
+      hopsRef.current = empty;
+      setHops(empty);
+      void syncOverlay(buildSnap(empty, false, "输入框为空，请先输入要发送的内容"));
+      return;
+    }
+    void runInitialChain(text, gen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, original, accountEnvId, langs.source_lang, sendLang, platform]);
 
-  function toggleCollapsed(index: number) {
-    patchHops((prev) => prev.map((hop, i) => (i === index ? { ...hop, collapsed: !hop.collapsed } : hop)));
-  }
-
-  return (
-    <Modal
-      open={open}
-      title="确认发送翻译内容"
-      onClose={onCancel}
-      style={{ width: "min(640px, calc(100vw - 32px))" }}
-      footer={
-        <Button variant="ghost" onClick={onCancel} disabled={sending}>
-          取消
-        </Button>
+  // 浮层动作
+  useEffect(() => {
+    if (!open) return;
+    return window.hx?.ui?.onOutboundConfirmAction?.((p) => {
+      const type = String(p?.type || "");
+      const text = typeof p?.text === "string" ? p.text : undefined;
+      if (type === "send") void handleSend(text);
+      else if (type === "to-verify") void translateHop("send", text);
+      else if (type === "to-send") void translateHop("verify", text);
+      else if (type === "edit-send") {
+        patchHops((prev) => prev.map((h) => (h.role === "send" ? { ...h, text: text || "", error: null } : h)));
+      } else if (type === "edit-verify") {
+        patchHops((prev) => prev.map((h) => (h.role === "verify" ? { ...h, text: text || "", error: null } : h)));
       }
-    >
-      <div className="hx-stack">
-        <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
-          <span className="hx-lang-pill">发送目标：{displayLang(sendLang)}</span>
-          <span className="hx-lang-pill">源语：{displayLang(resolvedSourceLang())}</span>
-        </div>
-        {bannerError ? <Alert tone="danger">{bannerError}</Alert> : null}
-        <div className="hx-translate-chain">
-          {hops.map((hop, index) => {
-            const nextRole = oppositeChainRole(hop.role);
-            const nextLang = langForChainRole(nextRole, resolvedSourceLang() || langs.source_lang, sendLang);
-            const canEdit = index > 0;
-            const canSend = hop.role === "send" && !hop.blocked && !!hop.text.trim();
-            return (
-              <div key={hop.id}>
-                {index > 0 ? (
-                  <div className="hx-translate-chain__link" aria-hidden>
-                    ↓
-                  </div>
-                ) : null}
-                <section className="hx-translate-hop">
-                  <div className="hx-translate-hop__head">
-                    <IconButton label={hop.collapsed ? "展开" : "收起"} onClick={() => toggleCollapsed(index)}>
-                      <span
-                        className={
-                          hop.collapsed
-                            ? "hx-translate-hop__arrow"
-                            : "hx-translate-hop__arrow hx-translate-hop__arrow--open"
-                        }
-                      >
-                        ▶
-                      </span>
-                    </IconButton>
-                    <div className="hx-translate-hop__title">
-                      {hopLabel(hop.role)}
-                      <span className="hx-lang-pill">
-                        {displayLang(hop.lang || (hop.role === "send" ? sendLang : langs.source_lang))}
-                      </span>
-                      {hop.qualityWarning?.includes("黑名单") ? (
-                        <span className="hx-lang-pill">黑名单命中</span>
-                      ) : null}
-                    </div>
-                    {hop.role === "send" ? (
-                      <Button
-                        variant="primary"
-                        disabled={sending || hop.loading || !canSend}
-                        onClick={() => void handleSend(index)}
-                      >
-                        {sending ? "发送中…" : "发送"}
-                      </Button>
-                    ) : null}
-                  </div>
-                  {hop.collapsed ? (
-                    <div className="hx-translate-hop__preview">
-                      {hop.text.trim() || (hop.loading ? "翻译中…" : "（空）")}
-                    </div>
-                  ) : (
-                    <div className="hx-translate-hop__body">
-                      {canEdit ? (
-                        <div
-                          ref={(el) => {
-                            textareaRefs.current[index] = el?.querySelector("textarea") ?? null;
-                          }}
-                        >
-                          <Textarea
-                            value={hop.text}
-                            disabled={hop.loading || sending}
-                            onChange={(e) => updateHopText(index, e.target.value)}
-                            onInput={(e) => updateHopText(index, e.currentTarget.value)}
-                            onCompositionEnd={(e) => updateHopText(index, e.currentTarget.value)}
-                            rows={3}
-                          />
-                        </div>
-                      ) : (
-                        <div className="hx-translate-hop__readonly">{hop.text.trim() || "（无内容）"}</div>
-                      )}
-                      {hop.error ? <Alert tone="danger">{hop.error}</Alert> : null}
-                      {!hop.error && hop.qualityWarning ? <Alert tone="warning">{hop.qualityWarning}</Alert> : null}
-                      <div className="hx-translate-hop__actions">
-                        <Button
-                          variant="secondary"
-                          loading={hop.loading}
-                          disabled={sending || hop.loading || !hop.text.trim()}
-                          onClick={() => void translateHop(index)}
-                        >
-                          <span className="hx-translate-hop__btn-inner">
-                            <IconTranslate size={16} />
-                            {hop.loading ? "翻译中…" : `翻译为${displayLang(nextLang)}`}
-                          </span>
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </section>
-              </div>
-            );
-          })}
-        </div>
-        <SafetyNotice>
-          原文不可改。其余文本可编辑后再点翻译，下一跳会更新。任意「发送语」均可发送；命中翻译黑名单时会提示确认，敏感信息（手机号/地址等）仍会被拦截。
-        </SafetyNotice>
-      </div>
-    </Modal>
-  );
+    });
+  }, [open, platform, accountEnvId, sendLang]);
+
+  // 会话：仅透明点按层；原生输入改字不刷新确认框（发送手势再次拦截或关闭后才重置）
+  useEffect(() => {
+    if (!open) {
+      void window.hx?.wa?.setOutboundConfirmSession?.({ enabled: false });
+      void window.hx?.tg?.setOutboundConfirmSession?.({ enabled: false });
+      void window.hx?.ui?.closeOutboundConfirm?.();
+      return;
+    }
+    const bridge = platform === "telegram" ? window.hx?.tg : window.hx?.wa;
+    let cancelled = false;
+    void bridge?.setOutboundConfirmSession?.({ enabled: true });
+    void (async () => {
+      const bounds = await measureBounds();
+      if (cancelled) return;
+      await window.hx?.ui?.openOutboundConfirm?.({
+        bounds,
+        snap: buildSnap(
+          [
+            { ...makeEmptyHop("send", sendLang), loading: true },
+            { ...makeEmptyHop("verify", resolvedSourceLang()), loading: true }
+          ],
+          false,
+          null
+        )
+      });
+    })();
+    return () => {
+      cancelled = true;
+      void bridge?.setOutboundConfirmSession?.({ enabled: false });
+      void window.hx?.ui?.closeOutboundConfirm?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, platform]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !sendingRef.current) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onCancel]);
+
+  // 逻辑控制器：UI 在独立 WebContentsView，这里不渲染壳层面板
+  return null;
 }

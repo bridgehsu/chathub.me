@@ -2228,14 +2228,57 @@ html[data-theme="light"] .hx-theme-pop {
 }
 .hx-im__lightbox-inner img, .hx-im__lightbox-inner video { max-width: 100%; max-height: 75vh; object-fit: contain; border-radius: var(--hx-radius-md); }
 
-/* 译发确认：原文 → 发送语 ↔ 源语 链路 */
-.hx-translate-chain { display: flex; flex-direction: column; }
+/* 译发确认：浮层由独立 WebContentsView 叠在 IM 上；壳层仅保留列容器 */
+.hx-shell__col--im {
+  position: relative;
+  min-height: 0;
+}
+.hx-im-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.hx-translate-chain {
+  display: flex;
+  flex-direction: column;
+}
+.hx-translate-chain--horizontal {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: var(--hx-space-1);
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.hx-translate-chain__item {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+.hx-translate-chain--horizontal .hx-translate-hop {
+  width: min(320px, 78vw);
+  min-width: 240px;
+}
 .hx-translate-chain__link {
   text-align: center;
   color: var(--hx-text-muted);
   font-size: var(--hx-fs-12);
   line-height: 1;
   padding: 4px 0;
+}
+.hx-translate-chain--horizontal .hx-translate-chain__link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--hx-space-2);
+  flex-shrink: 0;
+  align-self: center;
 }
 .hx-translate-hop {
   border: 1px solid var(--hx-border-subtle);

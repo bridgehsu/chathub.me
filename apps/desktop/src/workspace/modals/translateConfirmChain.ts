@@ -1,6 +1,6 @@
-/** 译发确认弹窗：原文 → 发送语 → 源语 → 发送语… 的链式角色。 */
+/** 译发确认：固定两框 — 发送语（待发）↔ 回译校对；原文留在原生输入框。 */
 
-export type ChainRole = "source" | "send";
+export type ChainRole = "send" | "verify";
 
 export type TranslateChainHop = {
   id: string;
@@ -15,7 +15,7 @@ export type TranslateChainHop = {
 };
 
 export function oppositeChainRole(role: ChainRole): ChainRole {
-  return role === "source" ? "send" : "source";
+  return role === "send" ? "verify" : "send";
 }
 
 export function langForChainRole(role: ChainRole, sourceLang: string, sendLang: string): string {
@@ -24,7 +24,7 @@ export function langForChainRole(role: ChainRole, sourceLang: string, sendLang: 
 
 export function hopLabel(role: ChainRole): string {
   if (role === "send") return "发送语";
-  return "原文语";
+  return "回译校对";
 }
 
 export function makeHopId(): string {
@@ -34,20 +34,6 @@ export function makeHopId(): string {
 export function defaultOutboundSourceLang(sourceLangSetting: string): string {
   if (sourceLangSetting && sourceLangSetting !== "auto") return sourceLangSetting;
   return "zh";
-}
-
-export function makeOriginalHop(text: string, sourceLang: string): TranslateChainHop {
-  return {
-    id: makeHopId(),
-    role: "source",
-    lang: sourceLang,
-    text,
-    collapsed: false,
-    loading: false,
-    error: null,
-    blocked: false,
-    qualityWarning: null
-  };
 }
 
 export function makeEmptyHop(role: ChainRole, lang: string): TranslateChainHop {
@@ -64,7 +50,21 @@ export function makeEmptyHop(role: ChainRole, lang: string): TranslateChainHop {
   };
 }
 
-/** 在 index 处写入下一跳：已有则更新，否则追加；其后链路丢弃（已过时）。 */
+export function makeSendHop(text: string, sendLang: string): TranslateChainHop {
+  return {
+    id: makeHopId(),
+    role: "send",
+    lang: sendLang,
+    text,
+    collapsed: false,
+    loading: false,
+    error: null,
+    blocked: false,
+    qualityWarning: null
+  };
+}
+
+/** 仅保留两框：写入下一跳后丢弃其后（防止继续延伸）。 */
 export function applyNextHop(
   hops: TranslateChainHop[],
   fromIndex: number,
@@ -75,12 +75,12 @@ export function applyNextHop(
   const merged: TranslateChainHop = existing
     ? { ...existing, ...next, id: existing.id, collapsed: existing.collapsed }
     : next;
-  return [...head, merged];
+  const out = [...head, merged];
+  return out.slice(0, 2);
 }
 
 /**
- * 确认发送时优先用二跳输入框的 DOM 现值（含 IME 未提交到 React 的字），
- * 避免点发送时仍用打开弹窗时的原文。
+ * 确认发送时优先用发送语框 DOM 现值（含 IME 未提交到 React 的字）。
  */
 export function resolveConfirmSendText(opts: {
   textareaValue?: string | null;

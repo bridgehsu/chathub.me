@@ -1,7 +1,7 @@
 # HX Translator — 当前 DLP 功能与规则上下文
 
 > 状态：现行实现说明（WhatsApp + Telegram）  
-> 日期：2026-08-18  
+> 日期：2026-08-25  
 > 历史方案见 `docs/MVP3_8_*` / `MVP3_9_*` / `MVP3_10_*` / `MVP3_11_*`。本文以**代码现状**为准；与早期方案冲突时以本文为准。
 
 ---
@@ -15,9 +15,9 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 链路 | 触发时机 | 看什么 | 典型动作 |
 |------|----------|--------|----------|
 | **发送守卫（Send Guard）** | 点发送 / 回车 / 粘贴发送前 | **当前输入框**里即将发出的文本 | L2 替换占位符再发；L1 锁会话；L3 仅报警 |
-| **最近窗口（Recent 10）** | 打开会话、新消息、DOM 变化 | **最近 N 条自己发出的历史气泡** | 数字单元累计达阈值 → 按规则等级锁会话或仅报警 |
+| **最近窗口（Recent 10）** | **发送时**（与 Send Guard 同手势） | **当前草稿** + 最近 N 条自己已发出的历史气泡 | 合计数字单元达阈值 → **阻止本条发送**；L1 再锁会话；L2/L3 报警不锁 |
 
-对方发来的消息**不计入**最近窗口，也不会因此触发 `RECENT_10_WINDOW`。
+对方发来的消息**不计入**最近窗口，也不会因此触发 `RECENT_10_WINDOW`。DOM 观察扫描仅更新诊断，**不再**因历史气泡自动锁/报警。
 
 ---
 
@@ -48,7 +48,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | `SENSITIVE_TYPE` | 敏感类型 | `PHONE` / `EMAIL` / `BANK_CARD` / `CRYPTO_ADDRESS` / `MNEMONIC` / `ADDRESS` | 按规则；seed 里 L1 多为 `all`，L2 手机号/邮箱为 `outgoing` |
 | `KEYWORD` | 关键词 | 大小写不敏感包含 | `all` |
 | `REGEX` | 正则 | `RegExp.test` | `all` |
-| `RECENT_10_WINDOW` | 最近10条窗口 | 最近 N 条**自己发出的**消息数字单元 ≥ 阈值 | `recent_window`（只在窗口扫描时评估） |
+| `RECENT_10_WINDOW` | 最近10条窗口 | 当前发送草稿 + 最近 N 条自己发出的消息数字单元 ≥ 阈值 | `recent_window`（发送时评估） |
 
 引擎还支持但后台表单未作为主入口：`NUMERIC_SEQUENCE` / `DIGIT_WORD_SEQUENCE` / `MIXED_DIGIT_SEQUENCE` / `CUSTOM`。
 
@@ -80,10 +80,21 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 ## 5. 最近 10 条窗口（现行语义）
 
+### 5.0 触发时机（发送时）
+
+1. Agent 点发送 / 回车时，Send Guard 先调用 Recent DLP：`当前输入框正文` + `最近已发出的最多 N 条`。
+2. 译发确认弹窗点「发送」时同样评估：`待发译文` + `最近已发出的最多 N 条`（经 `send-translated-text` 主进程闸门）。
+3. 若合计数字单元 ≥ 阈值：
+   - **阻止本条发送**（草稿不进入会话）；
+   - L1：锁定会话；L2/L3：只报警、不锁；
+   - 报警 `trigger_text` 记录：`[已发送1]…[已发送k]`（若有）+ `[阻止发送] 草稿`。
+4. 例：前 9 条已累计 8 个数字单元，再发含 1 个数字单元的消息 → 锁定并拦发。
+5. 打开会话或 DOM 变化时的扫描**只更新诊断**，不自动锁。
+
 ### 5.1 窗口怎么取
 
 1. 只读当前打开会话的气泡（`#main` / Telegram 会话区），不扫左侧会话列表。
-2. **先筛自己发出的气泡**，再取最近 N 条（默认 10，可由规则 `recent_window_size` 覆盖）。
+2. **先筛自己发出的气泡**，再取最近 N 条（默认 10，可由规则 `recent_window_size` 覆盖）；评估时再叠加上**本条待发草稿**。
 3. 无正文的媒体/空行跳过（含纯语音气泡：时长 `0:05`、播放倍速 `1×`、HX「点击翻译语音」不计入）。
 4. 去掉时间戳、通话时长、语音控件拼进 innerText 的数字后再计（避免 `15:45` / `filled0:05` 误伤）。
 
@@ -112,8 +123,8 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 `RECENT_10_WINDOW` 也可以配成 L2/L3：
 
-- L1：锁会话 + 报警
-- L2/L3：只报警，不锁
+- L1：发送时阻止 + 锁会话 + 报警
+- L2/L3：发送时阻止 + 只报警，不锁
 
 同一窗口可挂多条该类型规则；锁/报一次，后台展示按规则类型分组，避免「最近10条窗口 · A；最近10条窗口 · B」重复前缀刷屏。
 
@@ -133,8 +144,14 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 - Agent 不能解。
 - Admin 在后台点解锁 → `POST /dlp/locks/:id/unlock` → 桌面 `GET /dlp/locks/active` 看到 `recently_unlocked` 才真正解开。
 - **不要**在「本地已锁、后台还没锁」时自动当远程解锁（否则锁会被立刻拆掉）。
-- Admin 解锁 = **acknowledge 当前会话 + 当前风险**：同一窗口风险不再自动重锁。
-- 风险升级仍会重锁：自己又发出新气泡，且数字单元持平或增加。
+- Admin 解锁 = **按平台 message id 豁免**当前窗口内**含数字单元**的自己已发出气泡（WA `data-id` / TG `data-mid`）；**纯文字不豁免**：
+  - 解锁瞬间快照这些 id，本地跳过；并 `POST /dlp/recent-exclusions`（强制登出前同步，便于跨设备）。
+  - 启用 / 登录后 `GET /dlp/recent-exclusions` 再注入页面。
+  - 每会话豁免集合上限 **50**；超出按 LRU 删最旧。
+  - **草稿永不豁免**；解锁后若**仅草稿**数字单元 ≥ 阈值，仍会再次锁定并拦发。
+  - 无 id 的气泡无法豁免，仍计入窗口。
+  - 之后新发出的气泡照常计入；合计再达阈值会再锁。
+- 兼容：仍保留会话内 risk acknowledge（无 id 场景）；主路径以 message-id 豁免为准。
 
 ### 6.3 策略拉取
 
@@ -166,7 +183,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 出站守卫 | 发送前 L1/L2/L3 | `apps/desktop/electron/wa-send-guard.ts`、`tg-send-guard.ts` |
 | 主进程 | 拉策略、注入、drain、锁同步 | `apps/desktop/electron/main.ts` |
 | 外壳遮罩 | 全屏锁 | `apps/desktop/src/workspace/DlpSessionLockOverlay.tsx` |
-| 后端 | 规则 / 报警 / 会话锁 / 通知 | `apps/backend/src/dlp/` |
+| 后端 | 规则 / 报警 / 会话锁 / 通知 / 最近窗口豁免 | `apps/backend/src/dlp/` |
 | 后台页 | 规则 CRUD、报警、解锁 | `apps/admin-web/src/pages/security/dlp.tsx` |
 
 平台：`whatsapp` / `telegram`。Telegram 登录后走 `tgEnablePostLoginSafety` 安装 Send Guard + 最近窗口。
@@ -190,7 +207,7 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 | 早期方案 | 现行 |
 |----------|------|
 | 最近 10 条含 incoming + outgoing | **只统计自己发出的** |
-| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = acknowledge；同风险不重锁，升级才重锁 |
+| 解锁后风险仍在则拒绝解锁并立刻重锁 | Admin 解锁 = **message-id 豁免**窗口内已发气泡；草稿单独 ≥ 阈值仍再锁；新气泡照常计 |
 | 仅 WhatsApp | WhatsApp + Telegram 对齐 |
 | 规则硬编码 | 后台可配 + runtime 拉取 |
 | 本地锁与后台锁简单互相同步 | 仅当后台有未消费的 `recently_unlocked` 才远程解锁 |
@@ -203,6 +220,6 @@ DLP 防止客服在 WhatsApp / Telegram 会话里外泄敏感信息。后台配�
 
 1. 打开自己发过拆分数字（累计 ≥ 9 单位）的会话 → 应锁。
 2. 同一会话里只有对方发号码、自己没发够数字 → **不应锁**。
-3. Admin 解锁后不再自动锁；自己再发新的数字气泡 → 应再锁。
+3. Admin 解锁后：已豁免的历史气泡不再计入；自己再发新的数字气泡 → 应再锁。草稿单独凑满阈值 → 也应再锁。
 4. 发送框里打手机号点发送 → L2 应替换为 `🔒`（若该规则启用）。
 5. 终端应能看到 `wa_recentdlp_sync_status` / `tg_recentdlp_sync_status`：`enabled=true`，且 `recent_messages_read` 为**自己发出的**条数。注入报错（缺函数）时这两条会变成 `*_sync_error`，窗口不会锁。

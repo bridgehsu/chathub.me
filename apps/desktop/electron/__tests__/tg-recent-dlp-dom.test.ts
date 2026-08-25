@@ -7,8 +7,15 @@ import {
   scanTgRecentWindow,
   getTgRecentDlpStatus,
   unlockTgRecentDlp,
-  buildTgRecentDlpEnableInjection
+  buildTgRecentDlpEnableInjection,
+  checkAndApplyTgRecentWindowAtSend,
+  setTgExcludedMessageIds,
+  mergeTgExcludedMessageIds
 } from "../tg-recent-dlp.js";
+
+function lockViaSend(compose = "ok") {
+  return checkAndApplyTgRecentWindowAtSend(compose);
+}
 
 const L1_RECENT_POLICIES = [{ id: "tg_recent_l1", level: "LEVEL_1_LOCK_CHAT", threshold: 9 }];
 
@@ -21,6 +28,32 @@ function buildTgFixtureWithoutDataMid(messages: string[]): void {
     .map(
       (t) => `
         <div class="bubble is-out">
+          <div class="bubble-content">
+            <div class="message">
+              <div class="text-content">${t}</div>
+              <span class="time">15:45</span>
+            </div>
+          </div>
+        </div>`
+    )
+    .join("");
+  document.body.innerHTML = `
+    <div id="column-center">
+      <div class="bubbles">
+        <div class="bubbles-inner">${rows}</div>
+      </div>
+      <div class="chat-input">
+        <div id="editable-message-text" contenteditable="true"></div>
+        <button class="btn-send">send</button>
+      </div>
+    </div>`;
+}
+
+function buildTgFixtureWithDataMid(messages: string[]): void {
+  const rows = messages
+    .map(
+      (t, i) => `
+        <div class="bubble is-out" data-mid="${1000 + i}">
           <div class="bubble-content">
             <div class="message">
               <div class="text-content">${t}</div>
@@ -61,11 +94,14 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(msgs).not.toContain("15:45");
   });
 
-  it("locks Telegram chat for recent numeric risk without data-mid", () => {
+  it("locks Telegram chat at send for recent numeric risk without data-mid", () => {
     buildTgFixtureWithoutDataMid(["hello", "my number is 1234567890", "thanks"]);
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
     const scan = scanTgRecentWindow();
     expect(scan.risk_detected).toBe(true);
+    expect(scan.suppress_reason).toBe("send_time_only");
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 
@@ -90,20 +126,23 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(msgs).toEqual(["123", "1234", "1"]);
   });
 
-  it("reports matched policy metadata when lock threshold is met", () => {
+  it("reports matched policy metadata when lock threshold is met at send", () => {
     buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getTgRecentDlpStatus().locked).toBe(true);
     const scan = scanTgRecentWindow();
     expect(scan.matched_policy_ids).toEqual(["tg_recent_l1"]);
     expect(scan.matched_policy_levels).toEqual(["LEVEL_1_LOCK_CHAT"]);
     expect(scan.policy_action).toBe("lock_chat");
-    expect(scan.suppress_reason).toBe("duplicate_risk_hash");
+    expect(scan.suppress_reason).toBe("send_time_only");
   });
 
-  it("re-locks after admin unlock when a new risky message is sent", () => {
+  it("re-locks after admin unlock when a new risky message is attempted at send", () => {
     buildTgFixtureWithoutDataMid(["123", "1234", "123", "1"]);
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    lockViaSend("ok");
     expect(getTgRecentDlpStatus().locked).toBe(true);
     unlockTgRecentDlp({ role: "Admin" });
     expect(getTgRecentDlpStatus().locked).toBe(false);
@@ -113,7 +152,7 @@ describe("tg-recent-dlp DOM fallback", () => {
       "beforeend",
       `<div class="bubble is-out" data-mid="999"><div class="bubble-content"><div class="message"><div class="text-content">1</div></div></div></div>`
     );
-    scanTgRecentWindow();
+    expect(checkAndApplyTgRecentWindowAtSend("1").hit).toBe(true);
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 
@@ -149,6 +188,8 @@ describe("tg-recent-dlp DOM fallback", () => {
       </div>`;
     installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
     expect(readTgRecentMessages()).toEqual(["123", "1234", "123", "1"]);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(true);
     expect(getTgRecentDlpStatus().locked).toBe(true);
   });
 
@@ -164,6 +205,55 @@ describe("tg-recent-dlp DOM fallback", () => {
     const scan = scanTgRecentWindow();
     expect(getTgRecentDlpStatus().locked).toBe(false);
     expect(scan.suppress_reason).toBe("takeover_mask_active");
+    expect(lockViaSend("ok").hit).toBe(false);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("unlock excludes only digit-bearing data-mid bubbles", () => {
+    buildTgFixtureWithDataMid(["hello", "world", "123", "1234", "123", "1"]);
+    installTgRecentDlp({
+      recentPolicies: L1_RECENT_POLICIES,
+      ctx: { account_env_id: "env_tg_ex", conversation_fingerprint_hash: "conv_tg_ex" }
+    });
+    expect(lockViaSend("ok").hit).toBe(true);
+    const r = unlockTgRecentDlp({ role: "Admin" }) as Record<string, unknown>;
+    expect(r.unlocked).toBe(true);
+    expect(r.excluded_message_ids).toEqual(["1002", "1003", "1004", "1005"]);
+    expect(readTgRecentMessages()).toEqual(["hello", "world"]);
+    expect(checkAndApplyTgRecentWindowAtSend("ok").hit).toBe(false);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+  });
+
+  it("excluded id set caps at 50 and drops oldest (LRU)", () => {
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    let kept: string[] = [];
+    for (let i = 0; i < 55; i++) {
+      kept = mergeTgExcludedMessageIds([`mid_${i}`]);
+    }
+    expect(kept).toHaveLength(50);
+    expect(kept[0]).toBe("mid_5");
+    expect(kept[49]).toBe("mid_54");
+  });
+
+  it("draft alone at/above threshold re-locks after unlock", () => {
+    buildTgFixtureWithDataMid(["1234567890"]);
+    installTgRecentDlp({
+      recentPolicies: L1_RECENT_POLICIES,
+      ctx: { account_env_id: "env_tg_ex2", conversation_fingerprint_hash: "conv_tg_ex2" }
+    });
+    expect(lockViaSend("ok").hit).toBe(true);
+    unlockTgRecentDlp({ role: "Admin" });
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+    expect(checkAndApplyTgRecentWindowAtSend("9876543210").hit).toBe(true);
+    expect(getTgRecentDlpStatus().locked).toBe(true);
+  });
+
+  it("setTgExcludedMessageIds restores server-synced exemptions", () => {
+    buildTgFixtureWithDataMid(["1234567890", "hello"]);
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    setTgExcludedMessageIds(["1000"]);
+    expect(readTgRecentMessages()).toEqual(["hello"]);
+    expect(checkAndApplyTgRecentWindowAtSend("ok").hit).toBe(false);
   });
 
   it("injects getTgBubbleStats into the page IIFE", () => {
@@ -173,5 +263,10 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(code).toContain("var listTgOutgoingBubbles=");
     expect(code).toContain("var isAcknowledgedRisk=");
     expect(code).toContain("var isTgTakeoverTargetMaskActive=");
+    expect(code).toContain("var checkAndApplyTgRecentWindowAtSend=");
+    expect(code).toContain("var bindTgRecentDlpSendHook=");
+    expect(code).toContain("var snapshotTgRecentOutgoingMessageIds=");
+    expect(code).toContain("var mergeTgExcludedMessageIds=");
+    expect(code).toContain("var setTgExcludedMessageIds=");
   });
 });

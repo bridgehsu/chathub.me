@@ -13,6 +13,9 @@ describe("tg-recent-dlp WA parity", () => {
     expect(src).toContain("role_not_allowed");
     expect(src).toContain('platform: "telegram"');
     expect(src).toContain("buildTgRecentDlpDrainInjection");
+    expect(src).toContain("excludedMessageIds");
+    expect(src).toContain("snapshotTgRecentOutgoingMessageIds");
+    expect(src).toContain("buildTgRecentDlpSetExclusionsInjection");
   });
 
   it("records metadata-only alerts without chat plaintext fields", () => {

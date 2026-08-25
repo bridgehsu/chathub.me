@@ -5,9 +5,18 @@ import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("hxTgBridge", {
   ping: () => "tg-preload-ok",
-  /** 预留给 Phase 2 出站译发按钮 */
-  requestOutboundTranslate: () => {
-    ipcRenderer.send("hx:tg:outbound-translate-clicked");
+  /** 出站译发：可带上拦截时原文，避免主进程二次读框为空 */
+  requestOutboundTranslate: (text?: string) => {
+    ipcRenderer.send("hx:tg:outbound-translate-clicked", typeof text === "string" ? { text } : undefined);
+  },
+  dismissOutboundTranslatePreview: () => {
+    ipcRenderer.send("hx:tg:outbound-translate-dismiss");
+  },
+  outboundComposeChanged: (payload: { text: string }) => {
+    ipcRenderer.send("hx:tg:outbound-compose-changed", payload);
+  },
+  outboundConfirmAction: (payload: { type: string; text?: string }) => {
+    ipcRenderer.send("hx:outbound-confirm:action", payload);
   },
   /** Send Guard / DLP 事件待 drain → 主进程立刻上报 /dlp/alerts */
   notifySendGuardEvents: () => {
