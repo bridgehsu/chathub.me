@@ -68,8 +68,8 @@ export function TranslateConfirmModal({
   const { user } = useAuth();
   const langs = readGlobalLanguageSettings();
   const sendLang = clampSendTargetLang(langs.send_target_lang, user?.allowed_send_languages);
-  const [hops, setHops] = useState<TranslateChainHop[]>([]);
-  const [sending, setSending] = useState(false);
+  const [, setHops] = useState<TranslateChainHop[]>([]);
+  const [, setSending] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const hopsRef = useRef<TranslateChainHop[]>([]);
   const sourceLangRef = useRef(defaultOutboundSourceLang(langs.source_lang));
@@ -209,7 +209,7 @@ export function TranslateConfirmModal({
         sourceLangRef.current = result.detected_source_lang;
       }
       if (langsEquivalent(result.detected_source_lang, opts.toLang)) {
-        return { text, detected: result.detected_source_lang };
+        return { text, detected: result.detected_source_lang ?? undefined };
       }
       const gated = await gateTranslatedText({
         translatedText: result.translated_text,
@@ -228,7 +228,7 @@ export function TranslateConfirmModal({
       }
       return {
         text: gated.restoredText || result.translated_text || "",
-        detected: result.detected_source_lang
+        detected: result.detected_source_lang ?? undefined
       };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

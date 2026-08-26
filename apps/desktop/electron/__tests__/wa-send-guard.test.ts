@@ -271,6 +271,62 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(bridge.requestOutboundTranslate).not.toHaveBeenCalled();
   });
 
+  it("Windows IME: treats post-compose Enter with keyCode 229 as send when not composing", () => {
+    const fx = buildComposeFixture("你好世界");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new KeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      isComposing: false
+    });
+    Object.defineProperty(ev, "keyCode", { get: () => 229 });
+    fx.compose.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows IME: treats Process+229 + code=Enter as send when not composing", () => {
+    const fx = buildComposeFixture("你好");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new KeyboardEvent("keydown", {
+      key: "Process",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      isComposing: false
+    });
+    Object.defineProperty(ev, "keyCode", { get: () => 229 });
+    fx.compose.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows IME: keyup Enter also opens outbound translate preview", () => {
+    const fx = buildComposeFixture("确认一下");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new KeyboardEvent("keyup", {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      isComposing: false
+    });
+    fx.compose.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
   it("Windows IME: treats post-compose Enter with key=Process + code=Enter as send", () => {
     const fx = buildComposeFixture("你好世界");
     installSendGuard();
@@ -298,6 +354,28 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     fx.sendBtn.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
     expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows: intercepts footer role=button pointerdown when send selectors miss", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <footer>
+          <div contenteditable="true" data-tab="10">请确认订单</div>
+          <div role="button" aria-label="CustomSend">✈</div>
+        </footer>
+      </div>
+    `;
+    const compose = document.querySelector('[contenteditable="true"]') as HTMLElement;
+    const btn = document.querySelector('[role="button"]') as HTMLElement;
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    btn.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+    expect(compose.textContent).toContain("请确认");
   });
 
   it("does not intercept Enter when outbound ready hash matches compose with zero-width chars", () => {

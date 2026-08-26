@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { listMaterialImages, resolveMaterialPath } from "../materials-store";
 import { buildSendMaterialImageInjection, buildSendMediaInjection } from "../wa-material-send";
 import { buildSendVoiceNoteInjection } from "../wa-voice-send";
+import { buildTgSendMediaInjection } from "../tg-material-send";
+import { buildTgSendTextInjection } from "../tg-text-send";
 import { buildTgSendVoiceNoteInjection } from "../tg-voice-send";
 import { buildSendDocumentInjection, buildSendVideoInjection, ensureMaterialFileName, resolveMaterialMimeType } from "../wa-file-send";
 import { buildSendTextInjection } from "../wa-text-send";
@@ -57,6 +59,29 @@ describe("wa-material-send", () => {
     expect(code).toContain("audio/ogg; codecs=opus");
     expect(code).toContain("WAWebSendMsgChatAction");
     expect(code).toContain("no_chat_text_logged");
+  });
+
+  it("builds TG media injection with managers sendFile first", () => {
+    const code = buildTgSendMediaInjection({
+      base64: "aGVsbG8=",
+      mimeType: "image/png",
+      fileName: "pic.png",
+      mediaKind: "image"
+    });
+    expect(code).toContain("sendFile");
+    expect(code).toContain("managers_sendfile");
+    expect(code).toContain("aGVsbG8=");
+    expect(code).toContain("pic.png");
+    expect(code).toContain("hx-tg-outbound-confirm-dismiss");
+    expect(code).toContain("popup-new-media");
+  });
+
+  it("builds TG text injection with managers sendText first", () => {
+    const code = buildTgSendTextInjection("你好素材");
+    expect(code).toContain("sendText");
+    expect(code).toContain("managers_sendtext");
+    expect(code).toContain("materialPassthroughUntil");
+    expect(code).toContain("你好素材");
   });
 
   it("builds TG voice note injection with isVoiceMessage sendFile", () => {

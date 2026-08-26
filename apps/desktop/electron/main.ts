@@ -156,7 +156,7 @@ import {
   initThemeSettingsPopup,
   relayoutThemeSettingsPopup
 } from "./theme-settings-popup";
-import { initOutboundConfirmPopup } from "./outbound-confirm-popup";
+import { initOutboundConfirmPopup, closeOutboundConfirmPopup } from "./outbound-confirm-popup";
 import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
@@ -5623,6 +5623,12 @@ function registerIpc(): void {
           text,
           error: text ? undefined : readError || "empty_compose"
         });
+        diagLog("tg_outbound_translate_preview", {
+          text_len: text.length,
+          has_text: !!text,
+          error: text ? "" : readError || "empty_compose",
+          no_chat_text_logged: true
+        });
       } catch (e) {
         win?.webContents.send("hx:tg:outbound-translate-preview", {
           text: "",
@@ -5839,6 +5845,17 @@ function registerIpc(): void {
     if (!getActiveTelegramWebContents()) return { ok: false, error: "tg_disabled", reason: "tg_not_open" };
     try {
       setTelegramVisible(true);
+      // 译发确认透明层会吞掉附件弹层点击；素材发送前先卸掉
+      try {
+        await tgUninstallOutboundConfirmSession();
+      } catch {
+        /* */
+      }
+      try {
+        closeOutboundConfirmPopup();
+      } catch {
+        /* */
+      }
       const headers: Record<string, string> = {};
       if (accessToken) headers.authorization = `Bearer ${accessToken}`;
       const downloadUrl = mediaId
@@ -8170,6 +8187,12 @@ function registerIpc(): void {
         win?.webContents.send("hx:wa:outbound-translate-preview", {
           text,
           error: text ? undefined : readError || "empty_compose"
+        });
+        diagLog("wa_outbound_translate_preview", {
+          text_len: text.length,
+          has_text: !!text,
+          error: text ? "" : readError || "empty_compose",
+          no_chat_text_logged: true
         });
       } catch (e) {
         win?.webContents.send("hx:wa:outbound-translate-preview", {

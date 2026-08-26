@@ -173,6 +173,47 @@ function raiseToTop(win: BrowserWindow, view: WebContentsView): void {
   }
 }
 
+/** Windows 高 DPI / 错位时把浮层钳在主窗口内容区内，避免弹了却看不见。 */
+function clampBoundsToWindow(win: BrowserWindow, bounds: Bounds): Bounds {
+  let cw = 1280;
+  let ch = 800;
+  try {
+    const size = win.getContentSize();
+    cw = Math.max(320, Math.round(size[0] || cw));
+    ch = Math.max(240, Math.round(size[1] || ch));
+  } catch {
+    /* */
+  }
+  const width = Math.min(Math.max(280, Math.round(bounds.width)), Math.max(280, cw - 16));
+  const height = Math.min(Math.max(160, Math.round(bounds.height)), Math.max(160, ch - 16));
+  const x = Math.max(8, Math.min(Math.round(bounds.x), cw - width - 8));
+  const y = Math.max(8, Math.min(Math.round(bounds.y), ch - height - 8));
+  return { x, y, width, height };
+}
+
+function scheduleRaise(win: BrowserWindow, view: WebContentsView): void {
+  const bump = (): void => {
+    if (popupView !== view || view.webContents.isDestroyed() || win.isDestroyed()) return;
+    raiseToTop(win, view);
+    try {
+      view.setVisible(true);
+    } catch {
+      /* */
+    }
+  };
+  queueMicrotask(bump);
+  try {
+    view.webContents.once("did-finish-load", () => {
+      bump();
+      // Windows：WA/TG 视图偶发同帧抢层级，延迟再顶一次
+      setTimeout(bump, 80);
+      setTimeout(bump, 240);
+    });
+  } catch {
+    setTimeout(bump, 80);
+  }
+}
+
 export function openOutboundConfirmPopup(input: {
   bounds: Bounds;
   snap: OutboundConfirmOverlaySnap;
@@ -181,12 +222,12 @@ export function openOutboundConfirmPopup(input: {
   if (!win || win.isDestroyed()) return { ok: false, error: "no_window" };
 
   destroyPopup({ silent: true });
-  lastBounds = {
-    x: Math.max(0, Math.round(input.bounds.x)),
-    y: Math.max(0, Math.round(input.bounds.y)),
-    width: Math.max(280, Math.round(input.bounds.width)),
-    height: Math.max(160, Math.round(input.bounds.height))
-  };
+  lastBounds = clampBoundsToWindow(win, {
+    x: Math.round(input.bounds.x),
+    y: Math.round(input.bounds.y),
+    width: Math.round(input.bounds.width),
+    height: Math.round(input.bounds.height)
+  });
 
   const view = new WebContentsView({
     webPreferences: {
@@ -200,7 +241,8 @@ export function openOutboundConfirmPopup(input: {
   popupView = view;
   openedAtMs = Date.now();
   try {
-    view.setBackgroundColor("#00000000");
+    // Windows 上全透明 WebContentsView 常不绘制；用不透明底色对齐面板
+    view.setBackgroundColor("#1a2332");
   } catch {
     /* */
   }
@@ -212,9 +254,7 @@ export function openOutboundConfirmPopup(input: {
     destroyPopup({ silent: true });
     return { ok: false, error: "add_child_failed" };
   }
-  queueMicrotask(() => {
-    if (popupView === view && !view.webContents.isDestroyed()) raiseToTop(win, view);
-  });
+  scheduleRaise(win, view);
 
   const html = buildHtml(input.snap);
   const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
@@ -232,13 +272,21 @@ export function updateOutboundConfirmPopup(input: {
       snap: input.snap
     });
   }
+  const win = getMainWindow?.() ?? null;
   if (input.bounds) {
-    lastBounds = {
-      x: Math.max(0, Math.round(input.bounds.x)),
-      y: Math.max(0, Math.round(input.bounds.y)),
-      width: Math.max(280, Math.round(input.bounds.width)),
-      height: Math.max(160, Math.round(input.bounds.height))
-    };
+    lastBounds = win && !win.isDestroyed()
+      ? clampBoundsToWindow(win, {
+          x: Math.round(input.bounds.x),
+          y: Math.round(input.bounds.y),
+          width: Math.round(input.bounds.width),
+          height: Math.round(input.bounds.height)
+        })
+      : {
+          x: Math.max(0, Math.round(input.bounds.x)),
+          y: Math.max(0, Math.round(input.bounds.y)),
+          width: Math.max(280, Math.round(input.bounds.width)),
+          height: Math.max(160, Math.round(input.bounds.height))
+        };
     try {
       popupView.setBounds(lastBounds);
     } catch {
@@ -248,7 +296,6 @@ export function updateOutboundConfirmPopup(input: {
   const html = buildHtml(input.snap);
   const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
   void popupView.webContents.loadURL(url).catch(() => undefined);
-  const win = getMainWindow?.() ?? null;
   if (win && !win.isDestroyed()) raiseToTop(win, popupView);
   return { ok: true };
 }

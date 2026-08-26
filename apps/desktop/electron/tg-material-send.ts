@@ -1,7 +1,7 @@
 /**
  * Telegram 素材发送（tweb /k/）。
- * 不用 WA 附件菜单流：直接注入 chat-input 内隐藏 file input，
- * 拦截 input.click 避免系统文件框；在 popup-new-media 上强制点发送。
+ * 优先走 appMessagesManager.sendFile（与语音消息同路径，不依赖附件菜单/弹层）。
+ * managers 不可用时再回退：注入 chat-input file input + 强制点 popup-new-media 发送。
  */
 import { buildTgSendTextInjection } from "./tg-text-send";
 import { TG_ATTACH_SELS } from "./tg-adapter";
@@ -35,6 +35,60 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       return arr;
     }
     function sleep(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
+    function clearOutboundDismissCatcher(){
+      try {
+        var dismiss=document.getElementById("hx-tg-outbound-confirm-dismiss");
+        if (dismiss && dismiss.parentNode) dismiss.parentNode.removeChild(dismiss);
+      } catch(e){}
+    }
+    function resolvePeerId(){
+      try {
+        var im=window.appImManager;
+        if(im && im.chat && im.chat.peerId!=null) return im.chat.peerId;
+      } catch(e){}
+      try {
+        var chats=window.appImManager && window.appImManager.chats;
+        if(chats && chats.length){
+          for(var i=chats.length-1;i>=0;i--){
+            if(chats[i] && chats[i].peerId!=null) return chats[i].peerId;
+          }
+        }
+      } catch(e){}
+      var chat=document.querySelector(".chat.active")
+        || document.querySelector("#column-center .chat")
+        || document.querySelector(".chat");
+      var raw=chat && (chat.getAttribute("data-peer-id")||chat.getAttribute("data-chat-id"));
+      if(!raw){
+        var hdr=document.querySelector(".sidebar-header");
+        raw=hdr && hdr.getAttribute("data-peer-id");
+      }
+      if(!raw) return null;
+      var n=Number(raw);
+      return Number.isFinite(n) ? n : raw;
+    }
+    function resolveSendingParams(peerId){
+      try {
+        var im=window.appImManager;
+        if(im && im.chat && typeof im.chat.getMessageSendingParams==="function"){
+          return im.chat.getMessageSendingParams();
+        }
+      } catch(e){}
+      return { peerId: peerId, clearDraft: true };
+    }
+    function resolveMessagesManager(){
+      var w=window;
+      var managers=(w.rootScope && w.rootScope.managers) || w.Managers || null;
+      var fromManagers=managers && managers.appMessagesManager;
+      if(fromManagers) return fromManagers;
+      try {
+        var im=w.appImManager;
+        if(im && im.managers && im.managers.appMessagesManager) return im.managers.appMessagesManager;
+        if(im && im.chat && im.chat.managers && im.chat.managers.appMessagesManager){
+          return im.chat.managers.appMessagesManager;
+        }
+      } catch(e){}
+      return w.appMessagesManager || null;
+    }
     function isMicOrRecord(el){
       if (!el) return true;
       var label=((el.getAttribute("aria-label")||"")+" "+(el.getAttribute("title")||"")+" "+(el.className||"")+" "+(el.textContent||"")).toLowerCase();
@@ -68,7 +122,6 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
         var nodes=document.querySelectorAll(sels[i]);
         for (var j=0;j<nodes.length;j++){
           var el=nodes[j];
-          // 优先聊天区隐藏 input（tweb 挂在 new-message-wrapper）
           if (el.closest(".chatlist, #column-left, .popup")) continue;
           return el;
         }
@@ -148,7 +201,6 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
           return el;
         }
       }
-      // 全局兜底
       var all=document.querySelectorAll(".popup-new-media button.btn-primary, .popup-send-photo button.btn-primary, .popup.active button.btn-primary.btn-color-primary");
       for (var j=0;j<all.length;j++){
         var b=all[j];
@@ -169,7 +221,42 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       } catch(e){ return false; }
     }
 
-    // 1) 找到聊天区 file input；用临时 stub 拦住系统文件框
+    clearOutboundDismissCatcher();
+
+    // 1) 优先 managers.sendFile（不依赖附件菜单 / 系统文件框 / 译发透明层）
+    try {
+      var peerId=resolvePeerId();
+      var appMessages=resolveMessagesManager();
+      if(peerId!=null && peerId!=="" && appMessages && typeof appMessages.sendFile==="function"){
+        var bytes=bytesFromB64(B64);
+        var blob=new Blob([bytes],{ type: MIME || "application/octet-stream" });
+        var file=new File([blob], NAME || "file", { type: MIME || "application/octet-stream" });
+        var objectURL=URL.createObjectURL(blob);
+        var sendingParams=resolveSendingParams(peerId);
+        if(sendingParams.peerId==null) sendingParams.peerId=peerId;
+        var asMedia = KIND==="image" || KIND==="video";
+        var args=Object.assign({}, sendingParams, {
+          file: file,
+          isMedia: asMedia,
+          objectURL: objectURL,
+          clearDraft: true
+        });
+        var ret=appMessages.sendFile(args);
+        if(ret && typeof ret.then==="function") await ret;
+        return {
+          sent:true,
+          attached:true,
+          reason:"managers_sendfile",
+          kind: KIND,
+          send_mode:"managers",
+          no_chat_text_logged:true
+        };
+      }
+    } catch(mgrErr){
+      // fall through to DOM path
+    }
+
+    // 2) DOM 回退：找到聊天区 file input；用临时 stub 拦住系统文件框
     var input=findChatFileInput();
     var opened=false;
     var menuHit=false;
@@ -183,7 +270,6 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       } catch(e){}
     }
 
-    // 2) 打开附件菜单并点类型，好让 tweb 设置 willAttachType（document/media）
     opened=clickAttach();
     await sleep(160);
     if (KIND==="image" || KIND==="video") {
@@ -198,12 +284,12 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
     if (!input) input=findChatFileInput();
     if (!input) {
       if (stubbed && origClick) try { HTMLInputElement.prototype.click=origClick; } catch(e){}
-      return { sent:false, attached:false, reason:"file_input_not_found", opened:opened, menu:menuHit };
+      return { sent:false, attached:false, reason:"file_input_not_found", opened:opened, menu:menuHit, no_chat_text_logged:true };
     }
 
     if (!injectFile(input)) {
       if (stubbed && origClick) try { HTMLInputElement.prototype.click=origClick; } catch(e){}
-      return { sent:false, attached:false, reason:"file_inject_failed", opened:opened, menu:menuHit };
+      return { sent:false, attached:false, reason:"file_inject_failed", opened:opened, menu:menuHit, no_chat_text_logged:true };
     }
 
     if (stubbed && origClick) {
@@ -211,7 +297,6 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       stubbed=false;
     }
 
-    // 3) 等发送预览弹层，再强制点「发送」
     var sent=false;
     var reason="attach_only_please_manual_send";
     var seenPopup=false;
@@ -221,13 +306,11 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       var btn=findPopupSendBtn();
       if (btn && forceClick(btn)) {
         await sleep(350);
-        // 弹层关掉视为发送成功
         if (!popupVisible()) {
           sent=true;
           reason="send_clicked_popup_closed";
           break;
         }
-        // 有的版本点完仍短暂保留；再补一次 Ctrl+Enter
         trySendKey();
         await sleep(400);
         if (!popupVisible()) {
@@ -235,7 +318,6 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
           reason="send_clicked_after_hotkey";
           break;
         }
-        // 仍在：先记一次点击成功，继续重试
         sent=true;
         reason="send_clicked";
       } else if (seenPopup && attempt>8 && attempt%5===0) {
@@ -252,7 +334,9 @@ export function buildTgSendMediaInjection(payload: TgMaterialSendPayload): strin
       kind: KIND,
       opened: opened,
       menu: menuHit,
-      popup_seen: seenPopup
+      popup_seen: seenPopup,
+      send_mode: "dom_fallback",
+      no_chat_text_logged:true
     };
   })()`;
 }

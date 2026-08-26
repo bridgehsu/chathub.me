@@ -239,6 +239,8 @@ interface SendGuardStore {
   outboundTranslationRequestedCount: number;
   outboundTranslationCompletedCount: number;
   outboundTranslationFailedCount: number;
+  /** Windows IME：compositionstart/end 跟踪，避免仅靠 KeyboardEvent.isComposing */
+  imeComposing: boolean;
 }
 
 /** 默认安全占位符（scanner 必查标记）。后续可配置，不发空文本。 */
@@ -309,8 +311,21 @@ const EDIT_CONFIRM_SELECTORS = [
 
 /** 气泡内勾选图标，排除以免误拦已读状态。 */
 const MESSAGE_BUBBLE_SEL = '[data-testid="msg-container"], .message-out, .message-in';
-/** 监听的事件（window 捕获）。input 用于「边输入边消毒」（race-immune），其余用于发送拦截。 */
-const SEND_GUARD_EVENTS = ["input", "keydown", "keypress", "beforeinput", "pointerdown", "mousedown", "click", "paste"];
+/** 监听的事件（window 捕获）。input 用于「边输入边消毒」（race-immune），其余用于发送拦截。
+ * keyup：Windows 中文 IME 后部分环境仅在 keyup 才露出真正的 Enter。 */
+const SEND_GUARD_EVENTS = [
+  "input",
+  "keydown",
+  "keyup",
+  "keypress",
+  "beforeinput",
+  "pointerdown",
+  "mousedown",
+  "click",
+  "paste",
+  "compositionstart",
+  "compositionend"
+];
 
 export function ensureSendGuardStore(): SendGuardStore {
   const w = window as unknown as { __hxSendGuard?: SendGuardStore };
@@ -374,9 +389,11 @@ export function ensureSendGuardStore(): SendGuardStore {
       outboundPreviewCooldownUntil: 0,
       outboundTranslationRequestedCount: 0,
       outboundTranslationCompletedCount: 0,
-      outboundTranslationFailedCount: 0
+      outboundTranslationFailedCount: 0,
+      imeComposing: false
     };
   }
+  if (typeof w.__hxSendGuard.imeComposing !== "boolean") w.__hxSendGuard.imeComposing = false;
   return w.__hxSendGuard;
 }
 
@@ -2371,13 +2388,22 @@ export function looksLikeChineseCompose(text: string): boolean {
 }
 
 /**
- * Windows 中文 IME：组字中 Enter 用于上屏（keyCode=229 / key=Process），不能当发送。
- * 组字结束后的真正发送 Enter：key 或 code 为 Enter，且非 composing。
+ * Windows 中文 IME：组字中 Enter 用于上屏，不能当发送。
+ * 组字结束后的发送 Enter：部分 Windows Chromium 仍报 keyCode===229 / key=Process，
+ * 但 code==="Enter" 且非 composing —— 必须当作发送（绝不能单靠 keyCode 229 否决）。
  */
 export function isOutboundSendEnterKey(ke: KeyboardEvent): boolean {
   if (ke.shiftKey) return false;
-  if (ke.isComposing || ke.keyCode === 229) return false;
-  return ke.key === "Enter" || ke.code === "Enter";
+  if (ke.isComposing) return false;
+  try {
+    const store = ensureSendGuardStore();
+    if (store.imeComposing) return false;
+  } catch {
+    /* */
+  }
+  if (ke.key === "Enter" || ke.code === "Enter") return true;
+  const which = (ke as KeyboardEvent & { which?: number }).which;
+  return ke.keyCode === 13 || which === 13;
 }
 
 /** 事件目标是否点在发送按钮上（供 pointerdown/mousedown 提前拦截，避免 Windows 上 click 前已发出）。 */
@@ -2472,11 +2498,23 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
     const t = e.target as Element | null;
     if (editConfirmFromEventTarget(t)) return { isSend: true, compose: getComposeEl() };
     if (sendButtonFromEventTarget(t)) return { isSend: true, compose: getComposeEl() };
+    // Windows：WA 可能在 pointerdown 就提交；SEND_SELECTORS 未命中时用 footer 内按钮兜底（与 click 一致）
+    try {
+      if (t && t.closest && !t.closest("[data-hx-ui]")) {
+        const inFooter = t.closest("footer");
+        const onEditable = t.closest('[contenteditable="true"]');
+        const btnish = t.closest('button,[role="button"],[data-icon],span[data-icon]');
+        if (inFooter && btnish && !onEditable) return { isSend: true, compose: getComposeEl() };
+      }
+    } catch {
+      /* */
+    }
     return { isSend: false, compose: null };
   }
-  if (e.type === "keydown") {
+  if (e.type === "keydown" || e.type === "keyup") {
     const ke = e as KeyboardEvent;
     // Windows IME：组字中 Enter 不上送；组字后 key 可能是 Process，需用 code===Enter
+    // keyup：部分 Windows IME 仅在 keyup 暴露真正发送 Enter
     if (!isOutboundSendEnterKey(ke)) return { isSend: false, compose: null };
     return { isSend: true, compose: composerFromEvent(e) };
   }
@@ -2590,6 +2628,61 @@ export function handleSendAttempt(e: Event): void {
     // selector 失效 / 找不到编辑器：不静默——记诊断（platform-dom-adapter）。无法读取则不判定敏感，不强拦正常发送。
     store.gestureNoComposeCount = (store.gestureNoComposeCount || 0) + 1;
     trace.outcome = "no_compose_found";
+    pushTrace(store, trace);
+    return;
+  }
+
+  // Windows IME：组字未完成就点发送时，innerText 可能仍无汉字；先拦住并等上屏后再开译发
+  if (
+    store.imeComposing &&
+    store.outboundTranslationEnabled &&
+    (e.type === "pointerdown" || e.type === "mousedown" || e.type === "click")
+  ) {
+    try {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+        (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+      }
+    } catch {
+      /* */
+    }
+    const finish = (): void => {
+      try {
+        const t = (readComposeText(getComposeEl()) || "").trim();
+        if (!t || !looksLikeChineseCompose(t)) return;
+        const bridge = (
+          window as unknown as { hxWaBridge?: { requestOutboundTranslate?: (text?: string) => void } }
+        ).hxWaBridge;
+        bridge?.requestOutboundTranslate?.(t);
+      } catch {
+        /* */
+      }
+    };
+    const onEnd = (): void => {
+      try {
+        window.removeEventListener("compositionend", onEnd, true);
+      } catch {
+        /* */
+      }
+      window.setTimeout(finish, 30);
+    };
+    try {
+      window.addEventListener("compositionend", onEnd, true);
+    } catch {
+      /* */
+    }
+    window.setTimeout(() => {
+      try {
+        window.removeEventListener("compositionend", onEnd, true);
+      } catch {
+        /* */
+      }
+      finish();
+    }, 600);
+    store.lastGestureBlocked = true;
+    trace.blocked = true;
+    trace.outcome = "outbound_wait_ime_commit";
     pushTrace(store, trace);
     return;
   }
@@ -3097,6 +3190,31 @@ export function handleComposerInput(e: Event): void {
 
 function dispatchSendGuardEvent(e: Event): void {
   if (blockPolicyLockedEvent(e)) {
+    return;
+  }
+  if (e.type === "compositionstart") {
+    try {
+      ensureSendGuardStore().imeComposing = true;
+    } catch {
+      /* */
+    }
+    return;
+  }
+  if (e.type === "compositionend") {
+    try {
+      // 部分 IME 在 compositionend 同帧仍派发 Enter；短延迟后再清标记
+      const store = ensureSendGuardStore();
+      store.imeComposing = false;
+      window.setTimeout(() => {
+        try {
+          ensureSendGuardStore().imeComposing = false;
+        } catch {
+          /* */
+        }
+      }, 50);
+    } catch {
+      /* */
+    }
     return;
   }
   if (e.type === "input") {

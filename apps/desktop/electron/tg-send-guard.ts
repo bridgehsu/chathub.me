@@ -14,7 +14,7 @@ import {
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.5";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.6";
 
 /**
  * 必须在本文件内定义（勿 import）：注入用 Function.toString()，
@@ -38,13 +38,22 @@ function looksLikeChineseCompose(text: string): boolean {
 }
 
 /**
- * Windows 中文 IME：组字中 Enter 用于上屏（keyCode=229 / key=Process），不能当发送。
- * 组字结束后的真正发送：key 或 code 为 Enter，且非 composing。
+ * Windows 中文 IME：组字中 Enter 用于上屏，不能当发送。
+ * 组字结束后的发送 Enter：部分 Windows Chromium 仍报 keyCode===229 / key=Process，
+ * 但 code==="Enter" 且非 composing —— 必须当作发送（绝不能单靠 keyCode 229 否决）。
  */
 function isOutboundSendEnterKey(ke: KeyboardEvent): boolean {
   if (ke.shiftKey) return false;
-  if (ke.isComposing || ke.keyCode === 229) return false;
-  return ke.key === "Enter" || ke.code === "Enter";
+  if (ke.isComposing) return false;
+  try {
+    const store = ensureTgSendGuardStore();
+    if (store.imeComposing) return false;
+  } catch {
+    /* */
+  }
+  if (ke.key === "Enter" || ke.code === "Enter") return true;
+  const which = (ke as KeyboardEvent & { which?: number }).which;
+  return ke.keyCode === 13 || which === 13;
 }
 
 type TgSendGuardCtx = {
@@ -96,6 +105,11 @@ type TgSendGuardStore = {
   pendingAlertCount: number;
   /** 已脱敏/占位文本指纹：放行一次自动发送，避免二次拦截 */
   safeSendHash: string | null;
+  /** 素材库 DOM 回退直发：短时放行，避免中文触发译发确认 */
+  materialPassthroughUntil: number;
+  materialPassthroughText: string;
+  /** Windows IME composition 跟踪 */
+  imeComposing: boolean;
   /** L3 等仅报警事件去重（同 risk+action 不重复刷） */
   policyEventDedup: string[];
 };
@@ -118,11 +132,22 @@ function ensureTgSendGuardStore(): TgSendGuardStore {
       events: [],
       pendingAlertCount: 0,
       safeSendHash: null,
+      materialPassthroughUntil: 0,
+      materialPassthroughText: "",
+      imeComposing: false,
       policyEventDedup: []
     };
   }
   if (!Array.isArray(w.__hxTgSendGuard.policyEventDedup)) w.__hxTgSendGuard.policyEventDedup = [];
-  if (typeof w.__hxTgSendGuard.outboundTranslationEnabled !== "boolean") {
+  if (typeof w.__hxTgSendGuard.materialPassthroughUntil !== "number") {
+    w.__hxTgSendGuard.materialPassthroughUntil = 0;
+  }
+  if (typeof w.__hxTgSendGuard.materialPassthroughText !== "string") {
+    w.__hxTgSendGuard.materialPassthroughText = "";
+  }
+  if (typeof w.__hxTgSendGuard.imeComposing !== "boolean") {
+    w.__hxTgSendGuard.imeComposing = false;
+  }  if (typeof w.__hxTgSendGuard.outboundTranslationEnabled !== "boolean") {
     w.__hxTgSendGuard.outboundTranslationEnabled = false;
   }
   return w.__hxTgSendGuard;
@@ -430,7 +455,7 @@ function isSendGesture(e: Event): boolean {
   // 建群/加人等侧栏流程：Telegram 用 ButtonCorner + attachClickEvent；
   // 绝不能当发送手势拦截，否则 mousedown 被吞后 click 目标不一致，建群按钮会点了没反应。
   if (isTgGroupCreationUiOpen()) return false;
-  if (e.type === "keydown") {
+  if (e.type === "keydown" || e.type === "keyup") {
     const ke = e as KeyboardEvent;
     // Windows IME：组字中 Enter 不上送；组字后 key 可能是 Process，需用 code===Enter
     if (isOutboundSendEnterKey(ke)) {
@@ -594,7 +619,16 @@ function tryTgRecentWindowAtSend(composeText: string): { hit: boolean; blocked: 
 function handleTgSendAttempt(e: Event): void {
   const store = ensureTgSendGuardStore();
   if (!store.enabled) return;
-  if (e.type === "input" || e.type === "compositionend") {
+  if (e.type === "compositionstart") {
+    store.imeComposing = true;
+    return;
+  }
+  if (e.type === "compositionend") {
+    store.imeComposing = false;
+    handleTgComposeInputAlert();
+    return;
+  }
+  if (e.type === "input") {
     handleTgComposeInputAlert();
     return;
   }
@@ -603,6 +637,15 @@ function handleTgSendAttempt(e: Event): void {
   if (!text) return;
 
   const trimmed = text.trim();
+  if (
+    store.materialPassthroughUntil &&
+    Date.now() < store.materialPassthroughUntil &&
+    (!store.materialPassthroughText || store.materialPassthroughText === trimmed)
+  ) {
+    store.materialPassthroughUntil = 0;
+    store.materialPassthroughText = "";
+    return;
+  }
   if (store.safeSendHash && store.safeSendHash === hashStr(trimmed)) {
     store.safeSendHash = null;
     return;
@@ -1064,7 +1107,7 @@ export function installTgSendGuard(opts?: {
   const versionChanged = store.version !== TG_SEND_GUARD_VERSION;
   // 版本升级时强制换绑 handler，避免页面长期挂着旧 L3 逻辑
   if (versionChanged && store.handler) {
-    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "compositionstart", "compositionend", "keydown", "keyup", "click", "pointerdown", "mousedown"]) {
       try {
         window.removeEventListener(ev, store.handler, true);
       } catch {
@@ -1084,7 +1127,7 @@ export function installTgSendGuard(opts?: {
   }
   if (!store.handler) {
     store.handler = (e) => handleTgSendAttempt(e);
-    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "compositionstart", "compositionend", "keydown", "keyup", "click", "pointerdown", "mousedown"]) {
       window.addEventListener(ev, store.handler, true);
     }
   }
@@ -1113,7 +1156,7 @@ export function uninstallTgSendGuard(): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   store.enabled = false;
   if (store.handler) {
-    for (const ev of ["input", "compositionend", "keydown", "click", "pointerdown", "mousedown"]) {
+    for (const ev of ["input", "compositionstart", "compositionend", "keydown", "keyup", "click", "pointerdown", "mousedown"]) {
       window.removeEventListener(ev, store.handler, true);
     }
     store.handler = null;
