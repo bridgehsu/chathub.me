@@ -900,6 +900,13 @@ model MonitorDevice {
   appControlAppliedAt DateTime? @map("app_control_applied_at")
   appControlEngine String? @map("app_control_engine")
   appControlError String? @map("app_control_error")
+  desktopSessionState String? @map("desktop_session_state")
+  lastDesktopUserId String? @map("last_desktop_user_id")
+  lastDesktopUsername String? @map("last_desktop_username")
+  lastDesktopNickname String? @map("last_desktop_nickname")
+  lastDesktopUserRole String? @map("last_desktop_user_role")
+  desktopUserUpdatedAt DateTime? @map("desktop_user_updated_at")
+  desktopLoggedOutAt DateTime? @map("desktop_logged_out_at")
 
   @@unique([tenantId, machineId], map: "uq_monitor_device_machine")
   @@index([tenantId, status], map: "ix_monitor_device_tenant_status")

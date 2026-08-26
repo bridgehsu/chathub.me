@@ -736,7 +736,20 @@ declare global {
           role?: string;
           tenant_id?: string;
           delete_unrestricted?: boolean;
+          username?: string;
+          nickname?: string;
         }): Promise<HxOkOrError & { delete_unrestricted?: boolean; user_id?: string }>;
+        writeMonitorSession(input: {
+          state: "logged_in" | "logged_out";
+          reason: string;
+          user?: {
+            user_id: string;
+            username: string;
+            nickname?: string;
+            role: string;
+            tenant_id: string;
+          };
+        }): Promise<HxOkOrError>;
         onTokenStale(cb: () => void): HxUnsubscribe;
       };
       crash?: {

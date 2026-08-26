@@ -58,6 +58,28 @@ function friendlyError(error: unknown): string {
   return "发生未知错误。";
 }
 
+function monitorSessionUser(user: AuthUser) {
+  return {
+    user_id: user.user_id,
+    username: user.username,
+    nickname: user.nickname,
+    role: user.role,
+    tenant_id: user.tenant_id
+  };
+}
+
+function writeMonitorSession(
+  state: "logged_in" | "logged_out",
+  reason: string,
+  user: AuthUser
+): void {
+  void window.hx?.auth?.writeMonitorSession?.({
+    state,
+    reason,
+    user: monitorSessionUser(user)
+  });
+}
+
 /** 登出 / 401：对称关闭 WA + TG 原生视图（TG 无 envId = 销毁全部缓存）。 */
 async function closeNativeImEnvironments(reason: string): Promise<void> {
   try {
@@ -80,6 +102,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [auditStatus, setAuditStatus] = useState<AuditSyncStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastBackendOnline = useRef(true);
+  const userRef = useRef<AuthUser | null>(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const loadMatrix = useCallback(async () => {
     try {
@@ -99,6 +126,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     apiClient.onNetworkStatus = setBackendOnline;
     apiClient.onUnauthorized = () => {
+      const current = userRef.current;
+      if (current) writeMonitorSession("logged_out", "unauthorized", current);
       apiClient.tokens.clear();
       void closeNativeImEnvironments("auth_unauthorized");
       clearSession();
@@ -189,7 +218,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user_id: user.user_id,
       role: user.role,
       tenant_id: user.tenant_id,
-      delete_unrestricted: user.delete_unrestricted === true
+      delete_unrestricted: user.delete_unrestricted === true,
+      username: user.username,
+      nickname: user.nickname
     });
   }, [user?.user_id, user?.role, user?.tenant_id, user?.delete_unrestricted, user?.permission_version]);
 
@@ -208,6 +239,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!alive) return;
         setUser(normalizeAuthUser(me));
         setStatus("authenticated");
+        writeMonitorSession("logged_in", "restore", normalizeAuthUser(me));
         void loadMatrix();
         const sync = await recordDesktopAudit({
           action_type: "DESKTOP_ROLE_LOADED",
@@ -252,6 +284,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setUser(nextUser);
       setStatus("authenticated");
+      writeMonitorSession("logged_in", "login", nextUser);
       void loadMatrix();
       const sync = await recordDesktopAudit({
         action_type: "DESKTOP_LOGIN_SUCCESS",
@@ -287,6 +320,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const current = user;
     if (current) {
+      writeMonitorSession("logged_out", "logout", current);
       const sync = await recordDesktopAudit({
         action_type: "DESKTOP_LOGOUT",
         metadata: { ...desktopAuditMetadataForUser(current), status: "success" }

@@ -20,6 +20,7 @@ CREATE TABLE "users" (
     "status" TEXT NOT NULL DEFAULT 'active',
     "translation_enabled" BOOLEAN NOT NULL DEFAULT true,
     "allowed_send_languages" TEXT NOT NULL DEFAULT '["en"]',
+    "delete_unrestricted" BOOLEAN NOT NULL DEFAULT false,
     "permission_version" INTEGER NOT NULL DEFAULT 1,
     "last_login_at" DATETIME,
     "created_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -702,7 +703,14 @@ CREATE TABLE "monitor_devices" (
     "app_control_rule_count" INTEGER,
     "app_control_applied_at" DATETIME,
     "app_control_engine" TEXT,
-    "app_control_error" TEXT
+    "app_control_error" TEXT,
+    "desktop_session_state" TEXT,
+    "last_desktop_user_id" TEXT,
+    "last_desktop_username" TEXT,
+    "last_desktop_nickname" TEXT,
+    "last_desktop_user_role" TEXT,
+    "desktop_user_updated_at" DATETIME,
+    "desktop_logged_out_at" DATETIME
 );
 
 -- CreateTable

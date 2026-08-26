@@ -50,15 +50,28 @@ export function DeviceTable({
       render: (_device, index) => (page - 1) * pageSize + index + 1,
     },
     {
-      key: "name",
-      header: "名称",
+      key: "desktop_account",
+      header: "账号",
       fixed: "left",
-      width: 160,
-      render: (device) => (
-        <button type="button" className="hx-monitor-device__name" onClick={() => onShowSoftware(device)}>
-          {device.name}
-        </button>
-      ),
+      width: 120,
+      render: (device) => {
+        const account =
+          device.last_desktop_username?.trim() || device.last_desktop_user_id?.trim() || null;
+        if (!account) return <span className="hx-monitor-muted">—</span>;
+        const title = [
+          device.last_desktop_nickname ? `名称：${device.last_desktop_nickname}` : undefined,
+          device.desktop_logged_out_at
+            ? `退出于 ${formatDate(device.desktop_logged_out_at)}`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join("；");
+        return (
+          <span className="hx-monitor-device__account" title={title || undefined}>
+            {account}
+          </span>
+        );
+      },
     },
     {
       key: "machine_id",
@@ -95,40 +108,6 @@ export function DeviceTable({
           </Badge>
         </span>
       ),
-    },
-    {
-      key: "app_control",
-      header: "应用拦截",
-      render: (device) => {
-        if (device.app_control_error)
-          return (
-            <span title={device.app_control_error}>
-              <Badge tone="danger">下发失败</Badge>
-            </span>
-          );
-        if (device.app_control_version) {
-          const engineLabel =
-            device.app_control_engine === "ntfs"
-              ? "路径拦截已生效"
-              : device.app_control_engine === "applocker"
-                ? "AppLocker 已生效"
-                : "已生效";
-          const title = [
-            device.app_control_engine === "ntfs" ? "NTFS 拒绝执行已生效" : undefined,
-            device.app_control_applied_at ? `生效于 ${formatDate(device.app_control_applied_at)}` : undefined,
-          ]
-            .filter(Boolean)
-            .join("；");
-          return (
-            <span title={title || undefined}>
-              <Badge tone="success">
-                {engineLabel} {device.app_control_rule_count ?? 0} 条
-              </Badge>
-            </span>
-          );
-        }
-        return <span className="hx-monitor-muted">未上报</span>;
-      },
     },
     {
       key: "last_seen_at",

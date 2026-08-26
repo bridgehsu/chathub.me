@@ -16,6 +16,11 @@ export function formatMonitorRelativeTime(value: string): string {
   return formatMonitorDateTime(value);
 }
 
+export function truncateEnd(value: string, max = 30): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, max)}…`;
+}
+
 export function truncateMiddle(value: string, max = 18): string {
   if (value.length <= max) return value;
   const head = Math.ceil((max - 1) / 2);

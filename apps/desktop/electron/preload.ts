@@ -232,7 +232,20 @@ const auth = {
     role?: string;
     tenant_id?: string;
     delete_unrestricted?: boolean;
+    username?: string;
+    nickname?: string;
   }) => ipcRenderer.invoke("hx:auth:sync-operator-ctx", input),
+  writeMonitorSession: (input: {
+    state: "logged_in" | "logged_out";
+    reason: string;
+    user?: {
+      user_id: string;
+      username: string;
+      nickname?: string;
+      role: string;
+      tenant_id: string;
+    };
+  }) => ipcRenderer.invoke("hx:auth:write-monitor-session", input),
   onTokenStale: (cb: () => void) => {
     const handler = () => cb();
     ipcRenderer.on("hx:auth:token-stale", handler);

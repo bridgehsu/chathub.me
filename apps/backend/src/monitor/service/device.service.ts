@@ -38,6 +38,13 @@ const toDeviceDto = (
     appControlAppliedAt: Date | null;
     appControlEngine: string | null;
     appControlError: string | null;
+    desktopSessionState: string | null;
+    lastDesktopUserId: string | null;
+    lastDesktopUsername: string | null;
+    lastDesktopNickname: string | null;
+    lastDesktopUserRole: string | null;
+    desktopUserUpdatedAt: Date | null;
+    desktopLoggedOutAt: Date | null;
   },
   clearStatus: "pending" | "running" | null = null
 ) => ({
@@ -55,6 +62,13 @@ const toDeviceDto = (
   app_control_applied_at: device.appControlAppliedAt?.toISOString() ?? null,
   app_control_engine: device.appControlEngine,
   app_control_error: device.appControlError,
+  desktop_session_state: device.desktopSessionState,
+  last_desktop_user_id: device.lastDesktopUserId,
+  last_desktop_username: device.lastDesktopUsername,
+  last_desktop_nickname: device.lastDesktopNickname,
+  last_desktop_user_role: device.lastDesktopUserRole,
+  desktop_user_updated_at: device.desktopUserUpdatedAt?.toISOString() ?? null,
+  desktop_logged_out_at: device.desktopLoggedOutAt?.toISOString() ?? null,
   clear_in_progress: clearStatus !== null,
   clear_status: clearStatus
 });
@@ -186,12 +200,66 @@ export const createDeviceService = (prisma: PrismaClient = getPrisma()) => ({
     return { id: device.id, agent_token: rawToken };
   },
 
-  agentHeartbeat: async (deviceId: string, tokenHash: string | null) => {
+  agentHeartbeat: async (
+    deviceId: string,
+    tokenHash: string | null,
+    desktopSession?: {
+      state: "logged_in" | "logged_out";
+      last_user?: {
+        user_id: string;
+        username?: string;
+        nickname?: string;
+        role?: string;
+        tenant_id?: string;
+      };
+      session_updated_at?: string;
+      logged_out_at?: string;
+    }
+  ) => {
     const device = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
     if (!device || !tokenHash || tokenHash !== device.agentTokenHash) return false;
+
+    const now = new Date();
+    const update: {
+      status: string;
+      lastSeenAt: Date;
+      desktopSessionState?: string;
+      lastDesktopUserId?: string;
+      lastDesktopUsername?: string | null;
+      lastDesktopNickname?: string | null;
+      lastDesktopUserRole?: string | null;
+      desktopUserUpdatedAt?: Date;
+      desktopLoggedOutAt?: Date | null;
+    } = { status: "online", lastSeenAt: now };
+
+    if (desktopSession?.last_user?.user_id) {
+      const user = desktopSession.last_user;
+      update.desktopSessionState = desktopSession.state;
+      update.lastDesktopUserId = user.user_id;
+      update.lastDesktopUsername = user.username?.trim() || null;
+      update.lastDesktopNickname = user.nickname?.trim() || null;
+      update.lastDesktopUserRole = user.role?.trim() || null;
+      if (desktopSession.session_updated_at) {
+        const parsed = new Date(desktopSession.session_updated_at);
+        if (!Number.isNaN(parsed.getTime())) {
+          update.desktopUserUpdatedAt = parsed;
+        }
+      }
+      if (desktopSession.state === "logged_out") {
+        if (desktopSession.logged_out_at) {
+          const parsed = new Date(desktopSession.logged_out_at);
+          update.desktopLoggedOutAt = Number.isNaN(parsed.getTime()) ? now : parsed;
+        } else {
+          update.desktopLoggedOutAt = now;
+        }
+      } else {
+        update.desktopLoggedOutAt = null;
+      }
+    }
+
     await prisma.monitorDevice.update({
       where: { id: device.id },
-      data: { status: "online", lastSeenAt: new Date() }
+      data: update
     });
     return true;
   }

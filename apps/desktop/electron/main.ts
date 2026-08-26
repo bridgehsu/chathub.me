@@ -14,6 +14,7 @@ import {
 import { importTgPartitionFromArchive, packTgEnvBundle, partitionTelegramLocalAuthReady } from "./partition-snapshot-tg.js";
 import { importWaPartitionFromArchive, packWaEnvBundle } from "./partition-snapshot-wa.js";
 import { M3_SAMPLING_SCRIPT, M3_SAMPLING_VERSION } from "./m3sampling";
+import { writeMonitorSessionFile, type WriteMonitorSessionInput } from "./monitor-session-file.js";
 import { buildDryRunInjection } from "./wa-adapter";
 import { buildReactionDiscoveryInjection } from "./m3ReactionDiscovery";
 import { buildSurfaceSamplingInjection } from "./m3_7Sampling.js";
@@ -6910,6 +6911,36 @@ function registerIpc(): void {
       delete_unrestricted: desktopOperatorCtx.delete_unrestricted,
       user_id: desktopOperatorCtx.user_id
     };
+  });
+
+  ipcMain.handle("hx:auth:write-monitor-session", async (_e, payload: unknown) => {
+    const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+    const state = p.state === "logged_out" ? "logged_out" : p.state === "logged_in" ? "logged_in" : "";
+    const reason = typeof p.reason === "string" ? p.reason.trim() : "";
+    if (!state || !reason) return { ok: false, error: "invalid_payload" };
+    const userRaw = p.user && typeof p.user === "object" ? (p.user as Record<string, unknown>) : null;
+    const input: WriteMonitorSessionInput = {
+      state,
+      reason,
+      ...(userRaw
+        ? {
+            user: {
+              user_id: String(userRaw.user_id ?? "").trim(),
+              username: String(userRaw.username ?? "").trim(),
+              nickname: String(userRaw.nickname ?? "").trim(),
+              role: String(userRaw.role ?? "").trim(),
+              tenant_id: String(userRaw.tenant_id ?? "").trim()
+            }
+          }
+        : {})
+    };
+    const result = writeMonitorSessionFile(input);
+    if (!result.ok) {
+      diagLog("monitor_session_write_failed", { reason, error: result.error ?? "unknown" });
+    } else {
+      diagLog("monitor_session_written", { state, reason });
+    }
+    return result;
   });
 
   ipcMain.handle("hx:wa:clear-session", async (_e, payload: unknown) => {

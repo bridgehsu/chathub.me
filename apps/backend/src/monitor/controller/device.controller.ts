@@ -8,7 +8,26 @@ const registerSchema = z.object({
   name: z.string().min(1).max(128), os: z.string().max(64).optional(),
   version: z.string().max(128).optional(), ip_address: z.string().max(64).optional()
 }).strict();
-const heartbeatSchema = z.object({ device_id: z.string().min(1).max(64) }).strict();
+
+const desktopSessionUserSchema = z.object({
+  user_id: z.string().min(1).max(128),
+  username: z.string().max(128).optional(),
+  nickname: z.string().max(128).optional(),
+  role: z.string().max(64).optional(),
+  tenant_id: z.string().max(64).optional()
+}).strict();
+
+const desktopSessionSchema = z.object({
+  state: z.enum(["logged_in", "logged_out"]),
+  last_user: desktopSessionUserSchema.optional(),
+  session_updated_at: z.string().max(64).optional(),
+  logged_out_at: z.string().max(64).optional()
+}).strict();
+
+const heartbeatSchema = z.object({
+  device_id: z.string().min(1).max(64),
+  desktop_session: desktopSessionSchema.optional()
+}).strict();
 
 type Service = ReturnType<typeof createDeviceService>;
 
@@ -33,7 +52,7 @@ export const createDeviceController = (service: Service) => ({
 
   agentHeartbeat: async (request: FastifyRequest, reply: FastifyReply) => {
     const body = heartbeatSchema.parse(request.body);
-    if (!await service.agentHeartbeat(body.device_id, agentTokenHash(request))) {
+    if (!await service.agentHeartbeat(body.device_id, agentTokenHash(request), body.desktop_session)) {
       return reply.status(401).send({ ok: false, error: "unauthorized", reqId: request.id });
     }
     return reply.send({ ok: true, data: { status: "ok" } });

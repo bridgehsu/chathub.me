@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Button, Input, Modal, MonitorThemeProvider, Select } from "../components/AntdUi";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  addMonitorDeviceWhitelist,
   createMonitorClearCommand,
   createMonitorCommand,
   getMonitorGlobalWhitelist,
@@ -11,12 +10,11 @@ import {
   listMonitorDevices,
   listMonitorFiles,
   listMonitorSoftware,
-  pushMonitorDeviceWhitelist,
   registerMonitorSoftwareFromFiles,
   saveMonitorGlobalWhitelist,
   saveMonitorScanConfig,
 } from "../../../api/monitorApi";
-import type { MonitorDevice, MonitorSoftware } from "../../../api/types";
+import type { MonitorDevice } from "../../../api/types";
 import { ApiError } from "../../../api/errors";
 import { useAuth } from "../../../auth/AuthContext";
 import { can } from "../../../auth/rbac";
@@ -247,50 +245,20 @@ export function TerminalMonitorPage() {
     }
   }
 
-  async function addWhitelist(items: MonitorSoftware[]) {
-    if (!softwareDeviceId) return;
-    await addMonitorDeviceWhitelist(
-      softwareDeviceId,
-      items.map((item) => item.id),
-      true
-    );
-    deviceWhitelist.reload();
-  }
-
-  async function pushDeviceWhitelist() {
-    if (!softwareDeviceId) return;
-    await pushMonitorDeviceWhitelist(softwareDeviceId);
-  }
-
   if (softwareDeviceId) {
     return (
       <MonitorThemeProvider>
         <SoftwareList
-          deviceId={softwareDeviceId}
           deviceName={detailDeviceName}
           software={softwareList.data}
           whitelistPaths={new Set((deviceWhitelist.data ?? []).map((row) => row.path.toLowerCase()))}
           loading={softwareList.loading || deviceWhitelist.loading}
           error={softwareList.error ?? deviceWhitelist.error}
-          canWrite={canClear || canAppControl}
           onRetry={() => {
             softwareList.reload();
             deviceWhitelist.reload();
           }}
           onBack={() => navigate("/devices")}
-          onScan={() =>
-            createMonitorCommand({ device_id: softwareDeviceId, type: "scan_software" }).then(() => {
-              window.setTimeout(() => softwareList.reload(), 2500);
-            })
-          }
-          onAddWhitelist={async (items) => {
-            if (!canAppControl) throw new Error("no permission");
-            await addWhitelist(items);
-          }}
-          onPushWhitelist={async () => {
-            if (!canAppControl) throw new Error("no permission");
-            await pushDeviceWhitelist();
-          }}
         />
       </MonitorThemeProvider>
     );

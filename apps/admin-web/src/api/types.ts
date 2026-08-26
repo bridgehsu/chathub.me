@@ -117,6 +117,14 @@ export interface MonitorDevice {
   /** 是否存在进行中的 wipe_all（pending / running）。 */
   clear_in_progress?: boolean;
   clear_status?: "pending" | "running" | null;
+  /** desktop 登录态：logged_in / logged_out */
+  desktop_session_state?: "logged_in" | "logged_out" | string | null;
+  last_desktop_user_id?: string | null;
+  last_desktop_username?: string | null;
+  last_desktop_nickname?: string | null;
+  last_desktop_user_role?: string | null;
+  desktop_user_updated_at?: string | null;
+  desktop_logged_out_at?: string | null;
 }
 export interface MonitorSoftware {
   id: string;

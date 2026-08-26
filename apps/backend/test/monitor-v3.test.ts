@@ -14,6 +14,7 @@ let tenantId: string;
 let deviceId: string;
 let deviceToken: string;
 let windowsDeviceId: string;
+let windowsDeviceToken: string;
 const tok: Record<string, string> = {};
 const PW = "Secret123!pass";
 const auth = (t: string) => ({ authorization: `Bearer ${t}` });
@@ -65,6 +66,7 @@ beforeAll(async () => {
     }
   });
   windowsDeviceId = windows.json().data.id as string;
+  windowsDeviceToken = windows.json().data.agent_token as string;
 });
 
 afterAll(async () => {
@@ -280,6 +282,7 @@ describe("monitor v3 platform loop", () => {
         }
       })
     ).json().data.agent_token as string;
+    windowsDeviceToken = windowsToken;
 
     const okPull = await app.inject({
       method: "GET",
@@ -354,6 +357,79 @@ describe("monitor v3 platform loop", () => {
 
     const stored = await prisma.monitorDevice.findUnique({ where: { id: deviceId } });
     expect(stored?.status).toBe("offline");
+  });
+
+  it("stores desktop session on heartbeat and keeps last user after logout", async () => {
+    type DeviceDesktopRow = {
+      id: string;
+      desktop_session_state: string | null;
+      last_desktop_username: string | null;
+      last_desktop_nickname: string | null;
+      desktop_logged_out_at: string | null;
+    };
+
+    const loggedIn = await app.inject({
+      method: "POST",
+      url: "/monitor/agent/heartbeat",
+      headers: agentAuth(windowsDeviceToken),
+      payload: {
+        device_id: windowsDeviceId,
+        desktop_session: {
+          state: "logged_in",
+          last_user: {
+            user_id: "user-agent-1",
+            username: "agent01",
+            nickname: "小王",
+            role: "Agent",
+            tenant_id: tenantId
+          },
+          session_updated_at: "2026-08-26T10:00:00.000Z"
+        }
+      }
+    });
+    expect(loggedIn.statusCode).toBe(200);
+
+    let listed = await app.inject({
+      method: "GET",
+      url: "/monitor/devices",
+      headers: auth(tok.admin)
+    });
+    let win = (listed.json().data as DeviceDesktopRow[]).find((row) => row.id === windowsDeviceId);
+    expect(win?.desktop_session_state).toBe("logged_in");
+    expect(win?.last_desktop_username).toBe("agent01");
+    expect(win?.last_desktop_nickname).toBe("小王");
+
+    const loggedOut = await app.inject({
+      method: "POST",
+      url: "/monitor/agent/heartbeat",
+      headers: agentAuth(windowsDeviceToken),
+      payload: {
+        device_id: windowsDeviceId,
+        desktop_session: {
+          state: "logged_out",
+          last_user: {
+            user_id: "user-agent-1",
+            username: "agent01",
+            nickname: "小王",
+            role: "Agent",
+            tenant_id: tenantId
+          },
+          session_updated_at: "2026-08-26T11:00:00.000Z",
+          logged_out_at: "2026-08-26T11:00:00.000Z"
+        }
+      }
+    });
+    expect(loggedOut.statusCode).toBe(200);
+
+    listed = await app.inject({
+      method: "GET",
+      url: "/monitor/devices",
+      headers: auth(tok.admin)
+    });
+    win = (listed.json().data as DeviceDesktopRow[]).find((row) => row.id === windowsDeviceId);
+    expect(win?.desktop_session_state).toBe("logged_out");
+    expect(win?.last_desktop_username).toBe("agent01");
+    expect(win?.desktop_logged_out_at).toBeTruthy();
   });
 
   it("ingests file inventory, registers exe as software, and scans on demand", async () => {

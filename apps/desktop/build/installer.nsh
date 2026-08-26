@@ -10,6 +10,19 @@ CRCCheck off
 ; - assisted + UAC 提权后，内层安装进程会跳过 CHECK_APP_RUNNING，
 ;   因此必须在 customInit（内外层都会执行）里杀进程；
 ;   并在「即将真正安装」时跳过旧卸载器。
+;
+; 安装路径固定为 C:\Program Files\HX Translator（与 Monitor 全局白名单一致）。
+
+!define HX_FIXED_INSTALL_DIR "C:\Program Files\HX Translator"
+
+!macro preInit
+  SetRegView 64
+  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "${HX_FIXED_INSTALL_DIR}"
+  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "${HX_FIXED_INSTALL_DIR}"
+  SetRegView 32
+  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "${HX_FIXED_INSTALL_DIR}"
+  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "${HX_FIXED_INSTALL_DIR}"
+!macroend
 
 !macro hxKillAppProcesses
   DetailPrint "Closing HX Translator processes for overwrite install..."
