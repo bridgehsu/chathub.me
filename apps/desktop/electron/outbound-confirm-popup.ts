@@ -1,6 +1,11 @@
 /**
  * 译发确认浮层：独立 WebContentsView，叠在 WA/TG 之上（不压缩原生聊天区）。
  * 无暗色遮罩；仅覆盖确认条矩形。
+ *
+ * Windows 注意：
+ * - 勿在 open 时 destroy 再建（与 update 竞态会导致首次白屏/不可见，二次 update 才画出）。
+ * - 创建后先以不透明底色可见挂层；HTML load 用短 debounce 合并，避免首帧 reveal 被连点 sync 取消。
+ * - did-finish-load 后 raise + bounds nudge，促 Windows 重绘。
  */
 import { WebContentsView, ipcMain, type BrowserWindow } from "electron";
 import path from "node:path";
@@ -13,16 +18,26 @@ let getMainWindow: (() => BrowserWindow | null) | null = null;
 let ipcWired = false;
 let lastBounds: Bounds = { x: 40, y: 200, width: 640, height: 220 };
 let openedAtMs = 0;
+let loadSeq = 0;
+let pendingLoadTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingLoadSnap: OutboundConfirmOverlaySnap | null = null;
 const DISMISS_GUARD_MS = 350;
+const LOAD_DEBOUNCE_MS = 48;
 
 function preloadPath(): string {
   return path.join(__dirname, "outbound-confirm-preload.js");
 }
 
 function destroyPopup(opts?: { silent?: boolean }): void {
+  if (pendingLoadTimer) {
+    clearTimeout(pendingLoadTimer);
+    pendingLoadTimer = null;
+  }
+  pendingLoadSnap = null;
   if (!popupView) return;
   const view = popupView;
   popupView = null;
+  loadSeq += 1;
   try {
     const win = getMainWindow?.() ?? null;
     if (win && !win.isDestroyed()) {
@@ -68,7 +83,7 @@ function buildHtml(snap: OutboundConfirmOverlaySnap): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"/>
 <style>
-  html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;
+  html,body{margin:0;width:100%;height:100%;background:#1a2332;overflow:hidden;
     font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;}
   .panel{box-sizing:border-box;height:100%;display:flex;flex-direction:column;
     background:#1a2332;color:#e7ecf3;border:1px solid #2d3a4f;border-radius:12px;
@@ -101,30 +116,24 @@ function buildHtml(snap: OutboundConfirmOverlaySnap): string {
   <div class="body">
     ${banner}
     <div class="row">
-      <section class="box" data-role="send">
-        <div class="label">发送语<span class="pill">${escapeHtml(send.lang_label)}</span></div>
-        <textarea id="ta-send" ${send.loading || send.sending ? "disabled" : ""}>${escapeHtml(send.text)}</textarea>
+      <div class="box">
+        <div class="label"><span>发送语</span><span class="pill">${escapeHtml(send.lang_label || "—")}</span></div>
+        <textarea id="ta-send"${send.loading || send.sending ? " disabled" : ""}>${escapeHtml(send.text || "")}</textarea>
         ${send.error ? `<div class="err">${escapeHtml(send.error)}</div>` : ""}
         <div class="actions">
-          <button type="button" class="btn btn-secondary" data-act="to-verify" ${
-            send.loading || send.sending || !String(send.text || "").trim() ? "disabled" : ""
-          }>${send.loading ? "翻译中…" : "翻译为回译"}</button>
-          <button type="button" class="btn btn-primary" data-act="send" ${sendDisabled ? "disabled" : ""}>${
-            send.sending ? "发送中…" : "发送"
-          }</button>
+          <button type="button" class="btn btn-secondary" data-act="to-verify" ${send.loading || send.sending ? "disabled" : ""}>→ 回译</button>
+          <button type="button" class="btn btn-primary" data-act="send" ${sendDisabled ? "disabled" : ""}>${send.sending ? "发送中…" : "发送"}</button>
         </div>
-      </section>
-      <div class="link" aria-hidden>⇄</div>
-      <section class="box" data-role="verify">
-        <div class="label">回译校对<span class="pill">${escapeHtml(verify.lang_label)}</span></div>
-        <textarea id="ta-verify" ${verify.loading || send.sending ? "disabled" : ""}>${escapeHtml(verify.text)}</textarea>
+      </div>
+      <div class="link">↔</div>
+      <div class="box">
+        <div class="label"><span>回译校验</span><span class="pill">${escapeHtml(verify.lang_label || "—")}</span></div>
+        <textarea id="ta-verify"${verify.loading ? " disabled" : ""}>${escapeHtml(verify.text || "")}</textarea>
         ${verify.error ? `<div class="err">${escapeHtml(verify.error)}</div>` : ""}
         <div class="actions">
-          <button type="button" class="btn btn-secondary" data-act="to-send" ${
-            verify.loading || send.sending || !String(verify.text || "").trim() ? "disabled" : ""
-          }>${verify.loading ? "翻译中…" : "翻译为发送语"}</button>
+          <button type="button" class="btn btn-secondary" data-act="to-send" ${verify.loading ? "disabled" : ""}>← 写回发送语</button>
         </div>
-      </section>
+      </div>
     </div>
   </div>
 </div>
@@ -187,47 +196,116 @@ function clampBoundsToWindow(win: BrowserWindow, bounds: Bounds): Bounds {
   const width = Math.min(Math.max(280, Math.round(bounds.width)), Math.max(280, cw - 16));
   const height = Math.min(Math.max(160, Math.round(bounds.height)), Math.max(160, ch - 16));
   const x = Math.max(8, Math.min(Math.round(bounds.x), cw - width - 8));
+  // 优先保证整块浮层在窗内；输入栏很靠下时也至少露出完整高度
   const y = Math.max(8, Math.min(Math.round(bounds.y), ch - height - 8));
   return { x, y, width, height };
 }
 
-function scheduleRaise(win: BrowserWindow, view: WebContentsView): void {
-  const bump = (): void => {
-    if (popupView !== view || view.webContents.isDestroyed() || win.isDestroyed()) return;
-    raiseToTop(win, view);
+function forceWindowsPaint(view: WebContentsView): void {
+  try {
+    const b = view.getBounds();
+    view.setBounds({
+      x: b.x,
+      y: b.y,
+      width: Math.max(280, b.width + 1),
+      height: Math.max(160, b.height)
+    });
+    view.setBounds(b);
+    view.setVisible(true);
+  } catch {
     try {
       view.setVisible(true);
     } catch {
       /* */
     }
-  };
-  queueMicrotask(bump);
-  try {
-    view.webContents.once("did-finish-load", () => {
-      bump();
-      // Windows：WA/TG 视图偶发同帧抢层级，延迟再顶一次
-      setTimeout(bump, 80);
-      setTimeout(bump, 240);
-    });
-  } catch {
-    setTimeout(bump, 80);
   }
+}
+
+function revealAfterLoad(win: BrowserWindow, view: WebContentsView, seq: number): void {
+  if (popupView !== view || view.webContents.isDestroyed() || win.isDestroyed()) return;
+  if (seq !== loadSeq) return;
+  try {
+    view.setBounds(lastBounds);
+  } catch {
+    /* */
+  }
+  raiseToTop(win, view);
+  forceWindowsPaint(view);
+  setTimeout(() => {
+    if (popupView !== view || seq !== loadSeq) return;
+    raiseToTop(win, view);
+    forceWindowsPaint(view);
+  }, 50);
+  setTimeout(() => {
+    if (popupView !== view || seq !== loadSeq) return;
+    raiseToTop(win, view);
+    forceWindowsPaint(view);
+  }, 200);
+}
+
+function loadPopupHtmlNow(view: WebContentsView, snap: OutboundConfirmOverlaySnap, win: BrowserWindow): void {
+  const seq = ++loadSeq;
+  const html = buildHtml(snap);
+  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+  const onDone = (): void => revealAfterLoad(win, view, seq);
+  try {
+    view.webContents.once("did-finish-load", onDone);
+  } catch {
+    /* */
+  }
+  void view.webContents.loadURL(url).then(onDone).catch(() => {
+    if (seq === loadSeq) destroyPopup();
+  });
+}
+
+/** 合并短时间内多次 sync（译发链 placeholder→译文→回译），避免首帧 reveal 被后续 load 取消。 */
+function scheduleLoadPopupHtml(
+  view: WebContentsView,
+  snap: OutboundConfirmOverlaySnap,
+  win: BrowserWindow
+): void {
+  pendingLoadSnap = snap;
+  if (pendingLoadTimer) clearTimeout(pendingLoadTimer);
+  pendingLoadTimer = setTimeout(() => {
+    pendingLoadTimer = null;
+    const latest = pendingLoadSnap;
+    pendingLoadSnap = null;
+    if (!latest || popupView !== view || view.webContents.isDestroyed() || win.isDestroyed()) return;
+    loadPopupHtmlNow(view, latest, win);
+  }, LOAD_DEBOUNCE_MS);
 }
 
 export function openOutboundConfirmPopup(input: {
   bounds: Bounds;
   snap: OutboundConfirmOverlaySnap;
-}): { ok: boolean; error?: string } {
+}): { ok: boolean; error?: string; reused?: boolean; bounds?: Bounds } {
   const win = getMainWindow?.() ?? null;
   if (!win || win.isDestroyed()) return { ok: false, error: "no_window" };
 
-  destroyPopup({ silent: true });
   lastBounds = clampBoundsToWindow(win, {
     x: Math.round(input.bounds.x),
     y: Math.round(input.bounds.y),
     width: Math.round(input.bounds.width),
     height: Math.round(input.bounds.height)
   });
+
+  // 已有浮层：只更新，禁止 destroy 重建（Windows 首次绘制竞态根因）
+  if (popupView && !popupView.webContents.isDestroyed()) {
+    try {
+      popupView.setBounds(lastBounds);
+    } catch {
+      /* */
+    }
+    try {
+      popupView.setVisible(true);
+    } catch {
+      /* */
+    }
+    raiseToTop(win, popupView);
+    scheduleLoadPopupHtml(popupView, input.snap, win);
+    openedAtMs = Date.now();
+    return { ok: true, reused: true, bounds: { ...lastBounds } };
+  }
 
   const view = new WebContentsView({
     webPreferences: {
@@ -241,31 +319,33 @@ export function openOutboundConfirmPopup(input: {
   popupView = view;
   openedAtMs = Date.now();
   try {
-    // Windows 上全透明 WebContentsView 常不绘制；用不透明底色对齐面板
     view.setBackgroundColor("#1a2332");
   } catch {
     /* */
   }
+  // 先以不透明底色挂上并可见，再 debounce 加载 HTML（Windows：hidden→show 常导致首帧不绘）
   view.setBounds(lastBounds);
-  view.setVisible(true);
+  try {
+    view.setVisible(true);
+  } catch {
+    /* */
+  }
   try {
     win.contentView.addChildView(view);
   } catch {
     destroyPopup({ silent: true });
     return { ok: false, error: "add_child_failed" };
   }
-  scheduleRaise(win, view);
-
-  const html = buildHtml(input.snap);
-  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-  void view.webContents.loadURL(url).catch(() => destroyPopup());
-  return { ok: true };
+  raiseToTop(win, view);
+  forceWindowsPaint(view);
+  scheduleLoadPopupHtml(view, input.snap, win);
+  return { ok: true, reused: false, bounds: { ...lastBounds } };
 }
 
 export function updateOutboundConfirmPopup(input: {
   bounds?: Bounds;
   snap: OutboundConfirmOverlaySnap;
-}): { ok: boolean; error?: string } {
+}): { ok: boolean; error?: string; reused?: boolean; bounds?: Bounds } {
   if (!popupView || popupView.webContents.isDestroyed()) {
     return openOutboundConfirmPopup({
       bounds: input.bounds || lastBounds,
@@ -273,31 +353,28 @@ export function updateOutboundConfirmPopup(input: {
     });
   }
   const win = getMainWindow?.() ?? null;
+  if (!win || win.isDestroyed()) return { ok: false, error: "no_window" };
   if (input.bounds) {
-    lastBounds = win && !win.isDestroyed()
-      ? clampBoundsToWindow(win, {
-          x: Math.round(input.bounds.x),
-          y: Math.round(input.bounds.y),
-          width: Math.round(input.bounds.width),
-          height: Math.round(input.bounds.height)
-        })
-      : {
-          x: Math.max(0, Math.round(input.bounds.x)),
-          y: Math.max(0, Math.round(input.bounds.y)),
-          width: Math.max(280, Math.round(input.bounds.width)),
-          height: Math.max(160, Math.round(input.bounds.height))
-        };
+    lastBounds = clampBoundsToWindow(win, {
+      x: Math.round(input.bounds.x),
+      y: Math.round(input.bounds.y),
+      width: Math.round(input.bounds.width),
+      height: Math.round(input.bounds.height)
+    });
     try {
       popupView.setBounds(lastBounds);
     } catch {
       /* */
     }
   }
-  const html = buildHtml(input.snap);
-  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-  void popupView.webContents.loadURL(url).catch(() => undefined);
-  if (win && !win.isDestroyed()) raiseToTop(win, popupView);
-  return { ok: true };
+  try {
+    popupView.setVisible(true);
+  } catch {
+    /* */
+  }
+  raiseToTop(win, popupView);
+  scheduleLoadPopupHtml(popupView, input.snap, win);
+  return { ok: true, reused: true, bounds: { ...lastBounds } };
 }
 
 export function closeOutboundConfirmPopup(): void {
@@ -308,6 +385,7 @@ export function relayoutOutboundConfirmPopup(): void {
   if (!popupView || popupView.webContents.isDestroyed()) return;
   try {
     popupView.setBounds(lastBounds);
+    forceWindowsPaint(popupView);
   } catch {
     /* */
   }
@@ -324,7 +402,7 @@ export function initOutboundConfirmPopup(opts: {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
     const b = p.bounds && typeof p.bounds === "object" ? (p.bounds as Record<string, unknown>) : {};
     const snap = p.snap as OutboundConfirmOverlaySnap;
-    return openOutboundConfirmPopup({
+    const result = openOutboundConfirmPopup({
       bounds: {
         x: typeof b.x === "number" ? b.x : lastBounds.x,
         y: typeof b.y === "number" ? b.y : lastBounds.y,
@@ -336,6 +414,7 @@ export function initOutboundConfirmPopup(opts: {
         verify: { text: "", lang_label: "—", loading: true, error: null }
       }
     });
+    return result;
   });
 
   ipcMain.handle("hx:outbound-confirm:update", (_e, payload: unknown) => {

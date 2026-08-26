@@ -763,11 +763,21 @@ declare global {
         openOutboundConfirm?(input: {
           bounds: { x: number; y: number; width: number; height: number };
           snap: unknown;
-        }): Promise<{ ok?: boolean; error?: string }>;
+        }): Promise<{
+          ok?: boolean;
+          error?: string;
+          reused?: boolean;
+          bounds?: { x: number; y: number; width: number; height: number };
+        }>;
         updateOutboundConfirm?(input: {
           bounds?: { x: number; y: number; width: number; height: number };
           snap: unknown;
-        }): Promise<{ ok?: boolean; error?: string }>;
+        }): Promise<{
+          ok?: boolean;
+          error?: string;
+          reused?: boolean;
+          bounds?: { x: number; y: number; width: number; height: number };
+        }>;
         closeOutboundConfirm?(): Promise<{ ok?: boolean }>;
         onOutboundConfirmAction?(cb: (p: { type: string; text?: string }) => void): () => void;
       };

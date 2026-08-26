@@ -810,10 +810,16 @@ function showTgGuardToast(msg: string): void {
 function requestTgOutboundTranslatePreview(text?: string): void {
   try {
     const bridge = (
-      window as unknown as { hxTgBridge?: { requestOutboundTranslate?: (t?: string) => void } }
+      window as unknown as {
+        hxTgBridge?: {
+          requestOutboundTranslate?: (t?: string) => void;
+        };
+      }
     ).hxTgBridge;
     // 带上拦截时已读到的原文，避免主进程二次读框为空导致壳层不弹确认
-    bridge?.requestOutboundTranslate?.(typeof text === "string" ? text : undefined);
+    if (bridge && typeof bridge.requestOutboundTranslate === "function") {
+      bridge.requestOutboundTranslate(typeof text === "string" ? text : undefined);
+    }
   } catch {
     /* */
   }

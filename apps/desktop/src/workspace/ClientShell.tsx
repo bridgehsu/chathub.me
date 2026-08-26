@@ -149,6 +149,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   const [fingerprintInfoSnapshot, setFingerprintInfoSnapshot] = useState<FingerprintSnapshot | null>(null);
   const [outboundPreview, setOutboundPreview] = useState<{ original: string } | null>(null);
   const outboundPreviewSuppressRef = useRef(false);
+  const prevPlatformRef = useRef(ws.selectedPlatform);
+  const prevEnvRef = useRef(ws.selectedEnvId);
   const imColRef = useRef<HTMLDivElement | null>(null);
   const autoReceiveTranslationRunningRef = useRef(false);
   const autoReceiveTgTranslationRunningRef = useRef(false);
@@ -826,6 +828,21 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       offTgDismiss?.();
     };
   }, [waMode, activePlatform, ws.closeTranslateConfirm]);
+
+  // 切换左侧 TG/WA 或右侧环境：自动关闭译发确认
+  useEffect(() => {
+    const platformChanged = prevPlatformRef.current !== ws.selectedPlatform;
+    const envChanged = prevEnvRef.current !== ws.selectedEnvId;
+    prevPlatformRef.current = ws.selectedPlatform;
+    prevEnvRef.current = ws.selectedEnvId;
+    if (!platformChanged && !envChanged) return;
+    outboundPreviewSuppressRef.current = false;
+    setOutboundPreview(null);
+    ws.closeTranslateConfirm();
+    void window.hx?.ui?.closeOutboundConfirm?.();
+    void window.hx?.wa?.setOutboundConfirmSession?.({ enabled: false });
+    void window.hx?.tg?.setOutboundConfirmSession?.({ enabled: false });
+  }, [ws.selectedPlatform, ws.selectedEnvId, ws]);
 
   // 译发浮层打开时：IM 内透明点按层由 TranslateConfirmModal 经 setOutboundConfirmSession 安装
   const translateConfirmOpen = Boolean(outboundPreview) || ws.translateConfirmOpen;

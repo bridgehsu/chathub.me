@@ -2469,7 +2469,11 @@ function tryInterceptOutboundTranslatePreview(
     store.outboundPreviewCooldownUntil = now + 800;
     try {
       const bridge = (
-        window as unknown as { hxWaBridge?: { requestOutboundTranslate?: (t?: string) => void } }
+        window as unknown as {
+          hxWaBridge?: {
+            requestOutboundTranslate?: (t?: string) => void;
+          };
+        }
       ).hxWaBridge;
       if (bridge && typeof bridge.requestOutboundTranslate === "function") {
         bridge.requestOutboundTranslate(trimmedText);

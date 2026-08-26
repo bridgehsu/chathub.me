@@ -78,6 +78,8 @@ export function TranslateConfirmModal({
   const autoVerifyDoneRef = useRef(false);
   const originalRef = useRef(original);
   originalRef.current = original;
+  const overlayReadyRef = useRef(false);
+  const syncOverlayGenRef = useRef(0);
 
   const resolvedSourceLang = (): string =>
     sourceLangRef.current || defaultOutboundSourceLang(langs.source_lang);
@@ -143,7 +145,12 @@ export function TranslateConfirmModal({
       ) {
         const width = Math.max(280, Math.round(a.width));
         const x = Math.round(a.window_x);
-        const y = Math.round(a.window_y - height - gap);
+        // window_y = 输入栏顶；优先用 window_bottom - 栏高 更稳（Windows DPI）
+        const composeTop =
+          typeof a.window_bottom === "number" && typeof a.height === "number" && a.height > 8
+            ? Math.round(a.window_bottom - a.height)
+            : Math.round(a.window_y);
+        const y = Math.round(composeTop - height - gap);
         return { x, y: Math.max(48, y), width, height };
       }
     } catch {
@@ -153,13 +160,15 @@ export function TranslateConfirmModal({
   }
 
   async function syncOverlay(snap?: OverlaySnap) {
+    const my = ++syncOverlayGenRef.current;
     const payload = snap || buildSnap();
     const bounds = await measureBounds();
-    if (!window.hx?.ui?.updateOutboundConfirm) {
-      await window.hx?.ui?.openOutboundConfirm?.({ bounds, snap: payload });
-      return;
-    }
-    await window.hx.ui.updateOutboundConfirm({ bounds, snap: payload });
+    // 测量较慢时可能已有更新的 sync；丢弃过期结果，避免乱序 open
+    if (my !== syncOverlayGenRef.current) return;
+    // 统一走 open：主进程若已有浮层会 reuse，避免 open/update 竞态 destroy
+    const opened = await window.hx?.ui?.openOutboundConfirm?.({ bounds, snap: payload });
+    if (my !== syncOverlayGenRef.current) return;
+    overlayReadyRef.current = !(opened && (opened as { ok?: boolean }).ok === false);
   }
 
   async function translateText(opts: {
@@ -461,38 +470,22 @@ export function TranslateConfirmModal({
     });
   }, [open, platform, accountEnvId, sendLang]);
 
-  // 会话：仅透明点按层；原生输入改字不刷新确认框（发送手势再次拦截或关闭后才重置）
+  // 会话：仅透明点按层；浮层创建/刷新统一由 syncOverlay→open（主进程 reuse）完成，避免双重 open 竞态
   useEffect(() => {
     if (!open) {
+      overlayReadyRef.current = false;
       void window.hx?.wa?.setOutboundConfirmSession?.({ enabled: false });
       void window.hx?.tg?.setOutboundConfirmSession?.({ enabled: false });
       void window.hx?.ui?.closeOutboundConfirm?.();
       return;
     }
     const bridge = platform === "telegram" ? window.hx?.tg : window.hx?.wa;
-    let cancelled = false;
     void bridge?.setOutboundConfirmSession?.({ enabled: true });
-    void (async () => {
-      const bounds = await measureBounds();
-      if (cancelled) return;
-      await window.hx?.ui?.openOutboundConfirm?.({
-        bounds,
-        snap: buildSnap(
-          [
-            { ...makeEmptyHop("send", sendLang), loading: true },
-            { ...makeEmptyHop("verify", resolvedSourceLang()), loading: true }
-          ],
-          false,
-          null
-        )
-      });
-    })();
     return () => {
-      cancelled = true;
+      overlayReadyRef.current = false;
       void bridge?.setOutboundConfirmSession?.({ enabled: false });
       void window.hx?.ui?.closeOutboundConfirm?.();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, platform]);
 
   useEffect(() => {
@@ -504,6 +497,6 @@ export function TranslateConfirmModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onCancel]);
 
-  // 逻辑控制器：UI 在独立 WebContentsView，这里不渲染壳层面板
+  // UI 在独立 WebContentsView 浮层；本组件只负责会话逻辑与 syncOverlay
   return null;
 }
