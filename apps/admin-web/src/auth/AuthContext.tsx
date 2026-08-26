@@ -101,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         status: res.user.status,
         permission_version: res.user.permission_version,
         translation_enabled: res.user.translation_enabled !== false,
+        delete_unrestricted: res.user.delete_unrestricted === true,
         allowed_send_languages: normalizeAllowedSendLanguages(res.user.allowed_send_languages)
       });
     },
