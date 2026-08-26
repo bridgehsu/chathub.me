@@ -24,13 +24,14 @@ import {
   getTgBubbleTextContainer,
   sanitizeTgMessagePlainText,
   readTgBubbleText,
-  isTgOutgoingBubble
+  isTgOutgoingBubble,
+  isTgFileOrVideoBubble
 } from "./tg-adapter.js";
 import { serializeForInjection } from "./injection-serialize.js";
 
 const inj = serializeForInjection;
 
-export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-2.0.0";
+export const TG_RECENT_DLP_VERSION = "tg-recent-dlp-2.0.1";
 
 interface TgRecentDlpMetadata {
   platform: string;
@@ -251,6 +252,8 @@ function isTgRecentDlpExcludedElement(el: Element): boolean {
     if (!el || !(el instanceof Element)) return true;
     if (el.id === TG_TAKEOVER_OVERLAY_ID || el.id === TG_TAKEOVER_BANNER_ID) return true;
     if (el.closest && el.closest(TG_RECENT_DLP_UI_ANCESTORS)) return true;
+    // 文件/视频气泡：文件名常含长数字（如 13408025934.txt），不得计入最近10窗口
+    if (isTgFileOrVideoBubble(el)) return true;
   } catch {
     return true;
   }
@@ -1232,6 +1235,7 @@ function buildDefs(): string {
     "var getTgConversationRoot=" + inj(getTgConversationRoot) + ";",
     "var findTgMessageBubbles=" + inj(findTgMessageBubbles) + ";",
     "var isTgOutgoingBubble=" + inj(isTgOutgoingBubble) + ";",
+    "var isTgFileOrVideoBubble=" + inj(isTgFileOrVideoBubble) + ";",
     "var listTgOutgoingBubbles=" + inj(listTgOutgoingBubbles) + ";",
     "var getTgBubbleTextContainer=" + inj(getTgBubbleTextContainer) + ";",
     "var sanitizeTgMessagePlainText=" + inj(sanitizeTgMessagePlainText) + ";",

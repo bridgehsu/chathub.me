@@ -177,6 +177,39 @@ describe("tg-recent-dlp DOM fallback", () => {
     expect(getTgRecentDlpStatus().locked).toBe(false);
   });
 
+  it("ignores outgoing file/document bubbles (filename digits do not count toward recent-10)", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="bubbles">
+          <div class="bubbles-inner">
+            <div class="bubble is-out" data-mid="9001">
+              <div class="bubble-content">
+                <div class="message">
+                  <div class="document-message">
+                    <div class="document-name">13408025934.txt</div>
+                    <div class="document-size">3 B</div>
+                  </div>
+                  <span class="time">15:45</span>
+                </div>
+              </div>
+            </div>
+            <div class="bubble is-out" data-mid="9002">
+              <div class="bubble-content"><div class="message"><div class="text-content">hi</div><span class="time">15:46</span></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="chat-input">
+          <div id="editable-message-text" contenteditable="true">123</div>
+          <button class="btn-send">send</button>
+        </div>
+      </div>`;
+    installTgRecentDlp({ recentPolicies: L1_RECENT_POLICIES });
+    expect(readTgRecentMessages()).toEqual(["hi"]);
+    const atSend = lockViaSend("123");
+    expect(atSend.hit).toBe(false);
+    expect(getTgRecentDlpStatus().locked).toBe(false);
+  });
+
   it("locks from outgoing bubbles and ignores incoming digits", () => {
     document.body.innerHTML = `
       <div id="column-center">
