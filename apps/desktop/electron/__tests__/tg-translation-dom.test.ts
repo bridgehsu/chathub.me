@@ -100,7 +100,7 @@ describe("tg translation panel matches chat bubble colors", () => {
   });
 
   it("injects Telegram original-collapse helpers into apply flow", () => {
-    expect(src).toContain("countTgMessageSentences");
+    expect(src).toContain("tgOriginalExceedsCollapseLineLimit");
     expect(src).toContain("shouldCollapseTgOriginal");
     expect(src).toContain("applyTgOriginalCollapse");
     expect(src).toContain("展开原文");
@@ -108,7 +108,9 @@ describe("tg translation panel matches chat bubble colors", () => {
     expect(src).not.toContain("折叠原因");
     const apply = buildTgApplyTranslationResultsInjection([{ trace_id: "trace_tg_101", ok: true, translated_text: "Translated text stays fully visible." }]);
     expect(apply).toContain("applyTgOriginalCollapse");
-    expect(apply).toContain("countTgMessageSentences");
+    expect(apply).toContain("tgOriginalExceedsCollapseLineLimit");
+    expect(apply).toContain("countTgHardOriginalLines");
+    expect(apply).toContain("readTgTextForCollapseLines");
     expect(apply).toContain("展开原文");
     expect(apply).toContain("收起原文");
     expect(apply).toContain("ensureTgOriginalToggleButton");
@@ -129,13 +131,17 @@ describe("tg translation panel matches chat bubble colors", () => {
               <div class="bubble" data-mid="202">
                 <div class="bubble-content"><div class="message"><div class="text-content">Short message only.</div></div></div>
               </div>
+              <div class="bubble" data-mid="203">
+                <div class="bubble-content"><div class="message"><div class="text-content">Is this okay? 12. Kill him.</div></div></div>
+              </div>
             </div>
           </div>
         </div>
       </div>`;
     primeTgStore([
       { trace_id: "trace_tg_201", key: "peer_2|201", mid: "201", message_id: "tg_201" },
-      { trace_id: "trace_tg_202", key: "peer_2|202", mid: "202", message_id: "tg_202" }
+      { trace_id: "trace_tg_202", key: "peer_2|202", mid: "202", message_id: "tg_202" },
+      { trace_id: "trace_tg_203", key: "peer_2|203", mid: "203", message_id: "tg_203" }
     ]);
 
     run(buildTgApplyTranslationResultsInjection([
@@ -149,10 +155,43 @@ describe("tg translation panel matches chat bubble colors", () => {
         trace_id: "trace_tg_202",
         ok: true,
         translated_text: "短消息译文"
+      },
+      {
+        trace_id: "trace_tg_203",
+        ok: true,
+        translated_text: "这样可以吗？ 12.杀了他。"
       }
     ]));
 
     expect(document.querySelector('.bubble[data-mid="201"] [data-hx-tg-original-expand-button]')).toBeNull();
     expect(document.querySelector('.bubble[data-mid="202"] [data-hx-tg-original-expand-button]')).toBeNull();
+    // 单行多句（含 12.）按行数不折叠
+    expect(document.querySelector('.bubble[data-mid="203"] [data-hx-tg-original-expand-button]')).toBeNull();
+  });
+
+  it("collapses Telegram originals that exceed two hard lines", () => {
+    document.body.innerHTML = `
+      <div id="column-center">
+        <div class="chat active" data-peer-id="peer_3">
+          <div class="bubbles">
+            <div class="bubbles-inner">
+              <div class="bubble" data-mid="301">
+                <div class="bubble-content"><div class="message"><div class="text-content">Line one
+Line two
+Line three</div></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    primeTgStore([{ trace_id: "trace_tg_301", key: "peer_3|301", mid: "301", message_id: "tg_301" }]);
+    const applied = run<{ applied: number; error?: string }>(buildTgApplyTranslationResultsInjection([
+      { trace_id: "trace_tg_301", ok: true, translated_text: "三行译文完整展示" }
+    ]));
+    expect(applied.error).toBeUndefined();
+    expect(applied.applied).toBe(1);
+    const expandBtn = document.querySelector('.bubble[data-mid="301"] [data-hx-tg-original-expand-button]') as HTMLButtonElement | null;
+    expect(expandBtn?.textContent).toBe("展开原文");
+    expect(document.querySelector('.bubble[data-mid="301"] [data-hx-tg-translation-text]')?.textContent).toBe("三行译文完整展示");
   });
 });

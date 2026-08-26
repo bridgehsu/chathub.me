@@ -49,6 +49,17 @@ type TgPaintTone = "ok" | "same_lang" | "blocked" | "failed";
 
 type BlockedTermPatternInject = { term: string; match_type?: string; term_hash?: string };
 
+/** Vitest/Vite SSR 会把 import 调用改写成 `__vite_ssr_import_N.foo`，toString 注入后需还原为本地绑定名。 */
+function inj(fn: Function): string {
+  return scrubViteSsrImports(Function.prototype.toString.call(fn));
+}
+
+function scrubViteSsrImports(code: string): string {
+  return String(code || "")
+    .replace(/__vite_ssr_import_\d+__?\./g, "")
+    .replace(/__vite_ssr_import_\d+__?\[["'](\w+)["']\]/g, "$1");
+}
+
 function djb2(str: string): string {
   let h = 5381;
   for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
@@ -83,26 +94,77 @@ function ensureTgTransStore(): TgTransStore {
   return w.__hxTgTrans;
 }
 
-function countTgMessageSentences(text: string): number {
-  const raw = String(text || "").replace(/\r/g, "\n");
-  if (!raw.trim()) return 0;
-  const paragraphs = raw
+const TG_ORIGINAL_COLLAPSE_LINE_COUNT = 2;
+
+function measureTgOriginalCollapseLineHeight(el: HTMLElement): number {
+  try {
+    const cs = window.getComputedStyle(el);
+    const fromLine = parseFloat(cs.lineHeight);
+    if (Number.isFinite(fromLine) && fromLine > 0) return fromLine;
+    const fontSize = parseFloat(cs.fontSize);
+    if (Number.isFinite(fontSize) && fontSize > 0) return fontSize * 1.35;
+  } catch {
+    /* */
+  }
+  return 20;
+}
+
+/** 显式换行段数（无布局时的回退）；软换行靠 DOM 高度判断。 */
+function countTgHardOriginalLines(text: string): number {
+  return String(text || "")
+    .replace(/\r/g, "\n")
     .split(/\n+/)
     .map((part) => part.trim())
-    .filter(Boolean);
-  let count = 0;
-  for (const part of paragraphs) {
-    const pieces = part.match(/[^。！？；.!?\n]+(?:[。！？；.!?]+|$)|…+/g) || [];
-    count += pieces.map((piece) => piece.trim()).filter(Boolean).length;
+    .filter(Boolean).length;
+}
+
+/**
+ * 读用于行数判断的原文。不能用 readTgBubbleText：它会把换行压成空格，导致多行被当成一行。
+ */
+function readTgTextForCollapseLines(textContainer: HTMLElement): string {
+  try {
+    const clone = textContainer.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll(
+        "[data-hx-tg-translation], [data-hx-ui], [data-hx-tg-original-expand-button], [data-hx-tg-original-collapse-button], .time, .time-inner, .message-status, .message-time, .reactions"
+      )
+      .forEach((n) => n.remove());
+    clone.querySelectorAll("br").forEach((br) => {
+      br.replaceWith(document.createTextNode("\n"));
+    });
+    const raw = clone.textContent || "";
+    return raw
+      .replace(/\u200b/g, "")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  } catch {
+    return "";
   }
-  return count;
 }
 
-function shouldCollapseTgOriginal(input: { sameLanguage: boolean; sentenceCount: number; hasTranslation: boolean }): boolean {
-  return !input.sameLanguage && input.hasTranslation && input.sentenceCount > 2;
+/** 原文视觉是否超过折叠行数：硬换行优先；否则看 DOM 高度（软换行）。 */
+function tgOriginalExceedsCollapseLineLimit(el: HTMLElement, fallbackText: string): boolean {
+  if (countTgHardOriginalLines(fallbackText) > TG_ORIGINAL_COLLAPSE_LINE_COUNT) return true;
+  try {
+    const lineHeight = measureTgOriginalCollapseLineHeight(el);
+    const fullHeight = Math.max(el.scrollHeight || 0, el.offsetHeight || 0);
+    if (fullHeight > 0 && lineHeight > 0) {
+      return fullHeight > lineHeight * TG_ORIGINAL_COLLAPSE_LINE_COUNT + 1;
+    }
+  } catch {
+    /* */
+  }
+  return false;
 }
 
-const TG_ORIGINAL_COLLAPSE_LINE_COUNT = 2;
+function shouldCollapseTgOriginal(input: {
+  sameLanguage: boolean;
+  exceedsLineLimit: boolean;
+  hasTranslation: boolean;
+}): boolean {
+  return !input.sameLanguage && input.hasTranslation && input.exceedsLineLimit;
+}
 
 function applyTgOriginalLineClampStyles(el: HTMLElement): void {
   el.style.display = "-webkit-box";
@@ -230,22 +292,20 @@ function applyTgOriginalCollapse(
 ): void {
   if (!textContainer || !(textContainer instanceof HTMLElement)) return;
   unwrapLegacyTgOriginalCollapse(textContainer);
-  const sentenceCount = countTgMessageSentences(originalText);
-  const shouldCollapse = shouldCollapseTgOriginal({ sameLanguage, sentenceCount, hasTranslation });
   const store = ensureTgTransStore();
+  const wasExpanded = !!store.expandedOriginalKeys[collapseKey];
+  // 量高前去掉 clamp，避免被裁切高度误判为「未超两行」
+  clearTgOriginalCollapseCss(textContainer);
+  const textForLines = readTgTextForCollapseLines(textContainer) || originalText;
+  const exceedsLineLimit = tgOriginalExceedsCollapseLineLimit(textContainer, textForLines);
+  const shouldCollapse = shouldCollapseTgOriginal({ sameLanguage, exceedsLineLimit, hasTranslation });
   if (!shouldCollapse) {
     delete store.expandedOriginalKeys[collapseKey];
-    clearTgOriginalCollapseCss(textContainer);
     removeTgOriginalToggleButtons(bubble);
     return;
   }
-  if (store.expandedOriginalKeys[collapseKey]) {
-    clearTgOriginalCollapseCss(textContainer);
+  if (wasExpanded) {
     ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "collapse");
-    return;
-  }
-  if (textContainer.getAttribute("data-hx-tg-original-collapsed") === "1") {
-    ensureTgOriginalToggleButton(bubble, textContainer, collapseKey, "expand");
     return;
   }
   applyTgOriginalLineClampStyles(textContainer);
@@ -909,50 +969,53 @@ function statusDriver(): { panels: number; cached: number; adapter_version: stri
 }
 
 export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
-  `(function(){
+  scrubViteSsrImports(`(function(){
     var TG_ADAPTER_VERSION=${JSON.stringify(TG_ADAPTER_VERSION)};
     var TG_CONV_ROOT_SELS=${JSON.stringify(TG_CONV_ROOT_SELS)};
     var TG_MSG_SELS=${JSON.stringify(TG_MSG_SELS)};
     var TG_TEXT_SELS=${JSON.stringify(TG_TEXT_SELS)};
-    var firstHit=${firstHit.toString()};
-    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
-    var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
-    var isTgVoiceOrAudioBubble=${isTgVoiceOrAudioBubble.toString()};
-    var stripTgTextTranslationUi=${stripTgTextTranslationUi.toString()};
-    var stripTgTranslationUi=${stripTgTranslationUi.toString()};
-    var resolveTgMessageId=${resolveTgMessageId.toString()};
-    var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
-    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
-    var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
-    var readTgBubbleText=${readTgBubbleText.toString()};
-    var djb2=${djb2.toString()};
-    var lightRedact=${lightRedact.toString()};
-    var ensureTgTransStore=${ensureTgTransStore.toString()};
-    var currentPeerId=${currentPeerId.toString()};
-    var extractMid=${extractMid.toString()};
-    var cacheKey=${cacheKey.toString()};
-    var scrubTgTimeUndefined=${scrubTgTimeUndefined.toString()};
-    var findBubbleByMid=${findBubbleByMid.toString()};
+    var firstHit=${inj(firstHit)};
+    var isTgOutgoingBubble=${inj(isTgOutgoingBubble)};
+    var isTgFileOrVideoBubble=${inj(isTgFileOrVideoBubble)};
+    var isTgVoiceOrAudioBubble=${inj(isTgVoiceOrAudioBubble)};
+    var stripTgTextTranslationUi=${inj(stripTgTextTranslationUi)};
+    var stripTgTranslationUi=${inj(stripTgTranslationUi)};
+    var resolveTgMessageId=${inj(resolveTgMessageId)};
+    var getTgBubbleTextContainer=${inj(getTgBubbleTextContainer)};
+    var sampleTgBubbleColors=${inj(sampleTgBubbleColors)};
+    var sanitizeTgMessagePlainText=${inj(sanitizeTgMessagePlainText)};
+    var readTgBubbleText=${inj(readTgBubbleText)};
+    var djb2=${inj(djb2)};
+    var lightRedact=${inj(lightRedact)};
+    var ensureTgTransStore=${inj(ensureTgTransStore)};
+    var currentPeerId=${inj(currentPeerId)};
+    var extractMid=${inj(extractMid)};
+    var cacheKey=${inj(cacheKey)};
+    var scrubTgTimeUndefined=${inj(scrubTgTimeUndefined)};
+    var findBubbleByMid=${inj(findBubbleByMid)};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
-    var countTgMessageSentences=${countTgMessageSentences.toString()};
-    var shouldCollapseTgOriginal=${shouldCollapseTgOriginal.toString()};
-    var unwrapLegacyTgOriginalCollapse=${unwrapLegacyTgOriginalCollapse.toString()};
+    var countTgHardOriginalLines=${inj(countTgHardOriginalLines)};
+    var readTgTextForCollapseLines=${inj(readTgTextForCollapseLines)};
+    var measureTgOriginalCollapseLineHeight=${inj(measureTgOriginalCollapseLineHeight)};
+    var tgOriginalExceedsCollapseLineLimit=${inj(tgOriginalExceedsCollapseLineLimit)};
+    var shouldCollapseTgOriginal=${inj(shouldCollapseTgOriginal)};
+    var unwrapLegacyTgOriginalCollapse=${inj(unwrapLegacyTgOriginalCollapse)};
     var TG_ORIGINAL_COLLAPSE_LINE_COUNT=${TG_ORIGINAL_COLLAPSE_LINE_COUNT};
-    var applyTgOriginalLineClampStyles=${applyTgOriginalLineClampStyles.toString()};
-    var clearTgOriginalLineClampStyles=${clearTgOriginalLineClampStyles.toString()};
-    var clearTgOriginalCollapseCss=${clearTgOriginalCollapseCss.toString()};
-    var restoreTgOriginalCollapse=${restoreTgOriginalCollapse.toString()};
-    var removeTgOriginalToggleButtons=${removeTgOriginalToggleButtons.toString()};
-    var styleTgOriginalToggleButton=${styleTgOriginalToggleButton.toString()};
-    var ensureTgOriginalToggleButton=${ensureTgOriginalToggleButton.toString()};
-    var applyTgOriginalCollapse=${applyTgOriginalCollapse.toString()};
-    var panelStyleForTone=${panelStyleForTone.toString()};
-    var paintInBubblePanel=${paintInBubblePanel.toString()};
-    var paintCachedTranslation=${paintCachedTranslation.toString()};
-    var refreshAllTranslationPanels=${refreshAllTranslationPanels.toString()};
-    var scheduleTranslationPanelRefresh=${scheduleTranslationPanelRefresh.toString()};
-    var startTranslationKeeper=${startTranslationKeeper.toString()};
-    var collectDriver=${collectDriver.toString()};
+    var applyTgOriginalLineClampStyles=${inj(applyTgOriginalLineClampStyles)};
+    var clearTgOriginalLineClampStyles=${inj(clearTgOriginalLineClampStyles)};
+    var clearTgOriginalCollapseCss=${inj(clearTgOriginalCollapseCss)};
+    var restoreTgOriginalCollapse=${inj(restoreTgOriginalCollapse)};
+    var removeTgOriginalToggleButtons=${inj(removeTgOriginalToggleButtons)};
+    var styleTgOriginalToggleButton=${inj(styleTgOriginalToggleButton)};
+    var ensureTgOriginalToggleButton=${inj(ensureTgOriginalToggleButton)};
+    var applyTgOriginalCollapse=${inj(applyTgOriginalCollapse)};
+    var panelStyleForTone=${inj(panelStyleForTone)};
+    var paintInBubblePanel=${inj(paintInBubblePanel)};
+    var paintCachedTranslation=${inj(paintCachedTranslation)};
+    var refreshAllTranslationPanels=${inj(refreshAllTranslationPanels)};
+    var scheduleTranslationPanelRefresh=${inj(scheduleTranslationPanelRefresh)};
+    var startTranslationKeeper=${inj(startTranslationKeeper)};
+    var collectDriver=${inj(collectDriver)};
     var tg_adapter_1={
       TG_CONV_ROOT_SELS:TG_CONV_ROOT_SELS,
       TG_MSG_SELS:TG_MSG_SELS,
@@ -983,48 +1046,51 @@ export const buildTgCollectTranslationTargetsInjection = (limit = 20): string =>
     };
     try { return collectDriver(${JSON.stringify(limit)}); }
     catch (e) { return { targets: [], requested: 0, skipped: 0, adapter_version: TG_ADAPTER_VERSION, error: String(e).slice(0, 160), mode: "in_bubble_mid_cache" }; }
-  })()`;
+  })()`);
 
 export const buildTgApplyTranslationResultsInjection = (results: TgTranslationApplyResult[]): string =>
-  `(function(){
+  scrubViteSsrImports(`(function(){
     var TG_TEXT_SELS=${JSON.stringify(TG_TEXT_SELS)};
-    var firstHit=${firstHit.toString()};
-    var getTgBubbleTextContainer=${getTgBubbleTextContainer.toString()};
-    var isTgOutgoingBubble=${isTgOutgoingBubble.toString()};
-    var sampleTgBubbleColors=${sampleTgBubbleColors.toString()};
-    var sanitizeTgMessagePlainText=${sanitizeTgMessagePlainText.toString()};
-    var readTgBubbleText=${readTgBubbleText.toString()};
-    var isTgFileOrVideoBubble=${isTgFileOrVideoBubble.toString()};
-    var isTgVoiceOrAudioBubble=${isTgVoiceOrAudioBubble.toString()};
-    var stripTgTextTranslationUi=${stripTgTextTranslationUi.toString()};
-    var stripTgTranslationUi=${stripTgTranslationUi.toString()};
-    var djb2=${djb2.toString()};
-    var ensureTgTransStore=${ensureTgTransStore.toString()};
-    var currentPeerId=${currentPeerId.toString()};
-    var extractMid=${extractMid.toString()};
-    var cacheKey=${cacheKey.toString()};
-    var scrubTgTimeUndefined=${scrubTgTimeUndefined.toString()};
-    var findBubbleByMid=${findBubbleByMid.toString()};
+    var firstHit=${inj(firstHit)};
+    var getTgBubbleTextContainer=${inj(getTgBubbleTextContainer)};
+    var isTgOutgoingBubble=${inj(isTgOutgoingBubble)};
+    var sampleTgBubbleColors=${inj(sampleTgBubbleColors)};
+    var sanitizeTgMessagePlainText=${inj(sanitizeTgMessagePlainText)};
+    var readTgBubbleText=${inj(readTgBubbleText)};
+    var isTgFileOrVideoBubble=${inj(isTgFileOrVideoBubble)};
+    var isTgVoiceOrAudioBubble=${inj(isTgVoiceOrAudioBubble)};
+    var stripTgTextTranslationUi=${inj(stripTgTextTranslationUi)};
+    var stripTgTranslationUi=${inj(stripTgTranslationUi)};
+    var djb2=${inj(djb2)};
+    var ensureTgTransStore=${inj(ensureTgTransStore)};
+    var currentPeerId=${inj(currentPeerId)};
+    var extractMid=${inj(extractMid)};
+    var cacheKey=${inj(cacheKey)};
+    var scrubTgTimeUndefined=${inj(scrubTgTimeUndefined)};
+    var findBubbleByMid=${inj(findBubbleByMid)};
     var TG_RETRANSLATE_ICON_SVG=${JSON.stringify(TG_RETRANSLATE_ICON_SVG)};
-    var countTgMessageSentences=${countTgMessageSentences.toString()};
-    var shouldCollapseTgOriginal=${shouldCollapseTgOriginal.toString()};
-    var unwrapLegacyTgOriginalCollapse=${unwrapLegacyTgOriginalCollapse.toString()};
+    var countTgHardOriginalLines=${inj(countTgHardOriginalLines)};
+    var readTgTextForCollapseLines=${inj(readTgTextForCollapseLines)};
+    var measureTgOriginalCollapseLineHeight=${inj(measureTgOriginalCollapseLineHeight)};
+    var tgOriginalExceedsCollapseLineLimit=${inj(tgOriginalExceedsCollapseLineLimit)};
+    var shouldCollapseTgOriginal=${inj(shouldCollapseTgOriginal)};
+    var unwrapLegacyTgOriginalCollapse=${inj(unwrapLegacyTgOriginalCollapse)};
     var TG_ORIGINAL_COLLAPSE_LINE_COUNT=${TG_ORIGINAL_COLLAPSE_LINE_COUNT};
-    var applyTgOriginalLineClampStyles=${applyTgOriginalLineClampStyles.toString()};
-    var clearTgOriginalLineClampStyles=${clearTgOriginalLineClampStyles.toString()};
-    var clearTgOriginalCollapseCss=${clearTgOriginalCollapseCss.toString()};
-    var restoreTgOriginalCollapse=${restoreTgOriginalCollapse.toString()};
-    var removeTgOriginalToggleButtons=${removeTgOriginalToggleButtons.toString()};
-    var styleTgOriginalToggleButton=${styleTgOriginalToggleButton.toString()};
-    var ensureTgOriginalToggleButton=${ensureTgOriginalToggleButton.toString()};
-    var applyTgOriginalCollapse=${applyTgOriginalCollapse.toString()};
-    var panelStyleForTone=${panelStyleForTone.toString()};
-    var paintInBubblePanel=${paintInBubblePanel.toString()};
-    var paintCachedTranslation=${paintCachedTranslation.toString()};
-    var refreshAllTranslationPanels=${refreshAllTranslationPanels.toString()};
-    var scheduleTranslationPanelRefresh=${scheduleTranslationPanelRefresh.toString()};
-    var startTranslationKeeper=${startTranslationKeeper.toString()};
-    var applyDriver=${applyDriver.toString()};
+    var applyTgOriginalLineClampStyles=${inj(applyTgOriginalLineClampStyles)};
+    var clearTgOriginalLineClampStyles=${inj(clearTgOriginalLineClampStyles)};
+    var clearTgOriginalCollapseCss=${inj(clearTgOriginalCollapseCss)};
+    var restoreTgOriginalCollapse=${inj(restoreTgOriginalCollapse)};
+    var removeTgOriginalToggleButtons=${inj(removeTgOriginalToggleButtons)};
+    var styleTgOriginalToggleButton=${inj(styleTgOriginalToggleButton)};
+    var ensureTgOriginalToggleButton=${inj(ensureTgOriginalToggleButton)};
+    var applyTgOriginalCollapse=${inj(applyTgOriginalCollapse)};
+    var panelStyleForTone=${inj(panelStyleForTone)};
+    var paintInBubblePanel=${inj(paintInBubblePanel)};
+    var paintCachedTranslation=${inj(paintCachedTranslation)};
+    var refreshAllTranslationPanels=${inj(refreshAllTranslationPanels)};
+    var scheduleTranslationPanelRefresh=${inj(scheduleTranslationPanelRefresh)};
+    var startTranslationKeeper=${inj(startTranslationKeeper)};
+    var applyDriver=${inj(applyDriver)};
     var tg_adapter_1={
       TG_TEXT_SELS:TG_TEXT_SELS,
       firstHit:firstHit,
@@ -1047,25 +1113,25 @@ export const buildTgApplyTranslationResultsInjection = (results: TgTranslationAp
     };
     try { return applyDriver(${JSON.stringify(results)}); }
     catch (e) { return { applied: 0, skipped: 0, failed: 0, error: String(e).slice(0, 160), mode: "in_bubble_mid_cache" }; }
-  })()`;
+  })()`);
 
 export const buildTgConfigureBlockedTermsInjection = (terms: BlockedTermPatternInject[]): string =>
-  `(function(){
-    var configureBlockedTermsDriver=${configureBlockedTermsDriver.toString()};
+  scrubViteSsrImports(`(function(){
+    var configureBlockedTermsDriver=${inj(configureBlockedTermsDriver)};
     return configureBlockedTermsDriver(${JSON.stringify({ terms })});
-  })()`;
+  })()`);
 
 export const buildTgRestoreTranslationInjection = (): string =>
-  `(function(){
-    var ensureTgTransStore=${ensureTgTransStore.toString()};
-    var restoreDriver=${restoreDriver.toString()};
+  scrubViteSsrImports(`(function(){
+    var ensureTgTransStore=${inj(ensureTgTransStore)};
+    var restoreDriver=${inj(restoreDriver)};
     return restoreDriver();
-  })()`;
+  })()`);
 
 export const buildTgTranslationDomStatusInjection = (): string =>
-  `(function(){
+  scrubViteSsrImports(`(function(){
     var TG_ADAPTER_VERSION=${JSON.stringify(TG_ADAPTER_VERSION)};
-    var ensureTgTransStore=${ensureTgTransStore.toString()};
-    var statusDriver=${statusDriver.toString()};
+    var ensureTgTransStore=${inj(ensureTgTransStore)};
+    var statusDriver=${inj(statusDriver)};
     return statusDriver();
-  })()`;
+  })()`);

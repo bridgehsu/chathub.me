@@ -269,28 +269,36 @@ function clearOriginalLineClampStyles(el: HTMLElement): void {
   el.querySelectorAll("[data-hx-original-collapse-ellipsis]").forEach((n) => n.remove());
 }
 
-function countMessageSentences(text: string): number {
-  const raw = String(text || "").replace(/\r/g, "\n");
-  if (!raw.trim()) return 0;
-  const paragraphs = raw
+/** 显式换行段数（无布局时的回退）；软换行靠 DOM 高度判断。 */
+function countHardOriginalLines(text: string): number {
+  return String(text || "")
+    .replace(/\r/g, "\n")
     .split(/\n+/)
     .map((part) => part.trim())
-    .filter(Boolean);
-  let count = 0;
-  for (const part of paragraphs) {
-    const pieces = part.match(/[^。！？；.!?\n]+(?:[。！？；.!?]+|$)|…+/g) || [];
-    const valid = pieces.map((piece) => piece.trim()).filter(Boolean);
-    count += valid.length;
+    .filter(Boolean).length;
+}
+
+/** 原文视觉是否超过折叠行数：硬换行优先；否则看 DOM 高度（软换行）。 */
+function originalExceedsCollapseLineLimit(el: HTMLElement, fallbackText: string): boolean {
+  if (countHardOriginalLines(fallbackText) > ORIGINAL_COLLAPSE_LINE_COUNT) return true;
+  try {
+    const lineHeight = measureOriginalCollapseLineHeight(el);
+    const fullHeight = Math.max(el.scrollHeight || 0, el.offsetHeight || 0);
+    if (fullHeight > 0 && lineHeight > 0) {
+      return fullHeight > lineHeight * ORIGINAL_COLLAPSE_LINE_COUNT + 1;
+    }
+  } catch {
+    /* */
   }
-  return count;
+  return false;
 }
 
 function shouldCollapseOriginal(input: {
   sameLanguage: boolean;
-  sentenceCount: number;
+  exceedsLineLimit: boolean;
   hasTranslation: boolean;
 }): boolean {
-  return !input.sameLanguage && input.hasTranslation && input.sentenceCount > 2;
+  return !input.sameLanguage && input.hasTranslation && input.exceedsLineLimit;
 }
 
 /** WhatsApp 长文自带「阅读更多 / Read more」控件 */
@@ -372,9 +380,9 @@ function isHxBubbleChromeNode(node: Node): boolean {
 }
 
 /**
- * 读取用于句数判断的原文。
+ * 读取用于行数判断的原文。
  * 禁止对 childNodes 做 join("\\n")：WA 常把同一词拆成多个 inline span，
- * 用换行拼接会被误判成多句，从而短消息也出现「展开原文」。
+ * 用换行拼接会被误判成多行，从而短消息也出现「展开原文」。
  */
 function readWaOriginalTextForCollapse(container: Element): string {
   try {
@@ -518,13 +526,11 @@ function applyCollapsedOriginalUi(
 ): void {
   restoreOriginalCollapseDom(container);
   if (bubble.querySelector('[data-testid="quoted-message"]')) return;
-  const textForCount = (originalText || "").trim() || readWaOriginalTextForCollapse(container);
-  const sentenceCount = countMessageSentences(textForCount);
-  const collapsible = shouldCollapseOriginal({ sameLanguage, sentenceCount, hasTranslation });
-  if (!collapsible) {
+  if (sameLanguage || !hasTranslation) {
     bubble.removeAttribute("data-hx-original-expanded");
     return;
   }
+  const textForMeasure = (originalText || "").trim() || readWaOriginalTextForCollapse(container);
   container.setAttribute("data-hx-original-collapsible", "1");
   if (bubble.getAttribute("data-hx-original-expanded") === "1") {
     expandWaNativeReadMore(bubble);
@@ -546,13 +552,24 @@ function applyCollapsedOriginalUi(
     return;
   }
   const originalNodes = Array.from(container.childNodes).filter((node) => !isHxBubbleChromeNode(node));
-  if (!originalNodes.length) return;
+  if (!originalNodes.length) {
+    container.removeAttribute("data-hx-original-collapsible");
+    return;
+  }
   const body = document.createElement("div");
   body.setAttribute("data-hx-original-collapse-body", "");
   body.style.pointerEvents = "auto";
   for (const node of originalNodes) body.appendChild(node);
   insertBeforeTranslationChrome(container, body);
-  // 先挂到 DOM 再量行高，避免 getComputedStyle 拿不到真实字体度量
+  // 先挂到 DOM 再量高度：超过约两行才折叠（不是按句数）
+  const exceedsLineLimit = originalExceedsCollapseLineLimit(body, textForMeasure);
+  const collapsible = shouldCollapseOriginal({ sameLanguage, exceedsLineLimit, hasTranslation });
+  if (!collapsible) {
+    restoreOriginalCollapseDom(container);
+    bubble.removeAttribute("data-hx-original-expanded");
+    container.removeAttribute("data-hx-original-collapsible");
+    return;
+  }
   applyOriginalLineClampStyles(body);
   const actions = document.createElement("div");
   actions.setAttribute("data-hx-original-collapse-actions", "");
@@ -3320,7 +3337,7 @@ export const buildApplyTranslationResultsInjection = (results: TranslationApplyR
   + ";var RETRANSLATE_ICON_SVG=" + JSON.stringify(RETRANSLATE_ICON_SVG)
   + ";var styleRetranslateIconButton=" + styleRetranslateIconButton.toString()
   + ";var createRetranslateIconButton=" + createRetranslateIconButton.toString()
-  + ";var countMessageSentences=" + countMessageSentences.toString()
+  + ";var countHardOriginalLines=" + countHardOriginalLines.toString()
   + ";var shouldCollapseOriginal=" + shouldCollapseOriginal.toString()
   + ";var isWaNativeReadMoreControl=" + isWaNativeReadMoreControl.toString()
   + ";var findWaNativeReadMoreButton=" + findWaNativeReadMoreButton.toString()
@@ -3334,6 +3351,7 @@ export const buildApplyTranslationResultsInjection = (results: TranslationApplyR
   + ";var insertBeforeTranslationChrome=" + insertBeforeTranslationChrome.toString()
   + ";var ORIGINAL_COLLAPSE_LINE_COUNT=" + ORIGINAL_COLLAPSE_LINE_COUNT
   + ";var measureOriginalCollapseLineHeight=" + measureOriginalCollapseLineHeight.toString()
+  + ";var originalExceedsCollapseLineLimit=" + originalExceedsCollapseLineLimit.toString()
   + ";var ensureOriginalCollapseEllipsis=" + ensureOriginalCollapseEllipsis.toString()
   + ";var applyOriginalLineClampStyles=" + applyOriginalLineClampStyles.toString()
   + ";var clearOriginalLineClampStyles=" + clearOriginalLineClampStyles.toString()
