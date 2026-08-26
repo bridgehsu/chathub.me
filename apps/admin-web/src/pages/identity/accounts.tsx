@@ -348,6 +348,23 @@ export function SubAccountsPage() {
       },
     },
     {
+      key: "delete_unrestricted",
+      header: "自由删除",
+      render: (r) => {
+        const open = r.delete_unrestricted === true;
+        if (!caps.canUpdate) {
+          return <Badge tone={open ? "warning" : "neutral"}>{open ? "已放开" : "限制中"}</Badge>;
+        }
+        return (
+          <Switch
+            checked={open}
+            label={open ? "已放开" : "限制中"}
+            onChange={(next) => void runMutation(() => updateUser(r.id, { delete_unrestricted: next }))}
+          />
+        );
+      },
+    },
+    {
       key: "allowed_send_languages",
       header: "允许发送语言",
       render: (r) => (

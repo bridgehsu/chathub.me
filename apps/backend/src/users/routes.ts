@@ -33,6 +33,7 @@ type SafeUser = {
   tenant_id: string;
   permission_version: number;
   translation_enabled: boolean;
+  delete_unrestricted: boolean;
   allowed_send_languages: SendLangCode[];
   last_login_at: Date | null;
   created_at: Date;
@@ -46,6 +47,7 @@ function toSafe(u: {
   tenantId: string;
   permissionVersion: number;
   translationEnabled: boolean;
+  deleteUnrestricted?: boolean | null;
   allowedSendLanguages?: string | null;
   lastLoginAt: Date | null;
   createdAt: Date;
@@ -59,6 +61,7 @@ function toSafe(u: {
     tenant_id: u.tenantId,
     permission_version: u.permissionVersion,
     translation_enabled: u.translationEnabled !== false,
+    delete_unrestricted: u.deleteUnrestricted === true,
     allowed_send_languages: parseAllowedSendLanguages(u.allowedSendLanguages),
     last_login_at: u.lastLoginAt,
     created_at: u.createdAt
@@ -73,6 +76,7 @@ const SAFE_SELECT = {
   tenantId: true,
   permissionVersion: true,
   translationEnabled: true,
+  deleteUnrestricted: true,
   allowedSendLanguages: true,
   lastLoginAt: true,
   createdAt: true
@@ -90,6 +94,7 @@ const patchSchema = z.object({
   status: z.enum(["active", "disabled"]).optional(),
   nickname: nicknameSchema.optional(),
   translation_enabled: z.boolean().optional(),
+  delete_unrestricted: z.boolean().optional(),
   allowed_send_languages: z.array(sendLangCodeSchema).min(1).max(SEND_LANG_CODES.length).optional()
 });
 
@@ -185,7 +190,10 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       (parsed.data.translation_enabled !== undefined &&
         parsed.data.translation_enabled !== target.translationEnabled) ||
       languagesTouched;
-    const revokeRefresh = willDisable || translationTouched;
+    const deleteUnrestrictedTouched =
+      parsed.data.delete_unrestricted !== undefined &&
+      parsed.data.delete_unrestricted !== (target.deleteUnrestricted === true);
+    const revokeRefresh = willDisable || translationTouched || deleteUnrestrictedTouched;
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: {
@@ -193,9 +201,12 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         status: parsed.data.status ?? undefined,
         nickname: parsed.data.nickname ?? undefined,
         translationEnabled: parsed.data.translation_enabled ?? undefined,
+        deleteUnrestricted: parsed.data.delete_unrestricted ?? undefined,
         allowedSendLanguages: nextAllowed,
         permissionVersion:
-          parsed.data.role || willDisable || translationTouched ? target.permissionVersion + 1 : undefined
+          parsed.data.role || willDisable || translationTouched || deleteUnrestrictedTouched
+            ? target.permissionVersion + 1
+            : undefined
       },
       select: SAFE_SELECT
     });

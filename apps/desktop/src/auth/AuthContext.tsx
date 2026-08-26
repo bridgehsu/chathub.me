@@ -38,6 +38,7 @@ function normalizeLoginUser(user: LoginUser): AuthUser {
     status: user.status,
     permission_version: user.permission_version,
     translation_enabled: user.translation_enabled !== false,
+    delete_unrestricted: user.delete_unrestricted === true,
     allowed_send_languages: normalizeAllowedSendLanguages(user.allowed_send_languages)
   };
 }
@@ -47,6 +48,7 @@ function normalizeAuthUser(user: AuthUser): AuthUser {
     ...user,
     nickname: (user.nickname || "").trim().slice(0, 8),
     translation_enabled: user.translation_enabled !== false,
+    delete_unrestricted: user.delete_unrestricted === true,
     allowed_send_languages: normalizeAllowedSendLanguages(user.allowed_send_languages)
   };
 }
@@ -153,11 +155,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser((prev) => {
           if (!prev) return next;
           const sameTranslation = prev.translation_enabled === next.translation_enabled;
+          const sameDelete = prev.delete_unrestricted === next.delete_unrestricted;
           const sameLangs =
             JSON.stringify(prev.allowed_send_languages) === JSON.stringify(next.allowed_send_languages);
           const samePerm = prev.permission_version === next.permission_version;
           const sameNick = prev.nickname === next.nickname;
-          if (sameTranslation && sameLangs && samePerm && sameNick) return prev;
+          if (sameTranslation && sameDelete && sameLangs && samePerm && sameNick) return prev;
           return { ...prev, ...next };
         });
       } catch (err) {
@@ -179,6 +182,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.clearInterval(id);
     };
   }, [status, clearSession]);
+
+  useEffect(() => {
+    if (!user) return;
+    void window.hx?.auth?.syncOperatorCtx?.({
+      user_id: user.user_id,
+      role: user.role,
+      tenant_id: user.tenant_id,
+      delete_unrestricted: user.delete_unrestricted === true
+    });
+  }, [user?.user_id, user?.role, user?.tenant_id, user?.delete_unrestricted, user?.permission_version]);
 
   useEffect(() => {
     let alive = true;

@@ -225,6 +225,12 @@ const updates = {
 const auth = {
   syncAccessToken: (access_token: string, reason?: string) =>
     ipcRenderer.invoke("hx:auth:sync-access-token", { access_token, reason }),
+  syncOperatorCtx: (input: {
+    user_id?: string;
+    role?: string;
+    tenant_id?: string;
+    delete_unrestricted?: boolean;
+  }) => ipcRenderer.invoke("hx:auth:sync-operator-ctx", input),
   onTokenStale: (cb: () => void) => {
     const handler = () => cb();
     ipcRenderer.on("hx:auth:token-stale", handler);

@@ -58,6 +58,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           status: user.status,
           permission_version: user.permissionVersion,
           translation_enabled: user.translationEnabled !== false,
+          delete_unrestricted: user.deleteUnrestricted === true,
           allowed_send_languages: parseAllowedSendLanguages(user.allowedSendLanguages)
         }
       }
@@ -106,6 +107,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         status: true,
         permissionVersion: true,
         translationEnabled: true,
+        deleteUnrestricted: true,
         allowedSendLanguages: true
       }
     });
@@ -121,6 +123,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         status: user.status,
         permission_version: user.permissionVersion,
         translation_enabled: user.translationEnabled !== false,
+        delete_unrestricted: user.deleteUnrestricted === true,
         allowed_send_languages: parseAllowedSendLanguages(user.allowedSendLanguages)
       }
     });

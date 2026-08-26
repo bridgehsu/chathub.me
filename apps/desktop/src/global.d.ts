@@ -717,6 +717,12 @@ declare global {
       updates?: HxUpdatesBridge;
       auth?: {
         syncAccessToken(access_token: string, reason?: string): Promise<HxOkOrError>;
+        syncOperatorCtx(input: {
+          user_id?: string;
+          role?: string;
+          tenant_id?: string;
+          delete_unrestricted?: boolean;
+        }): Promise<HxOkOrError & { delete_unrestricted?: boolean; user_id?: string }>;
         onTokenStale(cb: () => void): HxUnsubscribe;
       };
       crash?: {

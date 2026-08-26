@@ -2263,6 +2263,7 @@ export async function tgEnableDeleteGuard(opts?: {
     tenant_id?: string;
     account_env_id?: string;
     conversation_fingerprint_hash?: string;
+    delete_unrestricted?: boolean;
   };
 }): Promise<unknown> {
   return execTg(buildTgDeleteGuardEnableInjection({ ctx: opts?.ctx }));

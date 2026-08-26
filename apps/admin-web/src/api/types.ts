@@ -37,6 +37,8 @@ export interface AuthUser {
   permission_version: number;
   /** 是否开启翻译/译发确认；默认 true */
   translation_enabled: boolean;
+  /** 是否放开删除限制；默认 false=限制开启 */
+  delete_unrestricted: boolean;
   /** 译发允许的目标语；默认仅英语 */
   allowed_send_languages: string[];
 }
@@ -51,6 +53,7 @@ export interface LoginUser {
   status: UserStatus;
   permission_version: number;
   translation_enabled: boolean;
+  delete_unrestricted: boolean;
   allowed_send_languages: string[];
 }
 
@@ -70,6 +73,8 @@ export interface SafeUser {
   permission_version: number;
   /** 是否开启翻译/译发确认；默认 true */
   translation_enabled: boolean;
+  /** 是否放开删除限制；默认 false=限制开启 */
+  delete_unrestricted: boolean;
   /** 译发允许的目标语；默认仅英语 */
   allowed_send_languages: string[];
   last_login_at: string | null;

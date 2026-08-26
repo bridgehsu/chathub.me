@@ -1,16 +1,15 @@
 # 删除守卫（Delete Guard）落地方案
 
-> 状态：**已落地（Phase 1 MVP）**  
-> 日期：2026-08-25  
+> 状态：**已落地（含聊天级限制 + 子账号自由删除权限）**  
+> 日期：2026-08-26  
 > 范围：仅 **HX Desktop 当前客户端**内的 WhatsApp / Telegram；不覆盖手机端、其他电脑、未注入脚本的页面。
 
 实现入口：
 
-- `apps/desktop/electron/wa-delete-guard.ts`
-- `apps/desktop/electron/tg-delete-guard.ts`
-- Main：登录后注入 + 与 Send Guard 一并 drain → `POST /dlp/alerts`
-- Seed：`seed_l3_delete_has_digit`（名称「违规删除」）
-- Admin：报警原因优先展示「违规删除」
+- `apps/desktop/electron/wa-delete-guard.ts` / `tg-delete-guard.ts`
+- Main：登录后注入 + drain → `POST /dlp/alerts`；`delete_unrestricted` 来自子账号权限
+- Seed：`seed_l3_delete_has_digit` / `seed_l3_delete_chat` / `seed_l3_clear_chat`
+- Admin 子账号管理：「自由删除」开关（默认限制中）
 
 ---
 

@@ -119,13 +119,14 @@ export const WhatsAppHost = ({
       user_id: user.user_id,
       role: user.role,
       account_env_id: envId,
+      delete_unrestricted: user.delete_unrestricted === true,
       access_token: accessToken || undefined,
       api_base_url: archiveApiBaseUrl(),
       ...partitionFields,
       fingerprint,
       proxy
     }),
-    [user.tenant_id, user.user_id, user.role, envId, partitionFields, fingerprint, proxy]
+    [user.tenant_id, user.user_id, user.role, user.delete_unrestricted, envId, partitionFields, fingerprint, proxy]
   );
 
   useWaOpenLifecycle({

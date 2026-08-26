@@ -8,6 +8,11 @@
  */
 
 import {
+  CHAT_OP_DENIED_POPUP_TEXT,
+  CLEAR_CHAT_REASON,
+  CLEAR_CHAT_RULE_ID,
+  DELETE_CHAT_REASON,
+  DELETE_CHAT_RULE_ID,
   DELETE_GUARD_POPUP_TEXT,
   DELETE_GUARD_REASON,
   DELETE_GUARD_RULE_ID,
@@ -15,7 +20,7 @@ import {
   textHasDigit
 } from "./wa-delete-guard.js";
 
-export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.5.0";
+export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.6.0";
 /** 诊断红标：正式 digit-only 关闭 */
 export const TG_SHOW_INJECT_BADGE = false;
 /** 诊断硬拦：正式仅拦含数字 */
@@ -28,6 +33,7 @@ export type TgDeleteGuardCtx = {
   tenant_id?: string;
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
+  delete_unrestricted?: boolean;
 };
 
 export type TgPendingDeleteMessage = {
@@ -45,7 +51,7 @@ export type TgDeleteGuardEvent = {
   account_env_id: string;
   conversation_fingerprint_hash: string;
   action_type: "DELETE_GUARD_BLOCKED";
-  policy_action: "block_delete";
+  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat";
   policy_rule_ids: string[];
   policy_levels: string[];
   severity: "medium";
@@ -60,6 +66,8 @@ export type TgDeleteGuardEvent = {
   timestamp: string;
 };
 
+type TgPendingChatTarget = { name: string; capturedAt: number };
+
 type TgDeleteGuardStore = {
   version: string;
   enabled: boolean;
@@ -70,6 +78,7 @@ type TgDeleteGuardStore = {
   pendingDeleteMessage: TgPendingDeleteMessage | null;
   pendingCandidates: TgPendingDeleteMessage[];
   pendingCandidatesAt: number;
+  pendingChatTarget: TgPendingChatTarget | null;
   lastAlertAtByKey: Record<string, number>;
   blockedCount: number;
   missPendingCount: number;
@@ -101,6 +110,7 @@ function ensureTgStore(): TgDeleteGuardStore {
       pendingDeleteMessage: null,
       pendingCandidates: [],
       pendingCandidatesAt: 0,
+      pendingChatTarget: null,
       lastAlertAtByKey: {},
       blockedCount: 0,
       missPendingCount: 0,
@@ -116,6 +126,7 @@ function ensureTgStore(): TgDeleteGuardStore {
   if (!store.pendingCandidates) store.pendingCandidates = [];
   if (!store.hookedDialogs) store.hookedDialogs = new WeakSet();
   if (typeof store.missPendingCount !== "number") store.missPendingCount = 0;
+  if (store.pendingChatTarget === undefined) (store as TgDeleteGuardStore).pendingChatTarget = null;
   return store;
 }
 
@@ -337,12 +348,28 @@ export function isTgFinalDeleteConfirmLabel(raw: string): boolean {
 function isTgDeleteEntryLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text || isCancelLabel(text)) return false;
+  if (isTgDeleteChatLabel(text)) return false;
   if (isTgFinalDeleteConfirmLabel(text)) return false;
   // 菜单/入口：Delete / Delete message / 删除…
   if (/^delete(\s+message)?$/i.test(text)) return true;
   if (/删除消息|撤回/.test(text)) return true;
   if (/删除/.test(text)) return true;
   return false;
+}
+
+/** TG 会话列表：删除这个聊天 */
+export function isTgDeleteChatLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/删除这个聊天|删除此聊天|删除聊天/.test(text)) return true;
+  if (/^delete\s+this\s+chat$/i.test(text) || /delete\s+this\s+chat/i.test(text)) return true;
+  if (/^delete\s+chat$/i.test(text)) return true;
+  return false;
+}
+
+function isTgDeleteUnrestricted(store?: TgDeleteGuardStore): boolean {
+  const s = store || ensureTgStore();
+  return s.ctx?.delete_unrestricted === true;
 }
 
 /** 多选底栏红色垃圾桶 */
@@ -453,11 +480,14 @@ function updateTgBadgeBlocked(): void {
   }
 }
 
-function showTgBlockDialog(): void {
+function showTgBlockDialog(message?: string): void {
   const store = ensureTgStore();
+  const bodyText = message || DELETE_GUARD_POPUP_TEXT;
   try {
     if (store.blockOverlayEl && store.blockOverlayEl.isConnected) {
       const el = store.blockOverlayEl as HTMLElement & { showModal?: () => void };
+      const body = el.querySelector("[data-hx-delete-guard-body]");
+      if (body) body.textContent = bodyText;
       try {
         if (typeof el.showModal === "function" && !(el as HTMLDialogElement).open) el.showModal();
         else el.style.display = "flex";
@@ -483,10 +513,11 @@ function showTgBlockDialog(): void {
     "box-shadow:0 16px 40px rgba(0,0,0,.28);font:14px/1.45 system-ui,-apple-system,sans-serif;";
   const title = document.createElement("div");
   title.style.cssText = "font-weight:700;font-size:16px;margin-bottom:8px;";
-  title.textContent = "无法删除";
+  title.textContent = "无法执行";
   const body = document.createElement("div");
+  body.setAttribute("data-hx-delete-guard-body", "1");
   body.style.cssText = "color:#334155;margin-bottom:16px;";
-  body.textContent = DELETE_GUARD_POPUP_TEXT;
+  body.textContent = bodyText;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.textContent = "知道了";
@@ -574,6 +605,109 @@ function enqueueTgBlocked(text: string, messageId: string, digitHitCount = 1): v
   store.blockedCount++;
 }
 
+function findTgChatListRow(el: Element | null): HTMLElement | null {
+  if (!el || !(el instanceof Element)) return null;
+  return el.closest(
+    ".chatlist-chat, .ListItem, .chatlist-chat-abitbigger, #folder-container .row, .chatlist .row"
+  ) as HTMLElement | null;
+}
+
+function readTgChatListName(row: HTMLElement | null): string {
+  if (!row) return "";
+  try {
+    const peer = row.querySelector(
+      ".peer-title, .dialog-title, .user-title, .chat-title, .row-title"
+    ) as HTMLElement | null;
+    const t = ((peer?.innerText || peer?.textContent || "") as string).replace(/\s+/g, " ").trim();
+    if (t) return t.slice(0, 160);
+    return ((row.innerText || "").split("\n")[0] || "").trim().slice(0, 160);
+  } catch {
+    return "";
+  }
+}
+
+function rememberTgChatListTarget(el: Element | null): void {
+  const row = findTgChatListRow(el);
+  const name = readTgChatListName(row);
+  if (!name) return;
+  ensureTgStore().pendingChatTarget = { name, capturedAt: Date.now() };
+}
+
+function resolveTgChatTargetName(): string {
+  const store = ensureTgStore();
+  const pending = store.pendingChatTarget;
+  if (pending && Date.now() - pending.capturedAt <= TG_PENDING_EXPIRE_MS && pending.name) {
+    return pending.name;
+  }
+  try {
+    const active = document.querySelector(
+      ".chat-info .peer-title, .topbar .peer-title, .chat-info-container .peer-title"
+    ) as HTMLElement | null;
+    const t = ((active?.innerText || active?.textContent || "") as string).replace(/\s+/g, " ").trim();
+    return t.slice(0, 160);
+  } catch {
+    return "";
+  }
+}
+
+function enqueueTgChatOpBlocked(kind: "delete_chat" | "clear_chat", chatName: string): void {
+  const store = ensureTgStore();
+  const ctx = store.ctx || {};
+  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const ruleId = kind === "clear_chat" ? CLEAR_CHAT_RULE_ID : DELETE_CHAT_RULE_ID;
+  const reason = kind === "clear_chat" ? CLEAR_CHAT_REASON : DELETE_CHAT_REASON;
+  const policyAction = kind === "clear_chat" ? "block_clear_chat" : "block_delete_chat";
+  const risk = "tgchat_" + kind + "_" + hashStr(snippet);
+  const now = Date.now();
+  const last = store.lastAlertAtByKey[risk] || 0;
+  if (now - last < 30_000) {
+    store.blockedCount++;
+    return;
+  }
+  store.lastAlertAtByKey[risk] = now;
+  const ev: TgDeleteGuardEvent = {
+    platform: "telegram",
+    source: "desktop_delete_guard",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    tenant_id: ctx.tenant_id || "unknown",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash:
+      ctx.conversation_fingerprint_hash || hashStr("tg-chat-op|" + (ctx.account_env_id || "unknown") + "|" + snippet),
+    action_type: "DELETE_GUARD_BLOCKED",
+    policy_action: policyAction,
+    policy_rule_ids: [ruleId],
+    policy_levels: ["LEVEL_3_ALERT_ONLY"],
+    severity: "medium",
+    reason_code: reason,
+    sensitive_types: ["CHAT_OP_DENIED"],
+    sensitive_counts: { CHAT_OP_DENIED: 1 },
+    attempted_message_hash: risk,
+    risk_hash: risk,
+    trigger_text: snippet,
+    no_chat_text_logged: false,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+  store.events.push(ev);
+  if (store.events.length > 200) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+  store.blockedCount++;
+}
+
+function handleTgChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): boolean {
+  const store = ensureTgStore();
+  if (!store.enabled) return false;
+  if (isTgDeleteUnrestricted(store)) return false;
+  stopEvent(ev);
+  const name = resolveTgChatTargetName();
+  enqueueTgChatOpBlocked(kind, name);
+  store.pendingChatTarget = null;
+  showTgBlockDialog(CHAT_OP_DENIED_POPUP_TEXT);
+  updateTgBadgeBlocked();
+  return true;
+}
+
 /** 解析待删列表；返回全部含数字正文（多选汇总进 trigger_text） */
 function resolveTgDigitPendingForAlert(): {
   messageId: string;
@@ -610,6 +744,7 @@ function resolveTgDigitPendingForAlert(): {
 function handleTgFinalDeleteAttempt(ev: Event): boolean {
   const store = ensureTgStore();
   if (!store.enabled) return false;
+  if (isTgDeleteUnrestricted(store)) return false;
   const resolved = resolveTgDigitPendingForAlert();
   if (TG_HARD_BLOCK_ALL_FINAL_DELETE) {
     stopEvent(ev);
@@ -627,7 +762,7 @@ function handleTgFinalDeleteAttempt(ev: Event): boolean {
       /* */
     }
     try {
-      showTgBlockDialog();
+      showTgBlockDialog(DELETE_GUARD_POPUP_TEXT);
     } catch {
       /* */
     }
@@ -656,7 +791,7 @@ function handleTgFinalDeleteAttempt(ev: Event): boolean {
     /* */
   }
   try {
-    showTgBlockDialog();
+    showTgBlockDialog(DELETE_GUARD_POPUP_TEXT);
   } catch {
     /* */
   }
@@ -774,6 +909,7 @@ function onTgDocumentCapture(ev: Event): void {
     if (isCancelControl(target)) return;
 
     if (ev.type === "contextmenu" || ev.type === "pointerdown" || ev.type === "mousedown") {
+      rememberTgChatListTarget(target);
       const bubble = findTgBubble(target);
       if (bubble) rememberTgTarget(bubble);
     }
@@ -784,6 +920,11 @@ function onTgDocumentCapture(ev: Event): void {
     const host = closestTgControl(target);
     if (!host) return;
     const label = controlLabel(host);
+
+    if (isTgDeleteChatLabel(label)) {
+      handleTgChatOpAttempt(ev, "delete_chat");
+      return;
+    }
 
     // 入口：垃圾桶 / 菜单删除 → 快照，放行确认框
     if (isTgTrashToolbarControl(target) || isTgDeleteEntryLabel(label)) {
@@ -946,6 +1087,11 @@ function buildTgDeleteGuardDefs(): string {
     "var DELETE_GUARD_RULE_ID=" + JSON.stringify(DELETE_GUARD_RULE_ID) + ";",
     "var DELETE_GUARD_REASON=" + JSON.stringify(DELETE_GUARD_REASON) + ";",
     "var DELETE_GUARD_POPUP_TEXT=" + JSON.stringify(DELETE_GUARD_POPUP_TEXT) + ";",
+    "var DELETE_CHAT_RULE_ID=" + JSON.stringify(DELETE_CHAT_RULE_ID) + ";",
+    "var CLEAR_CHAT_RULE_ID=" + JSON.stringify(CLEAR_CHAT_RULE_ID) + ";",
+    "var DELETE_CHAT_REASON=" + JSON.stringify(DELETE_CHAT_REASON) + ";",
+    "var CLEAR_CHAT_REASON=" + JSON.stringify(CLEAR_CHAT_REASON) + ";",
+    "var CHAT_OP_DENIED_POPUP_TEXT=" + JSON.stringify(CHAT_OP_DENIED_POPUP_TEXT) + ";",
     "function textHasDigit(text){return /\\d/.test(String(text||\"\"));}",
     "var joinDeleteGuardTriggerTexts=" + fnForPageInject(joinDeleteGuardTriggerTexts) + ";",
     "var hashStr=" + fnForPageInject(hashStr) + ";",
@@ -966,6 +1112,8 @@ function buildTgDeleteGuardDefs(): string {
     "var isCancelLabel=" + fnForPageInject(isCancelLabel) + ";",
     "var isCancelControl=" + fnForPageInject(isCancelControl) + ";",
     "var isTgFinalDeleteConfirmLabel=" + fnForPageInject(isTgFinalDeleteConfirmLabel) + ";",
+    "var isTgDeleteChatLabel=" + fnForPageInject(isTgDeleteChatLabel) + ";",
+    "var isTgDeleteUnrestricted=" + fnForPageInject(isTgDeleteUnrestricted) + ";",
     "var isTgDeleteEntryLabel=" + fnForPageInject(isTgDeleteEntryLabel) + ";",
     "var isTgTrashToolbarControl=" + fnForPageInject(isTgTrashToolbarControl) + ";",
     "var isTgDeleteControl=" + fnForPageInject(isTgDeleteControl) + ";",
@@ -975,6 +1123,12 @@ function buildTgDeleteGuardDefs(): string {
     "var updateTgBadgeBlocked=" + fnForPageInject(updateTgBadgeBlocked) + ";",
     "var showTgBlockDialog=" + fnForPageInject(showTgBlockDialog) + ";",
     "var enqueueTgBlocked=" + fnForPageInject(enqueueTgBlocked) + ";",
+    "var findTgChatListRow=" + fnForPageInject(findTgChatListRow) + ";",
+    "var readTgChatListName=" + fnForPageInject(readTgChatListName) + ";",
+    "var rememberTgChatListTarget=" + fnForPageInject(rememberTgChatListTarget) + ";",
+    "var resolveTgChatTargetName=" + fnForPageInject(resolveTgChatTargetName) + ";",
+    "var enqueueTgChatOpBlocked=" + fnForPageInject(enqueueTgChatOpBlocked) + ";",
+    "var handleTgChatOpAttempt=" + fnForPageInject(handleTgChatOpAttempt) + ";",
     "var resolveTgDigitPendingForAlert=" + fnForPageInject(resolveTgDigitPendingForAlert) + ";",
     "var handleTgFinalDeleteAttempt=" + fnForPageInject(handleTgFinalDeleteAttempt) + ";",
     "var onTgDialogCapture=" + fnForPageInject(onTgDialogCapture) + ";",

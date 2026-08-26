@@ -274,6 +274,39 @@ let waBoundsEpoch = 0;
 let currentWaPartition: string | null = null;
 let currentWaEnvironmentHash: string | null = null;
 let currentWaAccountEnvId: string | null = null;
+
+/** 桌面登录操作者上下文：注入删除守卫等安全能力 */
+type DesktopOperatorCtx = {
+  user_id: string;
+  role: string;
+  tenant_id: string;
+  delete_unrestricted: boolean;
+};
+let desktopOperatorCtx: DesktopOperatorCtx = {
+  user_id: "unknown",
+  role: "Agent",
+  tenant_id: "unknown",
+  delete_unrestricted: false
+};
+
+function applyDesktopOperatorCtxFromPayload(payload: unknown): void {
+  const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const userId =
+    (typeof p.user_id === "string" && p.user_id.trim()) ||
+    (typeof p.userId === "string" && p.userId.trim()) ||
+    "";
+  const tenantId =
+    (typeof p.tenant_id === "string" && p.tenant_id.trim()) ||
+    (typeof p.tenantId === "string" && p.tenantId.trim()) ||
+    "";
+  const role = typeof p.role === "string" && p.role.trim() ? p.role.trim() : "";
+  if (userId) desktopOperatorCtx.user_id = userId;
+  if (tenantId) desktopOperatorCtx.tenant_id = tenantId;
+  if (role) desktopOperatorCtx.role = role;
+  if (typeof p.delete_unrestricted === "boolean") {
+    desktopOperatorCtx.delete_unrestricted = p.delete_unrestricted;
+  }
+}
 interface CachedWaView {
   view: WebContentsView;
   partition: string;
@@ -1632,7 +1665,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
     level = "LEVEL_1_LOCK_CHAT";
   }
   if (!level) {
-    if (policyAction === "alert_only" || policyAction === "block_delete" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
+    if (policyAction === "alert_only" || policyAction === "block_delete" || policyAction === "block_delete_chat" || policyAction === "block_clear_chat" || actionType.includes("LEVEL_3")) level = "LEVEL_3_ALERT_ONLY";
     else if (policyAction === "replace_with_placeholder" || actionType.includes("LEVEL_2")) level = "LEVEL_2_REPLACE_AND_ALERT";
     else if (policyAction === "lock_chat" || actionType.includes("LEVEL_1")) level = "LEVEL_1_LOCK_CHAT";
   }
@@ -1645,7 +1678,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
         : actionType.includes("RECENT_MESSAGE")
           ? "desktop_recent_dlp"
           : "desktop_send_guard";
-  if (policyAction === "block_delete" && !level) level = "LEVEL_3_ALERT_ONLY";
+  if ((policyAction === "block_delete" || policyAction === "block_delete_chat" || policyAction === "block_clear_chat") && !level) level = "LEVEL_3_ALERT_ONLY";
   const sensitiveTypes = Array.isArray(ev.sensitive_types)
     ? ev.sensitive_types.filter((x): x is string => typeof x === "string")
     : Array.isArray(ev.risk_types)
@@ -3903,12 +3936,36 @@ async function exportTgPartitionSnapshotLocal(
   }
 }
 
-function waAuditContext(): { account_env_id: string } {
-  return { account_env_id: currentWaAccountEnvId || "unknown" };
+function waAuditContext(): {
+  account_env_id: string;
+  user_id: string;
+  role: string;
+  tenant_id: string;
+  delete_unrestricted: boolean;
+} {
+  return {
+    account_env_id: currentWaAccountEnvId || "unknown",
+    user_id: desktopOperatorCtx.user_id,
+    role: desktopOperatorCtx.role,
+    tenant_id: desktopOperatorCtx.tenant_id,
+    delete_unrestricted: desktopOperatorCtx.delete_unrestricted
+  };
 }
 
-function tgAuditContext(): { account_env_id: string } {
-  return { account_env_id: getCurrentTgAccountEnvId() || "unknown" };
+function tgAuditContext(): {
+  account_env_id: string;
+  user_id: string;
+  role: string;
+  tenant_id: string;
+  delete_unrestricted: boolean;
+} {
+  return {
+    account_env_id: getCurrentTgAccountEnvId() || "unknown",
+    user_id: desktopOperatorCtx.user_id,
+    role: desktopOperatorCtx.role,
+    tenant_id: desktopOperatorCtx.tenant_id,
+    delete_unrestricted: desktopOperatorCtx.delete_unrestricted
+  };
 }
 
 function stopSafetyTimers(): void {
@@ -4236,7 +4293,9 @@ async function createWhatsAppView(
     const sendCurrentStatus = (state: string): void => {
       if (currentWaEnvironmentHash === environmentHash) sendStatus(state);
     };
-    const auditCtx = { account_env_id: accountEnvId || "unknown" };
+    const auditCtx = waAuditContext();
+    // open 时可能尚未写 currentWaAccountEnvId，用本环境 id 覆盖
+    if (accountEnvId) auditCtx.account_env_id = accountEnvId || auditCtx.account_env_id;
     let loginWatchTimer: ReturnType<typeof setInterval> | null = null;
     const clearLoginWatch = (): void => {
       if (loginWatchTimer) {
@@ -4998,6 +5057,7 @@ function registerIpc(): void {
 
   // ── Telegram Phase 1 IPC（与 WA 并行，互斥显示）──
   ipcMain.handle("hx:tg:open-environment", async (_e, payload: unknown) => {
+    applyDesktopOperatorCtxFromPayload(payload);
     // 打开 TG 时隐藏 WA 视图，避免两层 WebContentsView 叠盖
     for (const entry of cachedWaViews.values()) hideCachedWaView(entry);
     if (waView) {
@@ -6079,6 +6139,7 @@ function registerIpc(): void {
   ipcMain.handle("hx:wa:open-environment", async (_e, payload: unknown) => {
     if (!WA_ENABLED) return { opened: false, error: "wa_disabled" };
     hideAllTelegramViews();
+    applyDesktopOperatorCtxFromPayload(payload);
     const env = normalizeEnvironmentPayload(payload);
     if (!env) return { opened: false, error: "invalid_environment" };
     const rawPayload = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -6674,10 +6735,34 @@ function registerIpc(): void {
     const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
     if (!token) return { ok: false, error: "missing_token" };
     syncMainProcessAccessToken(token, typeof p.reason === "string" ? p.reason : "ipc");
+    applyDesktopOperatorCtxFromPayload(p);
     invalidateDlpActiveLocksCache();
     sessionLockBackendPosted = false;
     void runDlpSessionLockSync?.();
-    return { ok: true };
+    return { ok: true, delete_unrestricted: desktopOperatorCtx.delete_unrestricted };
+  });
+
+  ipcMain.handle("hx:auth:sync-operator-ctx", async (_e, payload: unknown) => {
+    applyDesktopOperatorCtxFromPayload(payload);
+    // 权限变更后重注删除守卫，使 delete_unrestricted 立刻生效
+    try {
+      const waWc = waView?.webContents;
+      if (waWc && !waWc.isDestroyed()) {
+        void waWc.executeJavaScript(buildWaDeleteGuardEnableInjection({ ctx: waAuditContext() }), true);
+      }
+    } catch {
+      /* */
+    }
+    try {
+      await tgEnableDeleteGuard({ ctx: tgAuditContext() });
+    } catch {
+      /* */
+    }
+    return {
+      ok: true,
+      delete_unrestricted: desktopOperatorCtx.delete_unrestricted,
+      user_id: desktopOperatorCtx.user_id
+    };
   });
 
   ipcMain.handle("hx:wa:clear-session", async (_e, payload: unknown) => {

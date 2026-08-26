@@ -29,6 +29,7 @@ export function updateUser(
     status?: UserStatus;
     nickname?: string;
     translation_enabled?: boolean;
+    delete_unrestricted?: boolean;
     allowed_send_languages?: string[];
   },
   client: ApiClient = apiClient

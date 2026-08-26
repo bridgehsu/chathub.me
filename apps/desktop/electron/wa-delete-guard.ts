@@ -11,10 +11,15 @@
  * 注入：Main executeJavaScript（非 preload）。不在 DOM 消失后再判断。
  */
 
-export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.5.1";
+export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.6.0";
 export const DELETE_GUARD_RULE_ID = "seed_l3_delete_has_digit";
 export const DELETE_GUARD_REASON = "违规删除";
 export const DELETE_GUARD_POPUP_TEXT = "涉嫌敏感内容，不允许删除";
+export const DELETE_CHAT_RULE_ID = "seed_l3_delete_chat";
+export const CLEAR_CHAT_RULE_ID = "seed_l3_clear_chat";
+export const DELETE_CHAT_REASON = "违规删除聊天";
+export const CLEAR_CHAT_REASON = "违规清空聊天";
+export const CHAT_OP_DENIED_POPUP_TEXT = "当前权限不能执行该功能";
 export const PENDING_EXPIRE_MS = 30_000;
 /** 正式模式：仅正文含数字才拦截；硬拦仅用于诊断 */
 export const HARD_BLOCK_ALL_FINAL_DELETE = false;
@@ -25,6 +30,8 @@ export type DeleteGuardCtx = {
   tenant_id?: string;
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
+  /** true=放开删除限制（消息+聊天操作均不拦） */
+  delete_unrestricted?: boolean;
 };
 
 export type PendingDeleteMessage = {
@@ -45,7 +52,7 @@ export type DeleteGuardEvent = {
   account_env_id: string;
   conversation_fingerprint_hash: string;
   action_type: "DELETE_GUARD_BLOCKED";
-  policy_action: "block_delete";
+  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat";
   policy_rule_ids: string[];
   policy_levels: string[];
   severity: "medium";
@@ -60,6 +67,8 @@ export type DeleteGuardEvent = {
   timestamp: string;
 };
 
+type PendingChatTarget = { name: string; capturedAt: number };
+
 type DeleteGuardStore = {
   version: string;
   enabled: boolean;
@@ -70,6 +79,7 @@ type DeleteGuardStore = {
   pendingDeleteMessage: PendingDeleteMessage | null;
   pendingCandidates: PendingDeleteMessage[];
   pendingCandidatesAt: number;
+  pendingChatTarget: PendingChatTarget | null;
   lastAlertAtByKey: Record<string, number>;
   blockedCount: number;
   missPendingCount: number;
@@ -132,6 +142,7 @@ export function isFinalDeleteConfirmLabel(raw: string): boolean {
 export function isDeleteEntryLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text) return false;
+  if (isWaClearChatLabel(text) || isWaDeleteChatLabel(text)) return false;
   if (isFinalDeleteConfirmLabel(text)) return false;
   const lower = text.toLowerCase();
   if (/^delete(\s+message)?$/i.test(text)) return true;
@@ -139,6 +150,29 @@ export function isDeleteEntryLabel(raw: string): boolean {
   if (/^删除$/.test(text) || /删除消息/.test(text) || /撤回/.test(text)) return true;
   if (/删除/.test(text) && !/是否删除/.test(text)) return true;
   return false;
+}
+
+/** 会话列表：清空聊天 */
+export function isWaClearChatLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/^清空聊天$/.test(text) || /^clear\s+chat$/i.test(text)) return true;
+  if (/清空聊天|clear\s+chat/i.test(text) && text.length < 40) return true;
+  return false;
+}
+
+/** 会话列表：删除聊天 */
+export function isWaDeleteChatLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/^删除聊天$/.test(text) || /^delete\s+chat$/i.test(text)) return true;
+  if (/删除聊天|delete\s+chat/i.test(text) && text.length < 40) return true;
+  return false;
+}
+
+function isDeleteUnrestricted(store?: DeleteGuardStore): boolean {
+  const s = store || ensureStore();
+  return s.ctx?.delete_unrestricted === true;
 }
 
 /** @deprecated 兼容旧测试：入口或最终确认都算删除相关 */
@@ -159,6 +193,7 @@ function ensureStore(): DeleteGuardStore {
       pendingDeleteMessage: null,
       pendingCandidates: [],
       pendingCandidatesAt: 0,
+      pendingChatTarget: null,
       lastAlertAtByKey: {},
       blockedCount: 0,
       missPendingCount: 0,
@@ -175,6 +210,7 @@ function ensureStore(): DeleteGuardStore {
   if (!store.pendingCandidates) store.pendingCandidates = [];
   if (!store.hookedDialogs) store.hookedDialogs = new WeakSet();
   if (typeof store.missPendingCount !== "number") store.missPendingCount = 0;
+  if (store.pendingChatTarget === undefined) (store as DeleteGuardStore).pendingChatTarget = null;
   return store;
 }
 
@@ -583,10 +619,13 @@ function stopEvent(ev: Event): void {
   }
 }
 
-function showBlockDialog(): void {
+function showBlockDialog(message?: string): void {
   const store = ensureStore();
+  const bodyText = message || DELETE_GUARD_POPUP_TEXT;
   try {
     if (store.blockOverlayEl && store.blockOverlayEl.isConnected) {
+      const body = store.blockOverlayEl.querySelector("[data-hx-delete-guard-body]");
+      if (body) body.textContent = bodyText;
       store.blockOverlayEl.style.display = "flex";
       return;
     }
@@ -605,10 +644,11 @@ function showBlockDialog(): void {
     "box-shadow:0 16px 40px rgba(0,0,0,.28);font:14px/1.45 system-ui,-apple-system,sans-serif;";
   const title = document.createElement("div");
   title.style.cssText = "font-weight:700;font-size:16px;margin-bottom:8px;";
-  title.textContent = "无法删除";
+  title.textContent = "无法执行";
   const body = document.createElement("div");
+  body.setAttribute("data-hx-delete-guard-body", "1");
   body.style.cssText = "color:#334155;margin-bottom:16px;";
-  body.textContent = DELETE_GUARD_POPUP_TEXT;
+  body.textContent = bodyText;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.textContent = "知道了";
@@ -690,6 +730,103 @@ function enqueueBlocked(text: string, messageId: string, digitHitCount = 1): voi
   store.blockedCount++;
 }
 
+function findWaChatListRow(el: Element | null): HTMLElement | null {
+  if (!el || !(el instanceof Element)) return null;
+  const row = el.closest(
+    '[data-testid="cell-frame-container"], [data-testid="list-item-container"], #pane-side [role="listitem"], #pane-side [tabindex]'
+  ) as HTMLElement | null;
+  return row;
+}
+
+function readWaChatListName(row: HTMLElement | null): string {
+  if (!row) return "";
+  try {
+    const titled = row.querySelector("[title]");
+    const fromTitle = (titled?.getAttribute("title") || "").trim();
+    if (fromTitle) return fromTitle.slice(0, 160);
+    const titleEl = row.querySelector(
+      '[data-testid="cell-frame-title"], span[dir="auto"], .chat-title'
+    ) as HTMLElement | null;
+    const t = ((titleEl?.innerText || titleEl?.textContent || "") as string).replace(/\s+/g, " ").trim();
+    return t.slice(0, 160);
+  } catch {
+    return "";
+  }
+}
+
+function rememberWaChatListTarget(el: Element | null): void {
+  const row = findWaChatListRow(el);
+  const name = readWaChatListName(row) || getCurrentChatName() || "";
+  if (!name) return;
+  ensureStore().pendingChatTarget = { name, capturedAt: Date.now() };
+}
+
+function resolveWaChatTargetName(): string {
+  const store = ensureStore();
+  const pending = store.pendingChatTarget;
+  if (pending && Date.now() - pending.capturedAt <= PENDING_EXPIRE_MS && pending.name) {
+    return pending.name;
+  }
+  return getCurrentChatName() || "";
+}
+
+function enqueueChatOpBlocked(kind: "delete_chat" | "clear_chat", chatName: string): void {
+  const store = ensureStore();
+  const ctx = store.ctx || {};
+  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const ruleId = kind === "clear_chat" ? CLEAR_CHAT_RULE_ID : DELETE_CHAT_RULE_ID;
+  const reason = kind === "clear_chat" ? CLEAR_CHAT_REASON : DELETE_CHAT_REASON;
+  const policyAction = kind === "clear_chat" ? "block_clear_chat" : "block_delete_chat";
+  const risk = "wachat_" + kind + "_" + hashStr(snippet);
+  const now = Date.now();
+  const last = store.lastAlertAtByKey[risk] || 0;
+  if (now - last < 30_000) {
+    store.blockedCount++;
+    return;
+  }
+  store.lastAlertAtByKey[risk] = now;
+  const ev: DeleteGuardEvent = {
+    platform: "whatsapp",
+    source: "desktop_delete_guard",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    tenant_id: ctx.tenant_id || "unknown",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash:
+      ctx.conversation_fingerprint_hash || hashStr("wa-chat-op|" + (ctx.account_env_id || "unknown") + "|" + snippet),
+    action_type: "DELETE_GUARD_BLOCKED",
+    policy_action: policyAction,
+    policy_rule_ids: [ruleId],
+    policy_levels: ["LEVEL_3_ALERT_ONLY"],
+    severity: "medium",
+    reason_code: reason,
+    sensitive_types: ["CHAT_OP_DENIED"],
+    sensitive_counts: { CHAT_OP_DENIED: 1 },
+    attempted_message_hash: risk,
+    risk_hash: risk,
+    trigger_text: snippet,
+    no_chat_text_logged: false,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+  store.events.push(ev);
+  if (store.events.length > 200) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+  store.blockedCount++;
+}
+
+function handleWaChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): boolean {
+  const store = ensureStore();
+  if (!store.enabled) return false;
+  if (isDeleteUnrestricted(store)) return false;
+  stopEvent(ev);
+  const name = resolveWaChatTargetName();
+  enqueueChatOpBlocked(kind, name);
+  store.pendingChatTarget = null;
+  showBlockDialog(CHAT_OP_DENIED_POPUP_TEXT);
+  return true;
+}
+
 /** 解析待删列表；返回全部含数字正文（多选汇总） */
 function resolveDigitPendingForAlert(): {
   messageId: string;
@@ -731,10 +868,11 @@ function resolveDigitPendingForAlert(): {
 function handleFinalDeleteAttempt(ev: Event): boolean {
   const store = ensureStore();
   if (!store.enabled) return false;
+  if (isDeleteUnrestricted(store)) return false;
   const resolved = resolveDigitPendingForAlert();
   if (HARD_BLOCK_ALL_FINAL_DELETE) {
     stopEvent(ev);
-    showBlockDialog();
+    showBlockDialog(DELETE_GUARD_POPUP_TEXT);
     enqueueBlocked(resolved.text || "[wa-hardblock]", resolved.messageId || "unknown", resolved.digitHitCount || 1);
     clearPending();
     return true;
@@ -745,7 +883,7 @@ function handleFinalDeleteAttempt(ev: Event): boolean {
   }
   if (!resolved.text || !resolved.digitHitCount) return false;
   stopEvent(ev);
-  showBlockDialog();
+  showBlockDialog(DELETE_GUARD_POPUP_TEXT);
   enqueueBlocked(resolved.text, resolved.messageId, resolved.digitHitCount);
   clearPending();
   return true;
@@ -925,6 +1063,7 @@ function onDocumentCapture(ev: Event): void {
     maybeClearOnChatSwitch();
 
     if (ev.type === "contextmenu" || ev.type === "pointerdown" || ev.type === "mousedown") {
+      rememberWaChatListTarget(target);
       const bubble = findWaBubble(target);
       if (bubble && (!(target instanceof Element) || !isHxChromeNode(target))) {
         rememberPendingMessage(bubble);
@@ -934,15 +1073,24 @@ function onDocumentCapture(ev: Event): void {
     const listenTypes = ["click", "pointerdown", "mousedown", "mouseup", "pointerup", "touchstart"];
     if (listenTypes.indexOf(ev.type) < 0) return;
 
+    const host = closestControl(target);
+    const label = host ? controlLabel(host) : "";
+    if (label && isWaClearChatLabel(label)) {
+      handleWaChatOpAttempt(ev, "clear_chat");
+      return;
+    }
+    if (label && isWaDeleteChatLabel(label)) {
+      handleWaChatOpAttempt(ev, "delete_chat");
+      return;
+    }
+
     const finalCtrl = findFinalDeleteControl(target);
     if (finalCtrl) {
       handleFinalDeleteAttempt(ev);
       return;
     }
 
-    const host = closestControl(target);
     if (!host) return;
-    const label = controlLabel(host);
     if (isCancelLabel(label)) return;
 
     // 入口：垃圾桶 / 菜单删除 → 只快照，放行打开确认框（硬拦也不拦入口）
@@ -1075,12 +1223,20 @@ function buildWaDeleteGuardDefs(): string {
     "var DELETE_GUARD_RULE_ID=" + JSON.stringify(DELETE_GUARD_RULE_ID) + ";",
     "var DELETE_GUARD_REASON=" + JSON.stringify(DELETE_GUARD_REASON) + ";",
     "var DELETE_GUARD_POPUP_TEXT=" + JSON.stringify(DELETE_GUARD_POPUP_TEXT) + ";",
+    "var DELETE_CHAT_RULE_ID=" + JSON.stringify(DELETE_CHAT_RULE_ID) + ";",
+    "var CLEAR_CHAT_RULE_ID=" + JSON.stringify(CLEAR_CHAT_RULE_ID) + ";",
+    "var DELETE_CHAT_REASON=" + JSON.stringify(DELETE_CHAT_REASON) + ";",
+    "var CLEAR_CHAT_REASON=" + JSON.stringify(CLEAR_CHAT_REASON) + ";",
+    "var CHAT_OP_DENIED_POPUP_TEXT=" + JSON.stringify(CHAT_OP_DENIED_POPUP_TEXT) + ";",
     "var PENDING_EXPIRE_MS=" + JSON.stringify(PENDING_EXPIRE_MS) + ";",
     "var HARD_BLOCK_ALL_FINAL_DELETE=" + JSON.stringify(HARD_BLOCK_ALL_FINAL_DELETE) + ";",
     "var hashStr=" + fnForPageInject(hashStr) + ";",
     "var textHasDigit=" + fnForPageInject(textHasDigit) + ";",
     "var joinDeleteGuardTriggerTexts=" + fnForPageInject(joinDeleteGuardTriggerTexts) + ";",
     "var isFinalDeleteConfirmLabel=" + fnForPageInject(isFinalDeleteConfirmLabel) + ";",
+    "var isWaClearChatLabel=" + fnForPageInject(isWaClearChatLabel) + ";",
+    "var isWaDeleteChatLabel=" + fnForPageInject(isWaDeleteChatLabel) + ";",
+    "var isDeleteUnrestricted=" + fnForPageInject(isDeleteUnrestricted) + ";",
     "var isDeleteEntryLabel=" + fnForPageInject(isDeleteEntryLabel) + ";",
     "var isDeleteActionLabel=" + fnForPageInject(isDeleteActionLabel) + ";",
     "var ensureStore=" + fnForPageInject(ensureStore) + ";",
@@ -1108,6 +1264,12 @@ function buildWaDeleteGuardDefs(): string {
     "var stopEvent=" + fnForPageInject(stopEvent) + ";",
     "var showBlockDialog=" + fnForPageInject(showBlockDialog) + ";",
     "var enqueueBlocked=" + fnForPageInject(enqueueBlocked) + ";",
+    "var findWaChatListRow=" + fnForPageInject(findWaChatListRow) + ";",
+    "var readWaChatListName=" + fnForPageInject(readWaChatListName) + ";",
+    "var rememberWaChatListTarget=" + fnForPageInject(rememberWaChatListTarget) + ";",
+    "var resolveWaChatTargetName=" + fnForPageInject(resolveWaChatTargetName) + ";",
+    "var enqueueChatOpBlocked=" + fnForPageInject(enqueueChatOpBlocked) + ";",
+    "var handleWaChatOpAttempt=" + fnForPageInject(handleWaChatOpAttempt) + ";",
     "var resolveDigitPendingForAlert=" + fnForPageInject(resolveDigitPendingForAlert) + ";",
     "var handleFinalDeleteAttempt=" + fnForPageInject(handleFinalDeleteAttempt) + ";",
     "var labelLooksLikeFinalDelete=" + fnForPageInject(labelLooksLikeFinalDelete) + ";",

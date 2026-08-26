@@ -16,7 +16,7 @@ describe("desktop auth api client", () => {
       data: {
         access: "access-value",
         refresh: "refresh-value",
-        user: { id: "u1", username: "agent", role: "Agent", tenant_id: "t1", status: "active", permission_version: 1, translation_enabled: true }
+        user: { id: "u1", username: "agent", role: "Agent", tenant_id: "t1", status: "active", permission_version: 1, translation_enabled: true, delete_unrestricted: false }
       }
     }));
     const client = new ApiClient({ baseUrl: "http://api", fetchFn });
@@ -54,7 +54,7 @@ describe("desktop auth api client", () => {
       calls += 1;
       if (url.endsWith("/auth/me") && calls === 1) return jsonResponse(401, { ok: false, error: "unauthorized" });
       if (url.endsWith("/auth/refresh")) return jsonResponse(200, { ok: true, data: { access: "fresh", refresh: "refresh-b" } });
-      return jsonResponse(200, { ok: true, data: { user_id: "u1", username: "agent", role: "Agent", tenant_id: "t1", status: "active", permission_version: 1, translation_enabled: true } });
+      return jsonResponse(200, { ok: true, data: { user_id: "u1", username: "agent", role: "Agent", tenant_id: "t1", status: "active", permission_version: 1, translation_enabled: true, delete_unrestricted: false } });
     });
     const client = new ApiClient({ baseUrl: "http://api", fetchFn, tokens });
     const me = await getMe(client);

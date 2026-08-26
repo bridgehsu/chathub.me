@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DELETE_GUARD_POPUP_TEXT,
+  CHAT_OP_DENIED_POPUP_TEXT,
   HARD_BLOCK_ALL_FINAL_DELETE,
   WA_DELETE_GUARD_VERSION,
   buildWaDeleteGuardEnableInjection,
   installWaDeleteGuard,
   uninstallWaDeleteGuard,
   isFinalDeleteConfirmLabel,
+  isWaClearChatLabel,
+  isWaDeleteChatLabel,
   drainWaDeleteGuardEvents
 } from "../wa-delete-guard";
 
@@ -16,10 +19,10 @@ afterEach(() => {
   delete (window as unknown as { __hxDeleteGuard?: unknown }).__hxDeleteGuard;
 });
 
-describe("wa-delete-guard 1.5 digit-only", () => {
+describe("wa-delete-guard 1.6 digit + chat ops", () => {
   it("runs in digit-only mode without hardblock badge", () => {
     expect(HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
-    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.5.1");
+    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.6.0");
     expect(isFinalDeleteConfirmLabel("从我这端删除")).toBe(true);
     installWaDeleteGuard();
     expect(document.querySelector("[data-hx-delete-guard-badge]")).toBeNull();
@@ -145,6 +148,52 @@ describe("wa-delete-guard 1.5 digit-only", () => {
     expect(events[0]?.trigger_text).toContain("order 11");
     expect(events[0]?.trigger_text).toContain("pin 22");
     expect(events[0]?.trigger_text).not.toContain("plain hello");
+  });
+
+  it("blocks 清空聊天 / 删除聊天 when restricted and reports chat name", () => {
+    expect(isWaClearChatLabel("清空聊天")).toBe(true);
+    expect(isWaDeleteChatLabel("删除聊天")).toBe(true);
+    document.body.innerHTML = `
+      <div id="pane-side">
+        <div data-testid="cell-frame-container" tabindex="0">
+          <span title="文杰 朱">文杰 朱</span>
+        </div>
+      </div>
+      <button id="clear">清空聊天</button>
+      <button id="delchat">删除聊天</button>`;
+    installWaDeleteGuard({ ctx: { account_env_id: "e1", delete_unrestricted: false } });
+    document.querySelector("[data-testid='cell-frame-container']")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const clearClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("clear")!.dispatchEvent(clearClick);
+    expect(clearClick.defaultPrevented).toBe(true);
+    expect(document.querySelector("[data-hx-delete-guard-dialog]")?.textContent).toContain(
+      CHAT_OP_DENIED_POPUP_TEXT
+    );
+    const clearEvents = drainWaDeleteGuardEvents();
+    expect(clearEvents[0]?.reason_code).toBe("违规清空聊天");
+    expect(clearEvents[0]?.trigger_text).toContain("文杰");
+
+    document.querySelector("[data-hx-delete-guard-dialog]")?.remove();
+    document.querySelector("[data-testid='cell-frame-container']")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const delClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("delchat")!.dispatchEvent(delClick);
+    expect(delClick.defaultPrevented).toBe(true);
+    const delEvents = drainWaDeleteGuardEvents();
+    expect(delEvents[0]?.reason_code).toBe("违规删除聊天");
+    expect(delEvents[0]?.trigger_text).toContain("文杰");
+  });
+
+  it("allows chat ops when delete_unrestricted", () => {
+    document.body.innerHTML = `<button id="delchat">删除聊天</button>`;
+    installWaDeleteGuard({ ctx: { delete_unrestricted: true } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("delchat")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    expect(drainWaDeleteGuardEvents()).toHaveLength(0);
   });
 
   it("injection strips exports and installs without badge", () => {

@@ -42,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ...u,
       nickname: (u.nickname || "").trim().slice(0, 8),
       translation_enabled: u.translation_enabled !== false,
+      delete_unrestricted: u.delete_unrestricted === true,
       allowed_send_languages: normalizeAllowedSendLanguages(u.allowed_send_languages)
     });
     setStatus("authed");

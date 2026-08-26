@@ -7,9 +7,10 @@ import {
   drainTgDeleteGuardEvents,
   installTgDeleteGuard,
   uninstallTgDeleteGuard,
-  snapshotTgPendingCandidates
+  snapshotTgPendingCandidates,
+  isTgDeleteChatLabel
 } from "../tg-delete-guard";
-import { DELETE_GUARD_POPUP_TEXT, joinDeleteGuardTriggerTexts } from "../wa-delete-guard";
+import { CHAT_OP_DENIED_POPUP_TEXT, DELETE_GUARD_POPUP_TEXT, joinDeleteGuardTriggerTexts } from "../wa-delete-guard";
 
 afterEach(() => {
   uninstallTgDeleteGuard();
@@ -17,11 +18,11 @@ afterEach(() => {
   delete (window as unknown as { __hxTgDeleteGuard?: unknown }).__hxTgDeleteGuard;
 });
 
-describe("tg-delete-guard 1.5 digit-only", () => {
+describe("tg-delete-guard 1.6 digit + chat ops", () => {
   it("runs digit-only without hardblock badge", () => {
     expect(TG_HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
     expect(TG_SHOW_INJECT_BADGE).toBe(false);
-    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.5.0");
+    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.6.0");
     installTgDeleteGuard();
     expect(document.querySelector("[data-hx-tg-delete-guard-badge]")).toBeNull();
   });
@@ -123,6 +124,37 @@ describe("tg-delete-guard 1.5 digit-only", () => {
     expect(events[0]?.trigger_text).toContain("order 11");
     expect(events[0]?.trigger_text).toContain("pin 22");
     expect(events[0]?.trigger_text).not.toContain("plain hello");
+  });
+
+  it("blocks delete this chat when restricted", () => {
+    expect(isTgDeleteChatLabel("删除这个聊天")).toBe(true);
+    document.body.innerHTML = `
+      <div class="chatlist-chat">
+        <div class="peer-title">David</div>
+      </div>
+      <button id="delchat">删除这个聊天</button>`;
+    installTgDeleteGuard({ ctx: { delete_unrestricted: false } });
+    document.querySelector(".chatlist-chat")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("delchat")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(document.querySelector("[data-hx-delete-guard-dialog]")?.textContent).toContain(
+      CHAT_OP_DENIED_POPUP_TEXT
+    );
+    const events = drainTgDeleteGuardEvents();
+    expect(events[0]?.reason_code).toBe("违规删除聊天");
+    expect(events[0]?.trigger_text).toBe("David");
+  });
+
+  it("allows delete chat when unrestricted", () => {
+    document.body.innerHTML = `<button id="delchat">Delete this chat</button>`;
+    installTgDeleteGuard({ ctx: { delete_unrestricted: true } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("delchat")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    expect(drainTgDeleteGuardEvents()).toHaveLength(0);
   });
 
   it("menu Delete is entry (does not block)", () => {
