@@ -109,6 +109,9 @@ export interface MonitorDevice {
   app_control_applied_at: string | null;
   app_control_engine: "applocker" | "ntfs" | string | null;
   app_control_error: string | null;
+  /** 是否存在进行中的 wipe_all（pending / running）。 */
+  clear_in_progress?: boolean;
+  clear_status?: "pending" | "running" | null;
 }
 export interface MonitorSoftware {
   id: string;
@@ -133,7 +136,7 @@ export interface MonitorFile {
 export interface MonitorCommand {
   id: string;
   device_id: string;
-  type: "delete_paths" | "scan_software" | "scan_files" | "unsupported";
+  type: "delete_paths" | "wipe_all" | "scan_software" | "scan_files" | "unsupported";
   paths: string[];
   status: "pending" | "running" | "success" | "failed";
   output: string | null;

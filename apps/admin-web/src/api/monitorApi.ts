@@ -94,7 +94,7 @@ export function registerMonitorSoftwareFromFiles(
 export function createMonitorCommand(
   input: {
     device_id: string;
-    type: "delete_paths" | "scan_software" | "scan_files";
+    type: "delete_paths" | "wipe_all" | "scan_software" | "scan_files";
     paths?: string[];
   },
   client: ApiClient = apiClient
@@ -105,7 +105,7 @@ export function createMonitorClearCommand(
   deviceId: string,
   client: ApiClient = apiClient
 ): Promise<MonitorCommand> {
-  return createMonitorCommand({ device_id: deviceId, type: "delete_paths" }, client);
+  return createMonitorCommand({ device_id: deviceId, type: "wipe_all" }, client);
 }
 export interface MonitorActivityQuery {
   event_type?: MonitorActivityEventType;

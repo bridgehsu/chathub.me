@@ -135,6 +135,16 @@ export function TerminalMonitorPage() {
     return () => window.clearInterval(timer);
   }, [devices.reload, deviceStats.reload]);
 
+  const hasClearInProgress = (devices.data?.data ?? []).some((d) => d.clear_in_progress);
+
+  useEffect(() => {
+    if (!hasClearInProgress) return;
+    const timer = window.setInterval(() => {
+      void devices.reload();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [hasClearInProgress, devices.reload]);
+
   function refreshDevices() {
     void devices.reload();
     void deviceStats.reload();
@@ -214,16 +224,22 @@ export function TerminalMonitorPage() {
 
   async function confirmClearDevice() {
     if (!clearingDevice) return;
+    if (clearingDevice.clear_in_progress) {
+      setToast({ tone: "danger", message: "该终端正在清除中，请等待完成后再试。" });
+      setClearingDevice(null);
+      return;
+    }
     try {
       await createMonitorClearCommand(clearingDevice.id);
       setToast({ tone: "success", message: `已向「${clearingDevice.name}」下发清除。` });
+      refreshDevices();
     } catch (err) {
       const reason = err instanceof ApiError ? err.reasonCode : undefined;
       const message =
-        reason === "clear_paths_empty"
-          ? "请先配置该系统对应的清理路径。"
-          : reason === "unsupported_os"
-            ? "当前终端系统不支持清除。"
+        reason === "unsupported_os"
+          ? "当前终端系统不支持清除。"
+          : reason === "clear_in_progress"
+            ? "该终端正在清除中，请等待完成后再试。"
             : "清除下发失败，请稍后重试。";
       setToast({ tone: "danger", message });
     } finally {
@@ -449,7 +465,8 @@ export function TerminalMonitorPage() {
         >
           <div className="hx-stack">
             <div>
-              确认按租户配置清除终端「{clearingDevice?.name}」上的约定目录？此操作不可恢复。
+              确认清除终端「{clearingDevice?.name}」上的非系统数据？将保留 Windows
+              系统核心与监控 Agent，此操作不可恢复。
             </div>
             <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
               <Button variant="secondary" onClick={() => setClearingDevice(null)}>

@@ -3,6 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { writeAudit } from "../../common/audit.js";
 import { hashForLookup } from "../../common/utils/encryption.js";
 import { getPrisma } from "../../common/db.js";
+import { loadActiveWipeAllByDeviceIds } from "./command.service.js";
 
 const PAGE_SIZE_MAX = 100;
 /** Agent 默认心跳 30s；连续约 3 次未上报则视为离线。 */
@@ -21,22 +22,25 @@ export const resolveMonitorDeviceStatus = (
 ): "online" | "offline" =>
   now - lastSeenAt.getTime() <= MONITOR_DEVICE_OFFLINE_AFTER_MS ? "online" : "offline";
 
-const toDeviceDto = (device: {
-  id: string;
-  machineId: string;
-  name: string;
-  os: string | null;
-  version: string | null;
-  ipAddress: string | null;
-  status: string;
-  lastSeenAt: Date;
-  createdAt: Date;
-  appControlVersion: string | null;
-  appControlRuleCount: number | null;
-  appControlAppliedAt: Date | null;
-  appControlEngine: string | null;
-  appControlError: string | null;
-}) => ({
+const toDeviceDto = (
+  device: {
+    id: string;
+    machineId: string;
+    name: string;
+    os: string | null;
+    version: string | null;
+    ipAddress: string | null;
+    status: string;
+    lastSeenAt: Date;
+    createdAt: Date;
+    appControlVersion: string | null;
+    appControlRuleCount: number | null;
+    appControlAppliedAt: Date | null;
+    appControlEngine: string | null;
+    appControlError: string | null;
+  },
+  clearStatus: "pending" | "running" | null = null
+) => ({
   id: device.id,
   machine_id: device.machineId,
   name: device.name,
@@ -50,7 +54,9 @@ const toDeviceDto = (device: {
   app_control_rule_count: device.appControlRuleCount,
   app_control_applied_at: device.appControlAppliedAt?.toISOString() ?? null,
   app_control_engine: device.appControlEngine,
-  app_control_error: device.appControlError
+  app_control_error: device.appControlError,
+  clear_in_progress: clearStatus !== null,
+  clear_status: clearStatus
 });
 
 const markStaleDevicesOffline = async (prisma: PrismaClient, tenantId?: string) => {
@@ -93,8 +99,12 @@ export const createDeviceService = (prisma: PrismaClient = getPrisma()) => ({
         take: pageSize
       })
     ]);
+    const activeClears = await loadActiveWipeAllByDeviceIds(
+      prisma,
+      rows.map((row) => row.id)
+    );
     return {
-      data: rows.map(toDeviceDto),
+      data: rows.map((row) => toDeviceDto(row, activeClears.get(row.id) ?? null)),
       pagination: { page, page_size: pageSize, returned: rows.length, filtered_total: total }
     };
   },

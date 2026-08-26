@@ -134,6 +134,85 @@ describe("monitor v3 platform loop", () => {
     ]);
   });
 
+  it("issues wipe_all for device clear on windows", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: windowsDeviceId, type: "wipe_all" }
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.type).toBe("wipe_all");
+    expect(created.json().data.paths).toEqual([]);
+
+    const pending = await app.inject({
+      method: "GET",
+      url: `/monitor/agent/commands/pending?device_id=${windowsDeviceId}`
+    });
+    expect(pending.statusCode).toBe(200);
+    expect(pending.json().data).toEqual([
+      {
+        id: created.json().data.id,
+        type: "wipe_all",
+        paths: []
+      }
+    ]);
+  });
+
+  it("rejects duplicate wipe_all while clear is in progress", async () => {
+    const win2 = await app.inject({
+      method: "POST",
+      url: "/monitor/agent/register",
+      payload: {
+        tenant_id: tenantId,
+        machine_id: "MACHINE-WIN-CLEAR-DUP",
+        name: "Win 清除去重",
+        os: "windows",
+        version: "1.0.0"
+      }
+    });
+    const dupDeviceId = win2.json().data.id as string;
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: dupDeviceId, type: "wipe_all" }
+    });
+    expect(first.statusCode).toBe(201);
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: dupDeviceId, type: "wipe_all" }
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json().error).toBe("clear_in_progress");
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/monitor/devices?page=1&page_size=50",
+      headers: auth(tok.admin)
+    });
+    expect(list.statusCode).toBe(200);
+    const row = (list.json().data as Array<{ id: string; clear_in_progress?: boolean }>).find(
+      (d) => d.id === dupDeviceId
+    );
+    expect(row?.clear_in_progress).toBe(true);
+  });
+
+  it("rejects wipe_all on non-windows devices", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: deviceId, type: "wipe_all" }
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("unsupported_os");
+  });
+
   it("fails leftover shell commands instead of handing them to the agent", async () => {
     await prisma.monitorCommand.create({
       data: { tenantId, deviceId: windowsDeviceId, command: "kill 1234", status: "pending" }

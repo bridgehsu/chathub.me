@@ -12,7 +12,7 @@ const resultSchema = z
 const createSchema = z
   .object({
     device_id: z.string().min(1).max(64),
-    type: z.enum(["delete_paths", "scan_software", "scan_files"]),
+    type: z.enum(["delete_paths", "wipe_all", "scan_software", "scan_files"]),
     paths: z.array(z.string().min(1).max(1024)).max(500).optional()
   })
   .strict();
@@ -51,6 +51,14 @@ export const createCommandController = (service: Service) => ({
       return reply.status(400).send({ ok: false, error: "unsupported_os", reqId: request.id });
     if (result.kind === "empty_paths")
       return reply.status(400).send({ ok: false, error: "clear_paths_empty", reqId: request.id });
+    if (result.kind === "clear_in_progress")
+      return reply.status(409).send({
+        ok: false,
+        error: "clear_in_progress",
+        message: "该设备已有进行中的清除任务，请等待完成后再试。",
+        data: { status: result.status },
+        reqId: request.id
+      });
     if (result.kind === "invalid_path" || result.kind === "path_not_in_file_list")
       return reply.status(400).send({
         ok: false,
