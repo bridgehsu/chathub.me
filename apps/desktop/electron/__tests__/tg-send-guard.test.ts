@@ -16,7 +16,7 @@ describe("tg-send-guard group creation safety", () => {
     expect(src).toContain("禁止右下角兜底");
     expect(src).toContain("ButtonCorner");
     expect(src).not.toMatch(/btn\.style\.bottom\s*=\s*["']18px["']/);
-    expect(src).toContain("tg-send-guard-2.1.1");
+    expect(src).toContain("tg-send-guard-2.1.5");
   });
 
   it("wires DLP policy evaluate + event drain with platform telegram", () => {
@@ -52,5 +52,13 @@ describe("tg-send-guard group creation safety", () => {
     const drainFn = src.slice(start, end > start ? end : start + 500);
     expect(drainFn).toContain("s.events.slice()");
     expect(drainFn).not.toContain("buildTgSendGuardDefs()");
+  });
+
+  it("Windows IME: Enter send uses isOutboundSendEnterKey (code=Enter, skip composing/229)", () => {
+    expect(src).toContain("isOutboundSendEnterKey");
+    expect(src).toContain('ke.key === "Enter" || ke.code === "Enter"');
+    expect(src).toContain("ke.isComposing || ke.keyCode === 229");
+    expect(src).toContain("var isOutboundSendEnterKey=");
+    expect(src).toContain("\\u3400-\\u9fff");
   });
 });

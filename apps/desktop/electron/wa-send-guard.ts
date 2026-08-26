@@ -2366,7 +2366,29 @@ export function looksLikeEnglishCompose(text: string): boolean {
 export function looksLikeChineseCompose(text: string): boolean {
   const sample = String(text || "").replace(/\s+/g, "");
   if (!sample) return false;
-  return /[\u4e00-\u9fff]/.test(sample);
+  // 基本汉字 + 扩展 A/B 常用区 + 兼容汉字（覆盖 Windows IME 偶发落点）
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(sample);
+}
+
+/**
+ * Windows 中文 IME：组字中 Enter 用于上屏（keyCode=229 / key=Process），不能当发送。
+ * 组字结束后的真正发送 Enter：key 或 code 为 Enter，且非 composing。
+ */
+export function isOutboundSendEnterKey(ke: KeyboardEvent): boolean {
+  if (ke.shiftKey) return false;
+  if (ke.isComposing || ke.keyCode === 229) return false;
+  return ke.key === "Enter" || ke.code === "Enter";
+}
+
+/** 事件目标是否点在发送按钮上（供 pointerdown/mousedown 提前拦截，避免 Windows 上 click 前已发出）。 */
+function sendButtonFromEventTarget(t: Element | null): Element | null {
+  if (!t || !t.closest) return null;
+  try {
+    if (t.closest("[data-hx-ui]")) return null;
+    return t.closest(SEND_SELECTORS.join(","));
+  } catch {
+    return null;
+  }
 }
 
 /* ----------------------- 发送拦截核心 ----------------------- */
@@ -2440,7 +2462,8 @@ function tryInterceptOutboundTranslatePreview(
 /** 该事件是否「发送触发」，并返回触发它的 compose 编辑器（找不到则 null）。 */
 function classifySendGesture(e: Event): { isSend: boolean; compose: Element | null } {
   // 同一动作会依次产生 keydown/keypress/beforeinput 或 pointerdown/mousedown/click。
-  // 普通发送只处理 keydown 与 click，避免一次发送被重复替换 3 次。
+  // 普通发送：keydown(Enter) + pointerdown/mousedown/click(发送钮)。
+  // Windows 上 WA/Chromium 可能在 pointerdown 就提交，仅拦 click 会漏弹译发框。
   // 编辑确认勾选：WhatsApp 可能在 pointerdown/mousedown 就提交，需提前拦截。
   if (e.type === "keypress") {
     return { isSend: false, compose: null };
@@ -2448,12 +2471,13 @@ function classifySendGesture(e: Event): { isSend: boolean; compose: Element | nu
   if (e.type === "pointerdown" || e.type === "mousedown") {
     const t = e.target as Element | null;
     if (editConfirmFromEventTarget(t)) return { isSend: true, compose: getComposeEl() };
+    if (sendButtonFromEventTarget(t)) return { isSend: true, compose: getComposeEl() };
     return { isSend: false, compose: null };
   }
   if (e.type === "keydown") {
     const ke = e as KeyboardEvent;
-    if (ke.key !== "Enter") return { isSend: false, compose: null };
-    if (ke.shiftKey) return { isSend: false, compose: null }; // 换行不拦
+    // Windows IME：组字中 Enter 不上送；组字后 key 可能是 Process，需用 code===Enter
+    if (!isOutboundSendEnterKey(ke)) return { isSend: false, compose: null };
     return { isSend: true, compose: composerFromEvent(e) };
   }
   // 某些 Lexical 版本不派发可拦截的 keydown，只派发 beforeinput；保留此安全兜底。
@@ -3415,6 +3439,8 @@ function buildSendGuardDefs(): string {
     "var hxOutboundUiDark=" + hxOutboundUiDark.toString() + ";",
     "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";",
     "var looksLikeChineseCompose=" + looksLikeChineseCompose.toString() + ";",
+    "var isOutboundSendEnterKey=" + isOutboundSendEnterKey.toString() + ";",
+    "var sendButtonFromEventTarget=" + sendButtonFromEventTarget.toString() + ";",
     "var tryInterceptOutboundTranslatePreview=" + tryInterceptOutboundTranslatePreview.toString() + ";",
     "var applyOutboundTranslateButtonBaseStyle=" + applyOutboundTranslateButtonBaseStyle.toString() + ";",
     "var positionOutboundTranslateButton=" + positionOutboundTranslateButton.toString() + ";",

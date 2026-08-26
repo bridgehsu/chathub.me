@@ -252,6 +252,54 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
   });
 
+  it("Windows IME: does not treat composing Enter (keyCode 229) as send", () => {
+    const fx = buildComposeFixture("你好");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const composing = new KeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+      isComposing: true
+    });
+    Object.defineProperty(composing, "keyCode", { get: () => 229 });
+    fx.compose.dispatchEvent(composing);
+    expect(composing.defaultPrevented).toBe(false);
+    expect(bridge.requestOutboundTranslate).not.toHaveBeenCalled();
+  });
+
+  it("Windows IME: treats post-compose Enter with key=Process + code=Enter as send", () => {
+    const fx = buildComposeFixture("你好世界");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new KeyboardEvent("keydown", {
+      key: "Process",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true
+    });
+    fx.compose.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows: intercepts send-button pointerdown before click (Chinese translate preview)", () => {
+    const fx = buildComposeFixture("请确认订单");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    fx.sendBtn.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+  });
+
   it("does not intercept Enter when outbound ready hash matches compose with zero-width chars", () => {
     const fx = buildComposeFixture("hello\u200b");
     installSendGuard();

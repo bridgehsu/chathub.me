@@ -14,7 +14,7 @@ import {
 import type { DlpPolicy } from "./dlp-policy-engine.js";
 import { TG_COMPOSE_SELS, TG_SEND_SELS } from "./tg-adapter.js";
 
-export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.4";
+export const TG_SEND_GUARD_VERSION = "tg-send-guard-2.1.5";
 
 /**
  * 必须在本文件内定义（勿 import）：注入用 Function.toString()，
@@ -33,7 +33,18 @@ function looksLikeEnglishCompose(text: string): boolean {
 function looksLikeChineseCompose(text: string): boolean {
   const sample = String(text || "").replace(/\s+/g, "");
   if (!sample) return false;
-  return /[\u4e00-\u9fff]/.test(sample);
+  // 基本汉字 + 扩展 A + 兼容汉字（覆盖 Windows IME 偶发落点）
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(sample);
+}
+
+/**
+ * Windows 中文 IME：组字中 Enter 用于上屏（keyCode=229 / key=Process），不能当发送。
+ * 组字结束后的真正发送：key 或 code 为 Enter，且非 composing。
+ */
+function isOutboundSendEnterKey(ke: KeyboardEvent): boolean {
+  if (ke.shiftKey) return false;
+  if (ke.isComposing || ke.keyCode === 229) return false;
+  return ke.key === "Enter" || ke.code === "Enter";
 }
 
 type TgSendGuardCtx = {
@@ -421,7 +432,8 @@ function isSendGesture(e: Event): boolean {
   if (isTgGroupCreationUiOpen()) return false;
   if (e.type === "keydown") {
     const ke = e as KeyboardEvent;
-    if (ke.key === "Enter" && !ke.shiftKey && !ke.isComposing) {
+    // Windows IME：组字中 Enter 不上送；组字后 key 可能是 Process，需用 code===Enter
+    if (isOutboundSendEnterKey(ke)) {
       const compose = getTgComposeEl();
       if (compose && (compose === t || compose.contains(t)) && isInTgChatSendArea(compose)) return true;
     }
@@ -1233,6 +1245,7 @@ function buildTgSendGuardDefs(): string {
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
     "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";", // local fn — never import
     "var looksLikeChineseCompose=" + looksLikeChineseCompose.toString() + ";",
+    "var isOutboundSendEnterKey=" + isOutboundSendEnterKey.toString() + ";",
     "var requestTgOutboundTranslatePreview=" + requestTgOutboundTranslatePreview.toString() + ";",
     "var installTgOutboundConfirmDismissCatcher=" + installTgOutboundConfirmDismissCatcher.toString() + ";",
     "var removeTgOutboundConfirmDismissCatcher=" + removeTgOutboundConfirmDismissCatcher.toString() + ";",
