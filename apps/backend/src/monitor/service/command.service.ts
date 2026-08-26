@@ -2,7 +2,12 @@ import type { PrismaClient } from "@prisma/client";
 import { writeAudit } from "../../common/audit.js";
 import { getPrisma } from "../../common/db.js";
 import { validateClearPath } from "../clear-paths.js";
-import { decodeMonitorCommand, encodeMonitorCommand } from "../commands.js";
+import {
+  decodeMonitorCommand,
+  encodeMonitorCommand,
+  isWipeAllCommand,
+  WIPE_ALL_ACTIVE_STATUSES
+} from "../commands.js";
 import { createClearPathsService } from "./clear-paths.service.js";
 import { selectClearPaths } from "../clear-paths.js";
 
@@ -10,6 +15,43 @@ const PAGE_SIZE_MAX = 100;
 const pageNumber = (value: unknown, fallback: number): number => {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+
+/** 查询各设备是否存在进行中的 wipe_all（pending / running）。 */
+export const loadActiveWipeAllByDeviceIds = async (
+  prisma: PrismaClient,
+  deviceIds: string[]
+): Promise<Map<string, "pending" | "running">> => {
+  if (deviceIds.length === 0) return new Map();
+  const rows = await prisma.monitorCommand.findMany({
+    where: {
+      deviceId: { in: deviceIds },
+      status: { in: [...WIPE_ALL_ACTIVE_STATUSES] }
+    },
+    select: { deviceId: true, command: true, status: true },
+    orderBy: { createdAt: "desc" }
+  });
+  const out = new Map<string, "pending" | "running">();
+  for (const row of rows) {
+    if (out.has(row.deviceId) || !isWipeAllCommand(row.command)) continue;
+    if (row.status === "pending" || row.status === "running") {
+      out.set(row.deviceId, row.status);
+    }
+  }
+  return out;
+};
+
+const findActiveWipeAll = async (prisma: PrismaClient, deviceId: string) => {
+  const rows = await prisma.monitorCommand.findMany({
+    where: {
+      deviceId,
+      status: { in: [...WIPE_ALL_ACTIVE_STATUSES] }
+    },
+    select: { command: true, status: true },
+    orderBy: { createdAt: "desc" },
+    take: 20
+  });
+  return rows.find((row) => isWipeAllCommand(row.command)) ?? null;
 };
 
 const toCommandDto = (command: {
@@ -99,6 +141,13 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
       encoded = encodeMonitorCommand({ type: "scan_files" });
     } else if (input.type === "wipe_all") {
       if (device.os !== "windows") return { kind: "unsupported_os" as const };
+      const active = await findActiveWipeAll(prisma, device.id);
+      if (active) {
+        return {
+          kind: "clear_in_progress" as const,
+          status: active.status as "pending" | "running"
+        };
+      }
       encoded = encodeMonitorCommand({ type: "wipe_all" });
     } else if (input.paths && input.paths.length > 0) {
       for (const path of input.paths) {

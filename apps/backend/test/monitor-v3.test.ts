@@ -159,6 +159,49 @@ describe("monitor v3 platform loop", () => {
     ]);
   });
 
+  it("rejects duplicate wipe_all while clear is in progress", async () => {
+    const win2 = await app.inject({
+      method: "POST",
+      url: "/monitor/agent/register",
+      payload: {
+        tenant_id: tenantId,
+        machine_id: "MACHINE-WIN-CLEAR-DUP",
+        name: "Win 清除去重",
+        os: "windows",
+        version: "1.0.0"
+      }
+    });
+    const dupDeviceId = win2.json().data.id as string;
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: dupDeviceId, type: "wipe_all" }
+    });
+    expect(first.statusCode).toBe(201);
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: dupDeviceId, type: "wipe_all" }
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json().error).toBe("clear_in_progress");
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/monitor/devices?page=1&page_size=50",
+      headers: auth(tok.admin)
+    });
+    expect(list.statusCode).toBe(200);
+    const row = (list.json().data as Array<{ id: string; clear_in_progress?: boolean }>).find(
+      (d) => d.id === dupDeviceId
+    );
+    expect(row?.clear_in_progress).toBe(true);
+  });
+
   it("rejects wipe_all on non-windows devices", async () => {
     const res = await app.inject({
       method: "POST",

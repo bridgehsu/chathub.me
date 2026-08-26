@@ -152,11 +152,23 @@ export function DeviceTable({
           <button type="button" className="hx-monitor-op" onClick={() => onShowActivity(device)}>
             行为
           </button>
-          {canClear && (
-            <button type="button" className="hx-monitor-op" onClick={() => onClear(device)}>
-              清除
-            </button>
-          )}
+          {canClear &&
+            (device.clear_in_progress ? (
+              <span
+                className="hx-monitor-muted"
+                title={
+                  device.clear_status === "pending"
+                    ? "清除任务等待 Agent 执行"
+                    : "清除任务执行中"
+                }
+              >
+                清除中
+              </span>
+            ) : (
+              <button type="button" className="hx-monitor-op" onClick={() => onClear(device)}>
+                清除
+              </button>
+            ))}
         </span>
       ),
     },

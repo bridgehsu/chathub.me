@@ -16,6 +16,13 @@ export function encodeMonitorCommand(payload: MonitorCommandPayload): string {
   return JSON.stringify(payload);
 }
 
+/** 设备清除（wipe_all）进行中的命令状态。 */
+export const WIPE_ALL_ACTIVE_STATUSES = ["pending", "running"] as const;
+
+export function isWipeAllCommand(command: string): boolean {
+  return decodeMonitorCommand(command)?.type === "wipe_all";
+}
+
 export function decodeMonitorCommand(command: string): MonitorCommandPayload | null {
   try {
     const parsed = JSON.parse(command) as { type?: unknown; paths?: unknown };

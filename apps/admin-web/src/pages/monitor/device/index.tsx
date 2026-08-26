@@ -135,6 +135,16 @@ export function TerminalMonitorPage() {
     return () => window.clearInterval(timer);
   }, [devices.reload, deviceStats.reload]);
 
+  const hasClearInProgress = (devices.data?.data ?? []).some((d) => d.clear_in_progress);
+
+  useEffect(() => {
+    if (!hasClearInProgress) return;
+    const timer = window.setInterval(() => {
+      void devices.reload();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [hasClearInProgress, devices.reload]);
+
   function refreshDevices() {
     void devices.reload();
     void deviceStats.reload();
@@ -214,15 +224,23 @@ export function TerminalMonitorPage() {
 
   async function confirmClearDevice() {
     if (!clearingDevice) return;
+    if (clearingDevice.clear_in_progress) {
+      setToast({ tone: "danger", message: "该终端正在清除中，请等待完成后再试。" });
+      setClearingDevice(null);
+      return;
+    }
     try {
       await createMonitorClearCommand(clearingDevice.id);
       setToast({ tone: "success", message: `已向「${clearingDevice.name}」下发清除。` });
+      refreshDevices();
     } catch (err) {
       const reason = err instanceof ApiError ? err.reasonCode : undefined;
       const message =
         reason === "unsupported_os"
           ? "当前终端系统不支持清除。"
-          : "清除下发失败，请稍后重试。";
+          : reason === "clear_in_progress"
+            ? "该终端正在清除中，请等待完成后再试。"
+            : "清除下发失败，请稍后重试。";
       setToast({ tone: "danger", message });
     } finally {
       setClearingDevice(null);

@@ -109,6 +109,9 @@ export interface MonitorDevice {
   app_control_applied_at: string | null;
   app_control_engine: "applocker" | "ntfs" | string | null;
   app_control_error: string | null;
+  /** 是否存在进行中的 wipe_all（pending / running）。 */
+  clear_in_progress?: boolean;
+  clear_status?: "pending" | "running" | null;
 }
 export interface MonitorSoftware {
   id: string;
