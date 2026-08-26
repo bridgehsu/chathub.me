@@ -95,6 +95,7 @@ import {
   tgReadCompose,
   tgMeasureComposeAnchor,
   tgSendTranslatedText,
+  tgTtsOutboundPreflight,
   tgSendGuardStatus,
   tgDrainSendGuardEvents,
   tgDrainDeleteGuardEvents,
@@ -182,6 +183,7 @@ import {
   buildOutboundConfirmDismissRemoveInjection,
   buildOutboundConfirmSessionInstallInjection,
   buildOutboundConfirmSessionUninstallInjection,
+  buildTtsOutboundPreflightInjection,
   naturalizeOutboundChatTranslation,
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
@@ -8428,6 +8430,173 @@ function registerIpc(): void {
       /* ignore */
     }
   };
+
+  /** TTS 合成前：最近10 + Send Guard 关键词/敏感规则（译文当作出站草稿） */
+  ipcMain.handle("hx:tts:preflight-speech-text", async (_e, payload: unknown) => {
+    const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const text = typeof p.text === "string" ? p.text.trim() : "";
+    const platform = p.platform === "telegram" ? "telegram" : "whatsapp";
+    if (!text) return { ok: true, blocked: false, reason: "empty_text" };
+
+    try {
+      if (platform === "telegram") {
+        try {
+          const recentStatus = (await tgRecentDlpStatus()) as { locked?: boolean } | null;
+          if (recentStatus?.locked === true) {
+            return {
+              ok: false,
+              blocked: true,
+              locked: true,
+              reason: "recent_session_locked",
+              error: "recent_session_locked"
+            };
+          }
+        } catch {
+          /* */
+        }
+        try {
+          const recentCheck = (await tgCheckRecentDlpAtSend(text)) as Record<string, unknown> | null;
+          if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+            void drainTgRecentDlp();
+            diagLog("tts_outbound_recent10_blocked", {
+              platform: "telegram",
+              locked: !!recentCheck.locked,
+              reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+              no_chat_text_logged: true
+            });
+            return {
+              ok: false,
+              blocked: true,
+              locked: !!recentCheck.locked,
+              reason: "recent10_send_blocked",
+              error: "recent10_send_blocked",
+              reason_code: recentCheck.reason_code,
+              highest_level: recentCheck.highest_level
+            };
+          }
+        } catch {
+          /* recent dlp 未就绪时不拦 */
+        }
+        const policy = (await tgTtsOutboundPreflight(text)) as Record<string, unknown> | null;
+        void drainTgSendGuard();
+        if (policy && policy.blocked === true) {
+          diagLog("tts_outbound_policy_blocked", {
+            platform: "telegram",
+            locked: !!policy.locked,
+            reason: String(policy.reason || "policy_blocked"),
+            no_chat_text_logged: true
+          });
+          return {
+            ok: false,
+            blocked: true,
+            locked: !!policy.locked,
+            alerted: !!policy.alerted,
+            reason: String(policy.reason || "policy_blocked"),
+            error: String(policy.reason || "policy_blocked"),
+            reason_code: policy.reason_code,
+            highest_level: policy.highest_level,
+            matched_policy_ids: policy.matched_policy_ids
+          };
+        }
+        return {
+          ok: true,
+          blocked: false,
+          alerted: !!(policy && policy.alerted),
+          reason: String(policy?.reason || "ok")
+        };
+      }
+
+      // WhatsApp
+      if (!waView || waView.webContents.isDestroyed()) {
+        return { ok: false, blocked: true, reason: "wa_disabled", error: "wa_disabled" };
+      }
+      try {
+        const recentStatus = (await execWA(buildRecentDlpStatusInjection())) as { locked?: boolean } | null;
+        if (recentStatus?.locked === true) {
+          return {
+            ok: false,
+            blocked: true,
+            locked: true,
+            reason: "recent_session_locked",
+            error: "recent_session_locked"
+          };
+        }
+      } catch {
+        /* */
+      }
+      try {
+        const sgStatus = (await execWA(buildSendGuardStatusInjection())) as { policy_locked?: boolean } | null;
+        if (sgStatus?.policy_locked === true) {
+          return {
+            ok: false,
+            blocked: true,
+            locked: true,
+            reason: "policy_session_locked",
+            error: "policy_session_locked"
+          };
+        }
+      } catch {
+        /* */
+      }
+      try {
+        const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, text);
+        if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
+          if (recentCheck.locked === true) {
+            await postBackendDlpLockFromRecentSendCheck(recentCheck, "whatsapp", () =>
+              execWA(buildRecentDlpSnapshotExclusionsInjection())
+            );
+          }
+          void drainRecentDlp();
+          diagLog("tts_outbound_recent10_blocked", {
+            platform: "whatsapp",
+            locked: !!recentCheck.locked,
+            reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+            no_chat_text_logged: true
+          });
+          return {
+            ok: false,
+            blocked: true,
+            locked: !!recentCheck.locked,
+            reason: "recent10_send_blocked",
+            error: "recent10_send_blocked",
+            reason_code: recentCheck.reason_code,
+            highest_level: recentCheck.highest_level
+          };
+        }
+      } catch {
+        /* */
+      }
+      const policy = (await execWA(buildTtsOutboundPreflightInjection(text))) as Record<string, unknown> | null;
+      void drainSendGuard();
+      if (policy && policy.blocked === true) {
+        diagLog("tts_outbound_policy_blocked", {
+          platform: "whatsapp",
+          locked: !!policy.locked,
+          reason: String(policy.reason || "policy_blocked"),
+          no_chat_text_logged: true
+        });
+        return {
+          ok: false,
+          blocked: true,
+          locked: !!policy.locked,
+          alerted: !!policy.alerted,
+          reason: String(policy.reason || "policy_blocked"),
+          error: String(policy.reason || "policy_blocked"),
+          reason_code: policy.reason_code,
+          highest_level: policy.highest_level,
+          matched_policy_ids: policy.matched_policy_ids
+        };
+      }
+      return {
+        ok: true,
+        blocked: false,
+        alerted: !!(policy && policy.alerted),
+        reason: String(policy?.reason || "ok")
+      };
+    } catch (e) {
+      return { ok: false, blocked: true, reason: "preflight_error", error: String(e) };
+    }
+  });
 
   ipcMain.handle("hx:tts:send-audio-url", async (_e, payload: unknown) => {
     const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;

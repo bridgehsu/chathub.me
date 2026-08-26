@@ -8,6 +8,7 @@ import {
   displayLang,
   langsEquivalent,
   looksLikeTargetLanguage,
+  normalizeLangCode,
   ttsLanguageToTranslateTarget
 } from "../../api/translationLang";
 import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from "../../api/translationPolicy";
@@ -17,26 +18,6 @@ const LANGUAGE_OPTS = [
   { value: "zh", label: "中文" },
   { value: "en", label: "英文" }
 ];
-
-const TTS_TRANSLATE_PREF_KEY = "hx_tts_translate_to_template";
-
-function readTranslatePref(): boolean {
-  try {
-    const v = localStorage.getItem(TTS_TRANSLATE_PREF_KEY);
-    if (v === null) return true;
-    return v === "1";
-  } catch {
-    return true;
-  }
-}
-
-function saveTranslatePref(on: boolean): void {
-  try {
-    localStorage.setItem(TTS_TRANSLATE_PREF_KEY, on ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
-}
 
 type ProgressPhase =
   | "idle"
@@ -59,6 +40,11 @@ const PHASE_LABELS: Record<ProgressPhase, string> = {
   sending_fallback: "正在自动发送音频…",
   done: "完成"
 };
+
+/** 英文模板：译文若含汉字则禁止合成发送。 */
+function containsChineseChars(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(String(text || ""));
+}
 
 function resolveTtsPreviewUrl(audioUrl: string): string {
   try {
@@ -113,12 +99,12 @@ export function TtsGenerateModal({
   const [templateId, setTemplateId] = useState("");
   const [language, setLanguage] = useState<TtsLanguage>("zh");
   const [text, setText] = useState(initialText);
-  const [translateToTemplate, setTranslateToTemplate] = useState(readTranslatePref);
   const [step, setStep] = useState<Step>("compose");
   const [translating, setTranslating] = useState(false);
   const [translatedText, setTranslatedText] = useState("");
   const [sameLang, setSameLang] = useState(false);
   const [detectedLang, setDetectedLang] = useState<string | null>(null);
+  const [didTranslateApi, setDidTranslateApi] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [phase, setPhase] = useState<ProgressPhase>("idle");
@@ -140,9 +126,9 @@ export function TtsGenerateModal({
     setTranslatedText("");
     setSameLang(false);
     setDetectedLang(null);
+    setDidTranslateApi(false);
     setTranslating(false);
     setSuccessDone(false);
-    setTranslateToTemplate(readTranslatePref());
     setLoadingTemplates(true);
     void listTtsTemplates()
       .then((items) => {
@@ -176,6 +162,11 @@ export function TtsGenerateModal({
 
   const selectedTemplate = templates.find((t) => t.id === templateId) ?? null;
   const translateTarget = ttsLanguageToTranslateTarget(language);
+  const isEnglishTemplate = normalizeLangCode(language) === "en";
+  const translationHasChinese = isEnglishTemplate && containsChineseChars(translatedText);
+  const translationBlockedReason = translationHasChinese
+    ? "英文模板的译文不能包含中文，请修改译文或返回修改原文后再次翻译。"
+    : null;
 
   useEffect(() => {
     if (selectedTemplate) setLanguage(selectedTemplate.language);
@@ -196,8 +187,8 @@ export function TtsGenerateModal({
     setText(res.text);
   };
 
-  const validateCompose = (): string | null => {
-    const trimmed = text.trim();
+  const validateCompose = (source = text): string | null => {
+    const trimmed = source.trim();
     if (!trimmed) return "请输入要转换的文字";
     if (!templateId) return "请选择语音模板";
     if (!backendOnline) return "后端不可用，无法生成语音";
@@ -213,6 +204,40 @@ export function TtsGenerateModal({
     if (!trimmed) {
       setError("没有可合成的文本");
       return;
+    }
+    if (isEnglishTemplate && containsChineseChars(trimmed)) {
+      setError("英文模板的译文不能包含中文，不允许转换语音发送。");
+      return;
+    }
+
+    // DLP：译文视作出站草稿 — 最近10数字 + 关键词/敏感规则
+    try {
+      const preflight = await window.hx?.tts?.preflightSpeechText?.({
+        text: trimmed,
+        platform
+      });
+      if (preflight?.blocked) {
+        const reason = String(preflight.reason || preflight.error || "");
+        if (reason === "recent10_send_blocked" || reason === "recent_session_locked") {
+          setError(
+            preflight.locked
+              ? "译文与最近聊天数字已超阈值，会话已锁定，不允许转换语音发送。"
+              : "译文与最近聊天数字已超阈值，已阻止语音发送。"
+          );
+        } else if (reason === "policy_level1_lock" || reason === "policy_session_locked") {
+          setError("译文命中敏感规则，会话已锁定，不允许转换语音发送。");
+        } else if (reason === "policy_level2_block_tts" || reason === "builtin_sensitive_blocked") {
+          setError("译文命中敏感规则（关键词/敏感类型），不允许转换语音发送。");
+        } else {
+          setError("安全规则已拦截，不允许转换语音发送。");
+        }
+        return;
+      }
+      if (preflight?.alerted) {
+        setNotice("译文已触发三级报警（已放行合成）；请注意合规。");
+      }
+    } catch {
+      /* 预检失败不阻断合成，与译发路径「未就绪不拦」一致；主进程侧失败会返回 blocked */
     }
 
     setGenerating(true);
@@ -253,7 +278,9 @@ export function TtsGenerateModal({
           language,
           duration: result.duration,
           file_size: result.size,
-          translated_before_tts: translateToTemplate,
+          translated_before_tts: true,
+          did_translate_api: didTranslateApi,
+          same_lang_skip: sameLang,
           no_chat_text_logged: true
         }
       });
@@ -358,22 +385,29 @@ export function TtsGenerateModal({
     }
   };
 
-  const handleTranslatePreview = async () => {
-    const invalid = validateCompose();
+  /**
+   * 强制检定：同源语言跳过 API 直进确认页；异语先译再确认。
+   * `fromConfirm`：确认页改原文后再次翻译。
+   */
+  const handleTranslatePreview = async (opts?: { fromConfirm?: boolean }) => {
+    const sourceText = text;
+    const invalid = validateCompose(sourceText);
     if (invalid) {
       setError(invalid);
       return;
     }
-    const trimmed = text.trim();
+    const trimmed = sourceText.trim();
     setTranslating(true);
     setError(null);
     setNotice(null);
-    setTranslatedText("");
-    setSameLang(false);
-    setDetectedLang(null);
+    if (!opts?.fromConfirm) {
+      setTranslatedText("");
+      setSameLang(false);
+      setDetectedLang(null);
+      setDidTranslateApi(false);
+    }
     try {
       const loaded = await loadDesktopTranslationPolicy(apiClient);
-      // TTS 按「正文 → 模板语言」翻译，源语始终 auto 检测，不沿用全局源语设置（否则源语=目标语时会误跳过）
       const policy = resolveDesktopTranslationPolicy(loaded.policy, {
         source_lang: "auto",
         target_lang: translateTarget
@@ -385,13 +419,16 @@ export function TtsGenerateModal({
         return;
       }
 
-      // 仅当正文本身已像模板语言时跳过；不以全局 source_lang 为准
+      // 同源：无需翻译，直接进入确认页（用户仍可改原文再译）
       if (alreadyTarget) {
         setSameLang(true);
         setTranslatedText(trimmed);
         setDetectedLang(translateTarget);
+        setDidTranslateApi(false);
         setStep("confirm");
-        setNotice(`正文已是${displayLang(translateTarget)}，与模板语言一致，无需翻译。若要译成该语言再合成，请输入其它语言的原文。`);
+        setNotice(
+          `正文已是${displayLang(translateTarget)}，与模板语言一致，已跳过翻译。可直接确认合成，或修改原文后再次翻译。`
+        );
         return;
       }
 
@@ -406,12 +443,18 @@ export function TtsGenerateModal({
         account_env_id: accountEnvId
       });
       const same = langsEquivalent(result.detected_source_lang, translateTarget);
+      const nextTranslated = same ? trimmed : result.translated_text;
       setSameLang(same);
       setDetectedLang(result.detected_source_lang);
-      setTranslatedText(same ? trimmed : result.translated_text);
+      setTranslatedText(nextTranslated);
+      setDidTranslateApi(!same);
       setStep("confirm");
       if (same) {
         setNotice(`检测为${displayLang(result.detected_source_lang || translateTarget)}，与模板语言一致，已跳过翻译。`);
+      } else if (isEnglishTemplate && containsChineseChars(nextTranslated)) {
+        setError("译文仍含中文，英文模板不允许转换语音发送。请修改原文或译文后再次翻译。");
+      } else if (opts?.fromConfirm) {
+        setNotice("已按修改后的原文重新翻译，请确认译文后再合成。");
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -427,14 +470,15 @@ export function TtsGenerateModal({
 
   const handlePrimary = () => {
     if (step === "confirm") {
+      if (translationBlockedReason) {
+        setError(translationBlockedReason);
+        return;
+      }
       void runSynthesizeAndSend(translatedText || text);
       return;
     }
-    if (translateToTemplate) {
-      void handleTranslatePreview();
-      return;
-    }
-    void runSynthesizeAndSend(text);
+    // 强制：先检定/翻译再确认，不可跳过
+    void handleTranslatePreview();
   };
 
   const busy = generating || translating;
@@ -442,7 +486,8 @@ export function TtsGenerateModal({
   const dismissLocked = busy || successDone;
   const hasTemplates = templates.length > 0;
   const canSubmit = hasTemplates && backendOnline && !busy;
-  const confirmReady = !!translatedText.trim() && !error;
+  const confirmReady =
+    !!translatedText.trim() && !translationBlockedReason;
 
   const primaryLabel = (() => {
     if (successDone) return "完成";
@@ -451,8 +496,7 @@ export function TtsGenerateModal({
       return waMode ? "确认生成并发送" : "确认生成预览";
     }
     if (translating) return "翻译中…";
-    if (translateToTemplate) return "翻译并预览";
-    return waMode ? "生成并发送" : "生成预览";
+    return "翻译并确认";
   })();
 
   const modalTitle = successDone
@@ -535,8 +579,12 @@ export function TtsGenerateModal({
             {waMode && step === "compose" && (
               <Alert tone="info">
                 {platform === "telegram"
-                  ? "将生成语音并自动发送为 Telegram 语音消息（可即时播放）。开启「先翻译」时，须确认译文后才会合成发送。"
-                  : "将生成语音并自动发送为 WhatsApp 语音消息。开启「先翻译」时，须确认译文后才会合成发送。"}
+                  ? "将强制检定并翻译为模板语言后，确认译文再合成并发送到 Telegram。"
+                  : "将强制检定并翻译为模板语言后，确认译文再合成并发送到 WhatsApp。"}
+                {isEnglishTemplate
+                  ? " 英文模板：译文不能含中文。"
+                  : " 中文模板：译文语言不限。"}
+                {" 同源语言可跳过翻译，直接确认合成。"}
               </Alert>
             )}
             {!loadingTemplates && !hasTemplates && (
@@ -564,22 +612,6 @@ export function TtsGenerateModal({
                   onChange={(e) => setLanguage(e.target.value as TtsLanguage)}
                 />
 
-                <label className="hx-tts-consent">
-                  <input
-                    type="checkbox"
-                    checked={translateToTemplate}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const on = e.target.checked;
-                      setTranslateToTemplate(on);
-                      saveTranslatePref(on);
-                    }}
-                  />
-                  <span>
-                    先翻译为模板语言（{language === "zh" ? "中文" : "英文"}）再合成；须确认译文后才能生成/发送
-                  </span>
-                </label>
-
                 <Textarea
                   label="待转换文本"
                   value={text}
@@ -604,19 +636,50 @@ export function TtsGenerateModal({
                   {detectedLang ? <span className="hx-lang-pill">检测源语：{displayLang(detectedLang)}</span> : null}
                   {sameLang ? <span className="hx-lang-pill">已是目标语言，跳过翻译</span> : null}
                 </div>
-                <div>
-                  <div className="hx-field-label">原文</div>
-                  <div className="hx-tts-preview-box">{text.trim() || "（无内容）"}</div>
+                <Textarea
+                  label="原文（可修改；修改后请点「再次翻译」）"
+                  value={text}
+                  rows={3}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setText(e.target.value);
+                    setError(null);
+                  }}
+                />
+                <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+                  <Button
+                    variant="secondary"
+                    loading={translating}
+                    disabled={busy || !text.trim()}
+                    onClick={() => void handleTranslatePreview({ fromConfirm: true })}
+                  >
+                    再次翻译
+                  </Button>
                 </div>
                 <Textarea
-                  label={sameLang ? "将合成文本（原文）" : `译文（${displayLang(translateTarget)}）— 可微调后再确认`}
+                  label={
+                    sameLang
+                      ? "将合成文本（原文）"
+                      : `译文（目标：${displayLang(translateTarget)}）— 可微调后再确认`
+                  }
                   value={translatedText}
                   rows={4}
                   disabled={busy}
-                  onChange={(e) => setTranslatedText(e.target.value)}
+                  onChange={(e) => {
+                    setTranslatedText(e.target.value);
+                    setError(null);
+                  }}
                 />
+                {translationBlockedReason && (
+                  <Alert tone="danger">{translationBlockedReason}</Alert>
+                )}
                 <Alert tone="info">
-                  确认后才会调用语音合成{waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}；敏感内容会被拦截。
+                  {isEnglishTemplate
+                    ? "英文模板：译文不得含中文，否则不允许转换语音发送。"
+                    : "中文/其他语言模板：译文语言不限。"}
+                  {" 确认后会按出站规则检定译文（最近10条数字、关键词等），再调用语音合成"}
+                  {waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}
+                  ；敏感内容会被拦截。
                 </Alert>
               </>
             )}

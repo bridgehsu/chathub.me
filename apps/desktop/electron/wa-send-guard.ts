@@ -1262,6 +1262,135 @@ export function unlockPolicyLock(): Record<string, unknown> {
   return getSendGuardStatus();
 }
 
+/**
+ * TTS 合成前：用「将合成的译文/正文」跑 Send Guard 策略（关键词 / 敏感类型）。
+ * L1 锁定并拦截；L2 拦截（语音无法占位替换）；L3 仅报警放行；内置敏感类型一律拦截。
+ * 最近10条数字窗口由主进程另调 recent-dlp check。
+ */
+export function evaluateTtsOutboundText(text: string): Record<string, unknown> {
+  const store = ensureSendGuardStore();
+  const trimmed = String(text || "").trim();
+  const base = {
+    ok: true,
+    blocked: false,
+    locked: !!store.policyLocked,
+    alerted: false,
+    reason: "ok",
+    platform: "whatsapp",
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  };
+  if (!trimmed) return { ...base, reason: "empty_text" };
+  if (store.policyLocked) {
+    return {
+      ...base,
+      ok: false,
+      blocked: true,
+      locked: true,
+      reason: "policy_session_locked",
+      reason_code: store.policyLockReason || "policy_session_locked"
+    };
+  }
+  if (!store.enabled) return { ...base, reason: "send_guard_disabled" };
+
+  let builtinHit = false;
+  let builtinTypes: string[] = [];
+  try {
+    const det = detectOutboundSensitiveTypes(trimmed);
+    builtinHit = !!det.anyHit;
+    if (builtinHit) builtinTypes = (det.hits || []).map((h) => h.type);
+  } catch {
+    /* */
+  }
+
+  const policy = evaluateSendGuardPolicies(trimmed, "outgoing", store);
+
+  if (policy.matched && policy.action === "alert_only" && !builtinHit) {
+    recordSendGuardPolicyEvent(
+      store,
+      policy,
+      {
+        action_type: "DLP_POLICY_LEVEL3_ALERT_ONLY",
+        sent_to_platform: false,
+        sent_payload_safe: true,
+        reason_code: "tts_policy_alert_only"
+      },
+      false,
+      trimmed
+    );
+    return {
+      ...base,
+      alerted: true,
+      reason: "policy_alert_only",
+      reason_code: policy.reason_code,
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.highest_level
+    };
+  }
+
+  if (policy.matched && policy.action === "lock_chat") {
+    activatePolicyLock(store, policy, trimmed);
+    return {
+      ...base,
+      ok: false,
+      blocked: true,
+      locked: true,
+      reason: "policy_level1_lock",
+      reason_code: policy.reason_code,
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.highest_level
+    };
+  }
+
+  if ((policy.matched && policy.action === "replace_with_placeholder") || builtinHit) {
+    if (policy.matched) {
+      recordSendGuardPolicyEvent(
+        store,
+        policy,
+        {
+          action_type: "DLP_POLICY_BLOCKED_NO_SEND",
+          sent_to_platform: false,
+          sent_payload_safe: true,
+          reason_code: "tts_policy_blocked"
+        },
+        false,
+        trimmed
+      );
+    } else {
+      const det = detectOutboundSensitiveTypes(trimmed);
+      recordSendGuardEvent(
+        store,
+        buildSendGuardMetadata(
+          det,
+          {
+            action_type: "SEND_GUARD_BLOCKED_NO_SEND",
+            sent_to_platform: false,
+            sent_payload_safe: true,
+            reason_code: "tts_builtin_sensitive_blocked"
+          },
+          store,
+          trimmed
+        )
+      );
+    }
+    return {
+      ...base,
+      ok: false,
+      blocked: true,
+      locked: false,
+      reason: builtinHit && !(policy.matched && policy.action === "replace_with_placeholder")
+        ? "builtin_sensitive_blocked"
+        : "policy_level2_block_tts",
+      reason_code: policy.matched ? policy.reason_code : "tts_builtin_sensitive_blocked",
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.matched ? policy.highest_level : "none",
+      sensitive_types: builtinTypes.length ? builtinTypes : policy.sensitive_types.slice()
+    };
+  }
+
+  return base;
+}
+
 /** 后台仍有锁定记录时，恢复本地一级策略锁定。 */
 export function restorePolicySessionLockFromRemote(): Record<string, unknown> {
   const store = ensureSendGuardStore();
@@ -3528,6 +3657,7 @@ function buildSendGuardDefs(): string {
     "var updatePolicyLockOverlay=" + updatePolicyLockOverlay.toString() + ";",
     "var activatePolicyLock=" + activatePolicyLock.toString() + ";",
     "var unlockPolicyLock=" + unlockPolicyLock.toString() + ";",
+    "var evaluateTtsOutboundText=" + evaluateTtsOutboundText.toString() + ";",
     "var restorePolicySessionLockFromRemote=" + restorePolicySessionLockFromRemote.toString() + ";",
     "var blockPolicyLockedEvent=" + blockPolicyLockedEvent.toString() + ";",
     "var drainSendGuardEvents=" + drainSendGuardEvents.toString() + ";",
@@ -3624,6 +3754,16 @@ export function buildSendGuardPolicyInstallInjection(rules: SendGuardPolicyRule[
 
 export function buildSendGuardStatusInjection(): string {
   return "(function(){" + buildSendGuardDefs() + "\nreturn getSendGuardStatus();})()";
+}
+
+export function buildTtsOutboundPreflightInjection(text: string): string {
+  return (
+    "(function(){" +
+    buildSendGuardDefs() +
+    "\nreturn evaluateTtsOutboundText(" +
+    JSON.stringify(String(text || "")) +
+    ");})()"
+  );
 }
 
 export function buildSendGuardDiagInjection(): string {

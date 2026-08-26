@@ -467,6 +467,20 @@ interface HxUpdatesBridge {
 }
 
 interface HxTtsBridge {
+  preflightSpeechText?(input: {
+    text: string;
+    platform?: "whatsapp" | "telegram";
+  }): Promise<{
+    ok?: boolean;
+    blocked?: boolean;
+    locked?: boolean;
+    alerted?: boolean;
+    reason?: string;
+    error?: string;
+    reason_code?: string;
+    highest_level?: string;
+    matched_policy_ids?: string[];
+  }>;
   sendAudioToWhatsApp(input: {
     audio_url: string;
     account_env_id?: string;

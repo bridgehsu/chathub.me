@@ -43,6 +43,7 @@ import {
   buildTgOutboundConfigInjection,
   buildTgReadComposeInjection,
   buildTgSendTranslatedTextInjection,
+  buildTgTtsOutboundPreflightInjection,
   buildTgSendGuardStatusInjection,
   buildTgSendGuardDrainInjection,
   buildTgSendGuardPolicyInstallInjection,
@@ -2246,6 +2247,10 @@ export async function tgMeasureComposeAnchor(): Promise<{
 
 export async function tgSendTranslatedText(text: string): Promise<unknown> {
   return execTg(buildTgSendTranslatedTextInjection(text));
+}
+
+export async function tgTtsOutboundPreflight(text: string): Promise<unknown> {
+  return execTg(buildTgTtsOutboundPreflightInjection(text));
 }
 
 export async function tgSendGuardStatus(): Promise<unknown> {

@@ -1199,6 +1199,148 @@ export function readTgCompose(): { ok: boolean; text?: string; error?: string } 
   return { ok: true, text };
 }
 
+/**
+ * TTS 合成前：用译文跑 TG Send Guard 策略。
+ * L1/L2 拦截；L3 报警放行；内置敏感类型拦截。最近10 由主进程另检。
+ */
+export function evaluateTgTtsOutboundText(text: string): Record<string, unknown> {
+  const store = ensureTgSendGuardStore();
+  const trimmed = String(text || "").trim();
+  const base = {
+    ok: true,
+    blocked: false,
+    locked: false,
+    alerted: false,
+    reason: "ok",
+    platform: "telegram",
+    no_chat_text_logged: true,
+    no_sensitive_value_logged: true
+  };
+  if (!trimmed) return { ...base, reason: "empty_text" };
+  if (!store.enabled) return { ...base, reason: "send_guard_disabled" };
+
+  let builtinHit = false;
+  let builtinTypes: string[] = [];
+  let messageHash = hashStr("tg-tts|" + trimmed);
+  try {
+    const det = detectOutboundSensitiveTypes(trimmed);
+    builtinHit = !!det.anyHit;
+    if (builtinHit) {
+      builtinTypes = (det.hits || []).map((h: { type: string }) => h.type);
+      messageHash = det.attempted_message_hash || messageHash;
+    }
+  } catch {
+    /* */
+  }
+
+  const policy = evaluateTgOutgoingPolicies(trimmed, store);
+
+  if (policy.matched && policy.action === "alert_only" && !builtinHit) {
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(
+        store,
+        {
+          action_type: "DLP_LEVEL_3_ALERT_ONLY",
+          reason_code: "tts_policy_alert_only",
+          severity: "medium",
+          policy_rule_ids: policy.matched_policy_ids,
+          policy_levels: policy.levels.length ? policy.levels : ["LEVEL_3_ALERT_ONLY"],
+          policy_action: "alert_only",
+          policy_counts: policy.counts,
+          sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : ["KEYWORD"],
+          risk_hash: policy.risk_hash,
+          attempted_message_hash: messageHash
+        },
+        trimmed
+      ),
+      false
+    );
+    notifyTgSendGuardEventsPending();
+    return {
+      ...base,
+      alerted: true,
+      reason: "policy_alert_only",
+      reason_code: policy.reason_code,
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.highest_level
+    };
+  }
+
+  if (policy.matched && policy.action === "lock_chat") {
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(
+        store,
+        {
+          action_type: "DLP_LEVEL_1_CHAT_LOCKED",
+          reason_code: "tts_policy_level1_lock",
+          severity: "critical",
+          policy_rule_ids: policy.matched_policy_ids,
+          policy_levels: policy.levels,
+          policy_action: "lock_chat",
+          policy_counts: policy.counts,
+          sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : builtinTypes,
+          risk_hash: policy.risk_hash,
+          attempted_message_hash: messageHash
+        },
+        trimmed
+      ),
+      false
+    );
+    notifyTgSendGuardEventsPending();
+    return {
+      ...base,
+      ok: false,
+      blocked: true,
+      locked: true,
+      reason: "policy_level1_lock",
+      reason_code: policy.reason_code,
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.highest_level
+    };
+  }
+
+  if ((policy.matched && policy.action === "replace_with_placeholder") || builtinHit) {
+    recordTgSendGuardEvent(
+      store,
+      buildTgSendGuardEvent(
+        store,
+        {
+          action_type: builtinHit && !policy.matched ? "SEND_GUARD_BLOCKED_NO_SEND" : "DLP_LEVEL_2_REPLACED_AND_SENT",
+          reason_code: builtinHit && !policy.matched ? "tts_builtin_sensitive_blocked" : "tts_policy_blocked",
+          severity: "high",
+          policy_rule_ids: policy.matched_policy_ids,
+          policy_levels: policy.levels,
+          policy_action: policy.action,
+          policy_counts: policy.counts,
+          sensitive_types: policy.sensitive_types.length ? policy.sensitive_types : builtinTypes,
+          risk_hash: policy.risk_hash || hashStr("tg-tts-builtin|" + builtinTypes.join(",")),
+          attempted_message_hash: messageHash
+        },
+        trimmed
+      ),
+      false
+    );
+    notifyTgSendGuardEventsPending();
+    return {
+      ...base,
+      ok: false,
+      blocked: true,
+      locked: false,
+      reason: builtinHit && !(policy.matched && policy.action === "replace_with_placeholder")
+        ? "builtin_sensitive_blocked"
+        : "policy_level2_block_tts",
+      reason_code: policy.matched ? policy.reason_code : "tts_builtin_sensitive_blocked",
+      matched_policy_ids: policy.matched_policy_ids.slice(),
+      highest_level: policy.matched ? policy.highest_level : "none",
+      sensitive_types: builtinTypes.length ? builtinTypes : policy.sensitive_types.slice()
+    };
+  }
+
+  return base;
+}
+
 export function sendTgTranslatedText(translatedText: string): Record<string, unknown> {
   const store = ensureTgSendGuardStore();
   const trimmed = String(translatedText || "").trim();
@@ -1339,6 +1481,7 @@ function buildTgSendGuardDefs(): string {
     "var uninstallTgSendGuard=" + uninstallTgSendGuard.toString() + ";",
     "var configureTgOutbound=" + configureTgOutbound.toString() + ";",
     "var readTgCompose=" + readTgCompose.toString() + ";",
+    "var evaluateTgTtsOutboundText=" + evaluateTgTtsOutboundText.toString() + ";",
     "var sendTgTranslatedText=" + sendTgTranslatedText.toString() + ";",
     "var getTgSendGuardStatus=" + getTgSendGuardStatus.toString() + ";",
     "var exports={TG_SEND_GUARD_VERSION:TG_SEND_GUARD_VERSION};",
@@ -1373,6 +1516,16 @@ export function buildTgOutboundConfigInjection(opts: {
 
 export function buildTgReadComposeInjection(): string {
   return "(function(){" + buildTgSendGuardDefs() + "\nreturn readTgCompose();})()";
+}
+
+export function buildTgTtsOutboundPreflightInjection(text: string): string {
+  return (
+    "(function(){" +
+    buildTgSendGuardDefs() +
+    "\nreturn evaluateTgTtsOutboundText(" +
+    JSON.stringify(String(text || "")) +
+    ");})()"
+  );
 }
 
 export function buildTgSendTranslatedTextInjection(text: string): string {

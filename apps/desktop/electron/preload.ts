@@ -204,6 +204,8 @@ const materials = {
 };
 
 const tts = {
+  preflightSpeechText: (input: { text: string; platform?: "whatsapp" | "telegram" }) =>
+    ipcRenderer.invoke("hx:tts:preflight-speech-text", input),
   sendAudioToWhatsApp: (input: { audio_url: string; account_env_id?: string; clear_compose?: boolean }) =>
     ipcRenderer.invoke("hx:tts:send-audio-url", input),
   sendAudioToTelegram: (input: { audio_url: string; account_env_id?: string; clear_compose?: boolean }) =>
