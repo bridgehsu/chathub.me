@@ -831,13 +831,83 @@ function hxTgConfirmBridge(): {
   dismissOutboundTranslatePreview?: () => void;
   outboundConfirmAction?: (p: { type: string; text?: string }) => void;
   outboundComposeChanged?: (p: { text: string }) => void;
+  refreshOutboundConfirmTheme?: () => void;
 } {
   const w = window as unknown as { hxTgBridge?: Record<string, unknown> };
   return (w.hxTgBridge || {}) as {
     dismissOutboundTranslatePreview?: () => void;
     outboundConfirmAction?: (p: { type: string; text?: string }) => void;
     outboundComposeChanged?: (p: { text: string }) => void;
+    refreshOutboundConfirmTheme?: () => void;
   };
+}
+
+function installTgOutboundConfirmThemeWatch(): void {
+  try {
+    removeTgOutboundConfirmThemeWatch();
+    const w = window as unknown as {
+      __hxTgOcThemeMo?: MutationObserver | null;
+      __hxTgOcThemeTimer?: ReturnType<typeof setInterval> | null;
+      __hxTgOcThemeSig?: string;
+    };
+    const tick = () => {
+      try {
+        const html = document.documentElement;
+        const hasNight = !!(html && html.classList && html.classList.contains("night"));
+        const send =
+          document.querySelector("button.btn-icon.rp.send") ||
+          document.querySelector("button.btn-circle.btn-send") ||
+          document.querySelector(".btn-send");
+        let bg = "";
+        try {
+          if (send) bg = String(getComputedStyle(send as Element).backgroundColor || "");
+        } catch {
+          /* */
+        }
+        const sig = (hasNight ? "n" : "d") + "|" + bg;
+        if (w.__hxTgOcThemeSig && w.__hxTgOcThemeSig !== sig) {
+          hxTgConfirmBridge().refreshOutboundConfirmTheme?.();
+        }
+        w.__hxTgOcThemeSig = sig;
+      } catch {
+        /* */
+      }
+    };
+    if (typeof MutationObserver === "function") {
+      const mo = new MutationObserver(() => tick());
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+      w.__hxTgOcThemeMo = mo;
+    }
+    w.__hxTgOcThemeTimer = setInterval(tick, 900);
+    tick();
+  } catch {
+    /* */
+  }
+}
+
+function removeTgOutboundConfirmThemeWatch(): void {
+  try {
+    const w = window as unknown as {
+      __hxTgOcThemeMo?: MutationObserver | null;
+      __hxTgOcThemeTimer?: ReturnType<typeof setInterval> | null;
+      __hxTgOcThemeSig?: string;
+    };
+    if (w.__hxTgOcThemeMo) {
+      try {
+        w.__hxTgOcThemeMo.disconnect();
+      } catch {
+        /* */
+      }
+      w.__hxTgOcThemeMo = null;
+    }
+    if (w.__hxTgOcThemeTimer) {
+      clearInterval(w.__hxTgOcThemeTimer);
+      w.__hxTgOcThemeTimer = null;
+    }
+    w.__hxTgOcThemeSig = undefined;
+  } catch {
+    /* */
+  }
 }
 
 function installTgOutboundComposeWatch(): void {
@@ -880,34 +950,42 @@ function removeTgOutboundComposeWatch(): void {
   store.outboundConfirmLastText = "";
 }
 
-/** 译发确认打开时：透明点按层（无黑遮罩），点聊天区关闭确认条。 */
+/** 译发确认打开时：点左侧会话列表（#column-left）关闭确认条；聊天区/输入区不关。 */
 export function installTgOutboundConfirmDismissCatcher(bottomReservePx = 0): Record<string, unknown> {
   try {
     removeTgOutboundConfirmDismissCatcher();
-    const el = document.createElement("div");
-    el.id = TG_OUTBOUND_CONFIRM_DISMISS_ID;
-    el.setAttribute("data-hx-ui", "1");
-    el.setAttribute("aria-hidden", "true");
-    const bottom = Math.max(0, Math.round(Number(bottomReservePx) || 0));
-    el.style.cssText =
-      "position:fixed;left:0;right:0;top:0;bottom:" +
-      bottom +
-      "px;z-index:2147483000;background:transparent;cursor:default;";
+    void bottomReservePx;
+    const w = window as unknown as {
+      __hxTgOcDismissPtr?: ((e: Event) => void) | null;
+    };
     const onDown = (e: Event) => {
       try {
-        e.preventDefault();
-        e.stopPropagation();
-        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+        const target = e.target as Node | null;
+        if (!target) return;
+        const el = target as Element;
+        // 左侧会话列表（用户红框）：关闭译发确认
+        const left = document.querySelector("#column-left");
+        if (left && left.contains(target)) {
+          hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
+          return;
+        }
+        if (typeof el.closest === "function") {
+          const list = el.closest(".chatlist, .sidebar-left, .folders-tabs");
+          if (list) {
+            // 排除已在中间栏内的误匹配
+            const center = document.querySelector("#column-center");
+            if (center && center.contains(list)) return;
+            hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
+          }
+        }
       } catch {
         /* */
       }
-      hxTgConfirmBridge().dismissOutboundTranslatePreview?.();
     };
-    el.addEventListener("pointerdown", onDown, true);
-    el.addEventListener("mousedown", onDown, true);
-    el.addEventListener("click", onDown, true);
-    document.documentElement.appendChild(el);
-    return { ok: true, bottom_reserve_px: bottom, platform: "telegram" };
+    w.__hxTgOcDismissPtr = onDown;
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("mousedown", onDown, true);
+    return { ok: true, mode: "column_left", platform: "telegram" };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -915,6 +993,15 @@ export function installTgOutboundConfirmDismissCatcher(bottomReservePx = 0): Rec
 
 export function removeTgOutboundConfirmDismissCatcher(): Record<string, unknown> {
   try {
+    const w = window as unknown as {
+      __hxTgOcDismissPtr?: ((e: Event) => void) | null;
+    };
+    const fn = w.__hxTgOcDismissPtr;
+    if (fn) {
+      document.removeEventListener("pointerdown", fn, true);
+      document.removeEventListener("mousedown", fn, true);
+      w.__hxTgOcDismissPtr = null;
+    }
     const el = document.getElementById(TG_OUTBOUND_CONFIRM_DISMISS_ID);
     if (el && el.parentNode) el.parentNode.removeChild(el);
     return { ok: true, platform: "telegram" };
@@ -925,8 +1012,9 @@ export function removeTgOutboundConfirmDismissCatcher(): Record<string, unknown>
 
 export function installTgOutboundConfirmSession(): Record<string, unknown> {
   try {
-    // 仅透明点按层；不监听原生输入改写确认框（发送手势再次拦截 / 关闭后才重置）
+    // 左侧列表点按关闭；主题变更时重绘确认框；不监听原生输入改写确认框
     installTgOutboundConfirmDismissCatcher(0);
+    installTgOutboundConfirmThemeWatch();
     removeTgOutboundComposeWatch();
     return { ok: true, platform: "telegram" };
   } catch (e) {
@@ -938,6 +1026,7 @@ export function uninstallTgOutboundConfirmSession(): Record<string, unknown> {
   try {
     removeTgOutboundComposeWatch();
     removeTgOutboundConfirmDismissCatcher();
+    removeTgOutboundConfirmThemeWatch();
     return { ok: true, platform: "telegram" };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -1441,6 +1530,8 @@ function buildTgSendGuardDefs(): string {
     "var installTgOutboundConfirmDismissCatcher=" + installTgOutboundConfirmDismissCatcher.toString() + ";",
     "var removeTgOutboundConfirmDismissCatcher=" + removeTgOutboundConfirmDismissCatcher.toString() + ";",
     "var hxTgConfirmBridge=" + hxTgConfirmBridge.toString() + ";",
+    "var installTgOutboundConfirmThemeWatch=" + installTgOutboundConfirmThemeWatch.toString() + ";",
+    "var removeTgOutboundConfirmThemeWatch=" + removeTgOutboundConfirmThemeWatch.toString() + ";",
     "var installTgOutboundComposeWatch=" + installTgOutboundComposeWatch.toString() + ";",
     "var removeTgOutboundComposeWatch=" + removeTgOutboundComposeWatch.toString() + ";",
     "var installTgOutboundConfirmSession=" + installTgOutboundConfirmSession.toString() + ";",

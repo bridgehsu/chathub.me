@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld("hxTgBridge", {
   dismissOutboundTranslatePreview: () => {
     ipcRenderer.send("hx:tg:outbound-translate-dismiss");
   },
+  /** TG 原生主题切换后：请主进程按最新探测重绘译发确认框 */
+  refreshOutboundConfirmTheme: () => {
+    ipcRenderer.send("hx:tg:outbound-confirm-theme-refresh");
+  },
   outboundComposeChanged: (payload: { text: string }) => {
     ipcRenderer.send("hx:tg:outbound-compose-changed", payload);
   },

@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld("hxWaBridge", {
   dismissOutboundTranslatePreview: () => {
     ipcRenderer.send("hx:wa:outbound-translate-dismiss");
   },
+  refreshOutboundConfirmTheme: () => {
+    ipcRenderer.send("hx:wa:outbound-confirm-theme-refresh");
+  },
   outboundComposeChanged: (payload: { text: string }) => {
     ipcRenderer.send("hx:wa:outbound-compose-changed", payload);
   },

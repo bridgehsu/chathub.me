@@ -146,18 +146,28 @@ import {
   buildTgTakeoverMaskClearInjection
 } from "./tg-takeover-mask.js";
 import {
+  buildTelegramThemeProbeInjection,
   buildWhatsAppThemeInjection,
+  buildWhatsAppThemeProbeInjection,
   getPreferredWebTheme,
+  resolveConfirmChromePalette,
   setPreferredWebTheme,
   webThemeViewBackground,
-  type HxWebTheme
+  type ConfirmChromePalette,
+  type HxWebTheme,
+  type TgConfirmThemeId
 } from "./web-theme";
 import {
   closeThemeSettingsPopup,
   initThemeSettingsPopup,
   relayoutThemeSettingsPopup
 } from "./theme-settings-popup";
-import { initOutboundConfirmPopup, closeOutboundConfirmPopup } from "./outbound-confirm-popup";
+import {
+  initOutboundConfirmPopup,
+  closeOutboundConfirmPopup,
+  refreshOutboundConfirmForTheme,
+  getOutboundConfirmPlatform
+} from "./outbound-confirm-popup";
 import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
@@ -396,6 +406,7 @@ async function applyPreferredThemeToAllHosts(theme: HxWebTheme): Promise<{ ok: t
   } catch {
     /* ignore */
   }
+  refreshOutboundConfirmForTheme(theme);
   return { ok: true, theme };
 }
 
@@ -4640,14 +4651,140 @@ function registerIpc(): void {
   initThemeSettingsPopup({
     getMainWindow: () => win,
     onPick: (theme) => {
-      try {
-        win?.webContents.send("hx:ui:theme-picked", { theme });
-      } catch {
-        /* ignore */
-      }
+      void applyPreferredThemeToAllHosts(theme).then(() => {
+        try {
+          win?.webContents.send("hx:ui:theme-picked", { theme });
+        } catch {
+          /* ignore */
+        }
+      });
     }
   });
-  initOutboundConfirmPopup({ getMainWindow: () => win });
+  const parseTgThemeId = (v: unknown): TgConfirmThemeId | null =>
+    v === "night" || v === "classic" || v === "day" || v === "dark" ? v : null;
+
+  let tgConfirmChromeCache: { at: number; palette: ConfirmChromePalette; sig: string } | null = null;
+
+  initOutboundConfirmPopup({
+    getMainWindow: () => win,
+    resolveHostChrome: async (): Promise<ConfirmChromePalette | null> => {
+      const platform = getOutboundConfirmPlatform();
+      const tryWa = async (): Promise<ConfirmChromePalette | null> => {
+        const wc = waView?.webContents;
+        if (!wc || wc.isDestroyed()) return null;
+        try {
+          const raw = await wc.executeJavaScript(buildWhatsAppThemeProbeInjection(), true);
+          const probe = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+          const t = probe && typeof probe.theme === "string" ? String(probe.theme) : "";
+          diagLog("outbound_confirm_theme_probe", {
+            platform: "whatsapp",
+            theme: t || "unknown",
+            via: probe && typeof probe.via === "string" ? probe.via : "",
+            bodyDark: probe?.bodyDark === true,
+            htmlDark: probe?.htmlDark === true,
+            dataTheme: typeof probe?.dataTheme === "string" ? probe.dataTheme : "",
+            hx_ui_theme: typeof probe?.hx_ui_theme === "string" ? probe.hx_ui_theme : "",
+            compose_bg: typeof probe?.compose_bg === "string" ? probe.compose_bg : "",
+            compose_lum:
+              typeof probe?.compose_lum === "number" ? Number(probe.compose_lum).toFixed(3) : "",
+            no_chat_text_logged: true
+          });
+          if (t !== "light" && t !== "dark") return null;
+          return resolveConfirmChromePalette({
+            platform: "whatsapp",
+            mode: t,
+            via: typeof probe?.via === "string" ? probe.via : undefined
+          });
+        } catch (e) {
+          diagLog("outbound_confirm_theme_probe_error", {
+            platform: "whatsapp",
+            error: String(e).slice(0, 160),
+            no_chat_text_logged: true
+          });
+          return null;
+        }
+      };
+      const tryTg = async (wc: WebContents | null | undefined): Promise<ConfirmChromePalette | null> => {
+        if (!wc || wc.isDestroyed()) return null;
+        try {
+          const now = Date.now();
+          if (tgConfirmChromeCache && now - tgConfirmChromeCache.at < 600) {
+            return tgConfirmChromeCache.palette;
+          }
+          const raw = await wc.executeJavaScript(buildTelegramThemeProbeInjection(), true);
+          const probe = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+          const tgTheme = parseTgThemeId(probe?.tgTheme);
+          const mode =
+            probe?.theme === "light" || probe?.theme === "dark"
+              ? (probe.theme as HxWebTheme)
+              : undefined;
+          const accent = typeof probe?.accent === "string" ? probe.accent : null;
+          const via = typeof probe?.via === "string" ? probe.via : undefined;
+          const sig = `${tgTheme || ""}|${mode || ""}|${accent || ""}|${via || ""}`;
+          if (!tgConfirmChromeCache || tgConfirmChromeCache.sig !== sig) {
+            diagLog("outbound_confirm_theme_probe", {
+              platform: "telegram",
+              theme: mode || "unknown",
+              tgTheme: tgTheme || "",
+              via: via || "",
+              accent: accent || "",
+              accent_kind: typeof probe?.accent_kind === "string" ? probe.accent_kind : "",
+              accent_sel: typeof probe?.accent_sel === "string" ? probe.accent_sel : "",
+              has_night_class: probe?.has_night_class === true,
+              no_chat_text_logged: true
+            });
+          }
+          if (!tgTheme && !mode) return null;
+          const palette = resolveConfirmChromePalette({
+            platform: "telegram",
+            mode,
+            tgTheme,
+            accent,
+            via
+          });
+          tgConfirmChromeCache = { at: now, palette, sig };
+          return palette;
+        } catch (e) {
+          diagLog("outbound_confirm_theme_probe_error", {
+            platform: "telegram",
+            error: String(e).slice(0, 160),
+            no_chat_text_logged: true
+          });
+          return null;
+        }
+      };
+
+      if (platform === "telegram") {
+        try {
+          const active = getActiveTelegramWebContents();
+          const fromActive = await tryTg(active);
+          if (fromActive) return fromActive;
+          for (const wc of listTelegramWebContents()) {
+            const fromTg = await tryTg(wc);
+            if (fromTg) return fromTg;
+          }
+        } catch {
+          /* */
+        }
+      } else {
+        const fromWa = await tryWa();
+        if (fromWa) return fromWa;
+      }
+
+      const fallback = resolveConfirmChromePalette({
+        platform,
+        mode: getPreferredWebTheme()
+      });
+      diagLog("outbound_confirm_theme_probe", {
+        platform,
+        theme: fallback.mode,
+        tgTheme: fallback.tgTheme || "",
+        via: "preferred_web_theme",
+        no_chat_text_logged: true
+      });
+      return fallback;
+    }
+  });
 
   const drainTgSendGuard = async (): Promise<{ drained: number; queued_total: number }> => {
     const res = await tgDrainSendGuardEvents();
@@ -5701,6 +5838,14 @@ function registerIpc(): void {
   });
   ipcMain.on("hx:tg:outbound-translate-dismiss", () => {
     win?.webContents.send("hx:tg:outbound-translate-preview-dismiss");
+  });
+  ipcMain.on("hx:tg:outbound-confirm-theme-refresh", () => {
+    try {
+      tgConfirmChromeCache = null;
+      refreshOutboundConfirmForTheme();
+    } catch {
+      /* */
+    }
   });
   ipcMain.handle("hx:tg:outbound-confirm-dismiss-catcher", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -8291,6 +8436,13 @@ function registerIpc(): void {
   });
   ipcMain.on("hx:wa:outbound-translate-dismiss", () => {
     win?.webContents.send("hx:wa:outbound-translate-preview-dismiss");
+  });
+  ipcMain.on("hx:wa:outbound-confirm-theme-refresh", () => {
+    try {
+      refreshOutboundConfirmForTheme();
+    } catch {
+      /* */
+    }
   });
   ipcMain.handle("hx:wa:outbound-confirm-dismiss-catcher", async (_e, payload: unknown) => {
     const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};

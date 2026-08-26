@@ -9,14 +9,35 @@
  */
 import { WebContentsView, ipcMain, type BrowserWindow } from "electron";
 import path from "node:path";
+import { OUTBOUND_CONFIRM_ICONS } from "./outbound-confirm-icons.js";
 import type { OutboundConfirmOverlaySnap } from "./wa-send-guard.js";
+import {
+  getPreferredWebTheme,
+  resolveConfirmChromePalette,
+  type ConfirmChromePalette,
+  type HxWebTheme
+} from "./web-theme.js";
 
 type Bounds = { x: number; y: number; width: number; height: number };
+type ConfirmPlatform = "whatsapp" | "telegram";
 
 let popupView: WebContentsView | null = null;
 let getMainWindow: (() => BrowserWindow | null) | null = null;
+let resolveHostChrome: (() => Promise<ConfirmChromePalette | null>) | null = null;
 let ipcWired = false;
 let lastBounds: Bounds = { x: 40, y: 200, width: 640, height: 220 };
+let lastSnap: OutboundConfirmOverlaySnap | null = null;
+let lastPlatform: ConfirmPlatform = "whatsapp";
+
+/** 与宿主输入区底色对齐（Figma pad 确认发送框） */
+function confirmPopupChromeBg(palette?: ConfirmChromePalette | null): string {
+  if (palette?.bg) return palette.bg;
+  return getPreferredWebTheme() === "light" ? "#fefefe" : "#1b1f21";
+}
+
+function normalizePlatform(p: unknown): ConfirmPlatform {
+  return p === "telegram" || p === "tg" ? "telegram" : "whatsapp";
+}
 let openedAtMs = 0;
 let loadSeq = 0;
 let pendingLoadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -34,6 +55,7 @@ function destroyPopup(opts?: { silent?: boolean }): void {
     pendingLoadTimer = null;
   }
   pendingLoadSnap = null;
+  lastSnap = null;
   if (!popupView) return;
   const view = popupView;
   popupView = null;
@@ -72,69 +94,120 @@ function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function buildHtml(snap: OutboundConfirmOverlaySnap): string {
+function buildHtml(snap: OutboundConfirmOverlaySnap, palette: ConfirmChromePalette): string {
+  const theme: HxWebTheme = palette.mode === "light" ? "light" : "dark";
+  const icons = OUTBOUND_CONFIRM_ICONS[theme];
   const send = snap.send || { text: "", lang_label: "—", loading: false, error: null };
   const verify = snap.verify || { text: "", lang_label: "—", loading: false, error: null };
-  const banner = snap.banner_error
-    ? `<div class="banner">${escapeHtml(snap.banner_error)}</div>`
-    : "";
   const sendDisabled =
     send.loading || send.sending || send.can_send === false || !String(send.text || "").trim();
+  const banner = snap.banner_error
+    ? `<div class="banner" role="alert"><img class="ico-warn" src="${icons.warn}" alt=""/><span>${escapeHtml(snap.banner_error)}</span></div>`
+    : "";
+  const {
+    bg,
+    border,
+    boxBorder,
+    text,
+    muted,
+    secondary,
+    pillBg,
+    pillBorder,
+    pairBorder,
+    chipBg,
+    chipBorder,
+    chipText,
+    sendBg,
+    warn,
+    cancelColor
+  } = palette;
+  const tgAttr = palette.tgTheme ? ` data-tg-theme="${palette.tgTheme}"` : "";
   return `<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"/>
+<html lang="zh-CN" data-theme="${theme}" data-platform="${palette.platform}"${tgAttr}><head><meta charset="UTF-8"/>
 <style>
-  html,body{margin:0;width:100%;height:100%;background:#1a2332;overflow:hidden;
-    font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;}
-  .panel{box-sizing:border-box;height:100%;display:flex;flex-direction:column;
-    background:#1a2332;color:#e7ecf3;border:1px solid #2d3a4f;border-radius:12px;
-    box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden;}
-  .head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #2d3a4f;flex-shrink:0;}
-  .title{flex:1;font-weight:600;font-size:13px;}
-  .btn{border:0;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit;}
-  .btn-ghost{background:transparent;color:#8b9bb4;}
-  .btn-primary{background:#1fd18e;color:#062016;font-weight:600;}
-  .btn-secondary{background:#243044;color:#e7ecf3;}
-  .btn:disabled{opacity:.5;cursor:not-allowed;}
-  .body{padding:10px;display:flex;flex-direction:column;gap:8px;min-height:0;flex:1;overflow:auto;}
-  .banner{color:#fca5a5;font-size:12px;}
-  .row{display:flex;align-items:stretch;gap:8px;}
-  .box{flex:1;min-width:0;border:1px solid #2d3a4f;border-radius:10px;background:#121a26;padding:8px;display:flex;flex-direction:column;gap:6px;}
-  .label{display:flex;align-items:center;gap:6px;color:#8b9bb4;font-size:12px;}
-  .pill{border:1px solid #2d3a4f;border-radius:999px;padding:1px 7px;font-size:11px;}
-  textarea{width:100%;min-height:64px;resize:vertical;box-sizing:border-box;border-radius:8px;
-    border:1px solid #2d3a4f;background:#0f1419;color:#e7ecf3;padding:8px;font:inherit;}
-  .err{color:#fca5a5;font-size:12px;}
-  .actions{display:flex;gap:6px;flex-wrap:wrap;}
-  .link{align-self:center;color:#8b9bb4;font-size:16px;flex:0 0 auto;padding:0 2px;}
+  html,body{margin:0;width:100%;height:100%;background:${bg};overflow:hidden;
+    font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
+    color:${text};-webkit-font-smoothing:antialiased;}
+  *{box-sizing:border-box;}
+  .panel{height:100%;display:flex;flex-direction:column;background:${bg};color:${text};
+    border:1px solid ${border};border-radius:12px;overflow:hidden;padding:12px 16px 10px;}
+  .head{display:flex;align-items:center;gap:10px;flex-shrink:0;min-height:28px;}
+  .brand{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+  .brand img{width:17px;height:19px;display:block;transform:scaleX(-1);}
+  .title{font-size:15px;font-weight:510;letter-spacing:-0.6px;white-space:nowrap;}
+  .pair{display:flex;align-items:center;gap:10px;flex-shrink:0;border:1px solid ${pairBorder};
+    border-radius:60px;padding:3px 10px;color:${secondary};font-size:12px;letter-spacing:-0.6px;
+    text-transform:capitalize;white-space:nowrap;}
+  .pair img{width:11px;height:6px;display:block;}
+  .banner{display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0;color:${warn};
+    font-size:12px;letter-spacing:-0.6px;line-height:1.35;}
+  .banner span{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+  .ico-warn{width:16px;height:16px;flex-shrink:0;margin-top:1px;display:block;}
+  .head-spacer{flex:1;min-width:8px;}
+  .btn-icon{border:0;background:transparent;padding:0;cursor:pointer;width:20px;height:20px;flex-shrink:0;
+    display:inline-flex;align-items:center;justify-content:center;}
+  .btn-icon img{width:20px;height:20px;display:block;}
+  .body{flex:1;min-height:0;display:flex;flex-direction:column;margin-top:10px;}
+  .row{display:flex;align-items:stretch;gap:10px;flex:1;min-height:0;}
+  .box{flex:1;min-width:0;border:1px solid ${boxBorder};border-radius:8px;display:flex;flex-direction:column;
+    background:transparent;overflow:hidden;}
+  .box-head{display:flex;align-items:center;gap:10px;padding:8px 12px 6px;flex-shrink:0;}
+  .box-label{color:${muted};font-size:13px;letter-spacing:-0.6px;white-space:nowrap;}
+  .lang-pill{border:1px solid ${pillBorder};background:${pillBg};border-radius:60px;padding:3px 10px;
+    color:${secondary};font-size:12px;letter-spacing:-0.6px;text-transform:capitalize;white-space:nowrap;}
+  .chip{margin-left:auto;border:1px solid ${chipBorder};background:${chipBg};color:${chipText};
+    border-radius:60px;padding:3px 10px;font-size:11px;letter-spacing:-0.6px;cursor:pointer;
+    white-space:nowrap;font:inherit;}
+  .chip:disabled{opacity:.45;cursor:not-allowed;}
+  .box-rule{height:0;border:0;border-top:1px solid ${boxBorder};margin:0;flex-shrink:0;}
+  textarea{flex:1;min-height:36px;width:100%;resize:none;border:0;outline:none;background:transparent;
+    color:${text};padding:8px 12px 10px;font:510 15px/20px inherit;letter-spacing:-0.6px;}
+  textarea:disabled{opacity:.7;}
+  .err{color:${warn};font-size:11px;padding:0 12px 6px;}
+  .swap{align-self:center;flex:0 0 auto;width:28px;height:28px;display:flex;align-items:center;justify-content:center;}
+  .swap img{width:28px;height:28px;display:block;}
+  .foot{display:flex;align-items:center;justify-content:flex-end;gap:14px;flex-shrink:0;padding-top:8px;}
+  .btn-cancel{border:0;background:transparent;color:${cancelColor};font:510 14px/20px inherit;
+    letter-spacing:-0.6px;cursor:pointer;padding:4px 2px;}
+  .btn-send{border:0;background:${sendBg};color:#fff;font:510 14px/20px inherit;letter-spacing:-0.6px;
+    cursor:pointer;padding:4px 20px;border-radius:8px;min-height:28px;}
+  .btn-send:disabled{opacity:.45;cursor:not-allowed;}
 </style></head><body>
-<div class="panel" role="dialog" aria-label="确认发送翻译内容">
+<div class="panel" role="dialog" aria-label="翻译发送">
   <div class="head">
-    <div class="title">确认发送翻译内容</div>
-    <button type="button" class="btn btn-ghost" data-act="cancel">取消</button>
-    <button type="button" class="btn btn-ghost" data-act="dismiss" aria-label="关闭">✕</button>
+    <div class="brand"><img src="${icons.sparkle}" alt=""/><span class="title">翻译发送</span></div>
+    <div class="pair"><span>${escapeHtml(send.lang_label || "—")}</span><img src="${icons.langArrow}" alt=""/><span>${escapeHtml(verify.lang_label || "—")}</span></div>
+    ${banner || '<div class="head-spacer"></div>'}
+    <button type="button" class="btn-icon" data-act="dismiss" aria-label="关闭"><img src="${icons.close}" alt=""/></button>
   </div>
   <div class="body">
-    ${banner}
     <div class="row">
       <div class="box">
-        <div class="label"><span>发送语</span><span class="pill">${escapeHtml(send.lang_label || "—")}</span></div>
+        <div class="box-head">
+          <span class="box-label">发送内容</span>
+          <span class="lang-pill">${escapeHtml(send.lang_label || "—")}</span>
+          <button type="button" class="chip" data-act="to-verify" ${send.loading || send.sending ? "disabled" : ""}>翻译为回译</button>
+        </div>
+        <hr class="box-rule"/>
         <textarea id="ta-send"${send.loading || send.sending ? " disabled" : ""}>${escapeHtml(send.text || "")}</textarea>
         ${send.error ? `<div class="err">${escapeHtml(send.error)}</div>` : ""}
-        <div class="actions">
-          <button type="button" class="btn btn-secondary" data-act="to-verify" ${send.loading || send.sending ? "disabled" : ""}>→ 回译</button>
-          <button type="button" class="btn btn-primary" data-act="send" ${sendDisabled ? "disabled" : ""}>${send.sending ? "发送中…" : "发送"}</button>
-        </div>
       </div>
-      <div class="link">↔</div>
+      <div class="swap" aria-hidden="true"><img src="${icons.swap}" alt=""/></div>
       <div class="box">
-        <div class="label"><span>回译校验</span><span class="pill">${escapeHtml(verify.lang_label || "—")}</span></div>
+        <div class="box-head">
+          <span class="box-label">回译参考</span>
+          <span class="lang-pill">${escapeHtml(verify.lang_label || "—")}</span>
+          <button type="button" class="chip" data-act="to-send" ${verify.loading ? "disabled" : ""}>翻译为发送语</button>
+        </div>
+        <hr class="box-rule"/>
         <textarea id="ta-verify"${verify.loading ? " disabled" : ""}>${escapeHtml(verify.text || "")}</textarea>
         ${verify.error ? `<div class="err">${escapeHtml(verify.error)}</div>` : ""}
-        <div class="actions">
-          <button type="button" class="btn btn-secondary" data-act="to-send" ${verify.loading ? "disabled" : ""}>← 写回发送语</button>
-        </div>
       </div>
     </div>
+  </div>
+  <div class="foot">
+    <button type="button" class="btn-cancel" data-act="cancel">取消</button>
+    <button type="button" class="btn-send" data-act="send" ${sendDisabled ? "disabled" : ""}>${send.sending ? "发送中…" : "发送"}</button>
   </div>
 </div>
 <script>
@@ -243,44 +316,88 @@ function revealAfterLoad(win: BrowserWindow, view: WebContentsView, seq: number)
   }, 200);
 }
 
-function loadPopupHtmlNow(view: WebContentsView, snap: OutboundConfirmOverlaySnap, win: BrowserWindow): void {
-  const seq = ++loadSeq;
-  const html = buildHtml(snap);
-  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-  const onDone = (): void => revealAfterLoad(win, view, seq);
+async function resolveChromeForPopup(): Promise<ConfirmChromePalette> {
   try {
-    view.webContents.once("did-finish-load", onDone);
+    if (resolveHostChrome) {
+      const chrome = await resolveHostChrome();
+      if (chrome && typeof chrome === "object" && chrome.bg && chrome.sendBg) return chrome;
+    }
   } catch {
     /* */
   }
-  void view.webContents.loadURL(url).then(onDone).catch(() => {
-    if (seq === loadSeq) destroyPopup();
+  return resolveConfirmChromePalette({
+    platform: lastPlatform,
+    mode: getPreferredWebTheme()
   });
+}
+
+function loadPopupHtmlNow(
+  view: WebContentsView,
+  snap: OutboundConfirmOverlaySnap,
+  win: BrowserWindow,
+  forcedChrome?: ConfirmChromePalette
+): void {
+  const seq = ++loadSeq;
+  lastSnap = snap;
+  void (async () => {
+    if (popupView !== view || seq !== loadSeq || view.webContents.isDestroyed() || win.isDestroyed()) return;
+    const chrome = forcedChrome || (await resolveChromeForPopup());
+    if (popupView !== view || seq !== loadSeq || view.webContents.isDestroyed() || win.isDestroyed()) return;
+    try {
+      view.setBackgroundColor(confirmPopupChromeBg(chrome));
+    } catch {
+      /* */
+    }
+    const html = buildHtml(snap, chrome);
+    const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    const onDone = (): void => revealAfterLoad(win, view, seq);
+    try {
+      view.webContents.once("did-finish-load", onDone);
+    } catch {
+      /* */
+    }
+    void view.webContents.loadURL(url).then(onDone).catch(() => {
+      if (seq === loadSeq) destroyPopup();
+    });
+  })();
 }
 
 /** 合并短时间内多次 sync（译发链 placeholder→译文→回译），避免首帧 reveal 被后续 load 取消。 */
 function scheduleLoadPopupHtml(
   view: WebContentsView,
   snap: OutboundConfirmOverlaySnap,
-  win: BrowserWindow
+  win: BrowserWindow,
+  forcedChrome?: ConfirmChromePalette
 ): void {
   pendingLoadSnap = snap;
+  lastSnap = snap;
   if (pendingLoadTimer) clearTimeout(pendingLoadTimer);
   pendingLoadTimer = setTimeout(() => {
     pendingLoadTimer = null;
     const latest = pendingLoadSnap;
     pendingLoadSnap = null;
     if (!latest || popupView !== view || view.webContents.isDestroyed() || win.isDestroyed()) return;
-    loadPopupHtmlNow(view, latest, win);
+    loadPopupHtmlNow(view, latest, win, forcedChrome);
   }, LOAD_DEBOUNCE_MS);
+}
+
+/** 主题切换后若确认框仍开着，按宿主 IM 实测主题重绘（不强制用外壳 light/dark）。 */
+export function refreshOutboundConfirmForTheme(_theme?: HxWebTheme): void {
+  if (!popupView || popupView.webContents.isDestroyed() || !lastSnap) return;
+  const win = getMainWindow?.() ?? null;
+  if (!win || win.isDestroyed()) return;
+  scheduleLoadPopupHtml(popupView, lastSnap, win);
 }
 
 export function openOutboundConfirmPopup(input: {
   bounds: Bounds;
   snap: OutboundConfirmOverlaySnap;
+  platform?: ConfirmPlatform;
 }): { ok: boolean; error?: string; reused?: boolean; bounds?: Bounds } {
   const win = getMainWindow?.() ?? null;
   if (!win || win.isDestroyed()) return { ok: false, error: "no_window" };
+
+  if (input.platform) lastPlatform = normalizePlatform(input.platform);
 
   lastBounds = clampBoundsToWindow(win, {
     x: Math.round(input.bounds.x),
@@ -291,6 +408,11 @@ export function openOutboundConfirmPopup(input: {
 
   // 已有浮层：只更新，禁止 destroy 重建（Windows 首次绘制竞态根因）
   if (popupView && !popupView.webContents.isDestroyed()) {
+    try {
+      popupView.setBackgroundColor(confirmPopupChromeBg());
+    } catch {
+      /* */
+    }
     try {
       popupView.setBounds(lastBounds);
     } catch {
@@ -319,7 +441,7 @@ export function openOutboundConfirmPopup(input: {
   popupView = view;
   openedAtMs = Date.now();
   try {
-    view.setBackgroundColor("#1a2332");
+    view.setBackgroundColor(confirmPopupChromeBg());
   } catch {
     /* */
   }
@@ -345,11 +467,14 @@ export function openOutboundConfirmPopup(input: {
 export function updateOutboundConfirmPopup(input: {
   bounds?: Bounds;
   snap: OutboundConfirmOverlaySnap;
+  platform?: ConfirmPlatform;
 }): { ok: boolean; error?: string; reused?: boolean; bounds?: Bounds } {
+  if (input.platform) lastPlatform = normalizePlatform(input.platform);
   if (!popupView || popupView.webContents.isDestroyed()) {
     return openOutboundConfirmPopup({
       bounds: input.bounds || lastBounds,
-      snap: input.snap
+      snap: input.snap,
+      platform: lastPlatform
     });
   }
   const win = getMainWindow?.() ?? null;
@@ -391,10 +516,28 @@ export function relayoutOutboundConfirmPopup(): void {
   }
 }
 
+export function getOutboundConfirmPlatform(): ConfirmPlatform {
+  return lastPlatform;
+}
+
 export function initOutboundConfirmPopup(opts: {
   getMainWindow: () => BrowserWindow | null;
+  resolveHostChrome?: () => Promise<ConfirmChromePalette | null>;
+  /** @deprecated use resolveHostChrome */
+  resolveHostTheme?: () => Promise<HxWebTheme>;
 }): void {
   getMainWindow = opts.getMainWindow;
+  if (opts.resolveHostChrome) {
+    resolveHostChrome = opts.resolveHostChrome;
+  } else if (opts.resolveHostTheme) {
+    const legacy = opts.resolveHostTheme;
+    resolveHostChrome = async () => {
+      const mode = await legacy();
+      return resolveConfirmChromePalette({ platform: lastPlatform, mode });
+    };
+  } else {
+    resolveHostChrome = null;
+  }
   if (ipcWired) return;
   ipcWired = true;
 
@@ -412,7 +555,8 @@ export function initOutboundConfirmPopup(opts: {
       snap: snap || {
         send: { text: "", lang_label: "—", loading: true, error: null },
         verify: { text: "", lang_label: "—", loading: true, error: null }
-      }
+      },
+      platform: normalizePlatform(p.platform)
     });
     return result;
   });
@@ -429,7 +573,8 @@ export function initOutboundConfirmPopup(opts: {
             height: typeof b.height === "number" ? b.height : lastBounds.height
           }
         : undefined,
-      snap: p.snap as OutboundConfirmOverlaySnap
+      snap: p.snap as OutboundConfirmOverlaySnap,
+      platform: p.platform != null ? normalizePlatform(p.platform) : undefined
     });
   });
 

@@ -166,7 +166,11 @@ export function TranslateConfirmModal({
     // 测量较慢时可能已有更新的 sync；丢弃过期结果，避免乱序 open
     if (my !== syncOverlayGenRef.current) return;
     // 统一走 open：主进程若已有浮层会 reuse，避免 open/update 竞态 destroy
-    const opened = await window.hx?.ui?.openOutboundConfirm?.({ bounds, snap: payload });
+    const opened = await window.hx?.ui?.openOutboundConfirm?.({
+      bounds,
+      snap: payload,
+      platform: platform === "telegram" ? "telegram" : "whatsapp"
+    });
     if (my !== syncOverlayGenRef.current) return;
     overlayReadyRef.current = !(opened && (opened as { ok?: boolean }).ok === false);
   }
@@ -487,6 +491,21 @@ export function TranslateConfirmModal({
       void window.hx?.ui?.closeOutboundConfirm?.();
     };
   }, [open, platform]);
+
+  // 点击 HX 壳层「IM 列」外（侧栏 / 顶栏 / 工具栏等）关闭译发确认
+  useEffect(() => {
+    if (!open) return;
+    const onPtr = (e: PointerEvent) => {
+      if (sendingRef.current) return;
+      const root = anchorRef?.current;
+      const t = e.target;
+      if (!(t instanceof Node)) return;
+      if (root && root.contains(t)) return;
+      onCancel();
+    };
+    document.addEventListener("pointerdown", onPtr, true);
+    return () => document.removeEventListener("pointerdown", onPtr, true);
+  }, [open, anchorRef, onCancel]);
 
   useEffect(() => {
     if (!open) return;

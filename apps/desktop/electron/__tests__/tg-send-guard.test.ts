@@ -61,4 +61,22 @@ describe("tg-send-guard group creation safety", () => {
     expect(src).toContain("var isOutboundSendEnterKey=");
     expect(src).toContain("\\u3400-\\u9fff");
   });
+
+  it("dismisses outbound confirm on left chat list (#column-left), not full-page overlay", () => {
+    expect(src).toContain("installTgOutboundConfirmDismissCatcher");
+    expect(src).toContain('mode: "column_left"');
+    expect(src).toContain("#column-left");
+    expect(src).toContain("__hxTgOcDismissPtr");
+    const dismissStart = src.indexOf("export function installTgOutboundConfirmDismissCatcher");
+    const dismissEnd = src.indexOf("export function removeTgOutboundConfirmDismissCatcher");
+    const dismissFn = src.slice(dismissStart, dismissEnd > dismissStart ? dismissEnd : dismissStart + 1200);
+    expect(dismissFn).toContain("document.addEventListener");
+    expect(dismissFn).not.toContain("document.createElement(\"div\")");
+  });
+
+  it("watches TG theme class/accent to refresh outbound confirm chrome", () => {
+    expect(src).toContain("installTgOutboundConfirmThemeWatch");
+    expect(src).toContain("refreshOutboundConfirmTheme");
+    expect(src).toContain("__hxTgOcThemeSig");
+  });
 });

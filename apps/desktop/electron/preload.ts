@@ -401,10 +401,12 @@ const ui = {
   openOutboundConfirm: (input: {
     bounds: { x: number; y: number; width: number; height: number };
     snap: unknown;
+    platform?: "whatsapp" | "telegram";
   }) => ipcRenderer.invoke("hx:outbound-confirm:open", input),
   updateOutboundConfirm: (input: {
     bounds?: { x: number; y: number; width: number; height: number };
     snap: unknown;
+    platform?: "whatsapp" | "telegram";
   }) => ipcRenderer.invoke("hx:outbound-confirm:update", input),
   closeOutboundConfirm: () => ipcRenderer.invoke("hx:outbound-confirm:close"),
   onOutboundConfirmAction: (cb: (p: { type: string; text?: string }) => void) => {

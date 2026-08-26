@@ -1683,6 +1683,7 @@ function hxConfirmBridge(): {
   dismissOutboundTranslatePreview?: () => void;
   outboundConfirmAction?: (p: { type: string; text?: string }) => void;
   outboundComposeChanged?: (p: { text: string }) => void;
+  refreshOutboundConfirmTheme?: () => void;
 } {
   const w = window as unknown as {
     hxWaBridge?: Record<string, unknown>;
@@ -1692,7 +1693,77 @@ function hxConfirmBridge(): {
     dismissOutboundTranslatePreview?: () => void;
     outboundConfirmAction?: (p: { type: string; text?: string }) => void;
     outboundComposeChanged?: (p: { text: string }) => void;
+    refreshOutboundConfirmTheme?: () => void;
   };
+}
+
+function installOutboundConfirmThemeWatch(): void {
+  try {
+    removeOutboundConfirmThemeWatch();
+    const w = window as unknown as {
+      __hxWaOcThemeMo?: MutationObserver | null;
+      __hxWaOcThemeTimer?: ReturnType<typeof setInterval> | null;
+      __hxWaOcThemeSig?: string;
+    };
+    const tick = () => {
+      try {
+        const body = document.body;
+        const bodyDark = !!(body && body.classList.contains("dark"));
+        const compose =
+          document.querySelector('[data-testid="conversation-compose-box-input"]') ||
+          document.querySelector("footer") ||
+          document.querySelector("#main footer");
+        let bg = "";
+        try {
+          if (compose) bg = String(getComputedStyle(compose as Element).backgroundColor || "");
+        } catch {
+          /* */
+        }
+        const sig = (bodyDark ? "d" : "l") + "|" + bg;
+        if (w.__hxWaOcThemeSig && w.__hxWaOcThemeSig !== sig) {
+          hxConfirmBridge().refreshOutboundConfirmTheme?.();
+        }
+        w.__hxWaOcThemeSig = sig;
+      } catch {
+        /* */
+      }
+    };
+    if (typeof MutationObserver === "function" && document.body) {
+      const mo = new MutationObserver(() => tick());
+      mo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+      w.__hxWaOcThemeMo = mo;
+    }
+    w.__hxWaOcThemeTimer = setInterval(tick, 900);
+    tick();
+  } catch {
+    /* */
+  }
+}
+
+function removeOutboundConfirmThemeWatch(): void {
+  try {
+    const w = window as unknown as {
+      __hxWaOcThemeMo?: MutationObserver | null;
+      __hxWaOcThemeTimer?: ReturnType<typeof setInterval> | null;
+      __hxWaOcThemeSig?: string;
+    };
+    if (w.__hxWaOcThemeMo) {
+      try {
+        w.__hxWaOcThemeMo.disconnect();
+      } catch {
+        /* */
+      }
+      w.__hxWaOcThemeMo = null;
+    }
+    if (w.__hxWaOcThemeTimer) {
+      clearInterval(w.__hxWaOcThemeTimer);
+      w.__hxWaOcThemeTimer = null;
+    }
+    w.__hxWaOcThemeSig = undefined;
+  } catch {
+    /* */
+  }
 }
 
 function measureComposeBottomInset(): number {
@@ -2017,10 +2088,11 @@ export function unmountOutboundConfirmOverlay(): Record<string, unknown> {
   }
 }
 
-/** 译发确认会话：透明点按层（浮层 UI 由独立 WebContentsView 负责）。不监听原生输入改写确认框。 */
+/** 译发确认会话：列表外点关闭 + 主题变更重绘。不监听原生输入改写确认框。 */
 export function installOutboundConfirmSession(): Record<string, unknown> {
   try {
     installOutboundConfirmDismissCatcher(0);
+    installOutboundConfirmThemeWatch();
     removeOutboundComposeWatch();
     return { ok: true };
   } catch (e) {
@@ -2032,6 +2104,7 @@ export function uninstallOutboundConfirmSession(): Record<string, unknown> {
   try {
     removeOutboundComposeWatch();
     removeOutboundConfirmDismissCatcher();
+    removeOutboundConfirmThemeWatch();
     unmountOutboundConfirmOverlay();
     return { ok: true };
   } catch (e) {
@@ -2039,34 +2112,31 @@ export function uninstallOutboundConfirmSession(): Record<string, unknown> {
   }
 }
 
-/** @deprecated 保留给旧调用；新路径走 mountOutboundConfirmOverlay */
+/** @deprecated 保留给旧调用；新路径：点 #main 会话区外（如 #pane-side 列表）关闭译发确认。 */
 export function installOutboundConfirmDismissCatcher(bottomReservePx = 0): Record<string, unknown> {
   try {
     removeOutboundConfirmDismissCatcher();
-    const el = document.createElement("div");
-    el.id = OUTBOUND_CONFIRM_DISMISS_ID;
-    el.setAttribute("data-hx-ui", "1");
-    el.setAttribute("aria-hidden", "true");
-    const bottom = Math.max(0, Math.round(Number(bottomReservePx) || 0));
-    el.style.cssText =
-      "position:fixed;left:0;right:0;top:0;bottom:" +
-      bottom +
-      "px;z-index:2147483000;background:transparent;cursor:default;";
+    void bottomReservePx;
+    const w = window as unknown as {
+      __hxOcDismissPtr?: ((e: Event) => void) | null;
+    };
     const onDown = (e: Event) => {
       try {
-        e.preventDefault();
-        e.stopPropagation();
-        (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.();
+        const target = e.target as Node | null;
+        if (!target) return;
+        const main = document.getElementById("main");
+        if (main && main.contains(target)) return;
+        const footer = document.querySelector("footer");
+        if (footer && footer.contains(target)) return;
       } catch {
         /* */
       }
       hxConfirmBridge().dismissOutboundTranslatePreview?.();
     };
-    el.addEventListener("pointerdown", onDown, true);
-    el.addEventListener("mousedown", onDown, true);
-    el.addEventListener("click", onDown, true);
-    document.documentElement.appendChild(el);
-    return { ok: true, bottom_reserve_px: bottom };
+    w.__hxOcDismissPtr = onDown;
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("mousedown", onDown, true);
+    return { ok: true, mode: "outside_main" };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -2074,6 +2144,15 @@ export function installOutboundConfirmDismissCatcher(bottomReservePx = 0): Recor
 
 export function removeOutboundConfirmDismissCatcher(): Record<string, unknown> {
   try {
+    const w = window as unknown as {
+      __hxOcDismissPtr?: ((e: Event) => void) | null;
+    };
+    const fn = w.__hxOcDismissPtr;
+    if (fn) {
+      document.removeEventListener("pointerdown", fn, true);
+      document.removeEventListener("mousedown", fn, true);
+      w.__hxOcDismissPtr = null;
+    }
     const el = document.getElementById(OUTBOUND_CONFIRM_DISMISS_ID);
     if (el && el.parentNode) el.parentNode.removeChild(el);
     return { ok: true };
@@ -2099,6 +2178,29 @@ function removeOutboundTranslateButton(): void {
 
 function hxOutboundUiDark(): boolean {
   try {
+    const compose =
+      document.querySelector('[data-testid="conversation-compose-box-input"]') ||
+      document.querySelector("footer") ||
+      document.querySelector("#main footer");
+    if (compose) {
+      const c = getComputedStyle(compose as Element).backgroundColor;
+      const m = String(c || "").match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (m) {
+        const L = 0.2126 * (+m[1] / 255) + 0.7152 * (+m[2] / 255) + 0.0722 * (+m[3] / 255);
+        if (L >= 0.55) return false;
+        if (L <= 0.35) return true;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    // WA 原生主题以 body.dark 为准（html/data-theme 可能被 HX 残留）
+    if (document.body) return document.body.classList.contains("dark");
+  } catch {
+    /* ignore */
+  }
+  try {
     const t = localStorage.getItem("hx_ui_theme");
     if (t === "light") return false;
     if (t === "dark") return true;
@@ -2106,7 +2208,7 @@ function hxOutboundUiDark(): boolean {
     /* ignore */
   }
   try {
-    return document.body?.classList?.contains("dark") || document.documentElement?.classList?.contains("dark") || false;
+    return document.documentElement?.classList?.contains("dark") || false;
   } catch {
     return true;
   }
@@ -3673,6 +3775,8 @@ function buildSendGuardDefs(): string {
     "var naturalizeOutboundChatTranslation=" + naturalizeOutboundChatTranslation.toString() + ";",
     "var outboundReadyHashMatches=" + outboundReadyHashMatches.toString() + ";",
     "var hxConfirmBridge=" + hxConfirmBridge.toString() + ";",
+    "var installOutboundConfirmThemeWatch=" + installOutboundConfirmThemeWatch.toString() + ";",
+    "var removeOutboundConfirmThemeWatch=" + removeOutboundConfirmThemeWatch.toString() + ";",
     "var measureComposeBottomInset=" + measureComposeBottomInset.toString() + ";",
     "var ensureOutboundConfirmStyle=" + ensureOutboundConfirmStyle.toString() + ";",
     "var wireOutboundConfirmPanel=" + wireOutboundConfirmPanel.toString() + ";",

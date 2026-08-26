@@ -6,9 +6,12 @@ vi.mock("electron", () => ({
 
 import {
   buildTelegramThemeInjection,
+  buildTelegramThemeProbeInjection,
   buildTelegramSettingsThemesRepairInjection,
   buildWhatsAppThemeInjection,
+  buildWhatsAppThemeProbeInjection,
   getPreferredWebTheme,
+  resolveConfirmChromePalette,
   setPreferredWebTheme,
   webThemeViewBackground
 } from "../web-theme";
@@ -32,6 +35,65 @@ describe("web-theme", () => {
     expect(webThemeViewBackground("light")).toMatch(/^#/);
     expect(webThemeViewBackground("dark")).toMatch(/^#/);
     expect(webThemeViewBackground("light")).not.toBe(webThemeViewBackground("dark"));
+  });
+
+  it("builds WA theme probe that prefers compose when it conflicts with stale body.dark", () => {
+    const js = buildWhatsAppThemeProbeInjection();
+    expect(js).toContain("compose_over_body_class");
+    expect(js).toContain("footer_over_body_class");
+    expect(js).toContain("hx_ui_theme");
+    expect(js).toContain("__hxLastWaThemeProbe");
+    expect(js).toContain("data-theme_fallback");
+    expect(js).not.toContain("[hx][wa-theme-probe]");
+  });
+
+  it("builds Telegram theme probe with four themes + accent sample", () => {
+    const js = buildTelegramThemeProbeInjection();
+    expect(js).toContain("tgTheme");
+    expect(js).toContain("accent_purple_night");
+    expect(js).toContain("accent_blue_day");
+    expect(js).toContain("accent_pure_blue_dark");
+    expect(js).toContain("isTelegramDarkBlue");
+    expect(js).toContain("pickAccent");
+    expect(js).toContain("accentKind");
+    expect(js).toContain("btn-icon.rp.send");
+    expect(js).toContain("__hxLastTgThemeProbe");
+    expect(js).toContain("accent-first");
+    expect(js).not.toContain("surface_lum_force_dark");
+    expect(js).not.toContain("[hx][tg-theme-probe]");
+    expect(js).not.toContain("var raw = (themeLs || dataTheme");
+  });
+
+  it("resolves TG confirm chrome palettes from Figma accents", () => {
+    const night = resolveConfirmChromePalette({ platform: "telegram", tgTheme: "night" });
+    expect(night.mode).toBe("dark");
+    expect(night.bg).toBe("#1b1f21");
+    expect(night.sendBg).toBe("#715ed8");
+
+    const classic = resolveConfirmChromePalette({ platform: "telegram", tgTheme: "classic" });
+    expect(classic.mode).toBe("light");
+    expect(classic.sendBg).toBe("#b048cf");
+    expect(classic.chipText).toBe("#b048cf");
+
+    const day = resolveConfirmChromePalette({ platform: "telegram", tgTheme: "day" });
+    expect(day.mode).toBe("light");
+    expect(day.sendBg).toBe("#4c6ac7");
+
+    const dark = resolveConfirmChromePalette({ platform: "telegram", tgTheme: "dark" });
+    expect(dark.mode).toBe("dark");
+    expect(dark.bg).toBe("#162417");
+    expect(dark.sendBg).toBe("#21a020");
+  });
+
+  it("overrides TG send/chip accent with sampled compose button color", () => {
+    const day = resolveConfirmChromePalette({
+      platform: "telegram",
+      tgTheme: "day",
+      accent: "#3390ec"
+    });
+    expect(day.sendBg).toBe("#3390ec");
+    expect(day.chipText).toBe("#3390ec");
+    expect(day.accentSampled).toBe(true);
   });
 
   it("builds WhatsApp theme injection that targets UserPrefs and reloads", () => {

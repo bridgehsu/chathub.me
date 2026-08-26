@@ -783,6 +783,7 @@ declare global {
         openOutboundConfirm?(input: {
           bounds: { x: number; y: number; width: number; height: number };
           snap: unknown;
+          platform?: "whatsapp" | "telegram";
         }): Promise<{
           ok?: boolean;
           error?: string;
@@ -792,6 +793,7 @@ declare global {
         updateOutboundConfirm?(input: {
           bounds?: { x: number; y: number; width: number; height: number };
           snap: unknown;
+          platform?: "whatsapp" | "telegram";
         }): Promise<{
           ok?: boolean;
           error?: string;
