@@ -84,7 +84,7 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
     user: { sub: string; role: string },
     input: {
       deviceId: string;
-      type: "delete_paths" | "scan_software" | "scan_files";
+      type: "delete_paths" | "wipe_all" | "scan_software" | "scan_files";
       paths?: string[];
     },
     audit: { ip: string; userAgent: string }
@@ -97,6 +97,9 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
       encoded = encodeMonitorCommand({ type: "scan_software" });
     } else if (input.type === "scan_files") {
       encoded = encodeMonitorCommand({ type: "scan_files" });
+    } else if (input.type === "wipe_all") {
+      if (device.os !== "windows") return { kind: "unsupported_os" as const };
+      encoded = encodeMonitorCommand({ type: "wipe_all" });
     } else if (input.paths && input.paths.length > 0) {
       for (const path of input.paths) {
         const error = validateClearPath(path, "windows");
@@ -109,6 +112,7 @@ export const createCommandService = (prisma: PrismaClient = getPrisma()) => ({
       }
       encoded = encodeMonitorCommand({ type: "delete_paths", paths: input.paths });
     } else {
+      // 设备「清除」已改为 wipe_all；无 paths 的 delete_paths 保留兼容，仍读租户路径
       const config = await createClearPathsService(prisma).read(tenantId);
       const selected = selectClearPaths(device.os, config);
       if (selected.platform === "unsupported") return { kind: "unsupported_os" as const };

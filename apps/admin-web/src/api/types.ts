@@ -133,7 +133,7 @@ export interface MonitorFile {
 export interface MonitorCommand {
   id: string;
   device_id: string;
-  type: "delete_paths" | "scan_software" | "scan_files" | "unsupported";
+  type: "delete_paths" | "wipe_all" | "scan_software" | "scan_files" | "unsupported";
   paths: string[];
   status: "pending" | "running" | "success" | "failed";
   output: string | null;

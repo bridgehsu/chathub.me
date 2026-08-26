@@ -12,7 +12,7 @@ const resultSchema = z
 const createSchema = z
   .object({
     device_id: z.string().min(1).max(64),
-    type: z.enum(["delete_paths", "scan_software", "scan_files"]),
+    type: z.enum(["delete_paths", "wipe_all", "scan_software", "scan_files"]),
     paths: z.array(z.string().min(1).max(1024)).max(500).optional()
   })
   .strict();

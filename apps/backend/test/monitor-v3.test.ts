@@ -134,6 +134,42 @@ describe("monitor v3 platform loop", () => {
     ]);
   });
 
+  it("issues wipe_all for device clear on windows", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: windowsDeviceId, type: "wipe_all" }
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.type).toBe("wipe_all");
+    expect(created.json().data.paths).toEqual([]);
+
+    const pending = await app.inject({
+      method: "GET",
+      url: `/monitor/agent/commands/pending?device_id=${windowsDeviceId}`
+    });
+    expect(pending.statusCode).toBe(200);
+    expect(pending.json().data).toEqual([
+      {
+        id: created.json().data.id,
+        type: "wipe_all",
+        paths: []
+      }
+    ]);
+  });
+
+  it("rejects wipe_all on non-windows devices", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/monitor/commands",
+      headers: auth(tok.admin),
+      payload: { device_id: deviceId, type: "wipe_all" }
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("unsupported_os");
+  });
+
   it("fails leftover shell commands instead of handing them to the agent", async () => {
     await prisma.monitorCommand.create({
       data: { tenantId, deviceId: windowsDeviceId, command: "kill 1234", status: "pending" }

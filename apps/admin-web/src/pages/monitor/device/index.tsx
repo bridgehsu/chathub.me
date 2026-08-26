@@ -220,11 +220,9 @@ export function TerminalMonitorPage() {
     } catch (err) {
       const reason = err instanceof ApiError ? err.reasonCode : undefined;
       const message =
-        reason === "clear_paths_empty"
-          ? "请先配置该系统对应的清理路径。"
-          : reason === "unsupported_os"
-            ? "当前终端系统不支持清除。"
-            : "清除下发失败，请稍后重试。";
+        reason === "unsupported_os"
+          ? "当前终端系统不支持清除。"
+          : "清除下发失败，请稍后重试。";
       setToast({ tone: "danger", message });
     } finally {
       setClearingDevice(null);
@@ -449,7 +447,8 @@ export function TerminalMonitorPage() {
         >
           <div className="hx-stack">
             <div>
-              确认按租户配置清除终端「{clearingDevice?.name}」上的约定目录？此操作不可恢复。
+              确认清除终端「{clearingDevice?.name}」上的非系统数据？将保留 Windows
+              系统核心与监控 Agent，此操作不可恢复。
             </div>
             <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
               <Button variant="secondary" onClick={() => setClearingDevice(null)}>
