@@ -10,7 +10,8 @@ export const waitFrame = () => new Promise<void>((resolve) => requestAnimationFr
 export const applyArchiveStartResult = (
   result: ArchiveTraceStartResult | null | undefined,
   setArchiveTrace: (s: ArchiveTraceStatus) => void,
-  setArchiveHint: (h: ArchiveTraceHint | null) => void
+  setArchiveHint: (h: ArchiveTraceHint | null) => void,
+  opts?: { quiet?: boolean }
 ): void => {
   const next = result?.status;
   if (next) setArchiveTrace(next);
@@ -20,6 +21,19 @@ export const applyArchiveStartResult = (
   const missing = Array.isArray(result?.missing) ? result.missing : [];
   if (next?.enabled && next?.installed) {
     setArchiveHint(null);
+    return;
+  }
+  if (opts?.quiet) {
+    if (err === "invalid_archive_trace_config" || missing.length > 0) {
+      setArchiveHint({
+        message: `启动失败：配置不完整${missing.length ? `（缺 ${missing.join(", ")}）` : ""}，请重新登录后再试`
+      });
+      return;
+    }
+    if (err) {
+      setArchiveHint({ message: `启动失败：${err}` });
+      return;
+    }
     return;
   }
   if (err === "invalid_archive_trace_config" || missing.length > 0) {

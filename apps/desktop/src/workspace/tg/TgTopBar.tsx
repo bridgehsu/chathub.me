@@ -2,6 +2,7 @@ import { Button, Badge } from "@hx/ui";
 import { isDevOpen, isDevToolsOpen } from "../../config/desktopUiConfig";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
 import { STATE_LABEL, STATE_TONE } from "./helpers";
+import { useDebouncedStatusState } from "./useDebouncedStatusState";
 
 export interface TgTopBarProps {
   status: TgStatus;
@@ -31,9 +32,11 @@ export const TgTopBar = ({
   onViewProtocol,
   onExportBundle,
   onOpenDevTools
-}: TgTopBarProps) => (
+}: TgTopBarProps) => {
+  const displayState = useDebouncedStatusState(status.state);
+  return (
   <div className="hx-wa__bar">
-    <Badge tone={STATE_TONE[status.state] || "neutral"}>{STATE_LABEL[status.state] || status.state}</Badge>
+    <Badge tone={STATE_TONE[displayState] || "neutral"}>{STATE_LABEL[displayState] || displayState}</Badge>
     <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
       归档 {archiveTrace?.enabled ? "开" : "关"}
     </Badge>
@@ -71,4 +74,5 @@ export const TgTopBar = ({
       重新加载
     </Button>
   </div>
-);
+  );
+};

@@ -1494,7 +1494,7 @@ async function createTelegramView(
   }
 }
 
-export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: boolean; error?: string }> {
+export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: boolean; error?: string; reused?: boolean }> {
   if (!isTelegramEnabled()) return { ok: false, error: "telegram_disabled" };
   const env = normalizeTelegramEnvironmentPayload(payload);
   if (!env) return { ok: false, error: "invalid_environment" };
@@ -1511,14 +1511,18 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
     entry = null;
   }
   const nextDigest = fingerprintConfigDigest(env.fingerprint);
+  let reused = false;
   if (entry && entry.fingerprintDigest !== nextDigest) {
     // open 路径：本机已有 TG auth_key 时默认保留；故意改指纹走重建 API。
     if (partitionTelegramLocalAuthReady(env.partition)) {
       entry.accountEnvId = env.accountEnvId;
+      reused = true;
     } else {
       destroyTelegramViewsForImport({ environmentHash: env.environmentHash });
       entry = null;
     }
+  } else if (entry) {
+    reused = true;
   }
   if (!entry) {
     entry = await createTelegramView(
@@ -1528,6 +1532,7 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
       env.fingerprint,
       env.proxy
     );
+    reused = false;
   }
   if (!entry) return { ok: false, error: "create_failed" };
 
@@ -1573,7 +1578,7 @@ export async function openTelegramEnvironment(payload: unknown): Promise<{ ok: b
     // 视图创建后立刻又销毁：明确 crashed，让渲染层走自动重建
     sendTgStatus("crashed");
   }
-  return { ok: true };
+  return { ok: true, reused };
 }
 
 /** 将 TG bounds 钳到主窗口内容区，防止外壳滚动时 region 矩形伸出窗体裁掉底栏。 */

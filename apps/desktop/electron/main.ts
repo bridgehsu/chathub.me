@@ -5234,6 +5234,7 @@ function registerIpc(): void {
     const result = await openTelegramEnvironment(payload);
     return {
       opened: result.ok,
+      reused: result.reused === true,
       error: result.error,
       platform: "telegram" as const
     };

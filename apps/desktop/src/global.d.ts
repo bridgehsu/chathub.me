@@ -566,6 +566,7 @@ declare global {
   interface HxTgBridge {
     openEnvironment(env: HxWaEnvironment): Promise<{
       opened: boolean;
+      reused?: boolean;
       error?: string;
       platform?: string;
     }>;
