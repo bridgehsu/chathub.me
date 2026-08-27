@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Tabs, Button, Select } from "@hx/ui";
 import type { Group } from "@hx/shared-types";
 import { FingerprintTab, createFingerprintConfig, type FingerprintConfig } from "./tabs/FingerprintTab";
@@ -21,8 +21,8 @@ export interface SessionConfigModalProps {
   initialFingerprint?: FingerprintConfig | null;
   initialProxy?: ProxyConfig | null;
   initialProtocol?: ProtocolConfig | null;
-  onLaunch: (payload: SessionLaunchPayload) => void;
-  onSaveEdit?: (payload: SessionLaunchPayload) => void;
+  onLaunch: (payload: SessionLaunchPayload) => void | Promise<void>;
+  onSaveEdit?: (payload: SessionLaunchPayload) => void | Promise<void>;
   onTestProxy?: (proxy: ProxyConfig) => Promise<{ ok: boolean; ms?: number; error?: string }>;
   /** 新建：从本地环境包恢复（对齐 example「从环境包恢复」） */
   onRestoreFromBundle?: (groupId?: string) => void | Promise<void>;
@@ -30,6 +30,9 @@ export interface SessionConfigModalProps {
   /** 打开时默认选中的 Tab（fingerprint / proxy / protocol） */
   initialTab?: "fingerprint" | "proxy" | "protocol";
 }
+
+/** 防抖间隔：连点「直接启动 / 保存」时忽略后续点击。 */
+const LAUNCH_DEBOUNCE_MS = 800;
 
 function defaultGroupId(groups: Group[]): string {
   return groups.find((g) => g.isDefault)?.id || groups[0]?.id || "";
@@ -56,6 +59,9 @@ export function SessionConfigModal({
   const [protocol, setProtocol] = useState<ProtocolConfig>(createProtocolConfig);
   const [groupId, setGroupId] = useState("");
   const [protocolError, setProtocolError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const lastSubmitAtRef = useRef(0);
   const isEdit = mode === "edit";
 
   const groupOptions = useMemo(
@@ -64,13 +70,21 @@ export function SessionConfigModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      submittingRef.current = false;
+      setSubmitting(false);
+      lastSubmitAtRef.current = 0;
+      return;
+    }
     setTab(initialTab === "proxy" || initialTab === "protocol" ? initialTab : "fingerprint");
     setFingerprint(isEdit && initialFingerprint ? initialFingerprint : createFingerprintConfig());
     setProxy(isEdit && initialProxy ? initialProxy : createProxyConfig());
     setProtocol(isEdit && initialProtocol ? initialProtocol : createProtocolConfig());
     setProtocolError(null);
     setGroupId(defaultGroupId(groups));
+    submittingRef.current = false;
+    setSubmitting(false);
+    lastSubmitAtRef.current = 0;
   }, [open, isEdit, initialFingerprint, initialProxy, initialProtocol, groups, initialTab]);
 
   const payload = (): SessionLaunchPayload => ({
@@ -80,28 +94,47 @@ export function SessionConfigModal({
     groupId: groupId || defaultGroupId(groups) || undefined
   });
 
+  const beginSubmit = (): boolean => {
+    const now = Date.now();
+    if (submittingRef.current) return false;
+    if (now - lastSubmitAtRef.current < LAUNCH_DEBOUNCE_MS) return false;
+    submittingRef.current = true;
+    lastSubmitAtRef.current = now;
+    setSubmitting(true);
+    return true;
+  };
+
+  const endSubmit = () => {
+    submittingRef.current = false;
+    setSubmitting(false);
+  };
+
   const validateAndLaunch = () => {
+    if (!beginSubmit()) return;
     if (protocol.enabled) {
       if (!isValidProtocolCode(protocol.protocol_code)) {
         setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
         setTab("protocol");
+        endSubmit();
         return;
       }
     }
     setProtocolError(null);
-    onLaunch(payload());
+    void Promise.resolve(onLaunch(payload())).finally(endSubmit);
   };
 
   const validateAndSaveEdit = () => {
+    if (!beginSubmit()) return;
     if (protocol.enabled) {
       if (!isValidProtocolCode(protocol.protocol_code)) {
         setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
         setTab("protocol");
+        endSubmit();
         return;
       }
     }
     setProtocolError(null);
-    onSaveEdit?.(payload());
+    void Promise.resolve(onSaveEdit?.(payload())).finally(endSubmit);
   };
 
   return (
@@ -113,6 +146,7 @@ export function SessionConfigModal({
         <>
           <Button
             variant="secondary"
+            disabled={submitting || restoreBusy}
             onClick={() => {
               setFingerprint(createFingerprintConfig());
               setProxy(createProxyConfig());
@@ -122,16 +156,16 @@ export function SessionConfigModal({
           >
             生成新指纹
           </Button>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={submitting} onClick={onClose}>
             取消
           </Button>
           {isEdit ? (
-            <Button variant="primary" onClick={validateAndSaveEdit}>
-              保存并重建环境
+            <Button variant="primary" disabled={submitting} loading={submitting} onClick={validateAndSaveEdit}>
+              {submitting ? "保存中…" : "保存并重建环境"}
             </Button>
           ) : (
-            <Button variant="primary" onClick={validateAndLaunch}>
-              直接启动
+            <Button variant="primary" disabled={submitting || restoreBusy} loading={submitting} onClick={validateAndLaunch}>
+              {submitting ? "启动中…" : "直接启动"}
             </Button>
           )}
         </>
