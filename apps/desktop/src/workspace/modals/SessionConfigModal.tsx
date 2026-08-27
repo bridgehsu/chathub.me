@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Tabs, Button, Select } from "@hx/ui";
 import type { Group } from "@hx/shared-types";
 import { FingerprintTab, createFingerprintConfig, type FingerprintConfig } from "./tabs/FingerprintTab";
-import { ProxyTab, createProxyConfig, type ProxyConfig } from "./tabs/ProxyTab";
+import { ProxyTab, createProxyConfig, validateProxyConfig, type ProxyConfig } from "./tabs/ProxyTab";
 import { ProtocolLoginTab, createProtocolConfig, isValidProtocolCode, type ProtocolConfig } from "./tabs/ProtocolLoginTab";
 
 export type SessionLaunchPayload = {
@@ -119,6 +119,11 @@ export function SessionConfigModal({
         return;
       }
     }
+    if (validateProxyConfig(proxy)) {
+      setTab("proxy");
+      endSubmit();
+      return;
+    }
     setProtocolError(null);
     void Promise.resolve(onLaunch(payload())).finally(endSubmit);
   };
@@ -132,6 +137,11 @@ export function SessionConfigModal({
         endSubmit();
         return;
       }
+    }
+    if (validateProxyConfig(proxy)) {
+      setTab("proxy");
+      endSubmit();
+      return;
     }
     setProtocolError(null);
     void Promise.resolve(onSaveEdit?.(payload())).finally(endSubmit);
