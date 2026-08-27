@@ -333,7 +333,7 @@ export function MonitorActivityPage() {
           <Tabs
             items={[
               { key: "timeline", label: "行为时间线" },
-              { key: "usage", label: "应用使用排行" },
+              // { key: "usage", label: "应用使用排行" },
             ]}
             value={activeTab}
             onChange={(tab) => setActiveTab(tab as "timeline" | "usage")}
