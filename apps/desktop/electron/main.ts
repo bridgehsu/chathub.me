@@ -3120,10 +3120,56 @@ function waProxyConfigured(envProxy?: EnvProxyConfig | null): boolean {
   return Boolean(waProxyRulesRaw(envProxy));
 }
 
+type ProxyCredential = { username: string; password: string };
+
+/**
+ * 代理账号密码表（按 Session）。
+ * Chromium 既不解析 proxyRules 里的 user:pass，PAC 也带不了鉴权信息；
+ * Electron 里唯一的出口是 app.on("login")（authInfo.isProxy）回调。
+ * 这里在 setProxy 时记账，供 login 回调查表填入。
+ */
+const sessionProxyCredentials = new WeakMap<Session, ProxyCredential>();
+
+type ProxyAuthState = { attempts: number; lastAt: number };
+/**
+ * 连续鉴权次数：密码错时代理会一直回 407，Chromium 就会反复触发 login，
+ * 不设上限会陷入「页面一直转」的无限重试。超过上限即放弃（回落成 407 错误页）。
+ * 鉴权成功后 Chromium 会缓存凭据、不再触发 login，所以正常情况计数不会累积；
+ * 首屏并发请求可能同时撞上 407，故上限留有余量，且距上次超过 30s 视为新一轮。
+ */
+const sessionProxyAuthState = new WeakMap<Session, ProxyAuthState>();
+const PROXY_AUTH_MAX_ATTEMPTS = 5;
+const PROXY_AUTH_BURST_MS = 30_000;
+
+/**
+ * 按代理 host:port 的兜底凭据表。
+ * Service Worker / 工具进程发起的请求触发 login 时 webContents 可能为 null，
+ * 这时按 Session 查不到凭据，只能按 authInfo 里的代理地址回退。
+ */
+const proxyCredentialsByEndpoint = new Map<string, ProxyCredential>();
+const proxyAuthStateByEndpoint = new Map<string, ProxyAuthState>();
+
+const proxyEndpointKey = (host: string, port: string | number): string => `${host}:${port}`.toLowerCase();
+
+/** 从代理 URL 中取出账号密码（进程环境变量里的代理串同样可能带凭据）。 */
+function parseProxyCredential(raw: string): ProxyCredential | null {
+  const t = raw.trim();
+  if (!t) return null;
+  try {
+    const u = new URL(t.includes("://") ? t : `http://${t}`);
+    const username = decodeURIComponent(u.username || "");
+    const password = decodeURIComponent(u.password || "");
+    return username ? { username, password } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 规范化 Electron session.setProxy 规则。
  * Chromium 对 socks5:// 常做「本机 DNS」；国内解析 WhatsApp 域名易超时/污染，表现为壳页面能开、二维码一直 loading。
  * FlClash 混合端口同时支持 HTTP CONNECT（远程解析），故 socks5/socks → 同主机端口的 http。
+ * https:// 必须原样保留：到代理本身是 TLS，降级成明文 http 会让 Chromium 用明文去撞 TLS 端口，直接握手失败。
  */
 function normalizeElectronProxyRules(raw: string): string {
   const t = raw.trim();
@@ -3135,7 +3181,10 @@ function normalizeElectronProxyRules(raw: string): string {
     if (u.protocol === "socks5:" || u.protocol === "socks:") {
       return `http://${host}:${port}`;
     }
-    if (u.protocol === "http:" || u.protocol === "https:") {
+    if (u.protocol === "https:") {
+      return `https://${host}:${port}`;
+    }
+    if (u.protocol === "http:") {
       return `http://${host}:${port}`;
     }
     return t;
@@ -3147,23 +3196,41 @@ function normalizeElectronProxyRules(raw: string): string {
 async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | null): Promise<boolean> {
   const raw = waProxyRulesRaw(envProxy);
   if (!raw) {
+    sessionProxyCredentials.delete(ses);
+    sessionProxyAuthState.delete(ses);
     await ses.setProxy({ mode: "system" });
     diagLog("wa_proxy_mode", { mode: "system" });
     return false;
   }
+  const credential = parseProxyCredential(raw);
+  if (credential && /^socks5?:/i.test(raw.trim())) {
+    // Chromium 不支持 SOCKS5 用户名/密码认证，凭据到这里必然失效；UI 已拦截，这里只兜底记一笔。
+    diagLog("proxy_socks5_auth_unsupported", { source: envProxyToRaw(envProxy) ? "env_proxy" : "process_env" });
+  }
+  if (credential) sessionProxyCredentials.set(ses, credential);
+  else sessionProxyCredentials.delete(ses);
+  sessionProxyAuthState.delete(ses); // 换代理即重置鉴权重试计数
   const rules = normalizeElectronProxyRules(raw);
   let host = "127.0.0.1";
   let port = "7890";
+  let tlsProxy = false;
   try {
     const u = new URL(rules.includes("://") ? rules : `http://${rules}`);
     host = u.hostname || host;
     port = u.port || port;
+    tlsProxy = u.protocol === "https:";
   } catch {
     /* keep defaults */
   }
-  // PAC：强制全部（含 WSS）走 HTTP CONNECT，避免 Chromium 对个别 socket 旁路直连。
+  // PAC：强制全部（含 WSS）走 CONNECT，避免 Chromium 对个别 socket 旁路直连。
+  // PAC 语法里 PROXY = 明文代理、HTTPS = TLS 代理，必须跟 rules 的 scheme 对齐。
+  const pacDirective = tlsProxy ? "HTTPS" : "PROXY";
+  const endpoint = proxyEndpointKey(host, port);
+  if (credential) proxyCredentialsByEndpoint.set(endpoint, credential);
+  else proxyCredentialsByEndpoint.delete(endpoint);
+  proxyAuthStateByEndpoint.delete(endpoint);
   const pac = `data:text/plain,${encodeURIComponent(
-    `function FindProxyForURL(url, host) { return "PROXY ${host}:${port}"; }`
+    `function FindProxyForURL(url, host) { return "${pacDirective} ${host}:${port}"; }`
   )}`;
   await ses.setProxy({
     mode: "pac_script",
@@ -3178,10 +3245,11 @@ async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | nul
   }
   diagLog("wa_proxy_mode", {
     mode: "pac_script",
-    scheme: "http",
+    scheme: tlsProxy ? "https" : "http",
     host,
     port,
     source: envProxyToRaw(envProxy) ? "env_proxy" : "process_env",
+    auth: credential ? "credential" : "none",
     raw_scheme: (() => {
       try {
         return new URL(raw.includes("://") ? raw : `http://${raw}`).protocol.replace(":", "");
@@ -3191,6 +3259,130 @@ async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | nul
     })()
   });
   return true;
+}
+
+/**
+ * 代理鉴权：Chromium 收到 407 时触发，回调里填这条 Session 记下的账号密码。
+ * 不注册这个监听时 407 无人应答，表现为壳能开、页面白屏 / 二维码一直转（ERR_PROXY_AUTH_REQUIRED）。
+ */
+function registerProxyAuthHandler(): void {
+  app.on("login", (event, webContents, _details, authInfo, callback) => {
+    if (!authInfo.isProxy) return; // 站点自身的 401 保持默认行为（弹窗/失败）
+    event.preventDefault();
+    const ses = webContents && !webContents.isDestroyed() ? webContents.session : null;
+    const endpoint = proxyEndpointKey(authInfo.host, authInfo.port);
+    // Session 优先；worker / 工具进程的请求没有 webContents，回退按代理地址查
+    const credential = (ses ? sessionProxyCredentials.get(ses) : undefined) ?? proxyCredentialsByEndpoint.get(endpoint);
+    if (!credential) {
+      diagLog("proxy_auth_no_credential", { proxy: endpoint, has_session: Boolean(ses) });
+      callback();
+      return;
+    }
+    const now = Date.now();
+    const prev = ses ? sessionProxyAuthState.get(ses) : proxyAuthStateByEndpoint.get(endpoint);
+    const attempts = prev && now - prev.lastAt <= PROXY_AUTH_BURST_MS ? prev.attempts + 1 : 1;
+    if (ses) sessionProxyAuthState.set(ses, { attempts, lastAt: now });
+    else proxyAuthStateByEndpoint.set(endpoint, { attempts, lastAt: now });
+    if (attempts > PROXY_AUTH_MAX_ATTEMPTS) {
+      diagLog("proxy_auth_give_up", { proxy: endpoint, attempts });
+      callback();
+      return;
+    }
+    diagLog("proxy_auth_supplied", { proxy: endpoint, attempts, has_session: Boolean(ses) });
+    callback(credential.username, credential.password);
+  });
+}
+
+type ProxyProbeResult = { ok: boolean; ms: number; status?: number; error?: string };
+
+/** net::ERR_* → 前端可读的失败原因。 */
+function mapProxyProbeError(raw: string): string {
+  const code = /net::(ERR_[A-Z0-9_]+)/.exec(raw)?.[1] ?? "";
+  switch (code) {
+    case "ERR_PROXY_AUTH_REQUESTED":
+    case "ERR_PROXY_AUTH_UNSUPPORTED":
+      return "proxy_auth_failed";
+    case "ERR_PROXY_CONNECTION_FAILED":
+      return "proxy_unreachable";
+    case "ERR_PROXY_CERTIFICATE_INVALID":
+      return "proxy_cert_invalid";
+    case "ERR_SSL_PROTOCOL_ERROR":
+      return "proxy_tls_mismatch";
+    case "ERR_TUNNEL_CONNECTION_FAILED":
+      return "proxy_tunnel_failed";
+    case "ERR_NAME_NOT_RESOLVED":
+      return "dns_failed";
+    case "ERR_CONNECTION_TIMED_OUT":
+    case "ERR_TIMED_OUT":
+      return "timeout";
+    case "ERR_CONNECTION_REFUSED":
+      return "connection_refused";
+    default:
+      return code || raw.slice(0, 200);
+  }
+}
+
+/**
+ * 代理连通性探测。
+ * 用 net.request 而不是 net.fetch：只有 ClientRequest 有 login 事件，
+ * net.fetch 无法应答 407，带账号密码的代理必然测失败。
+ */
+function probeProxy(
+  ses: Session,
+  url: string,
+  credential: ProxyCredential | null,
+  timeoutMs = 8000
+): Promise<ProxyProbeResult> {
+  return new Promise<ProxyProbeResult>((resolve) => {
+    const started = Date.now();
+    let settled = false;
+    let authAttempts = 0;
+    const request = net.request({ method: "GET", url, session: ses, useSessionCookies: false });
+    const done = (r: Omit<ProxyProbeResult, "ms">): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ...r, ms: Date.now() - started });
+    };
+    const timer = setTimeout(() => {
+      try {
+        request.abort();
+      } catch {
+        /* ignore */
+      }
+      done({ ok: false, error: "timeout" });
+    }, timeoutMs);
+    request.on("login", (authInfo, cb) => {
+      // 只答代理鉴权；重试一次仍被拒就交空凭据，让 407 原样返回而不是无限重试
+      if (!authInfo.isProxy || !credential || authAttempts >= 1) {
+        cb();
+        return;
+      }
+      authAttempts += 1;
+      cb(credential.username, credential.password);
+    });
+    request.on("response", (response) => {
+      const status = response.statusCode;
+      response.on("data", () => {
+        /* drain */
+      });
+      response.on("end", () => {
+        /* noop */
+      });
+      response.on("error", () => {
+        /* 结果已在下方判定 */
+      });
+      if (status === 407) {
+        done({ ok: false, status, error: authAttempts > 0 ? "proxy_auth_failed" : "proxy_auth_required" });
+        return;
+      }
+      done({ ok: status === 204 || (status >= 200 && status < 300), status });
+    });
+    request.on("error", (err) => {
+      done({ ok: false, error: mapProxyProbeError(String(err?.message || err)) });
+    });
+    request.end();
+  });
 }
 
 function resolveWaViewState(entry: CachedWaView | null | undefined, wc: WebContents | null | undefined): string {
@@ -5111,18 +5303,18 @@ function registerIpc(): void {
     if (!proxy?.enabled || !proxy.host || !proxy.port) {
       return { ok: false, error: "proxy_not_configured" };
     }
+    const proxyType = String(proxy.type || "http").toLowerCase();
+    if ((proxyType === "socks5" || proxyType === "socks") && String(proxy.username || "").trim()) {
+      // Chromium 不支持 SOCKS5 账号密码认证，测了也只会得到误导性的结果
+      return { ok: false, error: "socks5_auth_unsupported" };
+    }
     const partition = `persist:hx-proxy-test-${Date.now()}`;
     const ses = session.fromPartition(partition);
     const started = Date.now();
     try {
       await applyWaSessionProxy(ses, proxy);
-      const res = await net.fetch("https://www.gstatic.com/generate_204", {
-        method: "GET",
-        session: ses
-      } as RequestInit & { session: Session });
-      const ms = Date.now() - started;
-      const ok = res.status === 204 || res.ok;
-      return { ok, ms, status: res.status };
+      const credential = sessionProxyCredentials.get(ses) ?? null;
+      return await probeProxy(ses, "https://www.gstatic.com/generate_204", credential);
     } catch (e) {
       return { ok: false, ms: Date.now() - started, error: String(e).slice(0, 200) };
     } finally {
@@ -9510,6 +9702,7 @@ void app.whenReady().then(() => {
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
   }
+  registerProxyAuthHandler();
   registerIpc();
   createWindow();
   // 开发调试：即使焦点在 WA 视图上，也能打开壳层 React DevTools（detach，不隐藏 WA）。

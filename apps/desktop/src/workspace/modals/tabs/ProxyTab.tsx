@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { Switch, Select, Input, PasswordInput, Button, Badge, Alert } from "@hx/ui";
 import type { SelectOption } from "@hx/ui";
+import { validateProxyConfig } from "./proxyValidation";
+
+export { SOCKS5_AUTH_HINT, validateProxyConfig } from "./proxyValidation";
 
 export type ProxyConfig = {
   enabled: boolean;
@@ -19,6 +22,25 @@ export const createProxyConfig = (): ProxyConfig => ({
   username: "",
   password: ""
 });
+
+/** 主进程返回的机器码 → 可读原因；未知码原样展示，便于排查。 */
+const PROXY_ERROR_TEXT: Record<string, string> = {
+  proxy_not_configured: "未填写主机/端口",
+  proxy_auth_required: "代理要求账号密码",
+  proxy_auth_failed: "账号或密码错误",
+  proxy_unreachable: "代理不可达",
+  proxy_tunnel_failed: "代理隧道建立失败",
+  proxy_cert_invalid: "代理证书无效（HTTPS 代理需可信证书）",
+  proxy_tls_mismatch: "TLS 握手失败（代理类型可能选错：HTTPS ↔ HTTP）",
+  dns_failed: "域名解析失败",
+  connection_refused: "连接被拒绝",
+  timeout: "超时",
+  socks5_auth_unsupported: "Chromium 不支持 SOCKS5 账号密码认证",
+  test_unavailable: "当前环境不支持测试"
+};
+
+const describeProxyError = (code?: string): string =>
+  (code && PROXY_ERROR_TEXT[code]) || code || "unreachable";
 
 const typeOptions: SelectOption[] = [
   { value: "http", label: "HTTP" },
@@ -39,6 +61,7 @@ export function ProxyTab({
     onChange({ ...value, [key]: next });
   const [result, setResult] = useState("未测试");
   const [testing, setTesting] = useState(false);
+  const blockedReason = validateProxyConfig(value);
 
   return (
     <div className="hx-modal-scroll">
@@ -49,6 +72,11 @@ export function ProxyTab({
       {!value.enabled && (
         <div style={{ marginBottom: "var(--hx-space-3)" }}>
           <Alert tone="info">代理未启用。开启后将按环境隔离出口 IP（企业多账号隔离）。</Alert>
+        </div>
+      )}
+      {blockedReason && (
+        <div style={{ marginBottom: "var(--hx-space-3)" }}>
+          <Alert tone="danger">{blockedReason}</Alert>
         </div>
       )}
       <div className="hx-form-grid" style={{ opacity: value.enabled ? 1 : 0.5 }}>
@@ -91,7 +119,7 @@ export function ProxyTab({
           <div className="hx-row">
             <Button
               variant="secondary"
-              disabled={!value.enabled || testing || !value.host || !value.port}
+              disabled={!value.enabled || testing || !value.host || !value.port || Boolean(blockedReason)}
               onClick={() => {
                 if (!onTest) {
                   setResult("当前环境不支持测试");
@@ -100,7 +128,7 @@ export function ProxyTab({
                 setTesting(true);
                 void onTest(value)
                   .then((r) => {
-                    setResult(r.ok ? `成功 · ${r.ms ?? 0}ms` : `失败 · ${r.error || "unreachable"}`);
+                    setResult(r.ok ? `成功 · ${r.ms ?? 0}ms` : `失败 · ${describeProxyError(r.error)}`);
                   })
                   .finally(() => setTesting(false));
               }}
