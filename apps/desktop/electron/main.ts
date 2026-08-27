@@ -3151,6 +3151,15 @@ const proxyAuthStateByEndpoint = new Map<string, ProxyAuthState>();
 
 const proxyEndpointKey = (host: string, port: string | number): string => `${host}:${port}`.toLowerCase();
 
+/**
+ * 该 Session 上已生效的代理串，用于跳过重复下发。
+ * setProxy 之后要 closeAllConnections() 才能让新代理对已建连接生效，
+ * 但配置没变还重复调，就会把正在加载的连接（含 WA 的长连接）全部打断重来：
+ * 走 HTTPS 代理时每次重连都要重做「到代理的 TLS + CONNECT + 到源站的 TLS」，表现就是页面很慢。
+ * open-environment 每次进入环境都会调一次，dev 下 StrictMode 还会再翻倍。
+ */
+const sessionAppliedProxyRaw = new WeakMap<Session, string>();
+
 /** 从代理 URL 中取出账号密码（进程环境变量里的代理串同样可能带凭据）。 */
 function parseProxyCredential(raw: string): ProxyCredential | null {
   const t = raw.trim();
@@ -3195,10 +3204,15 @@ function normalizeElectronProxyRules(raw: string): string {
 
 async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | null): Promise<boolean> {
   const raw = waProxyRulesRaw(envProxy);
+  if (sessionAppliedProxyRaw.get(ses) === raw) {
+    diagLog("wa_proxy_unchanged", { mode: raw ? "pac_script" : "system" });
+    return Boolean(raw);
+  }
   if (!raw) {
     sessionProxyCredentials.delete(ses);
     sessionProxyAuthState.delete(ses);
     await ses.setProxy({ mode: "system" });
+    sessionAppliedProxyRaw.set(ses, raw);
     diagLog("wa_proxy_mode", { mode: "system" });
     return false;
   }
@@ -3238,7 +3252,9 @@ async function applyWaSessionProxy(ses: Session, envProxy?: EnvProxyConfig | nul
     proxyRules: rules,
     proxyBypassRules: "<-loopback>"
   });
+  sessionAppliedProxyRaw.set(ses, raw);
   try {
+    // 让已建立的连接改走新代理；仅在配置确实变化时执行（函数开头已挡掉重复下发）
     ses.closeAllConnections();
   } catch {
     /* ignore */
