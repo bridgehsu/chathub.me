@@ -1,4 +1,5 @@
-import { useEffect, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 export interface ModalProps {
   open: boolean;
@@ -8,23 +9,50 @@ export interface ModalProps {
   children: ReactNode;
   /** Applied to the dialog panel (e.g. taller export modals). */
   style?: CSSProperties;
-  /** 隐藏右上角关闭按钮（仍可用 footer / Escape / 点遮罩关闭，除非自行拦截）。 */
+  /** 隐藏右上角关闭按钮。 */
   hideCloseButton?: boolean;
+  /** 点击遮罩关闭；默认 true。 */
+  closeOnBackdropClick?: boolean;
+  /** 按 Escape 关闭；默认 true。 */
+  closeOnEscape?: boolean;
 }
 
-export function Modal({ open, title, onClose, footer, children, style, hideCloseButton = false }: ModalProps) {
+export function Modal({
+  open,
+  title,
+  onClose,
+  footer,
+  children,
+  style,
+  hideCloseButton = false,
+  closeOnBackdropClick = true,
+  closeOnEscape = true
+}: ModalProps) {
+  const [portalReady, setPortalReady] = useState(false);
+
   useEffect(() => {
-    if (!open) return;
+    setPortalReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !closeOnEscape) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, closeOnEscape]);
 
-  if (!open) return null;
-  return (
-    <div className="hx-overlay hx-overlay--center" onClick={onClose}>
+  const onBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!closeOnBackdropClick) return;
+    if (e.target !== e.currentTarget) return;
+    onClose();
+  };
+
+  if (!open || !portalReady) return null;
+
+  return createPortal(
+    <div className="hx-overlay hx-overlay--center" onClick={onBackdropClick}>
       <div
         className="hx-modal"
         role="dialog"
@@ -35,7 +63,7 @@ export function Modal({ open, title, onClose, footer, children, style, hideClose
         <div className="hx-modal__header">
           <span>{title}</span>
           {hideCloseButton ? null : (
-            <button className="hx-iconbtn" aria-label="关闭" onClick={onClose}>
+            <button type="button" className="hx-iconbtn" aria-label="关闭" onClick={onClose}>
               ✕
             </button>
           )}
@@ -43,6 +71,7 @@ export function Modal({ open, title, onClose, footer, children, style, hideClose
         <div className="hx-modal__body">{children}</div>
         {footer && <div className="hx-modal__footer">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
