@@ -142,9 +142,6 @@ export function SessionConfigModal({
       open={open}
       title={isEdit ? "编辑指纹环境" : "会话配置"}
       onClose={onClose}
-      hideCloseButton
-      closeOnBackdropClick={false}
-      closeOnEscape={false}
       footer={
         <>
           <Button

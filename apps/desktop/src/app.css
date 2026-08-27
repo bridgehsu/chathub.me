@@ -3,11 +3,6 @@
 
 html, body, #root { height: 100%; margin: 0; }
 
-/* Modal/Drawer 通过 portal 挂到 body；须高于侧栏 ctx(10000) 与顶栏控件，确保遮罩与关闭钮可点 */
-body > .hx-overlay {
-  z-index: 10100;
-}
-
 /* ───────── 登录页 ───────── */
 .hx-login {
   min-height: 100vh;
