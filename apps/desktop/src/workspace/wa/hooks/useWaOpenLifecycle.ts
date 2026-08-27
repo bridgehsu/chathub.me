@@ -2,6 +2,7 @@ import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateA
 import type { AuthUser } from "../../../api/types";
 import { apiClient } from "../../../api/apiClient";
 import { patchSessionEnvironment } from "../../../api/sessionEnvApi";
+import { isAccountEnvCached, showArchiveSyncToast } from "../../archiveHintUx";
 import { applyArchiveStartResult, archiveApiBaseUrl, scheduleBoundsRetries } from "../helpers";
 import type { ArchiveTraceHint, ArchiveTraceStartResult, ArchiveTraceStatus, WaStatus } from "../types";
 
@@ -61,16 +62,14 @@ export function useWaOpenLifecycle(opts: {
   useEffect(() => {
     if (!wa) return;
     let cancelled = false;
-    setStatus({ state: "loading", urlHost: "", title: "" });
-    setArchiveHint({ message: "正在打开环境并准备启动归档…" });
     void wa.translation?.clearToast?.();
 
-    const startArchive = async (reason: string) => {
+    const startArchive = async (reason: string, quiet = false) => {
       // 弹层/抽屉期间故意隐藏原生层：跳过归档重试，避免与 TTS 等 React 弹窗抢焦点（对齐 TG）
       if (!visibleRef.current) return null;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken) {
-        if (!cancelled) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        if (!cancelled && !quiet) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
         return null;
       }
       await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
@@ -82,22 +81,34 @@ export function useWaOpenLifecycle(opts: {
         access_token: accessToken,
         api_base_url: archiveApiBaseUrl()
       })) as ArchiveTraceStartResult;
-      if (!cancelled) applyArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
+      if (!cancelled) applyArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint, { quiet });
       return traceResult;
     };
 
-    const accessTokenForOpen = apiClient.tokens.getAccess() || "";
-    if (accessTokenForOpen) {
-      void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "open_environment");
-    }
+    void (async () => {
+      const likelyWarm = await isAccountEnvCached(wa, envId);
+      if (!likelyWarm) {
+        setStatus({ state: "loading", urlHost: "", title: "" });
+        showArchiveSyncToast("whatsapp");
+      } else {
+        setArchiveHint(null);
+      }
 
-    void wa.openEnvironment(getOpenEnvPayloadRef.current(accessTokenForOpen)).then(async (res) => {
+      const accessTokenForOpen = apiClient.tokens.getAccess() || "";
+      if (accessTokenForOpen) {
+        void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "open_environment");
+      }
+
+      const res = await wa.openEnvironment(getOpenEnvPayloadRef.current(accessTokenForOpen));
       if (cancelled) return;
+      const warmSwitch = res.reused === true || likelyWarm;
+
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
         setArchiveHint({ message: "WhatsApp 环境打开失败，归档无法启动" });
         return;
       }
+
       const nativeVisible = visibleRef.current;
       resetBoundsCache();
       wa.setVisible(nativeVisible);
@@ -108,18 +119,16 @@ export function useWaOpenLifecycle(opts: {
         });
         const clearRetries = scheduleBoundsRetries(
           () => syncNativeBounds(true),
-          [50, 150],
+          warmSwitch ? [80] : [50, 150],
           () => visibleRef.current
         );
-        // openEnvironment then 链不持有 cleanup；短延迟后自行失效即可
-        window.setTimeout(clearRetries, 400);
+        window.setTimeout(clearRetries, warmSwitch ? 200 : 400);
       } else {
         hideOffscreen();
       }
       setStatus(await wa.getStatus());
-      await startArchive("archive_trace_start");
+      await startArchive("archive_trace_start", warmSwitch);
 
-      // WebUI 打开成功：仅写入 partition_random_key；云端快照改由宿主页手动上传。
       const randomKey = persistKey
         .replace(/^persist:/, "")
         .replace(/^hx-(?:whatsapp|telegram)-/, "")
@@ -128,7 +137,7 @@ export function useWaOpenLifecycle(opts: {
       if (/^[a-f0-9]{32}$/.test(randomKey) && accountEnvId) {
         void patchSessionEnvironment(accountEnvId, { partition_random_key: randomKey }).catch(() => undefined);
       }
-    });
+    })();
 
     const poll = window.setInterval(() => {
       if (cancelled || !visibleRef.current) return;
@@ -140,7 +149,7 @@ export function useWaOpenLifecycle(opts: {
           setArchiveHint(null);
           return;
         }
-        await startArchive("archive_trace_poll");
+        await startArchive("archive_trace_poll", false);
       });
     }, 2000);
 

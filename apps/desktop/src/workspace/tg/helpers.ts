@@ -18,7 +18,8 @@ export {
 export const applyTgArchiveStartResult = (
   result: ArchiveTraceStartResult | null | undefined,
   setArchiveTrace: (s: ArchiveTraceStatus) => void,
-  setArchiveHint: (h: ArchiveTraceHint | null) => void
+  setArchiveHint: (h: ArchiveTraceHint | null) => void,
+  opts?: { quiet?: boolean }
 ): void => {
   const next = result?.status;
   if (next) setArchiveTrace(next);
@@ -31,6 +32,9 @@ export const applyTgArchiveStartResult = (
     setArchiveHint({
       message: "Telegram 视图已失效（可能被主题切换打断）。请点「重新加载」重建会话窗口。"
     });
+    return;
+  }
+  if (opts?.quiet && !err) {
     return;
   }
   setArchiveHint({ message: err || "归档启动失败" });

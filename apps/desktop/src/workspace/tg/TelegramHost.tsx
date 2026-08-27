@@ -491,9 +491,6 @@ export const TelegramHost = ({
               Telegram 加载失败{status.errorDesc ? `：${status.errorDesc}` : ""}。可点「重新加载」或检查网络/代理。
             </Alert>
           ) : null}
-          {archiveHint?.message && !toolsOpen && canSeeSafetyTools ? (
-            <Alert tone="warning">{archiveHint.message}</Alert>
-          ) : null}
           {canSeeSafetyTools ? (
           <TgToolsPanel
             toolsOpen={toolsOpen}

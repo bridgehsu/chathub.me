@@ -2,6 +2,7 @@ import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateA
 import type { AuthUser } from "../../../api/types";
 import { apiClient } from "../../../api/apiClient";
 import { patchSessionEnvironment } from "../../../api/sessionEnvApi";
+import { isAccountEnvCached, showArchiveSyncToast } from "../../archiveHintUx";
 import { applyTgArchiveStartResult, archiveApiBaseUrl, scheduleBoundsRetries } from "../helpers";
 import type { ArchiveTraceHint, ArchiveTraceStartResult, ArchiveTraceStatus, TgStatus } from "../types";
 
@@ -71,17 +72,15 @@ export function useTgOpenLifecycle(opts: {
     }
     let cancelled = false;
     let emptyScanRescanned = false;
-    setStatus({ state: "loading", urlHost: "", title: "" });
-    setArchiveHint({ message: "正在打开环境并准备启动归档…" });
     void tg.translation?.clearToast?.();
     void window.hx?.wa?.translation?.clearToast?.();
 
-    const startArchive = async (reason: string) => {
+    const startArchive = async (reason: string, quiet = false) => {
       // 弹层/抽屉期间故意隐藏原生层：此时 tg_view_not_ready 是预期，绝不能抬成 crashed 去 open 盖住 React 弹窗（TTS 等）
       if (!visibleRef.current) return;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken || !tg.archiveTrace) {
-        if (!cancelled) setArchiveHint({ message: "未登录或归档桥不可用" });
+        if (!cancelled && !quiet) setArchiveHint({ message: "未登录或归档桥不可用" });
         return;
       }
       await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
@@ -98,8 +97,7 @@ export function useTgOpenLifecycle(opts: {
         access_token: accessToken,
         api_base_url: archiveApiBaseUrl()
       })) as ArchiveTraceStartResult;
-      if (!cancelled) applyTgArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint);
-      // 视图已毁：抬成 crashed，让 Host 自动 openEnvironment 重建（仍要求当前应可见）
+      if (!cancelled) applyTgArchiveStartResult(traceResult, setArchiveTrace, setArchiveHint, { quiet });
       if (
         !cancelled &&
         visibleRef.current &&
@@ -110,20 +108,31 @@ export function useTgOpenLifecycle(opts: {
       }
     };
 
-    const accessTokenForOpen = apiClient.tokens.getAccess() || "";
-    if (accessTokenForOpen) {
-      void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "tg_open_environment");
-    }
-
     void (async () => {
+      const likelyWarm = await isAccountEnvCached(tg, envId);
+      if (!likelyWarm) {
+        setStatus({ state: "loading", urlHost: "", title: "" });
+        showArchiveSyncToast("telegram");
+      } else {
+        setArchiveHint(null);
+      }
+
+      const accessTokenForOpen = apiClient.tokens.getAccess() || "";
+      if (accessTokenForOpen) {
+        void window.hx?.auth?.syncAccessToken?.(accessTokenForOpen, "tg_open_environment");
+      }
+
       window.hx?.wa?.setVisible?.(false);
       const opened = await tg.openEnvironment(getOpenEnvPayloadRef.current(accessTokenForOpen));
       if (cancelled) return;
+      const warmSwitch = opened.reused === true || likelyWarm;
+
       if (!opened.opened) {
         setStatus((s) => ({ ...s, state: "error", errorDesc: opened.error || "open_failed" }));
         setArchiveHint({ message: "Telegram 环境打开失败，归档无法启动" });
         return;
       }
+
       resetBoundsCache();
       tg.setVisible(visibleRef.current);
       if (visibleRef.current) {
@@ -133,18 +142,17 @@ export function useTgOpenLifecycle(opts: {
         });
         const clearRetries = scheduleBoundsRetries(
           () => syncNativeBounds(true),
-          [200, 800],
+          warmSwitch ? [80] : [200, 800],
           () => visibleRef.current
         );
-        window.setTimeout(clearRetries, 900);
+        window.setTimeout(clearRetries, warmSwitch ? 200 : 900);
       } else {
         hideOffscreen();
       }
       setStatus(await tg.getStatus());
-      await startArchive("tg_archive_trace_start");
+      await startArchive("tg_archive_trace_start", warmSwitch);
       void refreshSafetyRef.current();
 
-      // WebUI 打开成功：仅写 partition_random_key；云端快照改由宿主页手动上传。
       const randomKey = persistKey
         .replace(/^persist:/, "")
         .replace(/^hx-(?:whatsapp|telegram)-/, "")
@@ -159,7 +167,6 @@ export function useTgOpenLifecycle(opts: {
       if (!cancelled) setStatus(s);
     });
 
-    // 注意：不要在 useTgOpenLifecycle 里再注册一次 onStatus，否则双重 setStatus 会闪烁
     const poll = window.setInterval(() => {
       if (cancelled || !tg.archiveTrace) return;
       if (!visibleRef.current) return;
@@ -168,7 +175,7 @@ export function useTgOpenLifecycle(opts: {
         const st = s as ArchiveTraceStatus;
         setArchiveTrace(st);
         if (!st.enabled) {
-          await startArchive("tg_archive_trace_poll");
+          await startArchive("tg_archive_trace_poll", false);
         } else if (
           !emptyScanRescanned &&
           st.installed &&
@@ -177,13 +184,12 @@ export function useTgOpenLifecycle(opts: {
           (st.captured_message_count ?? 0) === 0
         ) {
           emptyScanRescanned = true;
-          await startArchive("tg_archive_trace_rescan");
+          await startArchive("tg_archive_trace_rescan", false);
         }
       });
       if (visibleRef.current) void refreshSafetyRef.current();
     }, 8000);
 
-    // 对齐 WA：周期同步 access token，避免长会话后云端上传/恢复缺 token。
     const syncToken = () => {
       const token = apiClient.tokens.getAccess();
       if (token) void window.hx?.auth?.syncAccessToken?.(token, "tg_periodic");
