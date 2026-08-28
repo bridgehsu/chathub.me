@@ -74,8 +74,13 @@
       "perMachine": true,
       "allowToChangeInstallationDirectory": false,
       "allowElevation": true,
-      "createDesktopShortcut": true,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
       "shortcutName": "HX Translator",
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
       "include": "installer.nsh",
       "deleteAppDataOnUninstall": false
     }
