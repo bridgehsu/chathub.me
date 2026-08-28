@@ -14,7 +14,9 @@ CRCCheck off
 ;   并在「即将真正安装」时跳过旧卸载器。
 ;
 ; 安装路径固定为 C:\Program Files\HX Translator（与 Monitor 全局白名单一致）。
-; 桌面快捷方式：向导页勾选（默认勾选），由 hxWriteDesktopShortcut 写入。
+; 桌面快捷方式：仅当向导页勾选时由 hxWriteDesktopShortcut 写入（electron-builder 默认不写）。
+; 与 package.json 中 createDesktopShortcut: false 一致，防止重复创建。
+!define DO_NOT_CREATE_DESKTOP_SHORTCUT
 
 !define HX_FIXED_INSTALL_DIR "C:\Program Files\HX Translator"
 
@@ -53,14 +55,14 @@ FunctionEnd
 
 !macro hxWriteDesktopShortcut
   DetailPrint "Create desktop shortcut: ${SHORTCUT_NAME}"
-  SetShellVarContext current
-  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
+  ; perMachine 安装：仅在公用桌面创建一份，避免 current + all 重复
   SetShellVarContext all
   CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
 !macroend
 
 !macro hxRemoveDesktopShortcut
+  ; 卸载时清理两种上下文，兼容旧版曾写入的双份快捷方式
   SetShellVarContext current
   Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
   SetShellVarContext all
@@ -123,7 +125,7 @@ FunctionEnd
 
 !macro customInit
 !ifndef BUILD_UNINSTALLER
-  StrCpy $hxCreateDesktopShortcut 1
+  StrCpy $hxCreateDesktopShortcut 0
 !endif
   !insertmacro hxKillAppProcesses
   ; 提权后的内层进程会跳过 CHECK_APP_RUNNING，在这里跳过旧卸载器

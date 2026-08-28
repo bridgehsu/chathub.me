@@ -87,7 +87,7 @@ Usage:
   pnpm run:mac-arm-app               # 运行已打包的 .app
 
 Targets:
-  win               Build Windows .exe installer (wizard: optional desktop shortcut, checked by default)
+  win               Build Windows .exe installer (wizard: optional desktop shortcut, unchecked by default)
   mac-intel-dmg     Build Intel Mac .dmg
   mac-arm-dmg       Build Apple Silicon .dmg
   mac-arm-app       Build Apple Silicon .app bundle

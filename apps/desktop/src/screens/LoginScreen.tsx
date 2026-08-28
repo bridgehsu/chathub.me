@@ -47,11 +47,6 @@ export function LoginScreen() {
         </div>
 
         <div className="hx-stack">
-          <div className="hx-login__status">
-            <span>Backend</span>
-            <b>{auth.backendOnline ? "online" : "offline"}</b>
-            <span>dev</span>
-          </div>
           {error && <Alert tone="danger">{error}</Alert>}
           {!auth.backendOnline && <Alert tone="warning">后台不可用。WhatsApp 本地隐私保护、Send Guard 与 DLP 不会因此关闭。</Alert>}
           <Input
