@@ -20,7 +20,7 @@ export interface AuthContextValue {
   backendOnline: boolean;
   auditStatus: AuditSyncStatus | null;
   error: string | null;
-  login: (username: string, password: string) => Promise<boolean>;
+  login: (username: string, password: string, remember?: boolean) => Promise<boolean>;
   logout: () => Promise<void>;
   clearError: () => void;
   reportPermissionDenied: (reasonCode: string) => Promise<void>;
@@ -169,7 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (status !== "authenticated") return;
     let alive = true;
     async function checkSession() {
-      if (!apiClient.tokens.hasSession()) return;
+      if (!apiClient.tokens.hasActiveSession()) return;
       try {
         const me = await getMe();
         if (!alive) return;
@@ -227,7 +227,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let alive = true;
     async function restore() {
-      if (!apiClient.tokens.hasSession()) {
+      if (!apiClient.tokens.hasPersistedSession()) {
         if (alive) setStatus("anonymous");
         return;
       }
@@ -268,11 +268,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { alive = false; };
   }, [loadMatrix]);
 
-  const login = useCallback(async (username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string, remember = true) => {
     setError(null);
     try {
       const result = await loginRequest({ username, password });
-      apiClient.tokens.set(result.access, result.refresh);
+      apiClient.tokens.set(result.access, result.refresh, { remember });
       void window.hx?.auth?.syncAccessToken?.(result.access, "login");
       void window.hx?.dlp?.sessionLockStatus?.();
       // 以 /auth/me 为准，确保 allowed_send_languages 等权限字段完整
@@ -339,7 +339,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const off = window.hx?.dlp?.onForceLogout?.(() => {
-      if (!apiClient.tokens.hasSession()) return;
+      if (!apiClient.tokens.hasActiveSession()) return;
       setError("管理员已解除锁定，请重新登录。");
       void logout();
     });

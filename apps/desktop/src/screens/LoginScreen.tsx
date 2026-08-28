@@ -19,7 +19,7 @@ export function LoginScreen() {
       return;
     }
     setLoading(true);
-    const ok = await auth.login(account.trim(), password);
+    const ok = await auth.login(account.trim(), password, remember);
     if (!ok) setError(auth.error ?? "用户名或密码错误。");
     setLoading(false);
   };
