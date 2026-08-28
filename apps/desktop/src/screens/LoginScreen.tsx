@@ -1,13 +1,19 @@
 import { useState } from "react";
 import { Input, PasswordInput, Switch, Button, Alert } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
+import {
+  applyRememberPasswordAfterLogin,
+  readInitialLoginForm
+} from "../auth/loginCredentialStore";
 
 /** 客户端登录页：M4.8 接入真实 backend auth。 */
 export function LoginScreen() {
   const auth = useAuth();
-  const [account, setAccount] = useState("admin");
-  const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
+  const initial = readInitialLoginForm();
+  const [account, setAccount] = useState(initial.account);
+  const [password, setPassword] = useState(initial.password);
+  const [autoLogin, setAutoLogin] = useState(initial.autoLogin);
+  const [rememberPassword, setRememberPassword] = useState(initial.rememberPassword);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -19,8 +25,13 @@ export function LoginScreen() {
       return;
     }
     setLoading(true);
-    const ok = await auth.login(account.trim(), password, remember);
-    if (!ok) setError(auth.error ?? "用户名或密码错误。");
+    const trimmedAccount = account.trim();
+    const ok = await auth.login(trimmedAccount, password, autoLogin);
+    if (ok) {
+      applyRememberPasswordAfterLogin(trimmedAccount, password, rememberPassword);
+    } else {
+      setError(auth.error ?? "用户名或密码错误。");
+    }
     setLoading(false);
   };
 
@@ -57,10 +68,14 @@ export function LoginScreen() {
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()}
           />
-          <div className="hx-login__row">
-            <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-              <Switch checked={remember} onChange={setRemember} label="记住登录" />
-              <span style={{ fontSize: "var(--hx-fs-13)", color: "var(--hx-text-secondary)" }}>记住登录</span>
+          <div className="hx-login__row" style={{ justifyContent: "flex-start", gap: "var(--hx-space-8)", margin: "var(--hx-space-2) 0" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--hx-space-2)" }}>
+              <Switch checked={autoLogin} onChange={setAutoLogin} label="自动登录" />
+              <span style={{ fontSize: "var(--hx-fs-13)", color: "var(--hx-text-secondary)" }}>自动登录</span>
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--hx-space-2)" }}>
+              <Switch checked={rememberPassword} onChange={setRememberPassword} label="记住密码" />
+              <span style={{ fontSize: "var(--hx-fs-13)", color: "var(--hx-text-secondary)" }}>记住密码</span>
             </span>
           </div>
           <Button variant="primary" loading={loading} onClick={submit} style={{ width: "100%" }}>
@@ -71,7 +86,7 @@ export function LoginScreen() {
         <div className="hx-login__hint">
           子账号由后台创建。无法登录请联系管理员。
           <br />
-          版本 dev · token 存储为 MVP 临时方案，后续迁移系统安全存储。
+          版本 dev · 登录态与记住密码均为本机临时存储，后续迁移系统安全存储。
         </div>
       </div>
     </div>
