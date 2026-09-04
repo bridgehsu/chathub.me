@@ -91,19 +91,23 @@ describe("Redaction engine (synthetic mock text only)", () => {
     mark("mnemonic_redaction_pass", r.counts.mnemonic === 1);
   });
 
-  it("9b. BIP39: exactly 10 consecutive words do not trigger; 11 do", () => {
-    const ten = "abandon ability able about above absent absorb abstract absurd abuse";
-    const eleven = ten + " access";
-    expect(redactText(ten).counts.mnemonic).toBe(0);
-    expect(redactText(eleven).counts.mnemonic).toBe(1);
-    expect(redactText(eleven).redacted).toBe("[REDACTED_MNEMONIC]");
+  it("9b. BIP39: exactly 9 consecutive words do not trigger; 10 do", () => {
+    const nine = "abandon ability able about above absent absorb abstract absurd";
+    const ten = nine + " abuse";
+    expect(redactText(nine).counts.mnemonic).toBe(0);
+    expect(redactText(ten).counts.mnemonic).toBe(1);
+    expect(redactText(ten).redacted).toBe("[REDACTED_MNEMONIC]");
   });
 
-  it("9c. normal English does not false-positive as mnemonic", () => {
-    const s = "That's really kind of you to say  I just believe that staying curious and always growing can take you pretty far.";
-    const r = redactText(s);
-    expect(r.counts.mnemonic).toBe(0);
-    expect(r.redacted).toBe(s);
+  it("9c. normal English alone does not false-positive; trailing 10 BIP39 words do trigger", () => {
+    const prose = "That's really kind of you to say  I just believe that staying curious and always growing can take you pretty far.";
+    expect(redactText(prose).counts.mnemonic).toBe(0);
+    const withTen =
+      prose + " guitar kingdom still pink flavor vault harbor reward slab reunion";
+    const r = redactText(withTen);
+    expect(r.counts.mnemonic).toBe(1);
+    expect(r.redacted).toContain("[REDACTED_MNEMONIC]");
+    expect(r.redacted).not.toContain("guitar kingdom");
   });
 
   it("10. multiple sensitive items in one sentence", () => {

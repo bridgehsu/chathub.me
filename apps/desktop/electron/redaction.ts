@@ -2,7 +2,7 @@
  * MVP 3 / M3.3 — 本地脱敏引擎（纯函数，无网络、无 DOM、无真实正文依赖）。
  * 红线：原文不进日志；结果仅含脱敏文本 + 各类型计数（不回传原文）。
  * 自包含：可经 Function.toString() 注入 WhatsApp（M3.4）。幂等：再次脱敏不改变结果。
- * 助记词：BIP-39 English 2048 词表；连续命中词数 > 10 才脱敏（见 bip39-english.ts）。
+ * 助记词：BIP-39 English 2048 词表；连续命中词数 >= 10 才脱敏（见 bip39-english.ts）。
  * 注入时必须先注入 BIP39_ENGLISH_WORDS（用 buildRedactTextInjectionSource）。
  */
 
@@ -62,7 +62,7 @@ export function redactText(input: string): RedactionResult {
 
   let t = input;
 
-  // 1) 助记词：BIP-39 English 2048；连续空白分隔 token 均在词表且数量 > 10 → 整段替换。
+  // 1) 助记词：BIP-39 English 2048；连续空白分隔 token 均在词表且数量 >= 10 → 整段替换。
   {
     const set = new Set(BIP39_ENGLISH_WORDS);
     const threshold = 10;
@@ -73,7 +73,7 @@ export function redactText(input: string): RedactionResult {
     let runEnd = -1;
     let runCount = 0;
     const flush = () => {
-      if (runCount > threshold && runStart >= 0) runs.push({ start: runStart, end: runEnd });
+      if (runCount >= threshold && runStart >= 0) runs.push({ start: runStart, end: runEnd });
       runStart = -1;
       runEnd = -1;
       runCount = 0;

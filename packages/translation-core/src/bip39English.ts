@@ -1,6 +1,6 @@
 /**
  * BIP-39 English wordlist (2048) — https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt
- * Mnemonic detection: consecutive whitespace-separated tokens in this list, length > MNEMONIC_BIP39_HIT_THRESHOLD.
+ * Mnemonic detection: consecutive whitespace-separated tokens in this list, length >= MNEMONIC_BIP39_HIT_THRESHOLD.
  */
 export const BIP39_ENGLISH_WORDS: readonly string[] = [
   "abandon",
@@ -2053,7 +2053,7 @@ export const BIP39_ENGLISH_WORDS: readonly string[] = [
   "zoo"
 ] as const;
 
-/** Trigger when a consecutive BIP39-word run has length > this value (i.e. at least 11). */
+/** Trigger when a consecutive BIP39-word run has length > this value (i.e. at least 10). */
 export const MNEMONIC_BIP39_HIT_THRESHOLD = 10;
 
 let cachedSet: Set<string> | null = null;
@@ -2071,7 +2071,7 @@ export type Bip39MnemonicRun = { start: number; end: number; wordCount: number }
 
 /**
  * Find maximal consecutive runs of BIP39 English words (whitespace-separated).
- * Only runs with wordCount > MNEMONIC_BIP39_HIT_THRESHOLD are returned.
+ * Only runs with wordCount >= MNEMONIC_BIP39_HIT_THRESHOLD are returned.
  */
 export function findBip39MnemonicRuns(
   text: string,
@@ -2087,7 +2087,7 @@ export function findBip39MnemonicRuns(
   let runCount = 0;
 
   const flush = () => {
-    if (runCount > threshold && runStart >= 0) {
+    if (runCount >= threshold && runStart >= 0) {
       runs.push({ start: runStart, end: runEnd, wordCount: runCount });
     }
     runStart = -1;

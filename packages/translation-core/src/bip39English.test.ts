@@ -14,12 +14,12 @@ describe("BIP39 mnemonic detector", () => {
     expect(MNEMONIC_BIP39_HIT_THRESHOLD).toBe(10);
   });
 
-  it("triggers only when consecutive BIP39 hits > 10", () => {
+  it("triggers when consecutive BIP39 hits >= 10", () => {
+    const nine = BIP39_ENGLISH_WORDS.slice(0, 9).join(" ");
     const ten = BIP39_ENGLISH_WORDS.slice(0, 10).join(" ");
-    const eleven = BIP39_ENGLISH_WORDS.slice(0, 11).join(" ");
-    expect(textLooksLikeBip39Mnemonic(ten)).toBe(false);
-    expect(textLooksLikeBip39Mnemonic(eleven)).toBe(true);
-    expect(findBip39MnemonicRuns(eleven)[0]?.wordCount).toBe(11);
+    expect(textLooksLikeBip39Mnemonic(nine)).toBe(false);
+    expect(textLooksLikeBip39Mnemonic(ten)).toBe(true);
+    expect(findBip39MnemonicRuns(ten)[0]?.wordCount).toBe(10);
   });
 
   it("does not treat normal English prose as mnemonic", () => {
