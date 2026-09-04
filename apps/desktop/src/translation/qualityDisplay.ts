@@ -12,6 +12,7 @@ import {
   restoreProtectedTerms,
   applyGlossaryHints,
   isSensitiveAsTerm,
+  textLooksLikeBip39Mnemonic,
   type QualityEvaluationResult,
   type PlaceholderMap,
   type ProtectedTermRule,
@@ -26,7 +27,6 @@ const BTC_RE = /\b(?:bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}\b/;
 const TRON_RE = /\bT[1-9A-HJ-NP-Za-km-z]{33}\b/;
 const BANK_CARD_RE = /(?:\d[ -]?){13,19}/;
 const PHONE_RE = /\+?\d[\d\s().-]{8,}\d/;
-const MNEMONIC_RE = /\b[a-z]{3,10}(?:\s+[a-z]{3,10}){11,}\b/i;
 
 export type QualityStatus =
   | "ok"
@@ -65,7 +65,7 @@ function sensitiveDetector(text: string): string | null {
   if (BTC_RE.test(text)) return "btc_address";
   if (TRON_RE.test(text)) return "tron_address";
   if (EMAIL_RE.test(text)) return "email";
-  if (MNEMONIC_RE.test(text)) return "mnemonic";
+  if (textLooksLikeBip39Mnemonic(text)) return "mnemonic";
   if (BANK_CARD_RE.test(text)) return "bank_card";
   if (PHONE_RE.test(text)) return "phone";
   return null;

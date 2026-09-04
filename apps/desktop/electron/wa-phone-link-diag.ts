@@ -1,4 +1,4 @@
-import { redactText } from "./redaction.js";
+import { buildRedactTextInjectionSource } from "./redaction.js";
 
 /*
  * M3.8 只读根因定位：手机号点击复制泄露。
@@ -214,7 +214,7 @@ function waClipboardSinkUninstall() {
 }
 
 export function buildClipboardSinkInstallInjection(): string {
-  return "(function(){var redactText=" + redactText.toString() + ";return (" + waClipboardSinkInstall.toString() + ")(redactText);})()";
+  return "(function(){" + buildRedactTextInjectionSource() + "return (" + waClipboardSinkInstall.toString() + ")(redactText);})()";
 }
 export function buildClipboardSinkReadInjection(): string {
   return "(function(){return (" + waClipboardSinkRead.toString() + ")();})()";
@@ -224,7 +224,7 @@ export function buildClipboardSinkUninstallInjection(): string {
 }
 
 export function buildPhoneDiagInstallInjection(): string {
-  return "(function(){var redactText=" + redactText.toString() + ";return (" + waPhoneDiagInstall.toString() + ")(redactText);})()";
+  return "(function(){" + buildRedactTextInjectionSource() + "return (" + waPhoneDiagInstall.toString() + ")(redactText);})()";
 }
 export function buildPhoneDiagReadInjection(): string {
   return "(function(){return (" + waPhoneDiagRead.toString() + ")();})()";

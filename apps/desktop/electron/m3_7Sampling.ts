@@ -1,4 +1,4 @@
-import { redactText } from "./redaction.js";
+import { buildRedactTextInjectionSource } from "./redaction.js";
 
 /*
  * M3.7.1 只读 surface 采样（注入 WhatsApp）。红线：只读 TreeWalker 计数；不改 DOM、不存任何文本。
@@ -141,5 +141,5 @@ function waSurfaceSampling(redactFn: RedactFn) {
 }
 
 export function buildSurfaceSamplingInjection(): string {
-  return "(function(){var redactText=" + redactText.toString() + ";return (" + waSurfaceSampling.toString() + ")(redactText);})()";
+  return "(function(){" + buildRedactTextInjectionSource() + "return (" + waSurfaceSampling.toString() + ")(redactText);})()";
 }

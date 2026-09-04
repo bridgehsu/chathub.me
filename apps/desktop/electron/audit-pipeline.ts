@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { textLooksLikeBip39Mnemonic } from "./bip39-english.js";
 
 export type SafetyAuditStatus = "synced" | "queued" | "rejected";
 
@@ -155,7 +156,6 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const PHONE_RE = /\+?\d[\d\s().-]{8,}\d/;
 const CARD_RE = /(?:\d[ -]?){13,19}/;
 const CRYPTO_RE = /\b(?:0x[a-fA-F0-9]{40}|bc1[a-zA-HJ-NP-Z0-9]{25,62}|T[1-9A-HJ-NP-Za-km-z]{33})\b/;
-const MNEMONIC_RE = /\b[a-z]{3,10}(?:\s+[a-z]{3,10}){11,}\b/i;
 
 function isForbiddenKey(key: string): boolean {
   const normalized = key.toLowerCase();
@@ -177,7 +177,7 @@ function hasSensitiveString(value: string, key: string): boolean {
   if (isSafeIdKey(key) && /^[A-Za-z0-9:_-]{1,128}$/.test(value)) return false;
   if (key === "timestamp" && /^\d{4}-\d{2}-\d{2}T/.test(value)) return false;
   const card = value.match(CARD_RE)?.[0]?.replace(/\D/g, "") ?? "";
-  return EMAIL_RE.test(value) || PHONE_RE.test(value) || CRYPTO_RE.test(value) || MNEMONIC_RE.test(value) || card.length >= 13;
+  return EMAIL_RE.test(value) || PHONE_RE.test(value) || CRYPTO_RE.test(value) || textLooksLikeBip39Mnemonic(value) || card.length >= 13;
 }
 
 function cleanPrimitiveArray(key: string, value: unknown[]): unknown[] | null {

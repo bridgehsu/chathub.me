@@ -4,7 +4,7 @@
  * 对齐 WA：策略引擎评估 + metadata 事件队列（主进程 drain → audit / dlp alerts）。
  * 自包含 Function.toString 注入。
  */
-import { redactText } from "./redaction.js";
+import { buildRedactTextInjectionSource } from "./redaction.js";
 import { hashStr } from "./wa-visible-redaction.js";
 import {
   detectOutboundSensitiveTypes,
@@ -1520,7 +1520,7 @@ function buildTgSendGuardDefs(): string {
     "var SEND_GUARD_PLACEHOLDER=" + JSON.stringify(SEND_GUARD_PLACEHOLDER) + ";",
     "var TG_COMPOSE_SELS=" + JSON.stringify(TG_COMPOSE_SELS) + ";",
     "var TG_SEND_SELS=" + JSON.stringify(TG_SEND_SELS) + ";",
-    "var redactText=" + redactText.toString() + ";",
+    buildRedactTextInjectionSource(),
     "var hashStr=" + hashStr.toString() + ";",
     "var detectOutboundSensitiveTypes=" + detectOutboundSensitiveTypes.toString() + ";",
     "var looksLikeEnglishCompose=" + looksLikeEnglishCompose.toString() + ";", // local fn — never import

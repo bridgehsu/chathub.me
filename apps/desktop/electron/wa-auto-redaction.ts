@@ -1,4 +1,4 @@
-import { redactText } from "./redaction.js";
+import { buildRedactTextInjectionSource } from "./redaction.js";
 import {
   ensureVRStore,
   hashStr,
@@ -207,7 +207,7 @@ export function getAutoRedactionStatus(): Record<string, unknown> {
 // 把引擎 + scanner + observer + 控制器全部函数串成一个闭包；CommonJS namespace/exports 引用以别名补齐。
 function buildAutoEngineDefs(): string {
   return [
-    "var redactText=" + redactText.toString() + ";",
+    buildRedactTextInjectionSource(),
     "var ensureVRStore=" + ensureVRStore.toString() + ";",
     "var hashStr=" + hashStr.toString() + ";",
     "var isSkippableParent=" + isSkippableParent.toString() + ";",

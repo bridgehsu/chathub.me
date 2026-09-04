@@ -1,4 +1,4 @@
-import { redactText } from "./redaction";
+import { redactText, buildRedactTextInjectionSource } from "./redaction";
 
 export interface TranslationTarget {
   trace_id: string;
@@ -3283,8 +3283,8 @@ function setMediaButtonBusyDriver(messageId: string, kind: "image" | "audio", bu
 }
 
 export const buildCollectTranslationTargetsInjection = (targetLang: string, sourceLang = "auto", limit = 20): string =>
-  "(function(){var redactText=" + redactText.toString()
-  + ";var stableHash=" + stableHash.toString()
+  "(function(){" + buildRedactTextInjectionSource()
+  + "var stableHash=" + stableHash.toString()
   + ";var isEmojiOnlyText=" + isEmojiOnlyText.toString()
   + ";var isNonMediaImage=" + isNonMediaImage.toString()
   + ";var findBubbleImageElement=" + findBubbleImageElement.toString()

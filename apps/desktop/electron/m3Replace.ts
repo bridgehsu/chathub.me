@@ -3,7 +3,7 @@
  * 红线：仅改气泡内"文本容器"子树；无 overlay/absolute/外置块；可逆(window.__hx 快照)；幂等(data-hx-processed)；
  *      不发送/不插入/不点击；不把聊天正文写日志（仅计数/hash/结构）。注入版与单测同源 redactText。
  */
-import { redactText } from "./redaction";
+import { buildRedactTextInjectionSource } from "./redaction";
 
 export {};
 declare global {
@@ -240,7 +240,7 @@ function hxScrollDriver(deltaY: number) {
   return { scrolled: before !== after, scrollTopBefore: before, scrollTopAfter: after };
 }
 
-const R = "var redactText=" + redactText.toString() + ";";
+const R = buildRedactTextInjectionSource();
 export const buildReplaceInjection = (limit: number, prefer: boolean): string =>
   "(function(){" + R + "return (" + hxReplaceDriver.toString() + ")(" + limit + "," + prefer + ",redactText);})()";
 export const buildRestoreInjection = (): string => "(" + hxRestoreDriver.toString() + ")()";

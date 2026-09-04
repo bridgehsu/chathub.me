@@ -1,3 +1,5 @@
+import { textLooksLikeBip39Mnemonic } from "../dlp/bip39-english.js";
+
 const FORBIDDEN_KEYS = new Set([
   "message_text",
   "raw_text",
@@ -27,7 +29,6 @@ const BTC_RE = /\b(?:bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}\b/;
 const TRON_RE = /\bT[1-9A-HJ-NP-Za-km-z]{33}\b/;
 const BANK_CARD_RE = /(?:\d[ -]?){13,19}/;
 const PHONE_RE = /\+?\d[\d\s().-]{8,}\d/;
-const MNEMONIC_RE = /\b[a-z]{3,10}(?:\s+[a-z]{3,10}){11,}\b/i;
 
 export function containsForbiddenTranslationField(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -43,7 +44,7 @@ export function detectSensitiveTranslationInput(text: string): string | null {
   if (!trimmed) return null;
   if (EMAIL_RE.test(trimmed)) return "EMAIL";
   if (ETH_RE.test(trimmed) || BTC_RE.test(trimmed) || TRON_RE.test(trimmed)) return "CRYPTO_ADDRESS";
-  if (MNEMONIC_RE.test(trimmed)) return "MNEMONIC";
+  if (textLooksLikeBip39Mnemonic(trimmed)) return "MNEMONIC";
   const cardish = trimmed.match(BANK_CARD_RE)?.[0] ?? "";
   const cardDigits = cardish.replace(/\D/g, "");
   if (cardDigits.length >= 13 && cardDigits.length <= 19) return "BANK_CARD";

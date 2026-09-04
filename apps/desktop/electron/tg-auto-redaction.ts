@@ -3,7 +3,7 @@
  * 不替代完整 WA VR；覆盖会话气泡与侧栏标题文本节点。
  * 文件/视频气泡跳过：改写 textContent 会拆坏图标字体与文件卡片 DOM（乱码）。
  */
-import { redactText } from "./redaction.js";
+import { redactText, buildRedactTextInjectionSource } from "./redaction.js";
 import {
   TG_CONV_ROOT_SELS,
   TG_MSG_SELS,
@@ -156,7 +156,7 @@ function buildDefs(): string {
     "var TG_MSG_SELS=" + JSON.stringify(TG_MSG_SELS) + ";",
     "var TG_TEXT_SELS=" + JSON.stringify(TG_TEXT_SELS) + ";",
     "var TG_REDACT_SKIP_CLOSEST=" + JSON.stringify(TG_REDACT_SKIP_CLOSEST) + ";",
-    "var redactText=" + inj(redactText) + ";",
+    buildRedactTextInjectionSource(),
     "var isTgFileOrVideoBubble=" + inj(isTgFileOrVideoBubble) + ";",
     "var shouldSkipRedactNode=" + inj(shouldSkipRedactNode) + ";",
     "var ensureStore=" + inj(ensureStore) + ";",

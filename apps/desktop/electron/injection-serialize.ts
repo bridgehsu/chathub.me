@@ -34,6 +34,7 @@ export function serializeForInjection(fn: { toString(): string }): string {
     [/numeric_sequence_detector_js_1\.ENGLISH_NUMBER_WORDS/g, "ENGLISH_NUMBER_WORDS"],
     [/wa_visible_redaction_js_1\.hashStr/g, "hashStr"],
     [/redaction_js_1\.redactText/g, "redactText"],
+    [/bip39_english_js_1\.BIP39_ENGLISH_WORDS/g, "BIP39_ENGLISH_WORDS"],
     [/\(\s*0\s*,\s*([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\)/g, "$2"]
   ];
   for (const [re, rep] of reps) s = s.replace(re, rep);

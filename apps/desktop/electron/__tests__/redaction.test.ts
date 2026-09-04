@@ -82,13 +82,28 @@ describe("Redaction engine (synthetic mock text only)", () => {
     mark("tron_redaction_pass", r.counts.crypto === 1);
   });
 
-  it("9. mnemonic (12 words) redaction", () => {
+  it("9. mnemonic (12 BIP39 words) redaction", () => {
     const r = redactText("seed abandon ability able about above absent absorb abstract absurd abuse access accident end");
     redactedSamples.mnemonic = r.redacted;
     expect(r.counts.mnemonic).toBe(1);
     expect(r.redacted).toContain("[REDACTED_MNEMONIC]");
     expect(r.redacted).not.toContain("abandon ability able");
     mark("mnemonic_redaction_pass", r.counts.mnemonic === 1);
+  });
+
+  it("9b. BIP39: exactly 10 consecutive words do not trigger; 11 do", () => {
+    const ten = "abandon ability able about above absent absorb abstract absurd abuse";
+    const eleven = ten + " access";
+    expect(redactText(ten).counts.mnemonic).toBe(0);
+    expect(redactText(eleven).counts.mnemonic).toBe(1);
+    expect(redactText(eleven).redacted).toBe("[REDACTED_MNEMONIC]");
+  });
+
+  it("9c. normal English does not false-positive as mnemonic", () => {
+    const s = "That's really kind of you to say  I just believe that staying curious and always growing can take you pretty far.";
+    const r = redactText(s);
+    expect(r.counts.mnemonic).toBe(0);
+    expect(r.redacted).toBe(s);
   });
 
   it("10. multiple sensitive items in one sentence", () => {

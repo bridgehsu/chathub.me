@@ -1,4 +1,4 @@
-import { redactText } from "./redaction.js";
+import { redactText, buildRedactTextInjectionSource } from "./redaction.js";
 import { hashStr } from "./wa-visible-redaction.js";
 
 /*
@@ -3700,7 +3700,7 @@ export function getSendGuardDiagnostics(): Record<string, unknown> {
 /* ----------------------------- 注入构建器（在主进程运行，串成自包含闭包） ----------------------------- */
 function buildSendGuardDefs(): string {
   return [
-    "var redactText=" + redactText.toString() + ";",
+    buildRedactTextInjectionSource(),
     "var hashStr=" + hashStr.toString() + ";",
     "var SEND_GUARD_PLACEHOLDER=" + JSON.stringify(SEND_GUARD_PLACEHOLDER) + ";",
     "var COMPOSE_SELECTORS=" + JSON.stringify(COMPOSE_SELECTORS) + ";",

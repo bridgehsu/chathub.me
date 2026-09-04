@@ -1,4 +1,4 @@
-import { redactText } from "./redaction.js";
+import { buildRedactTextInjectionSource } from "./redaction.js";
 import {
   ensureVRStore,
   hashStr,
@@ -129,7 +129,7 @@ export function scanSurface(surfaceType: string, opts?: { dryRun?: boolean }): {
 function buildEngineDefs(): string {
   return [
     // 1) 裸函数定义（同模块内的互相调用编译为裸名，可直接解析）
-    "var redactText=" + redactText.toString() + ";",
+    buildRedactTextInjectionSource(),
     "var ensureVRStore=" + ensureVRStore.toString() + ";",
     "var hashStr=" + hashStr.toString() + ";",
     "var isSkippableParent=" + isSkippableParent.toString() + ";",
