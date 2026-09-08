@@ -837,6 +837,10 @@ declare global {
         ): () => void;
         onForceLogout(cb: (p: { reason?: string }) => void): () => void;
       };
+      network?: {
+        getLinkStatus(): Promise<{ online: boolean; locked: boolean }>;
+        onLinkChanged(cb: (st: { online: boolean; locked: boolean }) => void): () => void;
+      };
     };
   }
 }

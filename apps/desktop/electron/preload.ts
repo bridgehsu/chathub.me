@@ -452,6 +452,17 @@ const dlp = {
   }
 };
 
+const network = {
+  getLinkStatus: () =>
+    ipcRenderer.invoke("hx:network:link-status") as Promise<{ online: boolean; locked: boolean }>,
+  onLinkChanged: (cb: (st: { online: boolean; locked: boolean }) => void) => {
+    const handler = (_e: unknown, st: { online: boolean; locked: boolean }) =>
+      cb(st || { online: true, locked: false });
+    ipcRenderer.on("hx:network:link-changed", handler);
+    return () => ipcRenderer.removeListener("hx:network:link-changed", handler);
+  }
+};
+
 contextBridge.exposeInMainWorld("hx", {
   appName: "HX Translator",
   stage: "MVP2",
@@ -467,5 +478,6 @@ contextBridge.exposeInMainWorld("hx", {
   takeover,
   presence,
   ui,
-  dlp
+  dlp,
+  network
 });

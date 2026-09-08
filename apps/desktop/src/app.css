@@ -112,7 +112,8 @@ body > .hx-overlay {
   position: relative;
   z-index: 10070;
 }
-.hx-dlp-lock-overlay {
+.hx-dlp-lock-overlay,
+.hx-network-lock-overlay {
   position: fixed;
   left: 0;
   right: 0;
@@ -131,11 +132,16 @@ body > .hx-overlay {
   pointer-events: auto;
   backdrop-filter: blur(4px);
 }
-.hx-shell-wrap--dlp-locked .hx-shell {
+.hx-network-lock-overlay {
+  z-index: 10051;
+}
+.hx-shell-wrap--dlp-locked .hx-shell,
+.hx-shell-wrap--network-locked .hx-shell {
   pointer-events: none;
   user-select: none;
 }
-.hx-dlp-lock-overlay__panel {
+.hx-dlp-lock-overlay__panel,
+.hx-network-lock-overlay__panel {
   position: relative;
   width: min(100%, 412px);
   min-height: 164px;
@@ -149,12 +155,14 @@ body > .hx-overlay {
     0 22px 48px rgba(0, 0, 0, 0.4),
     inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
-.hx-dlp-lock-overlay__content {
+.hx-dlp-lock-overlay__content,
+.hx-network-lock-overlay__content {
   display: flex;
   align-items: flex-start;
   gap: 20px;
 }
-.hx-dlp-lock-overlay__icon {
+.hx-dlp-lock-overlay__icon,
+.hx-network-lock-overlay__icon {
   flex: 0 0 auto;
   width: 64px;
   height: 64px;
@@ -169,15 +177,18 @@ body > .hx-overlay {
     0 0 0 1px rgba(255, 126, 140, 0.12),
     0 0 28px rgba(255, 126, 140, 0.12);
 }
-.hx-dlp-lock-overlay__icon-svg {
+.hx-dlp-lock-overlay__icon-svg,
+.hx-network-lock-overlay__icon-svg {
   width: 34px;
   height: 34px;
 }
-.hx-dlp-lock-overlay__body {
+.hx-dlp-lock-overlay__body,
+.hx-network-lock-overlay__body {
   min-width: 0;
   flex: 1 1 auto;
 }
-.hx-dlp-lock-overlay__title {
+.hx-dlp-lock-overlay__title,
+.hx-network-lock-overlay__title {
   margin: 4px 0 10px;
   font-size: 28px;
   line-height: 1.15;
@@ -185,19 +196,22 @@ body > .hx-overlay {
   color: #f3f7ff;
   letter-spacing: 0.02em;
 }
-.hx-dlp-lock-overlay__desc {
+.hx-dlp-lock-overlay__desc,
+.hx-network-lock-overlay__desc {
   margin: 0;
   max-width: 252px;
   color: rgba(214, 223, 241, 0.72);
   font-size: 13px;
   line-height: 1.7;
 }
-.hx-dlp-lock-overlay__actions {
+.hx-dlp-lock-overlay__actions,
+.hx-network-lock-overlay__actions {
   display: flex;
   justify-content: flex-end;
   margin-top: 22px;
 }
-.hx-dlp-lock-overlay__ack {
+.hx-dlp-lock-overlay__ack,
+.hx-network-lock-overlay__ack {
   min-width: 76px;
   height: 34px;
   border: 0;
@@ -210,14 +224,17 @@ body > .hx-overlay {
   cursor: pointer;
   box-shadow: 0 8px 18px rgba(45, 160, 104, 0.28);
 }
-.hx-dlp-lock-overlay__ack:hover:not(:disabled) {
+.hx-dlp-lock-overlay__ack:hover:not(:disabled),
+.hx-network-lock-overlay__ack:hover:not(:disabled) {
   filter: brightness(1.04);
 }
-.hx-dlp-lock-overlay__ack:disabled {
+.hx-dlp-lock-overlay__ack:disabled,
+.hx-network-lock-overlay__ack:disabled {
   cursor: default;
   opacity: 0.72;
 }
-.hx-dlp-lock-overlay__close {
+.hx-dlp-lock-overlay__close,
+.hx-network-lock-overlay__close {
   position: absolute;
   top: 14px;
   right: 14px;
@@ -230,35 +247,44 @@ body > .hx-overlay {
   line-height: 1;
   cursor: pointer;
 }
-.hx-dlp-lock-overlay__close:hover:not(:disabled) {
+.hx-dlp-lock-overlay__close:hover:not(:disabled),
+.hx-network-lock-overlay__close:hover:not(:disabled) {
   color: #f3f7ff;
 }
-.hx-dlp-lock-overlay__close:disabled {
+.hx-dlp-lock-overlay__close:disabled,
+.hx-network-lock-overlay__close:disabled {
   cursor: default;
   opacity: 0.72;
 }
 @media (max-width: 640px) {
-  .hx-dlp-lock-overlay {
+  .hx-dlp-lock-overlay,
+  .hx-network-lock-overlay {
     padding: 20px;
   }
-  .hx-dlp-lock-overlay__panel {
+  .hx-dlp-lock-overlay__panel,
+  .hx-network-lock-overlay__panel {
     padding: 24px 20px 20px;
   }
-  .hx-dlp-lock-overlay__content {
+  .hx-dlp-lock-overlay__content,
+  .hx-network-lock-overlay__content {
     gap: 16px;
   }
-  .hx-dlp-lock-overlay__icon {
+  .hx-dlp-lock-overlay__icon,
+  .hx-network-lock-overlay__icon {
     width: 56px;
     height: 56px;
   }
-  .hx-dlp-lock-overlay__title {
+  .hx-dlp-lock-overlay__title,
+  .hx-network-lock-overlay__title {
     font-size: 24px;
   }
-  .hx-dlp-lock-overlay__desc {
+  .hx-dlp-lock-overlay__desc,
+  .hx-network-lock-overlay__desc {
     max-width: none;
   }
 }
-.hx-shell-wrap--dlp-locked .hx-authbar {
+.hx-shell-wrap--dlp-locked .hx-authbar,
+.hx-shell-wrap--network-locked .hx-authbar {
   position: relative;
   z-index: 10060;
 }

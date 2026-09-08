@@ -205,6 +205,11 @@ import {
 import { DEFAULT_DLP_POLICIES } from "./dlp-policy-engine.js";
 import { isDlpLockActionType, shouldHonorRemoteDlpUnlock, filterActionableRemoteUnlocks, staleRemoteUnlockIds } from "./dlp-session-lock.js";
 import {
+  startNetworkLinkMonitor,
+  onNetworkLinkChange,
+  getNetworkLinkStatus
+} from "./network-link-monitor.js";
+import {
   buildRecentDlpEnableInjection,
   buildRecentDlpDisableInjection,
   buildRecentDlpStatusInjection,
@@ -8347,6 +8352,21 @@ function registerIpc(): void {
     };
   });
 
+  // 断网全局锁：独立于 DLP，不共用 session-lock / remote-unlock
+  ipcMain.handle("hx:network:link-status", () => getNetworkLinkStatus());
+  onNetworkLinkChange((st) => {
+    try {
+      if (win && !win.isDestroyed()) win.webContents.send("hx:network:link-changed", st);
+    } catch {
+      /* ignore */
+    }
+    diagLog("network_link_changed", {
+      online: st.online,
+      locked: st.locked,
+      no_chat_text_logged: true
+    });
+  });
+
   ipcMain.handle("hx:wa:run-diagnostic", async () => {
     if (!waView) return { error: "wa_disabled" };
     try {
@@ -9721,6 +9741,7 @@ void app.whenReady().then(() => {
   }
   registerProxyAuthHandler();
   registerIpc();
+  startNetworkLinkMonitor();
   createWindow();
   // 开发调试：即使焦点在 WA 视图上，也能打开壳层 React DevTools（detach，不隐藏 WA）。
   try {

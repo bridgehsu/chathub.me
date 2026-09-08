@@ -21,6 +21,7 @@ import { TtsGenerateModal } from "./modals/TtsGenerateModal";
 import { TranslationLatencyBadge } from "./TranslationLatencyBadge";
 import { TranslationSettingsBadge } from "./TranslationSettingsBadge";
 import { DlpSessionLockOverlay } from "./DlpSessionLockOverlay";
+import { NetworkLinkLockOverlay } from "./NetworkLinkLockOverlay";
 import { QaCrashTestPanel } from "./QaCrashTestPanel";
 import { ImPage } from "../im/ImPage";
 import { openImSocket } from "../im/imSocket";
@@ -655,10 +656,12 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   };
   const [presetTtsTemplateId, setPresetTtsTemplateId] = useState<string | undefined>(undefined);
   const [dlpSessionLocked, setDlpSessionLocked] = useState(false);
+  const [networkLocked, setNetworkLocked] = useState(false);
   // 含 imOpen：WebContentsView 是原生层，盖过 React z-index，必须 setVisible(false) 才能露出内聊页。
   // 注意：左下角主题「设置」不进 overlay，始终保持聊天容器显示。
   const overlayOpen =
     dlpSessionLocked ||
+    networkLocked ||
     imOpen ||
     newGroupOpen ||
     deleteConfirm !== null ||
@@ -1725,8 +1728,17 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
   }, [waMode]);
 
   return (
-    <div className={cls("hx-root", "hx-starfield", "hx-shell-wrap", dlpSessionLocked && "hx-shell-wrap--dlp-locked")}>
+    <div
+      className={cls(
+        "hx-root",
+        "hx-starfield",
+        "hx-shell-wrap",
+        dlpSessionLocked && "hx-shell-wrap--dlp-locked",
+        networkLocked && "hx-shell-wrap--network-locked"
+      )}
+    >
       <DlpSessionLockOverlay onLockedChange={setDlpSessionLocked} />
+      <NetworkLinkLockOverlay onLockedChange={setNetworkLocked} />
       <div className="hx-authbar">
         <span>HX 子账号 <b>{user.username}</b></span>
         <span>当前版本 <b>{currentVersion}</b></span>

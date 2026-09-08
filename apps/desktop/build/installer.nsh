@@ -15,8 +15,10 @@ CRCCheck off
 ;
 ; 安装路径固定为 C:\Program Files\HX Translator（与 Monitor 全局白名单一致）。
 ; 桌面快捷方式：仅当向导页勾选时由 hxWriteDesktopShortcut 写入（electron-builder 默认不写）。
-; 与 package.json 中 createDesktopShortcut: false 一致，防止重复创建。
-!define DO_NOT_CREATE_DESKTOP_SHORTCUT
+; package.json createDesktopShortcut: false 已在命令行 !define 同名宏；此处仅兜底，避免重复定义报错。
+!ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
+  !define DO_NOT_CREATE_DESKTOP_SHORTCUT
+!endif
 
 !define HX_FIXED_INSTALL_DIR "C:\Program Files\HX Translator"
 
