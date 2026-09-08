@@ -131,7 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       apiClient.tokens.clear();
       void closeNativeImEnvironments("auth_unauthorized");
       clearSession();
-      setError("登录态已失效，请重新登录。");
+      setError("账号已在其他地方登录或登录态已失效，请重新登录。");
     };
   }, [clearSession]);
 
@@ -198,9 +198,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // 401 unauthorized / ACCOUNT_DISABLED → 清会话回登录
         if (err instanceof ApiError && (err.code === "unauthorized" || err.status === 401)) {
           apiClient.tokens.clear();
-          void closeNativeImEnvironments("account_disabled");
+          void closeNativeImEnvironments("session_revoked");
           clearSession();
-          setError(err.message || "账号已停用，请重新登录。");
+          const kicked =
+            err.reasonCode === "PERMISSION_VERSION_MISMATCH" ||
+            err.reasonCode === "ACCOUNT_DISABLED";
+          setError(
+            err.message ||
+              (kicked
+                ? "账号已在其他地方登录或登录态已失效，请重新登录。"
+                : "账号已停用，请重新登录。")
+          );
         }
       }
     }
@@ -338,9 +346,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user, clearSession]);
 
   useEffect(() => {
-    const off = window.hx?.dlp?.onForceLogout?.(() => {
+    const off = window.hx?.dlp?.onForceLogout?.((p) => {
       if (!apiClient.tokens.hasActiveSession()) return;
-      setError("管理员已解除锁定，请重新登录。");
+      const reason = typeof p?.reason === "string" ? p.reason : "";
+      setError(
+        reason === "permission_version_mismatch"
+          ? "账号已在其他地方登录或权限已变更，请重新登录。"
+          : "管理员已解除锁定，请重新登录。"
+      );
       void logout();
     });
     return () => {

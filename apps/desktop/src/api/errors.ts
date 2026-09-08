@@ -15,7 +15,7 @@ export type ApiErrorCode =
   | "unknown";
 
 const FRIENDLY: Record<ApiErrorCode, string> = {
-  unauthorized: "登录态已失效，请重新登录。",
+  unauthorized: "账号已在其他地方登录或登录态已失效，请重新登录。",
   forbidden: "权限不足：当前角色无权执行该操作。",
   not_found: "资源不存在或已被移除。",
   conflict: "操作冲突，请稍后重试。",

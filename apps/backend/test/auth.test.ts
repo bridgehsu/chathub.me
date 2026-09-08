@@ -88,12 +88,41 @@ describe("auth API", () => {
     expect(types).toContain("AUTH_LOGIN_FAILED");
     expect(types).toContain("AUTH_REFRESH");
     expect(types).toContain("AUTH_LOGOUT");
-    // decrypt one metadata -> only whitelist keys, no password/token/plaintext username
     const { decryptJson } = await import("../src/common/utils/encryption.js");
     const one = await prisma.auditLog.findFirst({ where: { actionType: "AUTH_LOGIN" } });
     const meta = decryptJson<Record<string, unknown>>(one!.metadataEncrypted!);
-    expect(Object.keys(meta).every((k) => ["success", "username_hash", "reason_code"].includes(k))).toBe(true);
+    const allowed = new Set(["success", "username_hash", "reason_code", "action"]);
+    expect(Object.keys(meta).every((k) => allowed.has(k))).toBe(true);
     expect(JSON.stringify(meta)).not.toContain("alice");
     expect(JSON.stringify(meta)).not.toContain(PW);
+  });
+  it("single-session: new login revokes prior refresh and stale access", async () => {
+    const first = (await login("alice", PW)).json().data;
+    const second = (await login("alice", PW)).json().data;
+    expect(second.access).toBeTruthy();
+    expect(second.user.permission_version).toBeGreaterThan(first.user.permission_version);
+
+    const reuseRefresh = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      payload: { refresh: first.refresh }
+    });
+    expect(reuseRefresh.statusCode).toBe(401);
+
+    const staleMe = await app.inject({
+      method: "GET",
+      url: "/auth/me",
+      headers: { authorization: `Bearer ${first.access}` }
+    });
+    expect(staleMe.statusCode).toBe(401);
+    expect(staleMe.json().reason_code).toBe("PERMISSION_VERSION_MISMATCH");
+
+    const freshMe = await app.inject({
+      method: "GET",
+      url: "/auth/me",
+      headers: { authorization: `Bearer ${second.access}` }
+    });
+    expect(freshMe.statusCode).toBe(200);
+    expect(freshMe.json().data.permission_version).toBe(second.user.permission_version);
   });
 });

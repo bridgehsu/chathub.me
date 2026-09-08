@@ -132,10 +132,11 @@ export class ApiClient {
     });
 
     if (res.status === 401 && auth && !isRefreshRetry) {
+      const unauthorizedError = await this.unauthorizedErrorFromResponse(res);
       const refreshed = await this.tryRefresh();
       if (refreshed) return this.requestEnvelope<T>(path, opts, true);
       this.handleUnauthorized();
-      throw new ApiError("unauthorized", 401);
+      throw unauthorizedError;
     }
 
     return this.parseEnvelope<T>(res);
@@ -155,10 +156,11 @@ export class ApiClient {
     });
 
     if (res.status === 401 && auth && !isRefreshRetry) {
+      const unauthorizedError = await this.unauthorizedErrorFromResponse(res);
       const refreshed = await this.tryRefresh();
       if (refreshed) return this.requestBlob(path, opts, true);
       this.handleUnauthorized();
-      throw new ApiError("unauthorized", 401);
+      throw unauthorizedError;
     }
 
     if (!res.ok) {
@@ -188,13 +190,29 @@ export class ApiClient {
     });
 
     if (res.status === 401 && auth && !isRefreshRetry) {
+      const unauthorizedError = await this.unauthorizedErrorFromResponse(res);
       const refreshed = await this.tryRefresh();
       if (refreshed) return this.requestForm<T>(path, form, opts, true);
       this.handleUnauthorized();
-      throw new ApiError("unauthorized", 401);
+      throw unauthorizedError;
     }
 
     return this.parse<T>(res);
+  }
+
+  private async unauthorizedErrorFromResponse(res: Response): Promise<ApiError> {
+    try {
+      const json = (await res.clone().json()) as ApiEnvelope<unknown>;
+      const serverMessage = typeof json?.message === "string" && json.message.trim() ? json.message.trim() : undefined;
+      return new ApiError(
+        "unauthorized",
+        401,
+        json?.reason_code ?? (typeof json?.error === "string" ? json.error : undefined),
+        serverMessage
+      );
+    } catch {
+      return new ApiError("unauthorized", 401);
+    }
   }
 
   private async parseEnvelope<T>(res: Response): Promise<ApiEnvelope<T>> {

@@ -61,6 +61,8 @@ export interface LoginResult {
   access: string;
   refresh: string;
   user: LoginUser;
+  /** 本次登录踢掉的旧 refresh 会话数（单点登录）。 */
+  sessions_revoked?: number;
 }
 
 export interface SafeUser {

@@ -8,7 +8,7 @@ import { useAuth } from "../auth/AuthContext";
 import { ApiError } from "../api/errors";
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, sessionNotice, clearSessionNotice } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -17,6 +17,7 @@ export function LoginPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    clearSessionNotice();
     setSubmitting(true);
     try {
       await login(username, password);
@@ -45,6 +46,7 @@ export function LoginPage() {
             onChange={(e) => setPassword(e.target.value)}
             disabled={submitting}
           />
+          {sessionNotice && <Alert tone="warning">{sessionNotice}</Alert>}
           {error && <Alert tone="danger">{error}</Alert>}
           <Button
             type="submit"
