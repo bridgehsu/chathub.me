@@ -6,8 +6,10 @@ import { useState, type FormEvent } from "react";
 import { Button, Input, PasswordInput, Alert, Card } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { ApiError } from "../api/errors";
+import { t, useLocale } from "../i18n";
 
 export function LoginPage() {
+  useLocale();
   const { login, sessionNotice, clearSessionNotice } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -22,7 +24,7 @@ export function LoginPage() {
     try {
       await login(username, password);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "登录失败，请稍后重试。");
+      setError(err instanceof ApiError ? err.message : t("登录失败，请稍后重试。"));
     } finally {
       setSubmitting(false);
     }
@@ -30,31 +32,31 @@ export function LoginPage() {
 
   return (
     <div className="hx-root hx-starfield hx-admin-login">
-      <Card title="HX 后台 · 登录">
+      <Card title={t("HX 后台 · 登录")}>
         <form className="hx-stack" style={{ minWidth: 320 }} onSubmit={onSubmit}>
           <Input
-            label="用户名"
+            label={t("用户名")}
             value={username}
             autoComplete="username"
             onChange={(e) => setUsername(e.target.value)}
             disabled={submitting}
           />
           <PasswordInput
-            label="密码"
+            label={t("密码")}
             value={password}
             autoComplete="current-password"
             onChange={(e) => setPassword(e.target.value)}
             disabled={submitting}
           />
-          {sessionNotice && <Alert tone="warning">{sessionNotice}</Alert>}
-          {error && <Alert tone="danger">{error}</Alert>}
+          {sessionNotice && <Alert tone="warning">{t(sessionNotice)}</Alert>}
+          {error && <Alert tone="danger">{t(error)}</Alert>}
           <Button
             type="submit"
             variant="primary"
             loading={submitting}
             disabled={!username || !password}
           >
-            登录
+            {t("登录")}
           </Button>
         </form>
       </Card>

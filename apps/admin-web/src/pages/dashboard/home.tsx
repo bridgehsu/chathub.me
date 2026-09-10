@@ -7,6 +7,7 @@ import { useAsync } from "../../hooks/useAsync";
 import { listUsers } from "../../api/usersApi";
 import { listAuditLogs } from "../../api/auditApi";
 import { getDlpStats } from "../../api/dlpApi";
+import { t, useLocale } from "../../i18n";
 
 function todayStartISO(): string {
   const d = new Date();
@@ -72,21 +73,24 @@ async function loadMetrics(): Promise<Metric[]> {
 }
 
 export function HomePage() {
+  useLocale();
   const { data, loading, error } = useAsync(() => loadMetrics(), []);
 
   return (
     <div className="hx-admin__content-inner">
       <div className="hx-page-title">
-        首页 · 概览
-        <span className="hx-page-sub">真实计数（按来源拼装）</span>
+        {t("首页 · 概览")}
+        <span className="hx-page-sub">{t("真实计数（按来源拼装）")}</span>
       </div>
       {error && <Alert tone="danger">{error.message}</Alert>}
       <div className="hx-metric-grid">
         {(data ?? []).map((m) => (
           <div key={m.key} className="hx-metric">
-            <div className="hx-metric__label">{m.label}</div>
-            <div className="hx-metric__value">{loading ? "…" : m.value}</div>
-            <div className="hx-metric__hint">{m.source}</div>
+            <div className="hx-metric__label">{t(m.label)}</div>
+            <div className="hx-metric__value">
+              {loading ? "…" : m.value === "不可用" ? t("不可用") : m.value}
+            </div>
+            <div className="hx-metric__hint">{t(m.source)}</div>
           </div>
         ))}
       </div>

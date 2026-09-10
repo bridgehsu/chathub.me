@@ -355,7 +355,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       setComposer("");
       addMessage(row);
       void reloadConvs();
-      flash(`${uploaded.kind === "image" ? t("图片") : uploaded.kind === "video" ? t("视频") : t("文件")}已发送`);
+      flash(
+        t("{kind}已发送", {
+          kind: uploaded.kind === "image" ? t("图片") : uploaded.kind === "video" ? t("视频") : t("文件")
+        })
+      );
     } catch {
       flash(t("附件发送失败（请检查大小：图片≤10MB / 视频≤200MB / 文件≤50MB）"));
     } finally {
@@ -415,7 +419,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       return;
     }
     if (title.length > GROUP_TITLE_MAX) {
-      flash(`群名称最多 ${GROUP_TITLE_MAX} 字`);
+      flash(t("群名称最多 {max} 字", { max: GROUP_TITLE_MAX }));
       return;
     }
     setBusy(true);
@@ -438,7 +442,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setBusy(true);
     try {
       const r = await addMembers(selId, pickIds);
-      flash(r.added > 0 ? `已添加 ${r.added} 人` : t("没有新成员被添加"));
+      flash(r.added > 0 ? t("已添加 {count} 人", { count: r.added }) : t("没有新成员被添加"));
       setPickIds([]);
       setPanel("members");
       await Promise.all([reloadConvs(), reloadDetail(selId)]);
@@ -463,7 +467,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       return;
     }
     if (next.length > GROUP_TITLE_MAX) {
-      flash(`群名称最多 ${GROUP_TITLE_MAX} 字`);
+      flash(t("群名称最多 {max} 字", { max: GROUP_TITLE_MAX }));
       return;
     }
     if (next === (selConv.title ?? detail?.title ?? "")) {
@@ -529,7 +533,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     if (!selId || !isOwner) return;
     openConfirm({
       title: t("转让群主"),
-      body: `将群主转让给「${nameOf(uid)}」？转让后你将变为管理员。`,
+      body: t("将群主转让给「{name}」？转让后你将变为管理员。", { name: nameOf(uid) }),
       confirmLabel: t("确认转让"),
       onConfirm: async () => {
         setBusy(true);
@@ -585,7 +589,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     if (!selId || !canRemoveMember(targetRole) || uid === user.user_id) return;
     openConfirm({
       title: t("移出成员"),
-      body: `将「${nameOf(uid)}」移出群聊？`,
+      body: t("将「{name}」移出群聊？", { name: nameOf(uid) }),
       confirmLabel: t("移出"),
       onConfirm: async () => {
         setBusy(true);
@@ -693,8 +697,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         </button>
         <span className="hx-im__title">{t("内部聊天")}</span>
         <span className={`hx-im__conn ${connected ? "is-on" : "is-off"}`}>{connected ? t("已连接") : t("连接中…")}</span>
-        {notice && <span className="hx-im__notice">{notice}</span>}
-        <span className="hx-im__me">我：{user.username}</span>
+        {notice && <span className="hx-im__notice">{typeof notice === "string" ? t(notice) : notice}</span>}
+        <span className="hx-im__me">{t("我：{name}", { name: user.username })}</span>
       </header>
 
       <div className="hx-im__body">
@@ -705,7 +709,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
               <span>
                 {panel === "newGroup"
                   ? t("填写群名并勾选同事")
-                  : `加入「${selConv ? convTitle(selConv) : ""}」`}
+                  : t("加入「{name}」", { name: selConv ? convTitle(selConv) : "" })}
               </span>
             </div>
           ) : (
@@ -735,7 +739,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 key={`group-title-${inputEpoch}`}
                 ref={groupTitleRef}
                 className="hx-im__picker-input"
-                placeholder={`群名称必填（最多 ${GROUP_TITLE_MAX} 字）`}
+                placeholder={t("群名称必填（最多 {max} 字）", { max: GROUP_TITLE_MAX })}
                 value={groupTitle}
                 maxLength={GROUP_TITLE_MAX}
                 onChange={(e) => setGroupTitle(e.target.value.slice(0, GROUP_TITLE_MAX))}
@@ -747,14 +751,20 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 }}
               />
               <p className="hx-im__picker-hint">
-                请先填写群名；下方勾选同事可选（可稍后加人） · 已选 {pickIds.length} 人 · {groupTitle.trim().length}/{GROUP_TITLE_MAX}
+                {t("请先填写群名；下方勾选同事可选（可稍后加人） · 已选 {count} 人 · {len}/{max}", {
+                  count: pickIds.length,
+                  len: groupTitle.trim().length,
+                  max: GROUP_TITLE_MAX
+                })}
               </p>
             </div>
           )}
 
           {panel === "addMembers" && (
             <div className="hx-im__picker">
-              <p className="hx-im__picker-hint">勾选要加入的同事，已选 {pickIds.length} 人</p>
+              <p className="hx-im__picker-hint">
+                {t("勾选要加入的同事，已选 {count} 人", { count: pickIds.length })}
+              </p>
             </div>
           )}
 
@@ -775,7 +785,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     <span className="hx-im__conv-top">
                       <span className="hx-im__conv-name">
                         {convTitle(c)}
-                        {c.type === "group" && <em className="hx-im__cnt"> · {c.member_count}人</em>}
+                        {c.type === "group" && (
+                          <em className="hx-im__cnt"> · {t("{count}人", { count: c.member_count })}</em>
+                        )}
                         {c.status === "dissolved" && <em className="hx-im__cnt"> {t("· 已解散")}</em>}
                       </span>
                       {c.unread_count > 0 && <span className="hx-im__badge">{c.unread_count}</span>}
@@ -851,7 +863,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   disabled={busy || pickIds.length === 0}
                   onClick={() => void submitAddMembers()}
                 >
-                  添加 ({pickIds.length})
+                  {t("添加 ({count})", { count: pickIds.length })}
                 </button>
               )}
             </div>
@@ -866,7 +878,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
               <div className="hx-im__mainhead">
                 <span className="hx-im__mainname">
                   {convTitle(selConv)}
-                  {selConv.type === "group" && <em> · {selConv.member_count} 人</em>}
+                  {selConv.type === "group" && <em> · {t("{count} 人", { count: selConv.member_count })}</em>}
                   {selConv.type === "direct" && (
                     <em className={convOnline(selConv) ? "on" : "off"}>
                       {" "}
@@ -942,7 +954,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 <div className="hx-im__search">
                   <input
                     value={renameDraft}
-                    placeholder={`输入新的群名称（最多 ${GROUP_TITLE_MAX} 字）`}
+                    placeholder={t("输入新的群名称（最多 {max} 字）", { max: GROUP_TITLE_MAX })}
                     maxLength={GROUP_TITLE_MAX}
                     autoFocus
                     onChange={(e) => setRenameDraft(e.target.value.slice(0, GROUP_TITLE_MAX))}
@@ -1055,13 +1067,15 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                       </div>
                     );
                   })}
-                  {typingBy && <div className="hx-im__typing">{nameOf(typingBy)} 正在输入…</div>}
+                  {typingBy && (
+                    <div className="hx-im__typing">{t("{name} 正在输入…", { name: nameOf(typingBy) })}</div>
+                  )}
                 </div>
 
                 {panel === "members" && detail && (
                   <aside className="hx-im__members">
                     <header>
-                      <strong>成员 ({detail.members.length})</strong>
+                      <strong>{t("成员 ({count})", { count: detail.members.length })}</strong>
                       <button type="button" className="is-ghost" onClick={() => setPanel(null)}>
                         {t("关闭")}
                       </button>

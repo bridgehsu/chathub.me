@@ -327,12 +327,15 @@ export function TelegramHost({
       <div className="hx-wa__bar">
         <Badge tone={STATE_TONE[status.state] || "neutral"}>{t(STATE_LABEL[status.state] || status.state)}</Badge>
         <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-          归档 {archiveTrace?.enabled ? t("开") : t("关")}
+          {t("归档")} {archiveTrace?.enabled ? t("开") : t("关")}
         </Badge>
         <div className="hx-wa__meta">
           Telegram · {status.urlHost || "web.telegram.org"}
           {archiveTrace?.enabled
-            ? ` · 消息 ${archiveTrace.synced_message_count ?? 0} / 捕获 ${archiveTrace.captured_message_count ?? 0}`
+            ? t(" · 消息 {synced} / 捕获 {captured}", {
+                synced: archiveTrace.synced_message_count ?? 0,
+                captured: archiveTrace.captured_message_count ?? 0
+              })
             : null}
         </div>
         {!backendOnline ? <Badge tone="warning">{t("后端离线")}</Badge> : null}
@@ -370,10 +373,12 @@ export function TelegramHost({
       </div>
       {status.state === "error" ? (
         <Alert tone="danger">
-          Telegram 加载失败{status.errorDesc ? `：${status.errorDesc}` : ""}。可点「重新加载」或检查网络/代理。
+          {status.errorDesc
+            ? t("Telegram 加载失败：{detail}。可点「重新加载」或检查网络/代理。", { detail: status.errorDesc })
+            : t("Telegram 加载失败。可点「重新加载」或检查网络/代理。")}
         </Alert>
       ) : null}
-      {archiveHint ? <Alert tone="warning">{archiveHint}</Alert> : null}
+      {archiveHint ? <Alert tone="warning">{t(archiveHint)}</Alert> : null}
 
       <div className="hx-wa__accordion">
         <button
@@ -399,11 +404,11 @@ export function TelegramHost({
           </span>
           <span className="hx-wa__accordion-summary">
             <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-              归档 {archiveTrace?.enabled ? t("开") : t("关")}
+              {t("归档")} {archiveTrace?.enabled ? t("开") : t("关")}
             </Badge>
             <Badge tone={redaction?.enabled || redaction?.ok ? "success" : "neutral"}>{t("脱敏")}</Badge>
             <Badge tone={guard?.enabled ? "success" : "neutral"}>
-              发送保护 {guard?.enabled ? t("开") : t("关")}
+              {t("发送保护")} {guard?.enabled ? t("开") : t("关")}
             </Badge>
             <Badge tone={dlp?.locked ? "danger" : dlp?.enabled ? "success" : "neutral"}>
               DLP {dlp?.locked ? t("锁定") : dlp?.enabled ? t("开") : t("关")}
@@ -423,10 +428,10 @@ export function TelegramHost({
                 {archiveTrace?.installed ? t("已注入") : t("等待会话")}
               </Badge>
               <Badge tone={(archiveTrace?.last_scan_bubble_count ?? 0) > 0 ? "success" : "warning"}>
-                扫描气泡 {archiveTrace?.last_scan_bubble_count ?? 0}
+                {t("扫描气泡 {count}", { count: archiveTrace?.last_scan_bubble_count ?? 0 })}
               </Badge>
               <Badge tone={(archiveTrace?.synced_message_count ?? 0) > 0 ? "success" : "neutral"}>
-                已同步 {archiveTrace?.synced_message_count ?? 0}
+                {t("已同步 {count}", { count: archiveTrace?.synced_message_count ?? 0 })}
               </Badge>
               {archiveTrace?.last_error ? (
                 <span title={archiveTrace.last_error}>
@@ -443,13 +448,13 @@ export function TelegramHost({
               <Badge tone="success">{t("登录后自动开启")}</Badge>
               {typeof redaction?.redacted_nodes === "number" ? (
                 <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
-                  已处理节点 {redaction.redacted_nodes}
+                  {t("已处理节点 {count}", { count: redaction.redacted_nodes })}
                 </span>
               ) : null}
               <div className="hx-wa__spacer" />
               {guard?.enabled ? (
                 <span className="hx-wa__send-guard-pill" title={t("发送保护实时状态")}>
-                  🛡 发送保护 开 · 拦截{guard.blocked_count ?? 0}
+                  {t("🛡 发送保护 开 · 拦截{count}", { count: guard.blocked_count ?? 0 })}
                 </span>
               ) : (
                 <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">{t("🛡 发送保护 关")}</span>
@@ -465,7 +470,9 @@ export function TelegramHost({
                 onClick={() => {
                   if (
                     !window.confirm(
-                      "仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？"
+                      t(
+                        "仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？"
+                      )
                     )
                   ) {
                     return;
@@ -509,22 +516,26 @@ export function TelegramHost({
                   }}
                 >
                   <Badge tone={guard.enabled ? "success" : "neutral"}>
-                    {guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : t("未开启")}
+                    {guard.enabled
+                      ? t("已开启（{placeholder}）", { placeholder: guard.placeholder ?? "🔒" })
+                      : t("未开启")}
                   </Badge>
                   <Badge tone={guard.outbound_translation_enabled ? "success" : "neutral"}>
-                    译发确认 {guard.outbound_translation_enabled ? t("开") : t("关")}
+                    {t("译发确认")} {guard.outbound_translation_enabled ? t("开") : t("关")}
                   </Badge>
                   <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
-                    规则 {guard.policy_rule_count ?? guard.backend_policy_count ?? 0}
-                    {typeof guard.policy_rule_count === "number" &&
-                    typeof guard.backend_policy_count === "number" &&
-                    guard.policy_rule_count !== guard.backend_policy_count
-                      ? `/${guard.backend_policy_count}`
-                      : ""}
+                    {t("规则 {count}", {
+                      count:
+                        typeof guard.policy_rule_count === "number" &&
+                        typeof guard.backend_policy_count === "number" &&
+                        guard.policy_rule_count !== guard.backend_policy_count
+                          ? `${guard.policy_rule_count}/${guard.backend_policy_count}`
+                          : (guard.policy_rule_count ?? guard.backend_policy_count ?? 0)
+                    })}
                     {guard.backend_policy_configured === false ? t("（未登录/无 token）") : ""}
                   </Badge>
-                  <span>拦截 {guard.blocked_count ?? 0}</span>
-                  <span>队列 {guard.local_queue_total ?? 0}</span>
+                  <span>{t("拦截 {count}", { count: guard.blocked_count ?? 0 })}</span>
+                  <span>{t("队列 {count}", { count: guard.local_queue_total ?? 0 })}</span>
                 </span>
               ) : null}
             </div>
@@ -595,10 +606,10 @@ export function TelegramHost({
                   <Badge tone={dlp.locked ? "danger" : dlp.enabled ? "success" : "neutral"}>
                     {dlp.locked ? t("已锁定") : dlp.enabled ? t("监控中") : t("未启用")}
                   </Badge>
-                  <span>锁定 {dlp.lock_count ?? 0}</span>
-                  <span>报警 {dlp.alert_count ?? 0}</span>
-                  <span>拦截输入 {dlp.blocked_input_count ?? 0}</span>
-                  <span>队列 {dlp.local_queue_total ?? 0}</span>
+                  <span>{t("锁定 {count}", { count: dlp.lock_count ?? 0 })}</span>
+                  <span>{t("报警 {count}", { count: dlp.alert_count ?? 0 })}</span>
+                  <span>{t("拦截输入 {count}", { count: dlp.blocked_input_count ?? 0 })}</span>
+                  <span>{t("队列 {count}", { count: dlp.local_queue_total ?? 0 })}</span>
                 </span>
               ) : null}
             </div>

@@ -5,15 +5,17 @@ import { DlpAlertNotifyProvider, DlpAlertToastHost } from "../state/DlpAlertNoti
 import { AdminShell } from "../shell/AdminShell";
 import { LoginPage } from "../components/LoginPage";
 import { AdminThemeSwitcher } from "../components/AdminThemeSwitcher";
+import { t, useLocale } from "../i18n";
 
 const showGallery = new URLSearchParams(window.location.search).has("gallery");
 
 function Gate() {
+  useLocale();
   const { status } = useAuth();
   if (status === "loading") {
     return (
       <div className="hx-root hx-starfield hx-admin-login">
-        <span className="hx-page-sub">正在恢复登录态…</span>
+        <span className="hx-page-sub">{t("正在恢复登录态…")}</span>
       </div>
     );
   }
@@ -22,8 +24,9 @@ function Gate() {
 }
 
 export function App() {
+  useLocale();
   if (showGallery) {
-    return <Gallery appName="HX 后台（Admin Web）" appTag="HX 后台" />;
+    return <Gallery appName={t("HX 后台（Admin Web）")} appTag={t("HX 后台")} />;
   }
   return (
     <BrowserRouter>

@@ -4,6 +4,7 @@
 import type { ReactNode } from "react";
 import { Alert, Button, EmptyState, Skeleton } from "@hx/ui";
 import type { ApiError } from "../api/errors";
+import { t, useLocale } from "../i18n";
 
 interface AsyncViewProps<T> {
   loading: boolean;
@@ -27,10 +28,12 @@ export function AsyncView<T>({
   data,
   onRetry,
   isEmpty = defaultEmpty,
-  emptyTitle = "暂无数据",
+  emptyTitle,
   emptyDescription,
   children,
 }: AsyncViewProps<T>) {
+  useLocale();
+  const resolvedEmptyTitle = emptyTitle ?? t("暂无数据");
   if (loading && data === null) {
     return (
       <div className="hx-stack" aria-busy="true" aria-live="polite">
@@ -50,10 +53,10 @@ export function AsyncView<T>({
             alignItems: "center",
           }}
         >
-          <span>{error.message}</span>
+          <span>{t(error.message)}</span>
           {onRetry && (
             <Button variant="secondary" onClick={onRetry}>
-              重试
+              {t("重试")}
             </Button>
           )}
         </div>
@@ -62,7 +65,7 @@ export function AsyncView<T>({
   }
   if (data === null) return null;
   if (isEmpty(data)) {
-    return <EmptyState title={emptyTitle} description={emptyDescription} />;
+    return <EmptyState title={resolvedEmptyTitle} description={emptyDescription} />;
   }
   return <>{children(data)}</>;
 }

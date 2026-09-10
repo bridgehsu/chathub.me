@@ -10,6 +10,7 @@ import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
 import { getPermissionMatrix, patchPermission } from "../../api/permissionsApi";
 import type { CapabilityMatrix, Role } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const ALL_ROLES: Role[] = ["Admin", "Manager", "Agent"];
 const EDITABLE_ROLES: Array<Exclude<Role, "Admin">> = ["Manager", "Agent"];
@@ -73,10 +74,11 @@ const CAP_LABELS: Record<string, string> = {
 };
 
 function cellBadge(allowed: boolean) {
-  return allowed ? <Badge tone="success">允许</Badge> : <Badge tone="neutral">禁止</Badge>;
+  return allowed ? <Badge tone="success">{t("允许")}</Badge> : <Badge tone="neutral">{t("禁止")}</Badge>;
 }
 
 export function PermissionsPage() {
+  useLocale();
   const { user, matrix: authMatrix } = useAuth();
   const { data, loading, error, reload } = useAsync(() => getPermissionMatrix(), []);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -142,17 +144,17 @@ export function PermissionsPage() {
 
   const readOnlyHint =
     user?.role === "Agent"
-      ? " 当前角色仅显示自身权限摘要。"
-      : " 当前为只读；仅 Admin 可修改 Manager / Agent 权限。";
+      ? t(" 当前角色仅显示自身权限摘要。")
+      : t(" 当前为只读；仅 Admin 可修改 Manager / Agent 权限。");
   const permissionsHint = canWrite
-    ? " 点击 Manager / Agent 的「允许」可改为「禁止」（反之亦然）；Admin 列固定不可改。变更后该角色用户需重新登录。"
+    ? t(" 点击 Manager / Agent 的「允许」可改为「禁止」（反之亦然）；Admin 列固定不可改。变更后该角色用户需重新登录。")
     : readOnlyHint;
 
   return (
     <div>
-      <div className="hx-page-title">权限管理</div>
+      <div className="hx-page-title">{t("权限管理")}</div>
       <Alert tone="info">
-        角色 × 能力矩阵（来自后端 /permissions）。
+        {t("角色 × 能力矩阵（来自后端 /permissions）。")}
         {permissionsHint}
       </Alert>
 
@@ -165,11 +167,11 @@ export function PermissionsPage() {
             reload();
           }}
         >
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
-      {actionError && <Alert tone="danger">{actionError}</Alert>}
+      {actionError && <Alert tone="danger">{t(actionError)}</Alert>}
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
         <AsyncView
@@ -178,13 +180,13 @@ export function PermissionsPage() {
           data={matrix}
           onRetry={reload}
           isEmpty={(m: CapabilityMatrix) => Object.keys(m).length === 0}
-          emptyTitle="无权限数据"
+          emptyTitle={t("无权限数据")}
         >
           {(m) => (
             <table className="hx-table">
               <thead>
                 <tr>
-                  <th>能力 \ 角色</th>
+                  <th>{t("能力 \\ 角色")}</th>
                   {visibleRoles.map((r) => (
                     <th key={r}>{r}</th>
                   ))}
@@ -193,7 +195,7 @@ export function PermissionsPage() {
               <tbody>
                 {Object.keys(m).map((cap) => (
                   <tr key={cap}>
-                    <td>{CAP_LABELS[cap] ?? cap}</td>
+                    <td>{t(CAP_LABELS[cap] ?? cap)}</td>
                     {visibleRoles.map((r) => {
                       const allowed = m[cap]?.[r] ?? false;
                       const editable =
@@ -211,11 +213,11 @@ export function PermissionsPage() {
                             type="button"
                             disabled={busy}
                             onClick={() => void toggle(r as Exclude<Role, "Admin">, cap, allowed)}
-                            title={allowed ? "点击改为禁止" : "点击改为允许"}
+                            title={allowed ? t("点击改为禁止") : t("点击改为允许")}
                             aria-label={
                               allowed
-                                ? `${cap} ${r}：允许，点击改为禁止`
-                                : `${cap} ${r}：禁止，点击改为允许`
+                                ? t("{cap} {role}：允许，点击改为禁止", { cap, role: r })
+                                : t("{cap} {role}：禁止，点击改为允许", { cap, role: r })
                             }
                             style={{
                               appearance: "none",

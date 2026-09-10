@@ -420,7 +420,9 @@ export function ProfilePanel({
           {t("查看已建档画像")}
         </Button>
         <Alert tone="info">
-          请在 {platform === "telegram" ? "Telegram" : "WhatsApp"} 中打开一个聊天后再编辑客户画像。
+          {t("请在 {platform} 中打开一个聊天后再编辑客户画像。", {
+            platform: platform === "telegram" ? "Telegram" : "WhatsApp"
+          })}
         </Alert>
         {filedModal}
       </div>

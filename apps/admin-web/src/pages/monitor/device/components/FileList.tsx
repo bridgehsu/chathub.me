@@ -5,6 +5,7 @@ import { MonitorTablePanel } from "../../../../components/MonitorTablePanel";
 import { Pagination } from "../../../../components/Pagination";
 import type { ApiError } from "../../../../api/errors";
 import type { MonitorFile } from "../../../../api/types";
+import { t, useLocale } from "../../../../i18n";
 
 interface FileListProps {
   deviceName: string;
@@ -53,6 +54,7 @@ export function FileList({
   onClearSelected,
   onRegisterSoftware,
 }: FileListProps) {
+  useLocale();
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export function FileList({
   const columns: TableColumn<MonitorFile>[] = [
     {
       key: "select",
-      header: "选",
+      header: t("选"),
       width: 48,
       render: (item) => (
         <input
@@ -73,22 +75,30 @@ export function FileList({
         />
       ),
     },
-    { key: "sequence", header: "序号", render: (_item, index) => (page - 1) * pageSize + index + 1 },
-    { key: "name", header: "名称" },
+    {
+      key: "sequence",
+      header: t("序号"),
+      render: (_item, index) => (page - 1) * pageSize + index + 1,
+    },
+    { key: "name", header: t("名称") },
     {
       key: "kind",
-      header: "类型",
-      render: (item) => (item.kind === "dir" ? "文件夹" : "文件"),
+      header: t("类型"),
+      render: (item) => (item.kind === "dir" ? t("文件夹") : t("文件")),
     },
-    { key: "size", header: "大小", render: (item) => (item.kind === "dir" ? "—" : formatSize(item.size)) },
+    {
+      key: "size",
+      header: t("大小"),
+      render: (item) => (item.kind === "dir" ? "—" : formatSize(item.size)),
+    },
     {
       key: "modified_at",
-      header: "修改时间",
+      header: t("修改时间"),
       render: (item) => (item.modified_at ? new Date(item.modified_at).toLocaleString() : "—"),
     },
     {
       key: "path",
-      header: "路径",
+      header: t("路径"),
       render: (item) => (
         <span className="hx-app-control-description" title={item.path}>
           {item.path.length > 48 ? `${item.path.slice(0, 48)}…` : item.path}
@@ -100,7 +110,9 @@ export function FileList({
   return (
     <div>
       <div className="hx-monitor-software-header">
-        <div className="hx-page-title">{deviceName} · 文件列表</div>
+        <div className="hx-page-title">
+          {deviceName} · {t("文件列表")}
+        </div>
         <div className="hx-row" style={{ gap: 8 }}>
           {canWrite && (
             <>
@@ -111,12 +123,12 @@ export function FileList({
                   setBusy(true);
                   setMessage(null);
                   void onScan()
-                    .then(() => setMessage("已下发文件扫描，稍后刷新列表。"))
-                    .catch(() => setMessage("文件扫描下发失败。"))
+                    .then(() => setMessage(t("已下发文件扫描，稍后刷新列表。")))
+                    .catch(() => setMessage(t("文件扫描下发失败。")))
                     .finally(() => setBusy(false));
                 }}
               >
-                扫描文件
+                {t("扫描文件")}
               </Button>
               <Button
                 variant="secondary"
@@ -126,7 +138,7 @@ export function FileList({
                     .filter((row) => row.kind === "file" && /\.(exe|msi)$/i.test(row.name))
                     .map((row) => row.id);
                   if (ids.length === 0) {
-                    setMessage("请勾选 .exe / .msi 文件后再登记为软件。");
+                    setMessage(t("请勾选 .exe / .msi 文件后再登记为软件。"));
                     return;
                   }
                   setBusy(true);
@@ -134,13 +146,13 @@ export function FileList({
                   void onRegisterSoftware(ids)
                     .then(() => {
                       setSelected({});
-                      setMessage(`已登记 ${ids.length} 个安装包到软件表。`);
+                      setMessage(t("已登记 {count} 个安装包到软件表。", { count: ids.length }));
                     })
-                    .catch(() => setMessage("登记软件失败。"))
+                    .catch(() => setMessage(t("登记软件失败。")))
                     .finally(() => setBusy(false));
                 }}
               >
-                登记为软件
+                {t("登记为软件")}
               </Button>
               <Button
                 variant="danger"
@@ -152,19 +164,19 @@ export function FileList({
                   void onClearSelected(paths)
                     .then(() => {
                       setSelected({});
-                      setMessage(`已下发清除 ${paths.length} 个路径。`);
+                      setMessage(t("已下发清除 {count} 个路径。", { count: paths.length }));
                       onRetry();
                     })
-                    .catch(() => setMessage("清除下发失败。"))
+                    .catch(() => setMessage(t("清除下发失败。")))
                     .finally(() => setBusy(false));
                 }}
               >
-                清除
+                {t("清除")}
               </Button>
             </>
           )}
           <Button variant="secondary" onClick={onBack}>
-            返回设备列表
+            {t("返回设备列表")}
           </Button>
         </div>
       </div>
@@ -174,19 +186,19 @@ export function FileList({
           <Input
             value={keyword}
             onChange={(event) => onKeywordChange(event.target.value)}
-            placeholder="按名称或路径查询"
+            placeholder={t("按名称或路径查询")}
           />
           <Select
             value={kind}
             onChange={(event) => onKindChange(event.target.value as "" | "file" | "dir")}
             options={[
-              { value: "", label: "全部类型" },
-              { value: "file", label: "文件" },
-              { value: "dir", label: "文件夹" },
+              { value: "", label: t("全部类型") },
+              { value: "file", label: t("文件") },
+              { value: "dir", label: t("文件夹") },
             ]}
           />
           <Button variant="secondary" onClick={onRetry}>
-            查询
+            {t("查询")}
           </Button>
         </div>
       </div>
@@ -196,9 +208,11 @@ export function FileList({
           error={error}
           data={files}
           onRetry={onRetry}
-          emptyTitle="暂无文件列表"
+          emptyTitle={t("暂无文件列表")}
           isEmpty={() => rows.length === 0}
-          emptyDescription="首次启动后 Agent 会自动扫描 C:\\Users（深度 3），也可点击「扫描文件」。"
+          emptyDescription={t(
+            "首次启动后 Agent 会自动扫描 C:\\Users（深度 3），也可点击「扫描文件」。"
+          )}
         >
           {() => (
             <>

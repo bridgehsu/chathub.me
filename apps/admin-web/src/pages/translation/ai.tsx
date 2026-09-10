@@ -16,6 +16,7 @@ import type {
   MultiAgentConfig,
   MultiAgentStrategy,
 } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const PROVIDERS: Array<{ value: AiProvider; label: string }> = [
   { value: "openai", label: "OpenAI" },
@@ -52,12 +53,6 @@ function emptyProviderForm(settings: IntegrationSettings): ProviderForm {
   ) as ProviderForm;
 }
 
-function configuredBadge(configured: boolean) {
-  return (
-    <Badge tone={configured ? "success" : "neutral"}>{configured ? "已配置" : "未配置"}</Badge>
-  );
-}
-
 function buildProviderPatch(
   providerForm: ProviderForm
 ): NonNullable<NonNullable<IntegrationSettingsPatch["ai"]>["providers"]> {
@@ -78,6 +73,7 @@ function buildProviderPatch(
 }
 
 export function AiSettingsPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canUpdate = can(matrix, user?.role ?? null, "SETTINGS_UPDATE");
   const { data, loading, error, reload } = useAsync(() => getIntegrationSettings(), []);
@@ -100,6 +96,14 @@ export function AiSettingsPage() {
       agents: data.ai.multi_agent.agents.map((agent) => ({ ...agent })),
     });
   }, [data]);
+
+  function configuredBadge(configured: boolean) {
+    return (
+      <Badge tone={configured ? "success" : "neutral"}>
+        {configured ? t("已配置") : t("未配置")}
+      </Badge>
+    );
+  }
 
   function updateProvider(provider: AiProvider, patch: Partial<ProviderForm[AiProvider]>) {
     setProviderForm((current) =>
@@ -166,7 +170,7 @@ export function AiSettingsPage() {
       setSaved(true);
       reload();
     } catch (e) {
-      setSaveError(e instanceof ApiError ? e.message : "保存失败。");
+      setSaveError(e instanceof ApiError ? e.message : t("保存失败。"));
     } finally {
       setSaving(false);
     }
@@ -174,23 +178,23 @@ export function AiSettingsPage() {
 
   return (
     <div>
-      <div className="hx-page-title">AI 设置</div>
+      <div className="hx-page-title">{t("AI 设置")}</div>
       <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={() => false}>
         {(settings) => {
           if (!providerForm || !multiAgent) return null;
           return (
             <div className="hx-stack" style={{ maxWidth: 980 }}>
               <Alert tone="info">
-                配置通用 AI Provider 与 multi-agent。密钥加密保存且不会回显。
-                {canUpdate ? "" : " 当前角色只读。"}
+                {t("配置通用 AI Provider 与 multi-agent。密钥加密保存且不会回显。")}
+                {canUpdate ? "" : t(" 当前角色只读。")}
               </Alert>
-              {saved && <Alert tone="success">AI 设置已保存。</Alert>}
+              {saved && <Alert tone="success">{t("AI 设置已保存。")}</Alert>}
               {saveError && <Alert tone="danger">{saveError}</Alert>}
 
               <Card title="AI Provider">
                 <div className="hx-stack">
                   <Select
-                    label="默认 Provider"
+                    label={t("默认 Provider")}
                     options={PROVIDERS}
                     value={activeProvider}
                     disabled={!canUpdate}
@@ -225,7 +229,7 @@ export function AiSettingsPage() {
                           style={{ gap: "var(--hx-space-3)", flexWrap: "wrap" }}
                         >
                           <Input
-                            label="默认模型"
+                            label={t("默认模型")}
                             value={form.model}
                             disabled={!canUpdate}
                             onChange={(e) => updateProvider(value, { model: e.target.value })}
@@ -233,7 +237,9 @@ export function AiSettingsPage() {
                           <PasswordInput
                             label="API Key"
                             placeholder={
-                              provider.configured ? "已配置，留空不修改" : "粘贴新的 API key"
+                              provider.configured
+                                ? t("已配置，留空不修改")
+                                : t("粘贴新的 API key")
                             }
                             value={form.key}
                             disabled={!canUpdate || form.clear}
@@ -250,7 +256,7 @@ export function AiSettingsPage() {
                           )}
                           {value === "claude_code" && (
                             <Input
-                              label="命令"
+                              label={t("命令")}
                               value={form.command}
                               disabled={!canUpdate}
                               onChange={(e) => updateProvider(value, { command: e.target.value })}
@@ -258,12 +264,12 @@ export function AiSettingsPage() {
                           )}
                         </div>
                         <div className="hx-panel-row" style={{ marginTop: "var(--hx-space-2)" }}>
-                          <span>清除已保存 key</span>
+                          <span>{t("清除已保存 key")}</span>
                           <Switch
                             checked={form.clear}
                             disabled={!canUpdate}
                             onChange={(checked) => updateProvider(value, { clear: checked })}
-                            label={`清除 ${label} key`}
+                            label={t("清除 {label} key", { label })}
                           />
                         </div>
                       </div>
@@ -275,16 +281,16 @@ export function AiSettingsPage() {
               <Card title="Multi-agent">
                 <div className="hx-stack">
                   <div className="hx-panel-row">
-                    <span>启用 Multi-agent</span>
+                    <span>{t("启用 Multi-agent")}</span>
                     <Switch
                       checked={multiAgent.enabled}
                       disabled={!canUpdate}
                       onChange={(checked) => setMultiAgent({ ...multiAgent, enabled: checked })}
-                      label="启用 Multi-agent"
+                      label={t("启用 Multi-agent")}
                     />
                   </div>
                   <Select
-                    label="策略"
+                    label={t("策略")}
                     options={STRATEGIES}
                     value={multiAgent.strategy}
                     disabled={!canUpdate}
@@ -319,7 +325,7 @@ export function AiSettingsPage() {
                           onChange={(e) => updateAgent(index, { id: e.target.value })}
                         />
                         <Input
-                          label="名称"
+                          label={t("名称")}
                           value={agent.name}
                           disabled={!canUpdate}
                           onChange={(e) => updateAgent(index, { name: e.target.value })}
@@ -334,13 +340,13 @@ export function AiSettingsPage() {
                           }
                         />
                         <Input
-                          label="模型"
+                          label={t("模型")}
                           value={agent.model}
                           disabled={!canUpdate}
                           onChange={(e) => updateAgent(index, { model: e.target.value })}
                         />
                         <Input
-                          label="角色"
+                          label={t("角色")}
                           value={agent.role}
                           disabled={!canUpdate}
                           onChange={(e) => updateAgent(index, { role: e.target.value })}
@@ -353,11 +359,11 @@ export function AiSettingsPage() {
                             checked={agent.enabled}
                             disabled={!canUpdate}
                             onChange={(checked) => updateAgent(index, { enabled: checked })}
-                            label="启用 agent"
+                            label={t("启用 agent")}
                           />
                           {canUpdate && (
                             <Button variant="ghost" onClick={() => removeAgent(index)}>
-                              删除
+                              {t("删除")}
                             </Button>
                           )}
                         </div>
@@ -366,23 +372,23 @@ export function AiSettingsPage() {
                   ))}
                   {canUpdate && (
                     <Button variant="secondary" onClick={addAgent}>
-                      添加 Agent
+                      {t("添加 Agent")}
                     </Button>
                   )}
                 </div>
               </Card>
 
-              <Card title="安全">
+              <Card title={t("安全")}>
                 <div className="hx-stack">
                   <div className="hx-panel-row">
-                    <span>密钥明文返回</span>
+                    <span>{t("密钥明文返回")}</span>
                     <Badge tone={settings.safety.no_key_plaintext_returned ? "success" : "danger"}>
-                      {settings.safety.no_key_plaintext_returned ? "否" : "是"}
+                      {settings.safety.no_key_plaintext_returned ? t("否") : t("是")}
                     </Badge>
                   </div>
                   <div className="hx-panel-row">
-                    <span>AI 自动发送</span>
-                    <Badge tone="success">禁用</Badge>
+                    <span>{t("AI 自动发送")}</span>
+                    <Badge tone="success">{t("禁用")}</Badge>
                   </div>
                 </div>
               </Card>
@@ -390,7 +396,7 @@ export function AiSettingsPage() {
               {canUpdate && (
                 <div className="hx-row" style={{ justifyContent: "flex-end" }}>
                   <Button variant="primary" loading={saving} onClick={() => void save()}>
-                    保存 AI 设置
+                    {t("保存 AI 设置")}
                   </Button>
                 </div>
               )}

@@ -1,6 +1,7 @@
 /*
  * 统一 API 错误。code 用于 UI 决策（403 友好提示 / 5xx 服务异常 / 网络断开）。
  * 红线：message 仅承载非敏感的错误码/状态——绝不放 token、密码、聊天原文或敏感原文。
+ * message 存中文原文（i18n key）；展示层用 t(error.message)。
  */
 export type ApiErrorCode =
   | "unauthorized" // 401（refresh 也失败 → 回登录）
@@ -13,7 +14,7 @@ export type ApiErrorCode =
   | "network" // fetch 失败 / 后端不可达
   | "unknown";
 
-const FRIENDLY: Record<ApiErrorCode, string> = {
+const FRIENDLY_ZH: Record<ApiErrorCode, string> = {
   unauthorized: "账号已在其他地方登录或登录态已失效，请重新登录。",
   forbidden: "权限不足：当前角色无权执行该操作。",
   not_found: "资源不存在或已被移除。",
@@ -31,7 +32,7 @@ export class ApiError extends Error {
   readonly reasonCode?: string;
 
   constructor(code: ApiErrorCode, status = 0, reasonCode?: string, messageOverride?: string) {
-    super(messageOverride ?? FRIENDLY[code] ?? FRIENDLY.unknown);
+    super(messageOverride ?? FRIENDLY_ZH[code] ?? FRIENDLY_ZH.unknown);
     this.name = "ApiError";
     this.code = code;
     this.status = status;

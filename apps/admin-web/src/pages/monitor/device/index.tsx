@@ -30,8 +30,10 @@ import {
 } from "./components/WhitelistConfigModal";
 import { SoftwareList } from "./components/SoftwareList";
 import { FileList } from "./components/FileList";
+import { t, useLocale } from "../../../i18n";
 
 export function TerminalMonitorPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -57,7 +59,7 @@ export function TerminalMonitorPage() {
   const [fileKind, setFileKind] = useState<"" | "file" | "dir">("");
   const softwareDeviceId = searchParams.get("software");
   const filesDeviceId = searchParams.get("files");
-  const detailDeviceName = searchParams.get("device") ?? "终端";
+  const detailDeviceName = searchParams.get("device") ?? t("终端");
   const devices = useAsync(
     () =>
       listMonitorDevices({
@@ -186,7 +188,7 @@ export function TerminalMonitorPage() {
       windows_paths: scanConfig.windows_paths.map((path) => path.value.trim()).filter(Boolean),
     });
     setConfigOpen(false);
-    setToast({ tone: "success", message: "软件默认扫描路径已保存。" });
+    setToast({ tone: "success", message: t("软件默认扫描路径已保存。") });
   }
 
   async function openWhitelistConfig() {
@@ -210,11 +212,11 @@ export function TerminalMonitorPage() {
       setToast({
         tone: "success",
         message: push
-          ? `全局白名单已保存，并已向 ${result.pushed ?? 0} 台设备下发。`
-          : "全局白名单已保存。",
+          ? t("全局白名单已保存，并已向 {count} 台设备下发。", { count: result.pushed ?? 0 })
+          : t("全局白名单已保存。"),
       });
     } catch {
-      setToast({ tone: "danger", message: "全局白名单保存失败，请稍后重试。" });
+      setToast({ tone: "danger", message: t("全局白名单保存失败，请稍后重试。") });
     } finally {
       setWhitelistSaving(false);
     }
@@ -223,22 +225,25 @@ export function TerminalMonitorPage() {
   async function confirmClearDevice() {
     if (!clearingDevice) return;
     if (clearingDevice.clear_in_progress) {
-      setToast({ tone: "danger", message: "该终端正在清除中，请等待完成后再试。" });
+      setToast({ tone: "danger", message: t("该终端正在清除中，请等待完成后再试。") });
       setClearingDevice(null);
       return;
     }
     try {
       await createMonitorClearCommand(clearingDevice.id);
-      setToast({ tone: "success", message: `已向「${clearingDevice.name}」下发清除。` });
+      setToast({
+        tone: "success",
+        message: t("已向「{name}」下发清除。", { name: clearingDevice.name }),
+      });
       refreshDevices();
     } catch (err) {
       const reason = err instanceof ApiError ? err.reasonCode : undefined;
       const message =
         reason === "unsupported_os"
-          ? "当前终端系统不支持清除。"
+          ? t("当前终端系统不支持清除。")
           : reason === "clear_in_progress"
-            ? "该终端正在清除中，请等待完成后再试。"
-            : "清除下发失败，请稍后重试。";
+            ? t("该终端正在清除中，请等待完成后再试。")
+            : t("清除下发失败，请稍后重试。");
       setToast({ tone: "danger", message });
     } finally {
       setClearingDevice(null);
@@ -316,9 +321,9 @@ export function TerminalMonitorPage() {
     <MonitorThemeProvider>
       <div>
         <div className="hx-monitor-page-header">
-          <div className="hx-page-title">终端监控</div>
+          <div className="hx-page-title">{t("终端监控")}</div>
           <Button variant="secondary" disabled={devices.loading} onClick={refreshDevices}>
-            刷新
+            {t("刷新")}
           </Button>
         </div>
         {toast && (
@@ -335,11 +340,11 @@ export function TerminalMonitorPage() {
           actions={
             <>
               <Button variant="secondary" onClick={() => void openConfig()}>
-                软件默认扫描路径
+                {t("软件默认扫描路径")}
               </Button>
               {canAppControl && (
                 <Button variant="secondary" onClick={() => void openWhitelistConfig()}>
-                  全局白名单配置
+                  {t("全局白名单配置")}
                 </Button>
               )}
             </>
@@ -351,19 +356,19 @@ export function TerminalMonitorPage() {
             onKeyDown={(event) => {
               if (event.key === "Enter") applyQuery();
             }}
-            placeholder="按设备名称查询"
+            placeholder={t("按设备名称查询")}
           />
           <Select
             value={status}
             onChange={(event) => setStatus(event.target.value as "" | "online" | "offline")}
             options={[
-              { value: "", label: "全部状态" },
-              { value: "online", label: "在线" },
-              { value: "offline", label: "离线" },
+              { value: "", label: t("全部状态") },
+              { value: "online", label: t("在线") },
+              { value: "offline", label: t("离线") },
             ]}
           />
           <Button variant="secondary" onClick={() => applyQuery()}>
-            查询
+            {t("查询")}
           </Button>
           <Button
             variant="secondary"
@@ -373,7 +378,7 @@ export function TerminalMonitorPage() {
               applyQuery({ keyword: "", status: "" });
             }}
           >
-            重置
+            {t("重置")}
           </Button>
         </MonitorFilterPanel>
         <DeviceSummary
@@ -428,20 +433,22 @@ export function TerminalMonitorPage() {
         />
         <Modal
           open={clearingDevice !== null}
-          title="清除"
+          title={t("清除")}
           onClose={() => setClearingDevice(null)}
         >
           <div className="hx-stack">
             <div>
-              确认清除终端「{clearingDevice?.name}」上的非系统数据？将保留 Windows
-              系统核心与监控 Agent，此操作不可恢复。
+              {t(
+                "确认清除终端「{name}」上的非系统数据？将保留 Windows 系统核心与监控 Agent，此操作不可恢复。",
+                { name: clearingDevice?.name ?? "" }
+              )}
             </div>
             <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
               <Button variant="secondary" onClick={() => setClearingDevice(null)}>
-                取消
+                {t("取消")}
               </Button>
               <Button variant="secondary" onClick={() => void confirmClearDevice()}>
-                确认清除
+                {t("确认清除")}
               </Button>
             </div>
           </div>

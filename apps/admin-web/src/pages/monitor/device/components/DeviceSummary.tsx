@@ -1,3 +1,5 @@
+import { t, useLocale } from "../../../../i18n";
+
 interface DeviceSummaryProps {
   total: number;
   online: number | null;
@@ -15,17 +17,18 @@ export function DeviceSummary({
   loading,
   onFilterStatus,
 }: DeviceSummaryProps) {
+  useLocale();
   const onlineDisplay = loading && online === null ? "—" : (online ?? "—");
   const offlineDisplay = loading && offline === null ? "—" : (offline ?? "—");
 
   return (
-    <div className="hx-monitor-summary" aria-label="终端概览">
+    <div className="hx-monitor-summary" aria-label={t("终端概览")}>
       <button
         type="button"
         className={`hx-monitor-summary__item hx-monitor-summary__item--clickable${statusFilter === "" ? " hx-monitor-summary__item--active" : ""}`}
         onClick={() => onFilterStatus("")}
       >
-        <span>终端总数</span>
+        <span>{t("终端总数")}</span>
         <strong>{loading ? "—" : total.toLocaleString()}</strong>
       </button>
       <button
@@ -33,7 +36,7 @@ export function DeviceSummary({
         className={`hx-monitor-summary__item hx-monitor-summary__item--clickable hx-monitor-summary__item--online${statusFilter === "online" ? " hx-monitor-summary__item--active" : ""}`}
         onClick={() => onFilterStatus("online")}
       >
-        <span>在线</span>
+        <span>{t("在线")}</span>
         <strong>{onlineDisplay}</strong>
       </button>
       <button
@@ -41,7 +44,7 @@ export function DeviceSummary({
         className={`hx-monitor-summary__item hx-monitor-summary__item--clickable hx-monitor-summary__item--offline${statusFilter === "offline" ? " hx-monitor-summary__item--active" : ""}`}
         onClick={() => onFilterStatus("offline")}
       >
-        <span>离线</span>
+        <span>{t("离线")}</span>
         <strong>{offlineDisplay}</strong>
       </button>
     </div>

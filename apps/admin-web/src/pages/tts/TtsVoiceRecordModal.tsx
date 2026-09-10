@@ -12,11 +12,7 @@ import {
   VOICE_CLONE_MIN_SEGMENT_SEC,
   type VoiceCloneScriptSegment
 } from "../../tts/voiceCloneScripts";
-
-const LANGUAGE_OPTS = [
-  { value: "zh", label: "中文" },
-  { value: "en", label: "英文" }
-];
+import { t, useLocale } from "../../i18n";
 
 interface RecordedSegment {
   segmentId: string;
@@ -52,9 +48,18 @@ export function TtsVoiceRecordModal({
   onClose,
   onCompleted
 }: TtsVoiceRecordModalProps) {
+  useLocale();
   const enabledKeys = useMemo(() => apiKeys.filter((k) => k.enabled), [apiKeys]);
 
-  const [voiceName, setVoiceName] = useState("客服专属声音");
+  const LANGUAGE_OPTS = useMemo(
+    () => [
+      { value: "zh", label: t("中文") },
+      { value: "en", label: t("英文") },
+    ],
+    []
+  );
+
+  const [voiceName, setVoiceName] = useState(() => t("客服专属声音"));
   const [language, setLanguage] = useState<TtsLanguage>("zh");
   const [apiKeyId, setApiKeyId] = useState("");
   const [consent, setConsent] = useState(false);
@@ -81,7 +86,7 @@ export function TtsVoiceRecordModal({
 
   useEffect(() => {
     if (!open) return;
-    setVoiceName("客服专属声音");
+    setVoiceName(t("客服专属声音"));
     setLanguage("zh");
     setApiKeyId(enabledKeys[0]?.id ?? "");
     setConsent(false);
@@ -284,15 +289,15 @@ export function TtsVoiceRecordModal({
   return (
     <Modal
       open={open}
-      title="录制人声模板"
+      title={t("录制人声模板")}
       onClose={() => !submitting && onClose()}
       footer={
         <>
           <Button variant="ghost" disabled={submitting} onClick={onClose}>
-            取消
+            {t("取消")}
           </Button>
           <Button variant="primary" loading={submitting} disabled={!canSubmit} onClick={() => void handleSubmit()}>
-            提交 {script.requiredSegmentIds.length} 段样本
+            {t("提交 {count} 段样本", { count: script.requiredSegmentIds.length })}
           </Button>
         </>
       }
@@ -303,7 +308,7 @@ export function TtsVoiceRecordModal({
         </Alert>
 
         <Input
-          label="声音名称"
+          label={t("声音名称")}
           value={voiceName}
           disabled={submitting || recording}
           onChange={(e) => setVoiceName(e.target.value)}
@@ -318,7 +323,7 @@ export function TtsVoiceRecordModal({
         />
 
         <Select
-          label="主要语言"
+          label={t("主要语言")}
           options={LANGUAGE_OPTS}
           value={language}
           disabled={submitting || recording}

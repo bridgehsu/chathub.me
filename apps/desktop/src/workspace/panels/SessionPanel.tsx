@@ -130,9 +130,9 @@ export function SessionPanel({
                   <Badge tone="neutral">{s.chat_type === "group" ? t("群聊") : t("私聊")}</Badge>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 2 }}>
-                  接管人：{s.by_username || s.by_user_id || t("管理员")}
+                  {t("接管人：{name}", { name: s.by_username || s.by_user_id || t("管理员") })}
                   {s.wa_account ? ` · WA ${maskAccount(s.wa_account)}` : ""}
-                  {s.since ? ` · 开始 ${new Date(s.since).toLocaleString()}` : ""}
+                  {s.since ? t(" · 开始 {time}", { time: new Date(s.since).toLocaleString() }) : ""}
                 </div>
               </li>
             ))}
@@ -158,9 +158,9 @@ export function SessionPanel({
                   <Badge tone="neutral">{s.chat_type === "group" ? t("群聊") : t("私聊")}</Badge>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 2 }}>
-                  被接管人：{s.target_username || s.target_user_id || t("客服")}
+                  {t("被接管人：{name}", { name: s.target_username || s.target_user_id || t("客服") })}
                   {s.wa_account ? ` · WA ${maskAccount(s.wa_account)}` : ""}
-                  {s.since ? ` · 开始 ${new Date(s.since).toLocaleString()}` : ""}
+                  {s.since ? t(" · 开始 {time}", { time: new Date(s.since).toLocaleString() }) : ""}
                 </div>
               </li>
             ))}

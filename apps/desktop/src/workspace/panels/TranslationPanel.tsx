@@ -497,9 +497,13 @@ export function TranslationPanel({
           <Badge tone={recvOn ? "success" : "neutral"}>{recvOn ? t("已启用") : t("未启用")}</Badge>
           <Badge tone="info">{resolvedPolicy.provider === "google" ? "Google Cloud Translation" : "Mock Translation"}</Badge>
           <Badge tone={policyState.backend_online ? "success" : "warning"}>policy {policyState.source}</Badge>
-          <Badge tone="neutral">已处理 {reliability.cache_hit_count + reliability.cache_miss_count}</Badge>
-          <Badge tone="neutral">失败 {reliability.failure_count}</Badge>
-          <Badge tone={reliability.provider_status === "failed" ? "warning" : "success"}>状态 {reliability.provider_status}</Badge>
+          <Badge tone="neutral">
+            {t("已处理 {count}", { count: reliability.cache_hit_count + reliability.cache_miss_count })}
+          </Badge>
+          <Badge tone="neutral">{t("失败 {count}", { count: reliability.failure_count })}</Badge>
+          <Badge tone={reliability.provider_status === "failed" ? "warning" : "success"}>
+            {t("状态 {status}", { status: reliability.provider_status })}
+          </Badge>
         </div>
       </div>
       <div className="hx-panel-row">
@@ -526,26 +530,58 @@ export function TranslationPanel({
             setSendTargetLang(next);
           }}
           options={sendLangOptions}
+          placeholder={t("请选择")}
           disabled={sendLangOptions.length <= 1}
         />
         <span className="hx-page-sub" style={{ display: "block", marginTop: 4 }}>
           {sendLangOptions.length <= 1
             ? t("当前账号仅允许发送英语（由子账号权限配置）")
-            : `当前账号允许：${sendLangOptions.map((o) => o.label).join("、")}`}
+            : t("当前账号允许：{langs}", { langs: sendLangOptions.map((o) => o.label).join("、") })}
         </span>
       </div>
       <div className="hx-panel-section">
-        <Select label={t("接收语言")} value={targetLang} onChange={(e) => setTargetLang(e.currentTarget.value)} options={[{ value: "zh-cn", label: t("简体中文") }, { value: "en", label: t("英语") }, { value: "ms", label: t("马来语") }, { value: "id", label: t("印尼语") }]} />
+        <Select
+          label={t("接收语言")}
+          value={targetLang}
+          onChange={(e) => setTargetLang(e.currentTarget.value)}
+          placeholder={t("请选择")}
+          options={[
+            { value: "zh-cn", label: t("简体中文") },
+            { value: "en", label: t("英语") },
+            { value: "ms", label: t("马来语") },
+            { value: "id", label: t("印尼语") }
+          ]}
+        />
       </div>
       <div className="hx-panel-section">
-        <Select label={t("源语言")} value={sourceLang} onChange={(e) => setSourceLang(e.currentTarget.value)} options={[{ value: "auto", label: t("自动检测") }, { value: "en", label: t("英语") }, { value: "zh-cn", label: t("简体中文") }, { value: "ms", label: t("马来语") }, { value: "id", label: t("印尼语") }]} />
+        <Select
+          label={t("源语言")}
+          value={sourceLang}
+          onChange={(e) => setSourceLang(e.currentTarget.value)}
+          placeholder={t("请选择")}
+          options={[
+            { value: "auto", label: t("自动检测") },
+            { value: "en", label: t("英语") },
+            { value: "zh-cn", label: t("简体中文") },
+            { value: "ms", label: t("马来语") },
+            { value: "id", label: t("印尼语") }
+          ]}
+        />
       </div>
       <div className="hx-panel-row">
         <span>{t("自动检测语言")}</span>
         <Switch checked={autoDetect} onChange={setAutoDetect} label={t("自动检测语言")} />
       </div>
       <div className="hx-panel-section">
-        <Select label={t("翻译失败显示方式")} defaultValue="retry" options={[{ value: "retry", label: t("安全失败提示") }, { value: "code", label: t("错误代码 + 重试") }]} />
+        <Select
+          label={t("翻译失败显示方式")}
+          value="retry"
+          placeholder={t("请选择")}
+          options={[
+            { value: "retry", label: t("安全失败提示") },
+            { value: "code", label: t("错误代码 + 重试") }
+          ]}
+        />
       </div>
       <div className="hx-panel-section">
         <div className="hx-panel-label">{t("图片 / 语音翻译")}</div>

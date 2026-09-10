@@ -5,6 +5,8 @@ import { useAdminNav } from "../state/useAdminNav";
 import { useAuth } from "../auth/AuthContext";
 import { navCaps } from "../auth/rbac";
 import { useDlpAlertNotify } from "../state/DlpAlertNotifyContext";
+import { AdminLocaleSwitcher } from "../components/AdminLocaleSwitcher";
+import { t, useLocale } from "../i18n";
 import { HomePage } from "../pages/dashboard/home";
 import { SubAccountsPage } from "../pages/identity/accounts";
 import { PermissionsPage } from "../pages/identity/permissions";
@@ -29,7 +31,6 @@ import { TerminalMonitorPage } from "../pages/monitor/device";
 import { MonitorActivityPage } from "../pages/monitor/activity";
 import { AppControlPoliciesPage } from "../pages/monitor/app-control";
 import { CrashReportsPage } from "../pages/system/crash-reports";
-
 const ROLE_TONE = { Admin: "success", Manager: "info", Agent: "neutral" } as const;
 
 /** nav key → 能力位。Agent 不可见的页面（dlp 等）从侧栏移除，越权也无入口。 */
@@ -66,11 +67,11 @@ const NAV_CAP_KEY: Record<string, keyof ReturnType<typeof navCaps>> = {
 const SIDEBAR_HIDDEN_KEYS = new Set(["device-activity", "app-control-policies"]);
 
 export function AdminShell() {
+  useLocale();
   const nav = useAdminNav();
   const { user, matrix, logout } = useAuth();
   const caps = navCaps(matrix, user?.role ?? null);
   const { pendingCount: dlpPendingCount } = useDlpAlertNotify();
-
   const activeItems = adminNavFull.filter(
     (n) =>
       n.status === "active" && n.key !== "command-management" && caps[NAV_CAP_KEY[n.key] ?? "home"]
@@ -92,13 +93,13 @@ export function AdminShell() {
           <span className="hx-admin__brand-logo" aria-hidden>
             HX
           </span>
-          HX 后台
+          {t("HX 后台")}
         </div>
         <div className="hx-admin__navlist">
           {sidebarItems.map((n) => (
             <SidebarItem
               key={n.key}
-              label={n.label}
+              label={t(n.label)}
               selected={nav.active === n.key}
               badge={n.key === "dlp" ? dlpPendingCount : undefined}
               onClick={() => nav.setActive(n.key)}
@@ -110,13 +111,14 @@ export function AdminShell() {
       <main className="hx-admin__main">
         <div className="hx-admin__topbar">
           <span>
-            <span className="hx-admin__topbar-title">管理控制台</span>
+            <span className="hx-admin__topbar-title">{t("管理控制台")}</span>
           </span>
           <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+            <AdminLocaleSwitcher />
             <Badge tone={roleTone}>{user?.role ?? "—"}</Badge>
             <span>{user?.username ?? ""}</span>
             <Button variant="ghost" onClick={() => void logout()}>
-              退出登录
+              {t("退出登录")}
             </Button>
           </span>
         </div>

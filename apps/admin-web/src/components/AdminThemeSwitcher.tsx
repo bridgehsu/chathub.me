@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ADMIN_THEMES, type AdminThemeId } from "../theme/adminThemes";
 import { getAdminTheme, setAdminTheme, subscribeAdminTheme } from "../theme/adminThemePreference";
+import { t, useLocale } from "../i18n";
 
 /** 右下角外观主题切换（色卡 5 套）。 */
 export function AdminThemeSwitcher() {
+  useLocale();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(() => getAdminTheme());
   const rootRef = useRef<HTMLDivElement>(null);
@@ -34,14 +36,21 @@ export function AdminThemeSwitcher() {
   return (
     <div className="hx-admin-theme-switcher" ref={rootRef}>
       {open ? (
-        <div className="hx-admin-theme-panel" role="dialog" aria-label="外观主题">
+        <div className="hx-admin-theme-panel" role="dialog" aria-label={t("外观主题")}>
           <div className="hx-admin-theme-panel__head">
-            <span>外观主题</span>
-            <button type="button" className="hx-admin-theme-panel__close" aria-label="关闭" onClick={() => setOpen(false)}>
+            <span>{t("外观主题")}</span>
+            <button
+              type="button"
+              className="hx-admin-theme-panel__close"
+              aria-label={t("关闭")}
+              onClick={() => setOpen(false)}
+            >
               ×
             </button>
           </div>
-          <p className="hx-admin-theme-panel__hint">切换顶栏与侧栏配色，功能色与正文色阶保持统一。</p>
+          <p className="hx-admin-theme-panel__hint">
+            {t("切换顶栏与侧栏配色，功能色与正文色阶保持统一。")}
+          </p>
           <div className="hx-admin-theme-grid">
             {ADMIN_THEMES.map((scheme) => {
               const selected = active.id === scheme.id;
@@ -60,7 +69,7 @@ export function AdminThemeSwitcher() {
                       <span className="hx-admin-theme-card__main" style={{ background: scheme.xlight }} />
                     </span>
                   </span>
-                  <span className="hx-admin-theme-card__label">{scheme.label}</span>
+                  <span className="hx-admin-theme-card__label">{t(scheme.label)}</span>
                   {selected ? <span className="hx-admin-theme-card__check" aria-hidden>✓</span> : null}
                 </button>
               );
@@ -71,13 +80,13 @@ export function AdminThemeSwitcher() {
       <button
         type="button"
         className={open ? "hx-admin-theme-fab is-open" : "hx-admin-theme-fab"}
-        aria-label="外观主题"
+        aria-label={t("外观主题")}
         aria-expanded={open}
-        title="外观主题"
+        title={t("外观主题")}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="hx-admin-theme-fab__swatch" style={{ background: active.primary }} aria-hidden />
-        主题
+        {t("主题")}
       </button>
     </div>
   );

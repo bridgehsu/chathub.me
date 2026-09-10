@@ -60,10 +60,12 @@ export const WaToolsPanel = ({
       </span>
       <span className="hx-wa__accordion-summary">
         <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-          归档 {archiveTrace?.enabled ? t("开") : t("关")}
+          {t("归档")} {archiveTrace?.enabled ? t("开") : t("关")}
         </Badge>
         <Badge tone="success">{t("脱敏")}</Badge>
-        <Badge tone={guard?.enabled ? "success" : "neutral"}>发送保护 {guard?.enabled ? t("开") : t("关")}</Badge>
+        <Badge tone={guard?.enabled ? "success" : "neutral"}>
+          {t("发送保护")} {guard?.enabled ? t("开") : t("关")}
+        </Badge>
         <Badge tone={dlp?.locked ? "danger" : dlp?.enabled ? "success" : "neutral"}>
           DLP {dlp?.locked ? t("锁定") : dlp?.enabled ? t("开") : t("关")}
         </Badge>
@@ -98,7 +100,7 @@ export const WaToolsPanel = ({
         {archiveHint?.message ? (
           <div style={{ padding: "0 var(--hx-space-3) var(--hx-space-2)" }}>
             <Alert tone={archiveTrace?.enabled && archiveTrace?.installed ? "success" : "warning"}>
-              {archiveHint.message}
+              {t(archiveHint.message)}
             </Alert>
           </div>
         ) : null}
@@ -117,10 +119,12 @@ export const WaToolsPanel = ({
           <div className="hx-wa__spacer" />
           {guard?.enabled ? (
             <span className="hx-wa__send-guard-pill" title={t("发送保护实时状态")}>
-              🛡 发送保护 开 · 输入消毒{guard.input_sanitized_count ?? 0}
-              {" · "}手势{guard.send_gesture_count ?? 0}
-              {" · "}拦截{guard.blocked_count ?? 0}
-              {" · "}占位符已发{guard.placeholder_sent_count ?? 0}
+              {t("🛡 发送保护 开 · 输入消毒{sanitized} · 手势{gesture} · 拦截{blocked} · 占位符已发{sent}", {
+                sanitized: guard.input_sanitized_count ?? 0,
+                gesture: guard.send_gesture_count ?? 0,
+                blocked: guard.blocked_count ?? 0,
+                sent: guard.placeholder_sent_count ?? 0
+              })}
             </span>
           ) : (
             <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">{t("🛡 发送保护 关")}</span>
@@ -161,28 +165,34 @@ export const WaToolsPanel = ({
               }}
             >
               <Badge tone={guard.enabled ? "success" : "neutral"}>
-                {guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : t("未开启")}
+                {guard.enabled
+                  ? t("已开启（{placeholder}）", { placeholder: guard.placeholder ?? "🔒" })
+                  : t("未开启")}
               </Badge>
               <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
-                规则 {guard.backend_policy_count ?? 0}
-                {(guard.policy_keyword_rule_count ?? 0) > 0 ? `（词 ${guard.policy_keyword_rule_count}）` : ""}
+                {t("规则 {count}", { count: guard.backend_policy_count ?? 0 })}
+                {(guard.policy_keyword_rule_count ?? 0) > 0
+                  ? t("（词 {count}）", { count: guard.policy_keyword_rule_count ?? 0 })
+                  : ""}
                 {guard.backend_policy_configured === false ? t("（未登录/无 token）") : ""}
               </Badge>
-              <span>拦截 {guard.blocked_count ?? 0}</span>
-              <span>占位符已发 {guard.placeholder_sent_count ?? 0}</span>
-              <span>未发 {guard.blocked_no_send_count ?? 0}</span>
+              <span>{t("拦截 {count}", { count: guard.blocked_count ?? 0 })}</span>
+              <span>{t("占位符已发 {count}", { count: guard.placeholder_sent_count ?? 0 })}</span>
+              <span>{t("未发 {count}", { count: guard.blocked_no_send_count ?? 0 })}</span>
               <Badge tone={(guard.post_send_leak_count ?? 0) > 0 ? "danger" : "neutral"}>
-                泄漏 {guard.post_send_leak_count ?? 0}
+                {t("泄漏 {count}", { count: guard.post_send_leak_count ?? 0 })}
               </Badge>
               <Badge tone={guard.backend_alert_status === "synced" ? "success" : "warning"}>
-                后台报警 {guard.backend_alert_status === "synced" ? t("已同步") : t("待同步")}
+                {t("后台报警")} {guard.backend_alert_status === "synced" ? t("已同步") : t("待同步")}
               </Badge>
             </span>
           ) : null}
         </div>
         {guard && (guard.blocked_count ?? 0) > 0 ? (
           <Alert tone="warning">
-            已拦截敏感信息，原文未发送，已替换为安全占位符 {guard.placeholder ?? "🔒"}。发送保护已开启，敏感信息禁止外发。
+            {t("已拦截敏感信息，原文未发送，已替换为安全占位符 {placeholder}。发送保护已开启，敏感信息禁止外发。", {
+              placeholder: guard.placeholder ?? "🔒"
+            })}
           </Alert>
         ) : null}
         {guard && (guard.post_send_leak_count ?? 0) > 0 ? (
@@ -237,20 +247,21 @@ export const WaToolsPanel = ({
               <Badge tone={dlp.locked ? "danger" : dlp.enabled ? "success" : "neutral"}>
                 {dlp.locked ? t("已锁定") : dlp.enabled ? t("监控中") : t("未启用")}
               </Badge>
-              <span>锁定 {dlp.lock_count ?? 0}</span>
-              <span>报警 {dlp.alert_count ?? 0}</span>
-              <span>去重 {dlp.dedup_skipped_count ?? 0}</span>
+              <span>{t("锁定 {count}", { count: dlp.lock_count ?? 0 })}</span>
+              <span>{t("报警 {count}", { count: dlp.alert_count ?? 0 })}</span>
+              <span>{t("去重 {count}", { count: dlp.dedup_skipped_count ?? 0 })}</span>
               <Badge tone={dlp.backend_alert_status === "synced" ? "success" : "warning"}>
-                后台 {dlp.backend_alert_status === "synced" ? t("已同步") : t("待同步")}
+                {t("后台")} {dlp.backend_alert_status === "synced" ? t("已同步") : t("待同步")}
               </Badge>
             </span>
           ) : null}
         </div>
         {dlp?.locked ? (
           <Alert tone="danger">
-            当前会话已被安全锁定：最近 10 条自己发出的消息检测到疑似敏感数字序列（
-            {(dlp.lock_risk_types ?? []).join(" / ") || t("数字序列疑似")}
-            ）。已暂停输入与发送，解锁请联系 Manager / Admin。
+            {t(
+              "当前会话已被安全锁定：最近 10 条自己发出的消息检测到疑似敏感数字序列（{types}）。已暂停输入与发送，解锁请联系 Manager / Admin。",
+              { types: (dlp.lock_risk_types ?? []).join(" / ") || t("数字序列疑似") }
+            )}
           </Alert>
         ) : null}
       </div>

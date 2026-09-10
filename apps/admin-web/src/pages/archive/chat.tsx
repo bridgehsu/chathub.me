@@ -36,6 +36,7 @@ import {
   MessageEditHistoryLoader,
 } from "../../components/MessageEditHistory";
 import "./chat.css";
+import { t, useLocale } from "../../i18n";
 
 export type ChatArchiveMode = "whatsapp" | "im";
 
@@ -91,10 +92,10 @@ function mediaKindFromMime(mime: string): MediaKind {
 }
 
 function mediaLabel(kind: MediaKind): string {
-  if (kind === "image") return "图片";
-  if (kind === "audio") return "语音/音频";
-  if (kind === "video") return "视频";
-  return "文件";
+  if (kind === "image") return t("图片");
+  if (kind === "audio") return t("语音/音频");
+  if (kind === "video") return t("视频");
+  return t("文件");
 }
 
 function mimeFromUrl(url: string, typeHint?: MsgType): string {
@@ -144,13 +145,13 @@ function filenameFromUrl(url: string): string {
   try {
     const path = new URL(url).pathname;
     const name = decodeURIComponent(path.split("/").pop() || "");
-    return name || "附件";
+    return name || t("附件");
   } catch {
     const seg = url.split("?")[0]?.split("/").pop() || "";
     try {
-      return decodeURIComponent(seg) || "附件";
+      return decodeURIComponent(seg) || t("附件");
     } catch {
-      return seg || "附件";
+      return seg || t("附件");
     }
   }
 }
@@ -158,11 +159,11 @@ function filenameFromUrl(url: string): string {
 function pendingDiskLabel(type?: MsgType, filename?: string): string {
   const name = (filename || "").trim();
   let base: string;
-  if (type === "image" || type === "sticker") base = "图片正在落盘";
-  else if (type === "video") base = "视频正在落盘";
-  else if (type === "voice") base = "语音正在落盘";
-  else if (type === "file") base = "文件正在落盘";
-  else base = "附件正在落盘";
+  if (type === "image" || type === "sticker") base = t("图片正在落盘");
+  else if (type === "video") base = t("视频正在落盘");
+  else if (type === "voice") base = t("语音正在落盘");
+  else if (type === "file") base = t("文件正在落盘");
+  else base = t("附件正在落盘");
   return name ? `[${base} · ${name}]` : `[${base}]`;
 }
 
@@ -246,10 +247,11 @@ function hideSupersededPendingMessages(messages: ArchiveBrowseMessage[]): Archiv
 function parseMessageBody(body: string | null | undefined, type?: MsgType): BodyMedia {
   const text = (body ?? "").trim();
   if (!text) {
-    if (type === "image" || type === "sticker") return { kind: "text", text: "[图片未归档]" };
-    if (type === "video") return { kind: "text", text: "[视频未归档]" };
-    if (type === "voice") return { kind: "text", text: "[语音未归档]" };
-    if (type === "file") return { kind: "text", text: "[文件未归档]" };
+    if (type === "image" || type === "sticker")
+      return { kind: "text", text: t("[图片未归档]") };
+    if (type === "video") return { kind: "text", text: t("[视频未归档]") };
+    if (type === "voice") return { kind: "text", text: t("[语音未归档]") };
+    if (type === "file") return { kind: "text", text: t("[文件未归档]") };
     return { kind: "text", text: "—" };
   }
 
@@ -371,7 +373,7 @@ function TxtFilePreview({ src }: { src: string }) {
         if (cancelled) return;
         setText(decodeTextBytes(new Uint8Array(buf)));
       } catch (e) {
-        if (!cancelled) setErr(e instanceof Error ? e.message : "无法加载文本");
+        if (!cancelled) setErr(e instanceof Error ? e.message : t("无法加载文本"));
       }
     })();
     return () => {
@@ -379,7 +381,7 @@ function TxtFilePreview({ src }: { src: string }) {
     };
   }, [src]);
   if (err) return <div className="hx-page-sub">{err}</div>;
-  if (text == null) return <div className="hx-page-sub">加载中…</div>;
+  if (text == null) return <div className="hx-page-sub">{t("加载中…")}</div>;
   return (
     <pre
       style={{
@@ -432,10 +434,10 @@ function MediaDetail({ media }: { media: BodyMedia }) {
         download={name}
         style={linkStyle({ marginBottom: 12, display: "inline-block" })}
       >
-        下载
+        {t("下载")}
       </a>
       {canPreview ? null : (
-        <div className="hx-page-sub">此文件类型暂不支持在线预览，请下载后查看。</div>
+        <div className="hx-page-sub">{t("此文件类型暂不支持在线预览，请下载后查看。")}</div>
       )}
       {isTxt ? <TxtFilePreview src={media.src} /> : null}
       {isPdf ? (
@@ -481,7 +483,7 @@ function BubbleBody({
 
   let msgBody: ReactNode;
   if (msg.deleted) {
-    msgBody = <span style={{ opacity: 0.65 }}>[已删除]</span>;
+    msgBody = <span style={{ opacity: 0.65 }}>{t("[已删除]")}</span>;
   } else if (media.kind === "text") {
     msgBody = <div className="hx-wa-bubble__body">{media.text}</div>;
   } else {
@@ -491,7 +493,7 @@ function BubbleBody({
           <img
             src={media.src}
             alt={media.label}
-            title="点击查看详情"
+            title={t("点击查看详情")}
             style={{
               maxWidth: "100%",
               maxHeight: 220,
@@ -508,7 +510,7 @@ function BubbleBody({
             muted
             playsInline
             preload="metadata"
-            title="点击查看详情"
+            title={t("点击查看详情")}
             style={{
               maxWidth: "100%",
               maxHeight: 220,
@@ -528,7 +530,7 @@ function BubbleBody({
             <div className="hx-wa-file__actions">
               {isPreviewableFile(media) ? (
                 <button type="button" onClick={() => onOpenMedia(media)}>
-                  预览
+                  {t("预览")}
                 </button>
               ) : null}
               <a
@@ -537,7 +539,7 @@ function BubbleBody({
                 rel="noreferrer"
                 download={filenameFromUrl(media.src)}
               >
-                下载
+                {t("下载")}
               </a>
             </div>
           </div>
@@ -552,9 +554,11 @@ function BubbleBody({
       {msgBody}
       <div className="hx-wa-bubble__meta">
         <span className="hx-wa-bubble__flags">
-          {msg.deleted ? <Badge tone="danger">已删除</Badge> : null}
+          {msg.deleted ? <Badge tone="danger">{t("已删除")}</Badge> : null}
           {msg.edited || (msg.edit_count ?? 0) > 0 ? (
-            <Badge tone="neutral">已编辑×{msg.edit_count ?? 1}</Badge>
+            <Badge tone="neutral">
+              {t("已编辑")}×{msg.edit_count ?? 1}
+            </Badge>
           ) : null}
           {showOriginal ? (
             <button
@@ -562,7 +566,7 @@ function BubbleBody({
               style={linkStyle({ color: "#53bdeb", fontSize: 11 })}
               onClick={() => onViewOriginal?.(msg)}
             >
-              原内容
+              {t("原内容")}
             </button>
           ) : null}
           {history ? (
@@ -654,7 +658,7 @@ function ConversationChat({
             : null
         );
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "加载失败");
+        if (!cancelled) setError(e instanceof Error ? e.message : t("加载失败"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -698,7 +702,7 @@ function ConversationChat({
         node.scrollTop = node.scrollHeight - prevHeight + prevTop;
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更早消息失败");
+      setError(e instanceof Error ? e.message : t("加载更早消息失败"));
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
@@ -718,29 +722,29 @@ function ConversationChat({
             <div className="hx-wa-chat__title">{conversation.title}</div>
             <div className="hx-wa-chat__sub">
               {personLabel}：{operator.operator_name?.trim() || "—"} · {platformLabel(platform)} ·{" "}
-              {conversation.chat_type === "group" ? "群聊" : "单聊"} · {conversation.message_count}{" "}
-              条
+              {conversation.chat_type === "group" ? t("群聊") : t("单聊")} ·{" "}
+              {conversation.message_count} {t("条")}
             </div>
           </div>
           {onBack ? (
             <Button variant="ghost" onClick={onBack}>
-              返回会话列表
+              {t("返回会话列表")}
             </Button>
           ) : null}
         </div>
         <div className="hx-wa-chat__body" ref={bodyRef} onScroll={onScroll}>
-          {loading ? <div className="hx-wa-chat__hint">加载中…</div> : null}
+          {loading ? <div className="hx-wa-chat__hint">{t("加载中…")}</div> : null}
           {!loading && error ? <div className="hx-wa-chat__hint">{error}</div> : null}
           {!loading && !error && hasMore ? (
             <div className="hx-wa-chat__hint">
-              {loadingMore ? "加载更早消息…" : "向上滚动加载更早消息"}
+              {loadingMore ? t("加载更早消息…") : t("向上滚动加载更早消息")}
             </div>
           ) : null}
           {!loading && !error && !hasMore && messages.length > 0 ? (
-            <div className="hx-wa-chat__hint">已到最早消息</div>
+            <div className="hx-wa-chat__hint">{t("已到最早消息")}</div>
           ) : null}
           {!loading && !error && messages.length === 0 ? (
-            <div className="hx-wa-chat__hint">暂无消息</div>
+            <div className="hx-wa-chat__hint">{t("暂无消息")}</div>
           ) : null}
           {hideSupersededPendingMessages(messages).map((msg) => (
             <div
@@ -750,7 +754,8 @@ function ConversationChat({
               <div className="hx-wa-bubble">
                 {msg.chat_type === "group" || msg.direction === "in" ? (
                   <div className="hx-wa-bubble__name">
-                    {msg.sender_name?.trim() || (msg.direction === "out" ? personLabel : "对方")}
+                    {msg.sender_name?.trim() ||
+                      (msg.direction === "out" ? personLabel : t("对方"))}
                   </div>
                 ) : null}
                 <BubbleBody
@@ -769,13 +774,13 @@ function ConversationChat({
         open={!!detailMedia}
         title={
           detailMedia && detailMedia.kind !== "text"
-            ? `消息详情 · ${detailMedia.label}`
-            : "消息详情"
+            ? `${t("消息详情")} · ${detailMedia.label}`
+            : t("消息详情")
         }
         onClose={() => setDetailMedia(null)}
         footer={
           <Button variant="ghost" onClick={() => setDetailMedia(null)}>
-            关闭
+            {t("关闭")}
           </Button>
         }
       >
@@ -784,11 +789,11 @@ function ConversationChat({
 
       <Modal
         open={!!originalMsg}
-        title="发送前原内容"
+        title={t("发送前原内容")}
         onClose={() => setOriginalMsg(null)}
         footer={
           <Button variant="ghost" onClick={() => setOriginalMsg(null)}>
-            关闭
+            {t("关闭")}
           </Button>
         }
       >
@@ -801,7 +806,7 @@ function ConversationChat({
             }}
           >
             <div className="hx-page-sub">
-              以下为敏感词/关键词替换前的内容；气泡内为实际发出内容。
+              {t("以下为敏感词/关键词替换前的内容；气泡内为实际发出内容。")}
             </div>
             <div
               style={{
@@ -815,7 +820,7 @@ function ConversationChat({
               {originalMsg.pre_send_body?.trim() || "—"}
             </div>
             <div>
-              <div className="hx-field-label">实际发出</div>
+              <div className="hx-field-label">{t("实际发出")}</div>
               <div
                 style={{
                   background: "var(--hx-bg-space-700)",
@@ -879,14 +884,14 @@ function SessionsPanel({
           >
             <span>
               {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count}{" "}
-              个会话 · {operator.message_count} 条消息
+              {t("个会话")} · {operator.message_count} {t("条消息")}
             </span>
             {!isIm ? <PlatformBadge platform={platform} /> : null}
           </div>
           <Tabs
             items={[
-              { key: "direct", label: "单聊" },
-              { key: "group", label: "群聊" },
+              { key: "direct", label: t("单聊") },
+              { key: "group", label: t("群聊") },
             ]}
             value={chatType}
             onChange={(key) => setChatType(key === "group" ? "group" : "direct")}
@@ -899,7 +904,7 @@ function SessionsPanel({
             data={data}
             onRetry={reload}
             isEmpty={(d) => (d ?? []).length === 0}
-            emptyTitle={chatType === "group" ? "暂无群聊会话" : "暂无单聊会话"}
+            emptyTitle={chatType === "group" ? t("暂无群聊会话") : t("暂无单聊会话")}
           >
             {(rows) => (
               <div className="hx-archive-browse-sessions">
@@ -918,11 +923,14 @@ function SessionsPanel({
                     <div>
                       <div className="hx-archive-browse-session__title">{c.title}</div>
                       <div className="hx-archive-browse-session__sub">
-                        {c.subtitle?.trim() || (c.chat_type === "group" ? "群聊" : "单聊")}
+                        {c.subtitle?.trim() ||
+                          (c.chat_type === "group" ? t("群聊") : t("单聊"))}
                       </div>
                     </div>
                     <div className="hx-archive-browse-session__meta">
-                      <div>{c.message_count} 条</div>
+                      <div>
+                        {c.message_count} {t("条")}
+                      </div>
                       <div>{c.last_at ? formatTime(c.last_at) : "—"}</div>
                     </div>
                   </button>
@@ -942,7 +950,7 @@ function SessionsPanel({
             personLabel={personLabel}
           />
         ) : (
-          <div className="hx-archive-browse-split__empty">选择左侧会话查看聊天记录</div>
+          <div className="hx-archive-browse-split__empty">{t("选择左侧会话查看聊天记录")}</div>
         )}
       </section>
     </div>
@@ -950,8 +958,9 @@ function SessionsPanel({
 }
 
 export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode }) {
+  useLocale();
   const isIm = mode === "im";
-  const personLabel = isIm ? "账号" : "客服";
+  const personLabel = isIm ? t("账号") : t("客服");
   const [platform, setPlatform] = useState<ExternalArchivePlatform>("whatsapp");
   const [selected, setSelected] = useState<ArchiveBrowseOperator | null>(null);
 
@@ -966,17 +975,19 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
   }, [platform]);
 
   const nonImEmptyTitle =
-    platform === "telegram" ? "暂无 Telegram 归档客服" : "暂无 WhatsApp 归档客服";
-  const operatorEmptyTitle = isIm ? "暂无 IM 归档账号" : nonImEmptyTitle;
+    platform === "telegram" ? t("暂无 Telegram 归档客服") : t("暂无 WhatsApp 归档客服");
+  const operatorEmptyTitle = isIm ? t("暂无 IM 归档账号") : nonImEmptyTitle;
 
   return (
     <div className="hx-archive-browse-page">
       <div className="hx-archive-browse-page__top">
-        <div className="hx-page-title">{isIm ? "IM 聊天归档" : "聊天归档"}</div>
+        <div className="hx-page-title">{isIm ? t("IM 聊天归档") : t("聊天归档")}</div>
         <Alert tone="info">
           {isIm
-            ? "只读 · 左侧竖向选择账号，右侧直接展示会话列表与聊天记录。"
-            : "只读 · 左侧竖向选择客服，右侧直接展示会话与气泡（客服消息在右、对方在左）；向上滚动加载更早消息。"}
+            ? t("只读 · 左侧竖向选择账号，右侧直接展示会话列表与聊天记录。")
+            : t(
+                "只读 · 左侧竖向选择客服，右侧直接展示会话与气泡（客服消息在右、对方在左）；向上滚动加载更早消息。"
+              )}
         </Alert>
 
         {!isIm ? (
@@ -994,7 +1005,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
 
         <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
           <Button variant="ghost" onClick={reload}>
-            刷新
+            {t("刷新")}
           </Button>
         </div>
       </div>
@@ -1010,7 +1021,10 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
         >
           {(ops) => (
             <div className="hx-archive-browse-workspace">
-              <div className="hx-archive-browse-ops" aria-label={isIm ? "账号列表" : "客服列表"}>
+              <div
+                className="hx-archive-browse-ops"
+                aria-label={isIm ? t("账号列表") : t("客服列表")}
+              >
                 <div className="hx-archive-browse-ops__scroll">
                   {(ops ?? []).map((op) => {
                     const active = selected?.operator_user_id === op.operator_user_id;
@@ -1025,15 +1039,19 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
                       >
                         <div className="hx-archive-browse-card__head">
                           <div className="hx-archive-browse-card__name">
-                            {op.operator_name?.trim() || "未命名"}
+                            {op.operator_name?.trim() || t("未命名")}
                           </div>
                           {!isIm ? <PlatformBadge platform={op.platform ?? platform} /> : null}
                         </div>
                         <div className="hx-archive-browse-card__meta">
-                          <span>{op.conversation_count} 个会话</span>
-                          <span>{op.message_count} 条消息</span>
                           <span>
-                            最近：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}
+                            {op.conversation_count} {t("个会话")}
+                          </span>
+                          <span>
+                            {op.message_count} {t("条消息")}
+                          </span>
+                          <span>
+                            {t("最近")}：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}
                           </span>
                         </div>
                       </button>
@@ -1053,7 +1071,7 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
                   />
                 ) : (
                   <div className="hx-archive-browse-main__empty">
-                    请选择左侧{personLabel}，右侧将显示会话列表与聊天记录
+                    {t("请选择左侧{label}，右侧将显示会话列表与聊天记录", { label: personLabel })}
                   </div>
                 )}
               </div>

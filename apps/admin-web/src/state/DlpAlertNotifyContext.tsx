@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 import { navCaps } from "../auth/rbac";
 import { getDlpStats } from "../api/dlpApi";
 import { openAdminRealtime } from "../api/adminRealtime";
+import { t, useLocale } from "../i18n";
 
 export type DlpAlertToast = {
   id: string;
@@ -104,22 +105,25 @@ export function useDlpAlertNotify(): DlpAlertNotifyContextValue {
 }
 
 export function DlpAlertToastHost() {
+  useLocale();
   const { toast, goToAlerts, dismissToast } = useDlpAlertNotify();
   if (!toast) return null;
   const when = new Date(toast.createdAt).toLocaleString();
-  const account = toast.username ?? "未知账号";
+  const account = toast.username ?? t("未知账号");
   return (
     <button
       type="button"
       className="hx-dlp-alert-toast"
       onClick={goToAlerts}
-      aria-label="查看 DLP 报警记录"
+      aria-label={t("查看 DLP 报警记录")}
     >
-      <div className="hx-dlp-alert-toast__title">DLP 报警</div>
+      <div className="hx-dlp-alert-toast__title">{t("DLP 报警")}</div>
       <div className="hx-dlp-alert-toast__body">
-        {account} 于 {when} 触发警告
+        {t("{account} 于 {when} 触发警告", { account, when })}
       </div>
-      <div className="hx-dlp-alert-toast__reason">原因：{toast.reason}</div>
+      <div className="hx-dlp-alert-toast__reason">
+        {t("原因：")}{toast.reason}
+      </div>
       <span
         className="hx-dlp-alert-toast__close"
         role="presentation"

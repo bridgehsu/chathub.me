@@ -4,19 +4,21 @@
 import { useMemo } from "react";
 import { useAsync } from "./useAsync";
 import { getImArchiveFilterOptions } from "../api/archiveApi";
+import { t, useLocale } from "../i18n";
 
 export function useImArchiveFilterOptions() {
+  const locale = useLocale();
   const { data, loading, error, reload } = useAsync(() => getImArchiveFilterOptions(), []);
 
   const accountOptions = useMemo(
     () => [
-      { value: "", label: "全部账号" },
+      { value: "", label: t("全部账号") },
       ...(data?.accounts ?? []).map((o) => ({
         value: o.user_id,
         label: o.name?.trim() || o.user_id,
       })),
     ],
-    [data?.accounts]
+    [data?.accounts, locale]
   );
 
   return { accountOptions, loading, error, reload };

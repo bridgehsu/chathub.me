@@ -30,6 +30,7 @@ import {
   SEND_LANG_OPTIONS,
   type SendLangCode
 } from "../../api/sendLanguages";
+import { t, useLocale } from "../../i18n";
 
 const dot = (s: SafeUser["status"]): DotStatus => (s === "active" ? "online" : "error");
 const ROLE_OPTS = [
@@ -49,6 +50,7 @@ function NicknameCell({
   canUpdate: boolean;
   onSave: (nickname: string) => Promise<void> | void;
 }) {
+  useLocale();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(user.nickname || "");
   const [busy, setBusy] = useState(false);
@@ -78,7 +80,7 @@ function NicknameCell({
   if (!editing) {
     return (
       <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
-        <span>{user.nickname || "（未设置）"}</span>
+        <span>{user.nickname || t("（未设置）")}</span>
         <Button
           variant="ghost"
           onClick={() => {
@@ -86,7 +88,7 @@ function NicknameCell({
             setEditing(true);
           }}
         >
-          修改
+          {t("修改")}
         </Button>
       </span>
     );
@@ -99,7 +101,7 @@ function NicknameCell({
         maxLength={NICKNAME_MAX}
         style={{ width: 108 }}
         autoFocus
-        placeholder={`最多 ${NICKNAME_MAX} 字`}
+        placeholder={t("最多 {max} 字", { max: NICKNAME_MAX })}
         onChange={(e) => setValue(e.target.value.slice(0, NICKNAME_MAX))}
         onKeyDown={(e) => {
           if (e.key === "Enter") void commit();
@@ -112,10 +114,10 @@ function NicknameCell({
         disabled={!value.trim() || busy}
         onClick={() => void commit()}
       >
-        保存
+        {t("保存")}
       </Button>
       <Button variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
-        取消
+        {t("取消")}
       </Button>
     </span>
   );
@@ -130,6 +132,7 @@ function AllowedSendLanguagesCell({
   canUpdate: boolean;
   onSave: (langs: SendLangCode[]) => Promise<boolean>;
 }) {
+  useLocale();
   const enabled = user.translation_enabled !== false;
   const allowed = normalizeAllowedSendLanguages(user.allowed_send_languages);
   const [open, setOpen] = useState(false);
@@ -171,18 +174,18 @@ function AllowedSendLanguagesCell({
   }
 
   const summary = SEND_LANG_OPTIONS.filter((opt) => allowed.includes(opt.value))
-    .map((opt) => opt.label)
+    .map((opt) => t(opt.label))
     .join("、");
 
   return (
     <>
       <span className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center", flexWrap: "wrap" }}>
         <span className="hx-page-sub" title={summary}>
-          {summary || "英语"}
+          {summary || t("英语")}
         </span>
         {canUpdate ? (
           <Button variant="ghost" onClick={openModal}>
-            配置
+            {t("配置")}
           </Button>
         ) : null}
       </span>
@@ -190,23 +193,23 @@ function AllowedSendLanguagesCell({
       {open && (
         <Modal
           open
-          title={`允许发送语言 · ${user.nickname || user.username}`}
+          title={`${t("允许发送语言")} · ${user.nickname || user.username}`}
           onClose={() => {
             if (!busy) setOpen(false);
           }}
           footer={
             <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>
               <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
-                取消
+                {t("取消")}
               </Button>
               <Button variant="primary" loading={busy} onClick={() => void submit()}>
-                保存
+                {t("保存")}
               </Button>
             </div>
           }
         >
           <div className="hx-stack" style={{ gap: "var(--hx-space-3)" }}>
-            <Alert tone="info">翻译预览开启时生效。默认仅英语；英语不可关闭。</Alert>
+            <Alert tone="info">{t("翻译预览开启时生效。默认仅英语；英语不可关闭。")}</Alert>
             <div className="hx-stack" style={{ gap: "var(--hx-space-3)" }}>
               {SEND_LANG_OPTIONS.map((opt) => (
                 <div
@@ -219,19 +222,19 @@ function AllowedSendLanguagesCell({
                   }}
                 >
                   <div className="hx-stack" style={{ gap: 2, flex: 1, minWidth: 0 }}>
-                    <span style={{ fontWeight: 600 }}>{opt.label}</span>
-                    <span className="hx-page-sub">{opt.description}</span>
+                    <span style={{ fontWeight: 600 }}>{t(opt.label)}</span>
+                    <span className="hx-page-sub">{t(opt.description)}</span>
                   </div>
                   <Switch
                     checked={draft.includes(opt.value)}
                     disabled={busy || opt.value === "en"}
-                    label={opt.label}
+                    label={t(opt.label)}
                     onChange={(next) => toggleDraft(opt.value, next)}
                   />
                 </div>
               ))}
             </div>
-            {err && <Alert tone="danger">{err}</Alert>}
+            {err && <Alert tone="danger">{t(err)}</Alert>}
           </div>
         </Modal>
       )}
@@ -240,6 +243,7 @@ function AllowedSendLanguagesCell({
 }
 
 export function SubAccountsPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const caps = usersUiCaps(matrix, user?.role ?? null);
   const { data, loading, error, reload } = useAsync(() => listUsers(), []);
@@ -272,10 +276,10 @@ export function SubAccountsPage() {
   const actorRole = user?.role ?? null;
 
   const cols: TableColumn<SafeUser>[] = [
-    { key: "username", header: "用户名" },
+    { key: "username", header: t("用户名") },
     {
       key: "nickname",
-      header: "昵称",
+      header: t("昵称"),
       render: (r) => (
         <NicknameCell
           user={r}
@@ -289,7 +293,7 @@ export function SubAccountsPage() {
     },
     {
       key: "role",
-      header: "角色",
+      header: t("角色"),
       render: (r) => {
         const canEditRole = caps.canUpdate && canManageUserRole(actorRole, r.role);
         return canEditRole ? (
@@ -307,26 +311,26 @@ export function SubAccountsPage() {
     },
     {
       key: "status",
-      header: "状态",
+      header: t("状态"),
       render: (r) => (
         <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
           <StatusDot status={dot(r.status)} />
-          {r.status === "active" ? "启用" : "已停用"}
+          {r.status === "active" ? t("启用") : t("已停用")}
         </span>
       ),
     },
     {
       key: "translation_enabled",
-      header: "翻译预览功能",
+      header: t("翻译预览功能"),
       render: (r) => {
         const enabled = r.translation_enabled !== false;
         if (!caps.canUpdate) {
-          return <Badge tone={enabled ? "success" : "neutral"}>{enabled ? "开启" : "关闭"}</Badge>;
+          return <Badge tone={enabled ? "success" : "neutral"}>{enabled ? t("开启") : t("关闭")}</Badge>;
         }
         return (
           <Switch
             checked={enabled}
-            label={enabled ? "开启" : "关闭"}
+            label={enabled ? t("开启") : t("关闭")}
             onChange={(next) =>
               void runMutation(() =>
                 updateUser(r.id, {
@@ -349,16 +353,16 @@ export function SubAccountsPage() {
     },
     {
       key: "delete_unrestricted",
-      header: "自由删除",
+      header: t("自由删除"),
       render: (r) => {
         const open = r.delete_unrestricted === true;
         if (!caps.canUpdate) {
-          return <Badge tone={open ? "warning" : "neutral"}>{open ? "已放开" : "限制中"}</Badge>;
+          return <Badge tone={open ? "warning" : "neutral"}>{open ? t("已放开") : t("限制中")}</Badge>;
         }
         return (
           <Switch
             checked={open}
-            label={open ? "已放开" : "限制中"}
+            label={open ? t("已放开") : t("限制中")}
             onChange={(next) => void runMutation(() => updateUser(r.id, { delete_unrestricted: next }))}
           />
         );
@@ -366,7 +370,7 @@ export function SubAccountsPage() {
     },
     {
       key: "allowed_send_languages",
-      header: "允许发送语言",
+      header: t("允许发送语言"),
       render: (r) => (
         <AllowedSendLanguagesCell
           user={r}
@@ -377,26 +381,26 @@ export function SubAccountsPage() {
     },
     {
       key: "last_login_at",
-      header: "最近登录",
+      header: t("最近登录"),
       render: (r) => (r.last_login_at ? new Date(r.last_login_at).toLocaleString() : "—"),
     },
     {
       key: "ops",
-      header: "操作",
+      header: t("操作"),
       render: (r) => {
         if (!caps.canDisable) return <span className="hx-page-sub">—</span>;
         if (r.status === "disabled") {
           return (
             <Button variant="primary" onClick={() => void runMutation(() => enableUser(r.id))}>
-              启用
+              {t("启用")}
             </Button>
           );
         }
         const isSelf = r.id === user?.user_id;
         const peerBlocked = !canManageUserRole(actorRole, r.role);
         const disableBlocked = isSelf || peerBlocked;
-        const peerBlockedTitle = peerBlocked ? "不能停用与自己同级或更高职级的账号" : undefined;
-        const title = isSelf ? "不能停用当前登录账号" : peerBlockedTitle;
+        const peerBlockedTitle = peerBlocked ? t("不能停用与自己同级或更高职级的账号") : undefined;
+        const title = isSelf ? t("不能停用当前登录账号") : peerBlockedTitle;
         return (
           <Button
             variant="ghost"
@@ -404,7 +408,7 @@ export function SubAccountsPage() {
             title={title}
             onClick={() => void runMutation(() => disableUser(r.id))}
           >
-            停用
+            {t("停用")}
           </Button>
         );
       },
@@ -413,18 +417,20 @@ export function SubAccountsPage() {
 
   return (
     <div>
-      <div className="hx-page-title">子账号管理</div>
+      <div className="hx-page-title">{t("子账号管理")}</div>
       {caps.canCreate ? (
         <div className="hx-page-actions">
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            + 新建子账号
+            {t("+ 新建子账号")}
           </Button>
         </div>
       ) : (
-        <Alert tone="info">当前角色为只读视图：仅可查看，无新建 / 改角色 / 停用 / 启用权限。</Alert>
+        <Alert tone="info">
+          {t("当前角色为只读视图：仅可查看，无新建 / 改角色 / 停用 / 启用权限。")}
+        </Alert>
       )}
 
-      {actionError && <Alert tone="danger">{actionError}</Alert>}
+      {actionError && <Alert tone="danger">{t(actionError)}</Alert>}
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
         <AsyncView
@@ -432,7 +438,7 @@ export function SubAccountsPage() {
           error={error}
           data={data}
           onRetry={reload}
-          emptyTitle="暂无子账号"
+          emptyTitle={t("暂无子账号")}
         >
           {(rows) => <Table columns={cols} rows={rows} rowKey={(r) => r.id} />}
         </AsyncView>
@@ -452,6 +458,7 @@ export function SubAccountsPage() {
 }
 
 function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  useLocale();
   const [username, setUsername] = useState("");
   const [nickname, setNickname] = useState("");
   const [password, setPassword] = useState("");
@@ -482,12 +489,12 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
   return (
     <Modal
       open
-      title="新建子账号"
+      title={t("新建子账号")}
       onClose={onClose}
       footer={
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>
           <Button variant="ghost" onClick={onClose}>
-            取消
+            {t("取消")}
           </Button>
           <Button
             variant="primary"
@@ -495,38 +502,38 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
             disabled={!username || !nicknameOk || password.length < 8}
             onClick={() => void submit()}
           >
-            创建
+            {t("创建")}
           </Button>
         </div>
       }
     >
       <div className="hx-stack">
         <Input
-          label="用户名"
+          label={t("用户名")}
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           autoComplete="off"
         />
         <Input
-          label={`昵称（1–${NICKNAME_MAX} 字，桌面侧栏 @ 后展示）`}
+          label={t("昵称（1–{max} 字，桌面侧栏 @ 后展示）", { max: NICKNAME_MAX })}
           value={nickname}
           maxLength={NICKNAME_MAX}
           onChange={(e) => setNickname(e.target.value.slice(0, NICKNAME_MAX))}
           autoComplete="off"
         />
         <PasswordInput
-          label="初始密码（至少 8 位）"
+          label={t("初始密码（至少 8 位）")}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="new-password"
         />
         <Select
-          label="角色"
+          label={t("角色")}
           options={ROLE_OPTS}
           value={role}
           onChange={(e) => setRole(e.target.value as Role)}
         />
-        {err && <Alert tone="danger">{err}</Alert>}
+        {err && <Alert tone="danger">{t(err)}</Alert>}
       </div>
     </Modal>
   );

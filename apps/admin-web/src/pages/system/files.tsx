@@ -20,6 +20,7 @@ import {
 } from "../../api/mediaApi";
 import type { MediaFile, MediaFileType, MediaAccessMode, MediaSizeConfig } from "../../api/types";
 import { readFileAsDecodedText } from "../../textEncoding";
+import { t, useLocale } from "../../i18n";
 
 // ── 工具函数 ──────────────────────────────────────────────────────────────────
 
@@ -227,6 +228,7 @@ type PreviewState =
 // ── 主组件 ────────────────────────────────────────────────────────────────────
 
 export function FilesPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "MEDIA_WRITE");
 
@@ -730,7 +732,7 @@ export function FilesPage() {
 
   return (
     <div>
-      <div className="hx-page-title">素材管理</div>
+      <div className="hx-page-title">{t("素材管理")}</div>
 
       <Tabs items={CATEGORY_TABS} value={activeType} onChange={switchType} />
 
@@ -753,11 +755,11 @@ export function FilesPage() {
             setPageForActive(1);
           }}
         >
-          搜索
+          {t("搜索")}
         </Button>
-        {canWrite && <Button onClick={() => void openUpload()}>上传素材</Button>}
+        {canWrite && <Button onClick={() => void openUpload()}>{t("上传素材")}</Button>}
         <Button variant="ghost" onClick={reload}>
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 

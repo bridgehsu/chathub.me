@@ -6,6 +6,7 @@ import { Pagination } from "../../../../components/Pagination";
 import type { ApiError } from "../../../../api/errors";
 import type { MonitorSoftware } from "../../../../api/types";
 import { truncateEnd } from "../monitorFormat";
+import { t, useLocale } from "../../../../i18n";
 
 interface SoftwareListProps {
   deviceName: string;
@@ -26,6 +27,7 @@ export function SoftwareList({
   onRetry,
   onBack,
 }: SoftwareListProps) {
+  useLocale();
   const renderCell = (value: string | null | undefined, fallback = "—") => {
     const text = value?.trim() ? value.trim() : fallback;
     if (text === fallback) return fallback;
@@ -48,34 +50,40 @@ export function SoftwareList({
         (status === "running" ? item.process_ids.length > 0 : item.process_ids.length === 0))
   );
   const columns: TableColumn<MonitorSoftware>[] = [
-    { key: "sequence", header: "序号", render: (_item, index) => (page - 1) * pageSize + index + 1 },
-    { key: "name", header: "软件名称", render: (item) => renderCell(item.name) },
-    { key: "version", header: "版本", render: (item) => renderCell(item.version, "-") },
-    { key: "publisher", header: "发布者", render: (item) => renderCell(item.publisher) },
-    { key: "install_path", header: "安装路径", render: (item) => renderCell(item.install_path) },
+    {
+      key: "sequence",
+      header: t("序号"),
+      render: (_item, index) => (page - 1) * pageSize + index + 1,
+    },
+    { key: "name", header: t("软件名称"), render: (item) => renderCell(item.name) },
+    { key: "version", header: t("版本"), render: (item) => renderCell(item.version, "-") },
+    { key: "publisher", header: t("发布者"), render: (item) => renderCell(item.publisher) },
+    { key: "install_path", header: t("安装路径"), render: (item) => renderCell(item.install_path) },
     {
       key: "whitelist",
-      header: "本机白名单",
+      header: t("本机白名单"),
       render: (item) =>
-        item.install_path && whitelistPaths.has(item.install_path.toLowerCase()) ? "是" : "—",
+        item.install_path && whitelistPaths.has(item.install_path.toLowerCase()) ? t("是") : "—",
     },
     {
       key: "process_ids",
-      header: "进程号",
+      header: t("进程号"),
       render: (item) => {
         const value = item.process_ids.join(", ");
         return value ? renderCell(value) : "—";
       },
     },
-    { key: "source", header: "来源", render: (item) => renderCell(item.source) },
+    { key: "source", header: t("来源"), render: (item) => renderCell(item.source) },
   ];
 
   return (
     <div>
       <div className="hx-monitor-software-header">
-        <div className="hx-page-title">{deviceName} · 软件</div>
+        <div className="hx-page-title">
+          {deviceName} · {t("软件")}
+        </div>
         <Button variant="secondary" onClick={onBack}>
-          返回设备列表
+          {t("返回设备列表")}
         </Button>
       </div>
       <div className="hx-monitor-filter-panel">
@@ -86,7 +94,7 @@ export function SoftwareList({
               setKeyword(event.target.value);
               setPage(1);
             }}
-            placeholder="按软件名称查询"
+            placeholder={t("按软件名称查询")}
           />
           <Select
             value={status}
@@ -95,9 +103,9 @@ export function SoftwareList({
               setPage(1);
             }}
             options={[
-              { value: "", label: "全部状态" },
-              { value: "running", label: "启动" },
-              { value: "stopped", label: "停止" },
+              { value: "", label: t("全部状态") },
+              { value: "running", label: t("启动") },
+              { value: "stopped", label: t("停止") },
             ]}
           />
           <Button
@@ -109,7 +117,7 @@ export function SoftwareList({
               setPage(1);
             }}
           >
-            重置
+            {t("重置")}
           </Button>
         </div>
       </div>
@@ -119,9 +127,9 @@ export function SoftwareList({
           error={error}
           data={software}
           onRetry={onRetry}
-          emptyTitle="未找到软件"
+          emptyTitle={t("未找到软件")}
           isEmpty={() => filteredSoftware.length === 0}
-          emptyDescription="请调整软件名称或状态查询条件。"
+          emptyDescription={t("请调整软件名称或状态查询条件。")}
         >
           {() => (
             <>

@@ -23,9 +23,10 @@ import type {
   TakeoverWorkspaceChat,
   TakeoverWorkspaceAccount,
 } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 function maskAccount(v: string | null | undefined): string {
-  if (!v) return "未知号";
+  if (!v) return t("未知号");
   const cleaned = v.replace(/^(tg:|tg_peer:|tg_name:)/i, "");
   if (cleaned.length <= 6) return cleaned;
   return `${cleaned.slice(0, 3)}…${cleaned.slice(-4)}`;
@@ -337,6 +338,7 @@ function AgentBlock(props: {
 }
 
 export function TakeoverPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canTakeover = can(matrix, user?.role ?? null, "TAKEOVER_CONTROL");
 
@@ -458,7 +460,7 @@ export function TakeoverPage() {
       reloadSessions();
       setTab("active");
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "接管失败");
+      setActionError(e instanceof ApiError ? e.message : t("接管失败"));
     } finally {
       setSaving(false);
     }
@@ -471,7 +473,7 @@ export function TakeoverPage() {
       reloadWorkspace();
       reloadSessions();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "解除失败");
+      setActionError(e instanceof ApiError ? e.message : t("解除失败"));
     }
   }
 
@@ -480,7 +482,7 @@ export function TakeoverPage() {
 
   return (
     <div>
-      <div className="hx-page-title">管理员接管</div>
+      <div className="hx-page-title">{t("管理员接管")}</div>
       <p className="hx-page-sub" style={{ marginBottom: "var(--hx-space-3)" }}>
         仅当后台账号与子账号登录同一 IM 账号（WhatsApp /
         Telegram）且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30
@@ -489,9 +491,9 @@ export function TakeoverPage() {
 
       <Tabs
         items={[
-          { key: "workspace", label: "在线账号与会话" },
-          { key: "active", label: "进行中的接管" },
-          { key: "history", label: "接管记录" },
+          { key: "workspace", label: t("在线账号与会话") },
+          { key: "active", label: t("进行中的接管") },
+          { key: "history", label: t("接管记录") },
         ]}
         value={tab}
         onChange={setTab}
@@ -515,7 +517,7 @@ export function TakeoverPage() {
           >
             <Tabs
               items={[
-                { key: "all", label: "全部" },
+                { key: "all", label: t("全部") },
                 { key: "whatsapp", label: "WhatsApp" },
                 { key: "telegram", label: "Telegram" },
               ]}
@@ -523,13 +525,13 @@ export function TakeoverPage() {
               onChange={(k) => setPlatformFilter(k as "all" | "whatsapp" | "telegram")}
             />
             <Button variant="ghost" onClick={expandAll}>
-              全部展开
+              {t("全部展开")}
             </Button>
             <Button variant="ghost" onClick={collapseAll}>
-              全部折叠
+              {t("全部折叠")}
             </Button>
             <Button variant="ghost" onClick={reloadWorkspace}>
-              刷新
+              {t("刷新")}
             </Button>
           </div>
           <AsyncView
@@ -538,7 +540,7 @@ export function TakeoverPage() {
             data={workspace}
             onRetry={reloadWorkspace}
             isEmpty={(d) => d.agents.length === 0}
-            emptyTitle="暂无账号"
+            emptyTitle={t("暂无账号")}
           >
             {(d) => (
               <div>
@@ -587,7 +589,7 @@ export function TakeoverPage() {
             data={activeSessions}
             onRetry={reloadSessions}
             isEmpty={(d) => d.length === 0}
-            emptyTitle="暂无进行中的接管"
+            emptyTitle={t("暂无进行中的接管")}
           >
             {(d) => (
               <Table
@@ -603,9 +605,9 @@ export function TakeoverPage() {
       {tab === "history" && (
         <div style={{ marginTop: "var(--hx-space-3)" }}>
           <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
-            <span className="hx-page-sub">保留全部接管记录（含已解除）</span>
+            <span className="hx-page-sub">{t("保留全部接管记录（含已解除）")}</span>
             <Button variant="ghost" onClick={reloadSessions}>
-              刷新
+              {t("刷新")}
             </Button>
           </div>
           <AsyncView
@@ -614,7 +616,7 @@ export function TakeoverPage() {
             data={historySessions}
             onRetry={reloadSessions}
             isEmpty={(d) => d.length === 0}
-            emptyTitle="暂无接管记录"
+            emptyTitle={t("暂无接管记录")}
           >
             {(d) => <Table columns={historySessionCols} rows={d} rowKey={(r) => r.id} />}
           </AsyncView>
@@ -623,15 +625,15 @@ export function TakeoverPage() {
 
       <Modal
         open={Boolean(pending)}
-        title="确认会话接管"
+        title={t("确认会话接管")}
         onClose={() => setPending(null)}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button onClick={() => void confirmStart()} disabled={saving || !reasonCode.trim()}>
-              {saving ? "提交中…" : "确认接管"}
+              {saving ? t("提交中…") : t("确认接管")}
             </Button>
             <Button variant="ghost" onClick={() => setPending(null)}>
-              取消
+              {t("取消")}
             </Button>
           </span>
         }

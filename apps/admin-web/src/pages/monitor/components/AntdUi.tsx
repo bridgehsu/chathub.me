@@ -14,8 +14,10 @@ import {
 } from "antd";
 import type { ThemeConfig } from "antd";
 import zhCN from "antd/locale/zh_CN";
+import enUS from "antd/locale/en_US";
 import type { AdminThemeScheme } from "../../../theme/adminThemes.js";
 import { getAdminTheme, subscribeAdminTheme } from "../../../theme/adminThemePreference.js";
+import { getLocale, subscribeLocale } from "../../../i18n/localePreference.js";
 
 /** 与 applyAdminTheme 的浅色中性色阶对齐，主色跟随后台主题。 */
 export function monitorAntdTheme(scheme: AdminThemeScheme): ThemeConfig {
@@ -54,11 +56,16 @@ function subscribeTheme(onChange: () => void) {
   return subscribeAdminTheme(() => onChange());
 }
 
+function subscribeLocaleOnly(onChange: () => void) {
+  return subscribeLocale(() => onChange());
+}
+
 export function MonitorThemeProvider({ children }: { children: ReactNode }) {
   const scheme = useSyncExternalStore(subscribeTheme, getAdminTheme, getAdminTheme);
+  const uiLocale = useSyncExternalStore(subscribeLocaleOnly, getLocale, getLocale);
   const theme = useMemo(() => monitorAntdTheme(scheme), [scheme]);
   return (
-    <ConfigProvider locale={zhCN} theme={theme}>
+    <ConfigProvider locale={uiLocale === "en" ? enUS : zhCN} theme={theme}>
       {children}
     </ConfigProvider>
   );

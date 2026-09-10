@@ -17,15 +17,19 @@ import {
   startProtocolQr,
 } from "../../api/protocolAccountsApi";
 import type { ProtocolAccount } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
-const labels: Record<string, string> = {
-  pending_authorization: "待授权",
-  pairing: "配对中",
-  online: "在线",
-  offline: "离线",
-  revoked: "已注销",
-  failed: "失败",
-};
+function statusLabel(status: string): string {
+  const map: Record<string, string> = {
+    pending_authorization: t("待授权"),
+    pairing: t("配对中"),
+    online: t("在线"),
+    offline: t("离线"),
+    revoked: t("已注销"),
+    failed: t("失败"),
+  };
+  return map[status] ?? status;
+}
 const toneMap: Record<string, "success" | "info" | "warning" | "danger" | "neutral"> = {
   online: "success",
   failed: "danger",
@@ -36,6 +40,7 @@ const tone = (status: string): "success" | "info" | "warning" | "danger" | "neut
   toneMap[status] ?? "neutral";
 
 export function ProtocolAccountsPage() {
+  const locale = useLocale();
   const records = useAsync(() => listProtocolAccounts(), []);
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState("");
@@ -65,7 +70,7 @@ export function ProtocolAccountsPage() {
         if (active) setQrDataUrl(url);
       })
       .catch(() => {
-        if (active) setError("二维码渲染失败，请关闭后重新发起扫码关联。");
+        if (active) setError(t("二维码渲染失败，请关闭后重新发起扫码关联。"));
       });
     return () => {
       active = false;
@@ -107,19 +112,19 @@ export function ProtocolAccountsPage() {
       setPhone("");
       records.reload();
     } catch {
-      setError("创建失败：请检查名称、E.164 号码和后端连接。");
+      setError(t("创建失败：请检查名称、E.164 号码和后端连接。"));
     } finally {
       setBusy(false);
     }
   };
   const revoke = async (item: ProtocolAccount) => {
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`确认注销应用协议号「${item.name}」？`)) return;
+    if (!window.confirm(t("确认注销应用协议号「{name}」？", { name: item.name }))) return;
     try {
       await revokeProtocolAccount(item.id);
       records.reload();
     } catch {
-      setError("注销失败，请稍后重试。");
+      setError(t("注销失败，请稍后重试。"));
     }
   };
   const beginPairing = async (item: ProtocolAccount) => {
@@ -129,7 +134,7 @@ export function ProtocolAccountsPage() {
       setPairing({ name: item.name, code: result.pairing_code });
       records.reload();
     } catch {
-      setError("无法发起配对，请确认号码可用后重试。");
+      setError(t("无法发起配对，请确认号码可用后重试。"));
     }
   };
   const beginQr = async (item: ProtocolAccount) => {
@@ -143,12 +148,12 @@ export function ProtocolAccountsPage() {
       });
       records.reload();
     } catch {
-      setError("无法生成扫码二维码，请检查后端网络代理后重试。");
+      setError(t("无法生成扫码二维码，请检查后端网络代理后重试。"));
     }
   };
   const cancelPairing = async (item: ProtocolAccount) => {
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`确认终止「${item.name}」当前的配对吗？`)) return;
+    if (!window.confirm(t("确认终止「{name}」当前的配对吗？", { name: item.name }))) return;
     setError(null);
     try {
       await disconnectProtocolAccount(item.id);
@@ -156,7 +161,7 @@ export function ProtocolAccountsPage() {
       setQr(null);
       records.reload();
     } catch {
-      setError("终止配对失败，请稍后重试。");
+      setError(t("终止配对失败，请稍后重试。"));
     }
   };
   const reconnect = async (item: ProtocolAccount) => {
@@ -165,108 +170,118 @@ export function ProtocolAccountsPage() {
       await connectProtocolAccount(item.id);
       window.setTimeout(() => records.reload(), 1_000);
     } catch {
-      setError("无法恢复连接，请确认该记录已完成官方扫码关联。 ");
+      setError(t("无法恢复连接，请确认该记录已完成官方扫码关联。 "));
     }
   };
-  const columns: TableColumn<ProtocolAccount>[] = [
-    {
-      key: "sequence",
-      header: "序号",
-      render: (_row, index) => index + 1,
-    },
-    { key: "name", header: "应用协议号名称" },
-    {
-      key: "protocol_code",
-      header: "应用协议号",
-      render: (row) => row.protocol_code ?? "—",
-    },
-    {
-      key: "phone",
-      header: "关联号码",
-      render: (row) => row.phone_masked,
-    },
-    {
-      key: "status",
-      header: "状态",
-      render: (row) => <Badge tone={tone(row.status)}>{labels[row.status] ?? row.status}</Badge>,
-    },
-    {
-      key: "updated",
-      header: "更新时间",
-      render: (row) => new Date(row.updated_at).toLocaleString(),
-    },
-    {
-      key: "ops",
-      header: "操作",
-      render: (row) => (
-        <span className="hx-row" style={{ gap: 6 }}>
-          {row.status === "pairing" ? (
-            <>
-              <Button variant="ghost" onClick={() => void reconnect(row)}>
-                恢复连接
-              </Button>
-              <Button variant="ghost" onClick={() => void cancelPairing(row)}>
-                终止配对
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button
-                variant="ghost"
-                disabled={row.status === "revoked"}
-                onClick={() => void beginQr(row)}
-              >
-                扫码关联
-              </Button>
-              <Button
-                variant="ghost"
-                disabled={row.status === "revoked"}
-                onClick={() => void beginPairing(row)}
-              >
-                配对码
-              </Button>
-            </>
-          )}
-          <Button
-            variant="ghost"
-            disabled={row.status === "revoked"}
-            onClick={() => void revoke(row)}
-          >
-            注销
-          </Button>
-        </span>
-      ),
-    },
-  ];
+  const statusFilterOpts = useMemo(
+    () => [
+      { value: "", label: t("全部状态") },
+      { value: "pending_authorization", label: t("待授权") },
+      { value: "pairing", label: t("配对中") },
+      { value: "online", label: t("在线") },
+      { value: "offline", label: t("离线") },
+      { value: "revoked", label: t("已注销") },
+      { value: "failed", label: t("失败") },
+    ],
+    [locale]
+  );
+
+  const columns: TableColumn<ProtocolAccount>[] = useMemo(
+    () => [
+      {
+        key: "sequence",
+        header: t("序号"),
+        render: (_row, index) => index + 1,
+      },
+      { key: "name", header: t("应用协议号名称") },
+      {
+        key: "protocol_code",
+        header: t("应用协议号"),
+        render: (row) => row.protocol_code ?? "—",
+      },
+      {
+        key: "phone",
+        header: t("关联号码"),
+        render: (row) => row.phone_masked,
+      },
+      {
+        key: "status",
+        header: t("状态"),
+        render: (row) => (
+          <Badge tone={tone(row.status)}>{statusLabel(row.status)}</Badge>
+        ),
+      },
+      {
+        key: "updated",
+        header: t("更新时间"),
+        render: (row) => new Date(row.updated_at).toLocaleString(),
+      },
+      {
+        key: "ops",
+        header: t("操作"),
+        render: (row) => (
+          <span className="hx-row" style={{ gap: 6 }}>
+            {row.status === "pairing" ? (
+              <>
+                <Button variant="ghost" onClick={() => void reconnect(row)}>
+                  {t("恢复连接")}
+                </Button>
+                <Button variant="ghost" onClick={() => void cancelPairing(row)}>
+                  {t("终止配对")}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  disabled={row.status === "revoked"}
+                  onClick={() => void beginQr(row)}
+                >
+                  {t("扫码关联")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={row.status === "revoked"}
+                  onClick={() => void beginPairing(row)}
+                >
+                  {t("配对码")}
+                </Button>
+              </>
+            )}
+            <Button
+              variant="ghost"
+              disabled={row.status === "revoked"}
+              onClick={() => void revoke(row)}
+            >
+              {t("注销")}
+            </Button>
+          </span>
+        ),
+      },
+    ],
+    [locale]
+  );
 
   return (
     <div>
-      <div className="hx-page-title">应用协议号</div>
+      <div className="hx-page-title">{t("应用协议号")}</div>
       {error && <Alert tone="danger">{error}</Alert>}
       <MonitorFilterPanel
         actions={
           <Button variant="secondary" onClick={() => setOpen(true)}>
-            + 新建应用协议号
+            {t("+ 新建应用协议号")}
           </Button>
         }
       >
         <Input
           value={keyword}
           onChange={(event) => setKeyword(event.target.value)}
-          placeholder="按名称或号码查询"
+          placeholder={t("按名称或号码查询")}
         />
         <Select
           value={status}
           onChange={(event) => setStatus(event.target.value)}
-          options={[
-            { value: "", label: "全部状态" },
-            { value: "pending_authorization", label: "待授权" },
-            { value: "pairing", label: "配对中" },
-            { value: "online", label: "在线" },
-            { value: "offline", label: "离线" },
-            { value: "revoked", label: "已注销" },
-            { value: "failed", label: "失败" },
-          ]}
+          options={statusFilterOpts}
         />
         <Button
           variant="secondary"
@@ -276,7 +291,7 @@ export function ProtocolAccountsPage() {
             setStatus("");
           }}
         >
-          重置
+          {t("重置")}
         </Button>
       </MonitorFilterPanel>
       <MonitorTablePanel>
@@ -286,44 +301,45 @@ export function ProtocolAccountsPage() {
           data={records.data}
           onRetry={records.reload}
           isEmpty={() => rows.length === 0}
-          emptyTitle="暂无应用协议号"
-          emptyDescription="新建后由号码持有人完成首次官方关联。"
+          emptyTitle={t("暂无应用协议号")}
+          emptyDescription={t("新建后由号码持有人完成首次官方关联。")}
         >
           {() => <Table columns={columns} rows={rows} rowKey={(row) => row.id} />}
         </AsyncView>
       </MonitorTablePanel>
-      <Modal open={open} title="新建应用协议号" onClose={() => !busy && setOpen(false)}>
+      <Modal open={open} title={t("新建应用协议号")} onClose={() => !busy && setOpen(false)}>
         <div className="hx-stack">
           <Alert tone="info">
-            创建后状态为“待授权”；下一步由号码持有人完成官方配对，不导入或购买第三方账号。
+            {t("创建后状态为“待授权”；下一步由号码持有人完成官方配对，不导入或购买第三方账号。")}
           </Alert>
           <Input
-            label="应用协议号名称"
+            label={t("应用协议号名称")}
             value={name}
-            placeholder="例如：客服 A"
+            placeholder={t("例如：客服 A")}
             onChange={(event) => setName(event.target.value)}
           />
           <Input
-            label="企业自有号码（E.164）"
+            label={t("企业自有号码（E.164）")}
             value={phone}
             placeholder="+8613800138000"
             onChange={(event) => setPhone(event.target.value)}
           />
           <div className="hx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
             <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>
-              取消
+              {t("取消")}
             </Button>
             <Button disabled={busy || !name.trim() || !phone.trim()} onClick={() => void create()}>
-              创建
+              {t("创建")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={pairing !== null} title="WhatsApp 配对码" onClose={() => setPairing(null)}>
+      <Modal open={pairing !== null} title={t("WhatsApp 配对码")} onClose={() => setPairing(null)}>
         <div className="hx-stack">
           <Alert tone="info">
-            请由该号码持有人在 WhatsApp
-            官方客户端的“已关联设备”中输入此配对码。完成后刷新列表查看状态。
+            {t(
+              "请由该号码持有人在 WhatsApp 官方客户端的“已关联设备”中输入此配对码。完成后刷新列表查看状态。"
+            )}
           </Alert>
           <div
             style={{
@@ -334,7 +350,9 @@ export function ProtocolAccountsPage() {
           >
             {pairing?.code}
           </div>
-          <div className="hx-page-sub">应用协议号：{pairing?.name}</div>
+          <div className="hx-page-sub">
+            {t("应用协议号")}：{pairing?.name}
+          </div>
           <div className="hx-row" style={{ justifyContent: "flex-end" }}>
             <Button
               onClick={() => {
@@ -342,16 +360,17 @@ export function ProtocolAccountsPage() {
                 records.reload();
               }}
             >
-              完成
+              {t("完成")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={qr !== null} title="WhatsApp 扫码关联" onClose={() => setQr(null)}>
+      <Modal open={qr !== null} title={t("WhatsApp 扫码关联")} onClose={() => setQr(null)}>
         <div className="hx-stack">
           <Alert tone="info">
-            请由该号码持有人使用 WhatsApp 主手机：设置 → 已关联设备 →
-            关联设备，扫描此二维码。二维码仅短时有效，关闭后请重新生成。
+            {t(
+              "请由该号码持有人使用 WhatsApp 主手机：设置 → 已关联设备 → 关联设备，扫描此二维码。二维码仅短时有效，关闭后请重新生成。"
+            )}
           </Alert>
           <div
             style={{
@@ -361,12 +380,19 @@ export function ProtocolAccountsPage() {
             }}
           >
             {qrDataUrl ? (
-              <img src={qrDataUrl} width={280} height={280} alt="WhatsApp 扫码关联二维码" />
+              <img
+                src={qrDataUrl}
+                width={280}
+                height={280}
+                alt={t("WhatsApp 扫码关联二维码")}
+              />
             ) : (
-              "正在生成二维码…"
+              t("正在生成二维码…")
             )}
           </div>
-          <div className="hx-page-sub">应用协议号：{qr?.name}</div>
+          <div className="hx-page-sub">
+            {t("应用协议号")}：{qr?.name}
+          </div>
           <div className="hx-row" style={{ justifyContent: "flex-end" }}>
             <Button
               onClick={() => {
@@ -374,7 +400,7 @@ export function ProtocolAccountsPage() {
                 records.reload();
               }}
             >
-              完成
+              {t("完成")}
             </Button>
           </div>
         </div>

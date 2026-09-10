@@ -46,6 +46,7 @@ import {
   type TtsVoiceOption,
 } from "../../api/ttsAdminApi";
 import { TtsVoiceRecordModal } from "./TtsVoiceRecordModal";
+import { t, useLocale } from "../../i18n";
 
 const LANGUAGE_OPTS = [
   { value: "zh", label: "中文 (zh)" },
@@ -187,6 +188,7 @@ function cloneTemplateStatus(row: TtsTemplate): {
 }
 
 export function TtsSettingsPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canRead = can(matrix, user?.role ?? null, "TTS_SETTINGS_READ");
   const canWrite = can(matrix, user?.role ?? null, "TTS_SETTINGS_WRITE");
@@ -823,7 +825,7 @@ export function TtsSettingsPage() {
   if (!canRead) {
     return (
       <div>
-        <div className="hx-page-title">文字转语音</div>
+        <div className="hx-page-title">{t("文字转语音")}</div>
         <Alert tone="warning">当前角色无权访问 TTS 管理。</Alert>
       </div>
     );
@@ -831,7 +833,7 @@ export function TtsSettingsPage() {
 
   return (
     <div className="hx-tts-settings">
-      <div className="hx-page-title">文字转语音 (TTS)</div>
+      <div className="hx-page-title">{t("文字转语音 (TTS)")}</div>
       <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={() => false}>
         {(bundle) => (
           <div className="hx-stack hx-tts-settings">

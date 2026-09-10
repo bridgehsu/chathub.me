@@ -21,6 +21,7 @@ import type {
   TranslationAiConfig,
   TranslationSettingsPatch,
 } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const PROVIDERS: Array<{ value: AiProvider; label: string }> = [
   { value: "openai", label: "OpenAI" },
@@ -56,12 +57,6 @@ const VERSION_OPTIONS = [
   { value: "fast", label: "Fast" },
 ];
 
-function configuredBadge(configured: boolean) {
-  return (
-    <Badge tone={configured ? "success" : "neutral"}>{configured ? "已配置" : "未配置"}</Badge>
-  );
-}
-
 function normalizeTranslator(settings: IntegrationSettings): TranslationAiConfig {
   return { ...settings.translation.ai_translator };
 }
@@ -88,6 +83,7 @@ function normalizePolicy(settings: TranslationAdminSettings): TranslationSetting
 }
 
 export function TranslationSettingsPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canUpdate = can(matrix, user?.role ?? null, "SETTINGS_UPDATE");
   const { data, loading, error, reload } = useAsync(() => getIntegrationSettings(), []);
@@ -140,6 +136,14 @@ export function TranslationSettingsPage() {
     [translator?.provider]
   );
 
+  function configuredBadge(configured: boolean) {
+    return (
+      <Badge tone={configured ? "success" : "neutral"}>
+        {configured ? t("已配置") : t("未配置")}
+      </Badge>
+    );
+  }
+
   function updateTranslator(patch: Partial<TranslationAiConfig>) {
     setTranslator((current) => (current ? { ...current, ...patch } : current));
   }
@@ -174,7 +178,7 @@ export function TranslationSettingsPage() {
       setSaved(true);
       reload();
     } catch (e) {
-      setSaveError(e instanceof ApiError ? e.message : "保存失败。");
+      setSaveError(e instanceof ApiError ? e.message : t("保存失败。"));
     } finally {
       setSaving(false);
     }
@@ -191,7 +195,7 @@ export function TranslationSettingsPage() {
       setSaved(true);
       reloadAdminData();
     } catch (e) {
-      setSaveError(e instanceof ApiError ? e.message : "保存失败。");
+      setSaveError(e instanceof ApiError ? e.message : t("保存失败。"));
     } finally {
       setSavingPolicy(false);
     }
@@ -203,23 +207,25 @@ export function TranslationSettingsPage() {
       await ackTranslationQuotaAlert(id);
       reloadAdminData();
     } catch (e) {
-      setSaveError(e instanceof ApiError ? e.message : "确认报警失败。");
+      setSaveError(e instanceof ApiError ? e.message : t("确认报警失败。"));
     }
   }
 
   return (
     <div>
-      <div className="hx-page-title">翻译设置</div>
+      <div className="hx-page-title">{t("翻译设置")}</div>
       <AsyncView loading={loading} error={error} data={data} onRetry={reload} isEmpty={() => false}>
         {(settings) => {
           if (!translator) return null;
           return (
             <div className="hx-stack" style={{ maxWidth: 820 }}>
               <Alert tone="info">
-                后台配置租户级翻译供应商、默认语言、用量和配额策略；客户端会话设置不能放宽这里的安全策略。
-                {canUpdate ? "" : " 当前角色只读。"}
+                {t(
+                  "后台配置租户级翻译供应商、默认语言、用量和配额策略；客户端会话设置不能放宽这里的安全策略。"
+                )}
+                {canUpdate ? "" : t(" 当前角色只读。")}
               </Alert>
-              {saved && <Alert tone="success">翻译设置已保存。</Alert>}
+              {saved && <Alert tone="success">{t("翻译设置已保存。")}</Alert>}
               {saveError && <Alert tone="danger">{saveError}</Alert>}
 
               <Card title="Google Translation API">
@@ -240,8 +246,8 @@ export function TranslationSettingsPage() {
                     label="Google API Key"
                     placeholder={
                       settings.translation.google.configured
-                        ? "已配置，留空不修改"
-                        : "粘贴新的 API key"
+                        ? t("已配置，留空不修改")
+                        : t("粘贴新的 API key")
                     }
                     value={googleKey}
                     disabled={!canUpdate || clearGoogleKey}
@@ -249,12 +255,12 @@ export function TranslationSettingsPage() {
                     autoComplete="off"
                   />
                   <div className="hx-panel-row">
-                    <span>清除已保存的 Google key</span>
+                    <span>{t("清除已保存的 Google key")}</span>
                     <Switch
                       checked={clearGoogleKey}
                       disabled={!canUpdate}
                       onChange={setClearGoogleKey}
-                      label="清除 Google key"
+                      label={t("清除 Google key")}
                     />
                   </div>
                 </div>
@@ -470,21 +476,21 @@ export function TranslationSettingsPage() {
                             loading={savingPolicy}
                             onClick={() => void savePolicy()}
                           >
-                            保存 Provider Policy
+                            {t("保存 Provider Policy")}
                           </Button>
                         )}
                       </div>
                     </Card>
 
-                    <Card title="图片与语音翻译">
+                    <Card title={t("图片与语音翻译")}>
                       <div className="hx-stack">
                         <Alert tone="info">
-                          图片 OCR / 语音转写使用管理端已保存的 Google API
-                          Key（与翻译同一套）。桌面端本地抽取媒体后上传识别，自动翻译并同时展示「识别文本」与「译文」。请启用下方开关并选择
-                          Google Vision / Google Speech。
+                          {t(
+                            "图片 OCR / 语音转写使用管理端已保存的 Google API Key（与翻译同一套）。桌面端本地抽取媒体后上传识别，自动翻译并同时展示「识别文本」与「译文」。请启用下方开关并选择 Google Vision / Google Speech。"
+                          )}
                         </Alert>
                         <div className="hx-panel-row">
-                          <span>图片 OCR</span>
+                          <span>{t("图片 OCR")}</span>
                           <Switch
                             checked={
                               policy?.media_ocr_enabled ??
@@ -504,7 +510,7 @@ export function TranslationSettingsPage() {
                                 media_ocr_provider: ocrProvider,
                               });
                             }}
-                            label="启用图片 OCR"
+                            label={t("启用图片 OCR")}
                           />
                         </div>
                         <div
@@ -554,7 +560,7 @@ export function TranslationSettingsPage() {
                           </Badge>
                         </div>
                         <div className="hx-panel-row">
-                          <span>语音转文字</span>
+                          <span>{t("语音转文字")}</span>
                           <Switch
                             checked={
                               policy?.media_speech_enabled ??
@@ -574,7 +580,7 @@ export function TranslationSettingsPage() {
                                 media_speech_provider: speechProvider,
                               });
                             }}
-                            label="启用语音转文字"
+                            label={t("启用语音转文字")}
                           />
                         </div>
                         <div
@@ -616,7 +622,7 @@ export function TranslationSettingsPage() {
                             loading={savingPolicy}
                             onClick={() => void savePolicy()}
                           >
-                            保存媒体翻译配置
+                            {t("保存媒体翻译配置")}
                           </Button>
                         )}
                       </div>
@@ -646,7 +652,9 @@ export function TranslationSettingsPage() {
                               <span>{row.cache_hit ? "cache" : "provider"}</span>
                             </div>
                           ))}
-                          {admin.usage.length === 0 && <div className="hx-muted">暂无用量记录</div>}
+                          {admin.usage.length === 0 && (
+                            <div className="hx-muted">{t("暂无用量记录")}</div>
+                          )}
                         </div>
                       </div>
                     </Card>
@@ -667,7 +675,7 @@ export function TranslationSettingsPage() {
                           </div>
                         ))}
                         {admin.alerts.length === 0 && (
-                          <div className="hx-muted">暂无 quota alert</div>
+                          <div className="hx-muted">{t("暂无 quota alert")}</div>
                         )}
                       </div>
                     </Card>
@@ -675,56 +683,58 @@ export function TranslationSettingsPage() {
                 )}
               </AsyncView>
 
-              <Card title="AI 翻译">
+              <Card title={t("AI 翻译")}>
                 <div className="hx-stack">
                   <div className="hx-panel-row">
-                    <span>启用 AI 翻译配置</span>
+                    <span>{t("启用 AI 翻译配置")}</span>
                     <Switch
                       checked={translator.enabled}
                       disabled={!canUpdate}
                       onChange={(checked) => updateTranslator({ enabled: checked })}
-                      label="启用 AI 翻译配置"
+                      label={t("启用 AI 翻译配置")}
                     />
                   </div>
                   <div className="hx-row" style={{ gap: "var(--hx-space-3)", flexWrap: "wrap" }}>
                     <Select
-                      label="模型供应商"
+                      label={t("模型供应商")}
                       options={PROVIDERS}
                       value={translator.provider}
                       disabled={!canUpdate}
                       onChange={(e) => updateProvider(e.target.value as AiProvider)}
                     />
                     <Select
-                      label="模型"
+                      label={t("模型")}
                       options={currentModelOptions}
                       value={translator.model}
                       disabled={!canUpdate}
                       onChange={(e) => updateTranslator({ model: e.target.value })}
                     />
                     <Select
-                      label="模型版本"
+                      label={t("模型版本")}
                       options={VERSION_OPTIONS}
                       value={translator.model_version}
                       disabled={!canUpdate}
                       onChange={(e) => updateTranslator({ model_version: e.target.value })}
                     />
                   </div>
-                  <Alert tone="info">AI 翻译只处理已脱敏文本；不会恢复或上传原始敏感值。</Alert>
+                  <Alert tone="info">
+                    {t("AI 翻译只处理已脱敏文本；不会恢复或上传原始敏感值。")}
+                  </Alert>
                 </div>
               </Card>
 
-              <Card title="安全">
+              <Card title={t("安全")}>
                 <div className="hx-stack">
                   <div className="hx-panel-row">
-                    <span>密钥明文返回</span>
+                    <span>{t("密钥明文返回")}</span>
                     <Badge tone={settings.safety.no_key_plaintext_returned ? "success" : "danger"}>
-                      {settings.safety.no_key_plaintext_returned ? "否" : "是"}
+                      {settings.safety.no_key_plaintext_returned ? t("否") : t("是")}
                     </Badge>
                   </div>
                   <div className="hx-panel-row">
-                    <span>静态加密存储</span>
+                    <span>{t("静态加密存储")}</span>
                     <Badge tone={settings.safety.encrypted_at_rest ? "success" : "danger"}>
-                      {settings.safety.encrypted_at_rest ? "开启" : "关闭"}
+                      {settings.safety.encrypted_at_rest ? t("开启") : t("关闭")}
                     </Badge>
                   </div>
                 </div>
@@ -733,7 +743,7 @@ export function TranslationSettingsPage() {
               {canUpdate && (
                 <div className="hx-row" style={{ justifyContent: "flex-end" }}>
                   <Button variant="primary" loading={saving} onClick={() => void save()}>
-                    保存翻译设置
+                    {t("保存翻译设置")}
                   </Button>
                 </div>
               )}

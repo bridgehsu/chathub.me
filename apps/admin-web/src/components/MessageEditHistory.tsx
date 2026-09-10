@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@hx/ui";
 import { getImMessageRevisions, getMessageRevisions } from "../api/archiveApi";
 import type { ArchiveExportRevision, RevisionRow } from "../api/types";
+import { t, useLocale } from "../i18n";
 
 const OP_LABEL: Record<string, string> = {
   create: "发送",
@@ -19,11 +20,11 @@ function fmtTime(iso: string | null | undefined): string {
 }
 
 function previewContent(content: string | null | undefined, op: string): string {
-  if (op === "delete") return "（已删除）";
-  const t = (content ?? "").trim();
-  if (!t) return "—";
-  if (t.length > 200) return `${t.slice(0, 200)}…`;
-  return t;
+  if (op === "delete") return t("（已删除）");
+  const text = (content ?? "").trim();
+  if (!text) return "—";
+  if (text.length > 200) return `${text.slice(0, 200)}…`;
+  return text;
 }
 
 export function hasEditHistory(row: {
@@ -48,6 +49,7 @@ export function MessageEditHistoryLoader({
   mode: "whatsapp" | "im";
   expanded: boolean;
 }) {
+  useLocale();
   const [rows, setRows] = useState<RevisionRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,19 +82,19 @@ export function MessageEditHistoryLoader({
   if (loading)
     return (
       <div className="hx-page-sub" style={{ marginTop: 6 }}>
-        加载详情…
+        {t("加载详情…")}
       </div>
     );
   if (error)
     return (
       <div className="hx-page-sub" style={{ marginTop: 6, color: "var(--hx-danger, #f87171)" }}>
-        {error}
+        {t(error)}
       </div>
     );
   if (!rows || rows.length === 0) {
     return (
       <div className="hx-page-sub" style={{ marginTop: 6 }}>
-        暂无修订记录
+        {t("暂无修订记录")}
       </div>
     );
   }
@@ -105,6 +107,7 @@ export function MessageEditHistoryTimeline({
 }: {
   revisions: Array<RevisionRow | ArchiveExportRevision>;
 }) {
+  useLocale();
   return (
     <div
       style={{
@@ -119,7 +122,7 @@ export function MessageEditHistoryTimeline({
       }}
     >
       <div className="hx-page-sub" style={{ fontWeight: 600 }}>
-        查看详情（{revisions.length}）
+        {t("查看详情（{count}）", { count: revisions.length })}
       </div>
       {revisions.map((r) => {
         const opToneMap: Record<string, "danger" | "warning" | "info"> = {
@@ -139,7 +142,7 @@ export function MessageEditHistoryTimeline({
           >
             <span>
               <Badge tone={opTone}>
-                {OP_LABEL[r.op] ?? r.op}#{r.revision}
+                {t(OP_LABEL[r.op] ?? r.op)}#{r.revision}
               </Badge>
             </span>
             <span className="hx-page-sub">{fmtTime(r.occurred_at)}</span>
@@ -165,6 +168,7 @@ export function EditHistoryToggle({
   onToggle: () => void;
   label?: string;
 }) {
+  useLocale();
   return (
     <button
       type="button"
@@ -184,7 +188,7 @@ export function EditHistoryToggle({
         font: "inherit",
       }}
     >
-      {expanded ? "收起" : label}
+      {expanded ? t("收起") : t(label)}
     </button>
   );
 }

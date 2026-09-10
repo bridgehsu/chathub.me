@@ -24,6 +24,7 @@ import { AsyncView } from "../../../components/AsyncView";
 import { MonitorFilterPanel } from "../../../components/MonitorFilterPanel";
 import { MonitorTablePanel } from "../../../components/MonitorTablePanel";
 import { useAsync } from "../../../hooks/useAsync";
+import { t, useLocale } from "../../../i18n";
 
 const newRuleId = () =>
   globalThis.crypto?.randomUUID?.() ?? `rule-${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`;
@@ -37,16 +38,17 @@ const emptyRule = (action: MonitorAppControlRule["action"] = "block"): MonitorAp
   path: "",
 });
 const formatDate = (value: string) => new Date(value).toLocaleString();
-const ruleTypeLabel: Record<MonitorAppControlRule["rule_type"], string> = {
-  exe: "可执行文件",
-  msi: "安装包",
-  script: "脚本",
-};
 const modeOf = (policy: MonitorAppControlPolicy) =>
   policy.rules.some((rule) => rule.action === "allow") ? "whitelist" : "blacklist";
 
 export function AppControlPoliciesPage() {
+  useLocale();
   const { user, matrix } = useAuth();
+  const ruleTypeLabel: Record<MonitorAppControlRule["rule_type"], string> = {
+    exe: t("可执行文件"),
+    msi: t("安装包"),
+    script: t("脚本"),
+  };
   const policies = useAsync(() => listMonitorAppControlPolicies(), []);
   const writable = can(matrix, user?.role ?? null, "MONITOR_APP_CONTROL_WRITE");
   const [keyword, setKeyword] = useState("");
@@ -98,7 +100,7 @@ export function AppControlPoliciesPage() {
       const publisher = rule.publisher?.trim() || undefined;
       const path = rule.path?.trim() || undefined;
       if (!name.trim() || (!publisher && !path))
-        throw new Error("请填写规则名称，并提供发布者或文件路径。");
+        throw new Error(t("请填写规则名称，并提供发布者或文件路径。"));
       const normalized: MonitorAppControlRule = {
         id: rule.id,
         action: mode === "whitelist" ? "allow" : "block",
@@ -127,7 +129,7 @@ export function AppControlPoliciesPage() {
       setEditingPolicy(null);
       policies.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "策略保存失败，请稍后重试。");
+      setError(e instanceof Error ? e.message : t("策略保存失败，请稍后重试。"));
     }
   }
   async function toggle(policy: MonitorAppControlPolicy) {
@@ -135,7 +137,7 @@ export function AppControlPoliciesPage() {
       await updateMonitorAppControlPolicy(policy.id, { enabled: !policy.enabled });
       policies.reload();
     } catch {
-      setError("策略状态更新失败。");
+      setError(t("策略状态更新失败。"));
     }
   }
   async function removePolicy() {
@@ -144,7 +146,7 @@ export function AppControlPoliciesPage() {
       await deleteMonitorAppControlPolicy(deletingPolicy.id);
       policies.reload();
     } catch {
-      setError("策略删除失败，请稍后重试。");
+      setError(t("策略删除失败，请稍后重试。"));
     } finally {
       setDeletingPolicy(null);
     }
@@ -162,27 +164,27 @@ export function AppControlPoliciesPage() {
   const columns: TableColumn<MonitorAppControlPolicy>[] = [
     {
       key: "sequence",
-      header: "序号",
+      header: t("序号"),
       render: (_policy, index) => index + 1,
     },
     {
       key: "name",
-      header: "规则名称",
+      header: t("规则名称"),
       render: (p) => <strong>{p.name}</strong>,
     },
     {
       key: "mode",
-      header: "模式",
-      render: (p) => (modeOf(p) === "whitelist" ? "白名单" : "路径拦截"),
+      header: t("模式"),
+      render: (p) => (modeOf(p) === "whitelist" ? t("白名单") : t("路径拦截")),
     },
     {
       key: "rule_type",
-      header: "类型",
+      header: t("类型"),
       render: (p) => ruleTypeLabel[p.rules[0]?.rule_type ?? "exe"],
     },
     {
       key: "target",
-      header: "目标",
+      header: t("目标"),
       render: (p) => {
         const rule = p.rules[0];
         const target = rule?.publisher || rule?.path || "—";
@@ -195,39 +197,41 @@ export function AppControlPoliciesPage() {
     },
     {
       key: "created",
-      header: "创建时间",
+      header: t("创建时间"),
       render: (p) => formatDate(p.created_at),
     },
     {
       key: "enabled",
-      header: "状态",
+      header: t("状态"),
       render: (p) => (
-        <Badge tone={p.enabled ? "success" : "neutral"}>{p.enabled ? "已启用" : "已停用"}</Badge>
+        <Badge tone={p.enabled ? "success" : "neutral"}>
+          {p.enabled ? t("已启用") : t("已停用")}
+        </Badge>
       ),
     },
     {
       key: "updated",
-      header: "修改时间",
+      header: t("修改时间"),
       render: (p) => formatDate(p.updated_at),
     },
     {
       key: "ops",
-      header: "操作",
+      header: t("操作"),
       render: (p) =>
         writable ? (
           <span className="hx-row" style={{ justifyContent: "center", gap: 12 }}>
             <button type="button" className="hx-monitor-op" onClick={() => openEdit(p)}>
-              编辑
+              {t("编辑")}
             </button>
             <button type="button" className="hx-monitor-op" onClick={() => void toggle(p)}>
-              {p.enabled ? "停用" : "启用"}
+              {p.enabled ? t("停用") : t("启用")}
             </button>
             <button
               type="button"
               className="hx-monitor-op hx-monitor-op--danger"
               onClick={() => setDeletingPolicy(p)}
             >
-              删除
+              {t("删除")}
             </button>
           </span>
         ) : (
@@ -238,16 +242,18 @@ export function AppControlPoliciesPage() {
   return (
     <MonitorThemeProvider>
       <div>
-        <div className="hx-page-title">应用拦截</div>
+        <div className="hx-page-title">{t("应用拦截")}</div>
         {error && <Alert tone="danger">{error}</Alert>}
         <Alert tone="warning">
-          推荐在「设备管理 → 全局白名单配置」启用默认拒绝。启用后默认拦截电脑上所有位置的应用（含管理员），仅放行 Windows、Agent 与白名单。全 Windows 版本统一用 NTFS 拒绝执行。本页旧策略在全局白名单启用后不会再生效。
+          {t(
+            "推荐在「设备管理 → 全局白名单配置」启用默认拒绝。启用后默认拦截电脑上所有位置的应用（含管理员），仅放行 Windows、Agent 与白名单。全 Windows 版本统一用 NTFS 拒绝执行。本页旧策略在全局白名单启用后不会再生效。"
+          )}
         </Alert>
         <MonitorFilterPanel
           actions={
             writable ? (
               <Button variant="secondary" onClick={openCreate}>
-                新建策略
+                {t("新建策略")}
               </Button>
             ) : null
           }
@@ -255,22 +261,22 @@ export function AppControlPoliciesPage() {
           <Input
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder="按策略名称查询"
+            placeholder={t("按策略名称查询")}
           />
           <Select
             value={status}
             onChange={(event) => setStatus(event.target.value as "" | "enabled" | "disabled")}
             options={[
-              { value: "", label: "全部状态" },
-              { value: "enabled", label: "已启用" },
-              { value: "disabled", label: "已停用" },
+              { value: "", label: t("全部状态") },
+              { value: "enabled", label: t("已启用") },
+              { value: "disabled", label: t("已停用") },
             ]}
           />
           <Button variant="secondary" onClick={applyQuery}>
-            查询
+            {t("查询")}
           </Button>
           <Button variant="secondary" onClick={resetQuery}>
-            重置
+            {t("重置")}
           </Button>
         </MonitorFilterPanel>
         <MonitorTablePanel>
@@ -280,11 +286,11 @@ export function AppControlPoliciesPage() {
             data={policies.data}
             onRetry={policies.reload}
             isEmpty={() => filteredPolicies.length === 0}
-            emptyTitle="尚未配置应用拦截"
+            emptyTitle={t("尚未配置应用拦截")}
             emptyDescription={
               query.keyword || query.status
-                ? "请调整策略名称或状态查询条件。"
-                : "可新建路径拦截，或从软件表勾选加入白名单（全版本统一 NTFS 默认拒绝）。"
+                ? t("请调整策略名称或状态查询条件。")
+                : t("可新建路径拦截，或从软件表勾选加入白名单（全版本统一 NTFS 默认拒绝）。")
             }
           >
             {() => <Table columns={columns} rows={filteredPolicies} rowKey={(p) => p.id} />}
@@ -292,26 +298,26 @@ export function AppControlPoliciesPage() {
         </MonitorTablePanel>
         <Modal
           open={open}
-          title={editingPolicy ? "编辑应用策略" : "新建应用策略"}
+          title={editingPolicy ? t("编辑应用策略") : t("新建应用策略")}
           onClose={() => {
             setOpen(false);
             setEditingPolicy(null);
           }}
           onOk={() => void save()}
-          okText="保存并下发"
-          cancelText="取消"
+          okText={t("保存并下发")}
+          cancelText={t("取消")}
           okButtonProps={{ type: "default" }}
           style={{ width: "min(780px, calc(100vw - 32px))" }}
         >
           <div className="hx-app-control-form">
-            <Input label="规则名称" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input label={t("规则名称")} value={name} onChange={(e) => setName(e.target.value)} />
             <TextArea
-              label="说明（可选）"
+              label={t("说明（可选）")}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
             <div>
-              <label className="hx-field-label">策略模式</label>
+              <label className="hx-field-label">{t("策略模式")}</label>
               <Select
                 value={mode}
                 onChange={(e) => {
@@ -323,18 +329,20 @@ export function AppControlPoliciesPage() {
                   }));
                 }}
                 options={[
-                  { value: "blacklist", label: "路径拦截（指定禁止）" },
-                  { value: "whitelist", label: "白名单（默认拒绝，仅名单可运行）" },
+                  { value: "blacklist", label: t("路径拦截（指定禁止）") },
+                  { value: "whitelist", label: t("白名单（默认拒绝，仅名单可运行）") },
                 ]}
               />
             </div>
             {mode === "whitelist" && (
               <Alert tone="warning">
-                白名单按 NTFS 全盘拒绝执行（含管理员）；请优先使用设备页「全局白名单」下发。不支持发布者规则，请填完整路径。
+                {t(
+                  "白名单按 NTFS 全盘拒绝执行（含管理员）；请优先使用设备页「全局白名单」下发。不支持发布者规则，请填完整路径。"
+                )}
               </Alert>
             )}
             <div>
-              <label className="hx-field-label">规则类型</label>
+              <label className="hx-field-label">{t("规则类型")}</label>
               <Select
                 value={rule.rule_type}
                 onChange={(e) =>
@@ -344,57 +352,61 @@ export function AppControlPoliciesPage() {
                   }))
                 }
                 options={[
-                  { value: "exe", label: "可执行文件（EXE）" },
-                  { value: "msi", label: "安装包（MSI）" },
-                  { value: "script", label: "脚本" },
+                  { value: "exe", label: t("可执行文件（EXE）") },
+                  { value: "msi", label: t("安装包（MSI）") },
+                  { value: "script", label: t("脚本") },
                 ]}
               />
             </div>
             <Input
-              label="发布者（当前 NTFS 拦截不支持）"
+              label={t("发布者（当前 NTFS 拦截不支持）")}
               value={rule.publisher ?? ""}
-              placeholder="例如 O=Acme Corp, L=Shanghai, S=Shanghai, C=CN"
+              placeholder={t("例如 O=Acme Corp, L=Shanghai, S=Shanghai, C=CN")}
               onChange={(e) => setRule((value) => ({ ...value, publisher: e.target.value }))}
             />
             <Input
-              label="产品名称"
+              label={t("产品名称")}
               value={rule.product_name ?? "*"}
-              placeholder="默认 *"
+              placeholder={t("默认 *")}
               onChange={(e) => setRule((value) => ({ ...value, product_name: e.target.value }))}
             />
             <Input
-              label="文件名"
+              label={t("文件名")}
               value={rule.file_name ?? "*"}
-              placeholder="默认 *"
+              placeholder={t("默认 *")}
               onChange={(e) => setRule((value) => ({ ...value, file_name: e.target.value }))}
             />
             <Input
-              label="文件路径"
+              label={t("文件路径")}
               value={rule.path ?? ""}
               placeholder={
                 mode === "whitelist"
-                  ? "例如 C:\\Program Files\\App\\app.exe 或安装目录"
-                  : "必填完整路径，例如 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+                  ? t("例如 C:\\Program Files\\App\\app.exe 或安装目录")
+                  : t(
+                      "必填完整路径，例如 C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+                    )
               }
               onChange={(e) => setRule((value) => ({ ...value, path: e.target.value }))}
             />
             <div className="hx-page-sub">
               {mode === "whitelist"
-                ? "白名单默认拒绝未列出软件；系统始终放行 C:\\Windows 与 Monitor Agent。勿与路径拦截策略同时启用。"
-                : "路径拦截仅禁止名单内目标；请填本地完整路径（全版本统一 NTFS）。"}
+                ? t(
+                    "白名单默认拒绝未列出软件；系统始终放行 C:\\Windows 与 Monitor Agent。勿与路径拦截策略同时启用。"
+                  )
+                : t("路径拦截仅禁止名单内目标；请填本地完整路径（全版本统一 NTFS）。")}
             </div>
           </div>
         </Modal>
         <Modal
           open={deletingPolicy !== null}
-          title="删除应用策略"
+          title={t("删除应用策略")}
           onClose={() => setDeletingPolicy(null)}
           onOk={() => void removePolicy()}
-          okText="删除"
-          cancelText="取消"
+          okText={t("删除")}
+          cancelText={t("取消")}
           okButtonProps={{ type: "default", danger: true }}
         >
-          确认删除策略「{deletingPolicy?.name}」？删除后无法恢复。
+          {t("确认删除策略「{name}」？删除后无法恢复。", { name: deletingPolicy?.name ?? "" })}
         </Modal>
       </div>
     </MonitorThemeProvider>

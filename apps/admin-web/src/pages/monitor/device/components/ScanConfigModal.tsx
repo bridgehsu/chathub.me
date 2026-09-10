@@ -1,4 +1,5 @@
 import { Button, Input, Modal } from "../../components/AntdUi";
+import { t, useLocale } from "../../../../i18n";
 
 export interface ScanPath {
   id: string;
@@ -26,6 +27,7 @@ interface ScanConfigModalProps {
 }
 
 export function ScanConfigModal({ open, value, onChange, onClose, onSave }: ScanConfigModalProps) {
+  useLocale();
   function updatePaths(platform: keyof ScanConfigForm, id: string, path: string) {
     const paths = [...value[platform]];
     const index = paths.findIndex((item) => item.id === id);
@@ -46,7 +48,7 @@ export function ScanConfigModal({ open, value, onChange, onClose, onSave }: Scan
       <section className="hx-scan-config__group" aria-label={label}>
         <div className="hx-scan-config__label">
           <span>{label}</span>
-          <span className="hx-scan-config__hint">可添加多个扫描目录</span>
+          <span className="hx-scan-config__hint">{t("可添加多个扫描目录")}</span>
         </div>
         {value[platform].map((path, index) => (
           <div className="hx-scan-config__row" key={path.id}>
@@ -58,7 +60,7 @@ export function ScanConfigModal({ open, value, onChange, onClose, onSave }: Scan
             />
             <Button
               variant="secondary"
-              aria-label={`新增${label}`}
+              aria-label={t("新增{label}", { label })}
               onClick={() => addPath(platform)}
             >
               +
@@ -67,7 +69,7 @@ export function ScanConfigModal({ open, value, onChange, onClose, onSave }: Scan
               <Button
                 className="hx-scan-config__remove"
                 variant="secondary"
-                aria-label={`删除${label} ${index + 1}`}
+                aria-label={t("删除{label} {index}", { label, index: index + 1 })}
                 onClick={() => removePath(platform, path.id)}
               >
                 −
@@ -82,17 +84,17 @@ export function ScanConfigModal({ open, value, onChange, onClose, onSave }: Scan
   return (
     <Modal
       open={open}
-      title="软件默认扫描路径"
+      title={t("软件默认扫描路径")}
       onClose={onClose}
       onOk={onSave}
-      okText="保存"
-      cancelText="取消"
+      okText={t("保存")}
+      cancelText={t("取消")}
       okButtonProps={{ type: "default" }}
       style={{ width: "min(720px, calc(100vw - 32px))" }}
     >
       <div className="hx-scan-config">
-        {renderPathInputs("macos_paths", "Mac 目录", "例如：/Applications")}
-        {renderPathInputs("windows_paths", "Win 目录", "例如：C:\\Program Files")}
+        {renderPathInputs("macos_paths", t("Mac 目录"), t("例如：/Applications"))}
+        {renderPathInputs("windows_paths", t("Win 目录"), t("例如：C:\\Program Files"))}
       </div>
     </Modal>
   );

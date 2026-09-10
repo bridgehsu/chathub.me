@@ -7,6 +7,10 @@ export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement
   /** 打开菜单后可输入过滤选项 */
   searchable?: boolean;
   searchPlaceholder?: string;
+  /** 未选中时的展示文案（调用方可用 t() 传入） */
+  placeholder?: string;
+  /** 搜索无结果时的文案 */
+  emptyText?: string;
 }
 
 /** 自定义下拉，避免原生 select 弹层覆盖其它输入控件。 */
@@ -15,18 +19,24 @@ export function Select({
   options,
   id,
   value,
+  defaultValue,
   onChange,
   disabled,
   searchable = false,
-  searchPlaceholder = "搜索…"
+  searchPlaceholder = "搜索…",
+  placeholder = "请选择",
+  emptyText = "无匹配选项"
 }: SelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const resolvedValue = value ?? defaultValue;
   const selected =
-    options.find((o) => o.value === value) ??
-    (value ? { value: String(value), label: String(value) } : null);
+    options.find((o) => o.value === resolvedValue) ??
+    (resolvedValue != null && resolvedValue !== ""
+      ? { value: String(resolvedValue), label: String(resolvedValue) }
+      : null);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
@@ -75,7 +85,7 @@ export function Select({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        {selected?.label || "请选择"}
+        {selected?.label || placeholder}
         <span className="hx-select__arrow" />
       </button>
       {open && (
@@ -94,7 +104,7 @@ export function Select({
             </div>
           )}
           {filtered.length === 0 ? (
-            <div className="hx-select__empty">无匹配选项</div>
+            <div className="hx-select__empty">{emptyText}</div>
           ) : (
             filtered.map((o) => (
               <button

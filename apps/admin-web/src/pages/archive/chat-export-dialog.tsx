@@ -26,6 +26,7 @@ import {
   MessageEditHistoryTimeline,
 } from "../../components/MessageEditHistory";
 import "./chat-export-dialog.css";
+import { t, useLocale } from "../../i18n";
 
 export type ArchiveExportMode = "whatsapp" | "im";
 
@@ -654,9 +655,10 @@ export function ChatArchiveExportDialog({
   onClose: () => void;
   mode?: ArchiveExportMode;
 }) {
+  useLocale();
   const isIm = mode === "im";
-  const accountLabel = isIm ? "账号" : "客服";
-  const dialogTitle = isIm ? "导出 IM 聊天记录" : "导出聊天记录";
+  const accountLabel = isIm ? t("账号") : t("客服");
+  const dialogTitle = isIm ? t("导出 IM 聊天记录") : t("导出聊天记录");
 
   const [step, setStep] = useState<Step>("type");
   const [chatType, setChatType] = useState<ChatTypePick | null>(null);
@@ -798,7 +800,7 @@ export function ChatArchiveExportDialog({
     if (stepDoneAfter(s)) return " is-done";
     return "";
   };
-  const chatTypeLabel = chatType === "group" ? "群聊" : "会话";
+  const chatTypeLabel = chatType === "group" ? t("群聊") : t("会话");
 
   return (
     <div className="hx-archive-export-overlay" onClick={onClose}>
@@ -817,20 +819,24 @@ export function ChatArchiveExportDialog({
 
         {!preview ? (
           <div className="hx-archive-export-steps">
-            <span className={`hx-archive-export-step${stepClass("type")}`}>1. 类型</span>
+            <span className={`hx-archive-export-step${stepClass("type")}`}>1. {t("类型")}</span>
             <span className={`hx-archive-export-step${stepClass("operator")}`}>
               2. {accountLabel}
             </span>
             <span className={`hx-archive-export-step${stepClass("conversation")}`}>
               3. {chatTypeLabel}
             </span>
-            <span className={`hx-archive-export-step${stepClass("options")}`}>4. 导出方式</span>
+            <span className={`hx-archive-export-step${stepClass("options")}`}>
+              4. {t("导出方式")}
+            </span>
           </div>
         ) : null}
 
         <div className="hx-archive-export-body">
           {error ? <Alert tone={step === "preview" ? "warning" : "danger"}>{error}</Alert> : null}
-          {loading ? <div className="hx-page-sub">{translateProgress || "加载中…"}</div> : null}
+          {loading ? (
+            <div className="hx-page-sub">{translateProgress || t("加载中…")}</div>
+          ) : null}
 
           {!loading && step === "type" ? (
             <div className="hx-archive-export-choice-grid">
@@ -839,7 +845,7 @@ export function ChatArchiveExportDialog({
                 className="hx-archive-export-choice"
                 onClick={() => void pickType("direct")}
               >
-                <strong>单聊</strong>
+                <strong>{t("单聊")}</strong>
                 <span className="hx-page-sub">选择{accountLabel}后导出一对一会话</span>
               </button>
               <button
@@ -847,7 +853,7 @@ export function ChatArchiveExportDialog({
                 className="hx-archive-export-choice"
                 onClick={() => void pickType("group")}
               >
-                <strong>群聊</strong>
+                <strong>{t("群聊")}</strong>
                 <span className="hx-page-sub">选择{accountLabel}后导出群会话</span>
               </button>
             </div>
@@ -967,12 +973,12 @@ export function ChatArchiveExportDialog({
                 if (step === "options") setStep("conversation");
               }}
             >
-              上一步
+              {t("上一步")}
             </Button>
           ) : null}
           {step === "options" ? (
             <Button variant="primary" disabled={loading} onClick={() => void confirmExport()}>
-              {exportMode === "translated" ? "开始翻译导出" : "开始导出"}
+              {exportMode === "translated" ? t("开始翻译导出") : t("开始导出")}
             </Button>
           ) : null}
           {step === "preview" && payload ? (
@@ -985,18 +991,18 @@ export function ChatArchiveExportDialog({
                   setStep("options");
                 }}
               >
-                重选导出方式
+                {t("重选导出方式")}
               </Button>
               <Button variant="secondary" onClick={() => downloadHtml(payload)}>
-                下载 HTML
+                {t("下载 HTML")}
               </Button>
               <Button variant="primary" onClick={() => printHtml(payload)}>
-                打印
+                {t("打印")}
               </Button>
             </>
           ) : null}
           <Button variant="ghost" onClick={onClose}>
-            关闭
+            {t("关闭")}
           </Button>
         </div>
       </div>

@@ -22,7 +22,9 @@ export function AiAssistantPanel({ conversationId, onInsert }: AiAssistantPanelP
     <div className="hx-stack">
       <Card title={t("当前会话摘要")}>
         <div style={{ color: "var(--hx-text-secondary)" }}>
-          与 {conv?.peerName ?? t("客户")} 的会话：客户咨询价格与配送，意向较高（mock 摘要）。
+          {t("与 {name} 的会话：客户咨询价格与配送，意向较高（mock 摘要）。", {
+            name: conv?.peerName ?? t("客户")
+          })}
         </div>
       </Card>
 

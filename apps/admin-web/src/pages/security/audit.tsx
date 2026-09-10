@@ -10,6 +10,7 @@ import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
 import { listAuditLogs, type AuditFilters } from "../../api/auditApi";
 import type { AuditLogRow } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const ACTION_OPTS = [
   { value: "", label: "全部动作" },
@@ -52,41 +53,8 @@ function renderSummary(summary: Record<string, unknown>): string {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-const cols: TableColumn<AuditLogRow>[] = [
-  {
-    key: "created_at",
-    header: "时间",
-    render: (r) => new Date(r.created_at).toLocaleString(),
-  },
-  {
-    key: "user_id",
-    header: "操作人",
-    render: (r) => r.user_id ?? "—",
-  },
-  {
-    key: "role",
-    header: "角色",
-    render: (r) => r.role ?? "—",
-  },
-  { key: "action_type", header: "动作" },
-  {
-    key: "reason_code",
-    header: "reason code",
-    render: (r) => r.reason_code ?? "—",
-  },
-  {
-    key: "platform",
-    header: "平台",
-    render: (r) => r.platform ?? "—",
-  },
-  {
-    key: "metadata_summary",
-    header: "摘要（脱敏）",
-    render: (r) => <span className="hx-page-sub">{renderSummary(r.metadata_summary)}</span>,
-  },
-];
-
 export function AuditLogsPage() {
+  useLocale();
   const [filters, setFilters] = useState<AuditFilters>({});
   const [page, setPage] = useState(1);
 
@@ -108,26 +76,60 @@ export function AuditLogsPage() {
   const total = data?.pagination?.filtered_total ?? 0;
   const hasNext = page * PAGE_SIZE < total;
 
+  const cols: TableColumn<AuditLogRow>[] = [
+    {
+      key: "created_at",
+      header: t("时间"),
+      render: (r) => new Date(r.created_at).toLocaleString(),
+    },
+    {
+      key: "user_id",
+      header: t("操作人"),
+      render: (r) => r.user_id ?? "—",
+    },
+    {
+      key: "role",
+      header: t("角色"),
+      render: (r) => r.role ?? "—",
+    },
+    { key: "action_type", header: t("动作") },
+    {
+      key: "reason_code",
+      header: "reason code",
+      render: (r) => r.reason_code ?? "—",
+    },
+    {
+      key: "platform",
+      header: t("平台"),
+      render: (r) => r.platform ?? "—",
+    },
+    {
+      key: "metadata_summary",
+      header: t("摘要（脱敏）"),
+      render: (r) => <span className="hx-page-sub">{renderSummary(r.metadata_summary)}</span>,
+    },
+  ];
+
   return (
     <div>
-      <div className="hx-page-title">操作日志</div>
+      <div className="hx-page-title">{t("操作日志")}</div>
       <Alert tone="info">
-        只读 · 不可删除 · 仅展示脱敏摘要（metadata_summary）。不含聊天正文、敏感原文、DOM、截图。
+        {t("只读 · 不可删除 · 仅展示脱敏摘要（metadata_summary）。不含聊天正文、敏感原文、DOM、截图。")}
       </Alert>
 
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
         <Select
-          options={ACTION_OPTS}
+          options={ACTION_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={filters.action_type ?? ""}
           onChange={(e) => setFilter({ action_type: e.target.value || undefined })}
         />
         <Select
-          options={ROLE_OPTS}
+          options={ROLE_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={filters.role ?? ""}
           onChange={(e) => setFilter({ role: e.target.value || undefined })}
         />
         <Select
-          options={PLATFORM_OPTS}
+          options={PLATFORM_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={filters.platform ?? ""}
           onChange={(e) => setFilter({ platform: e.target.value || undefined })}
         />
@@ -160,7 +162,7 @@ export function AuditLogsPage() {
           data={data}
           onRetry={reload}
           isEmpty={(d) => d.rows.length === 0}
-          emptyTitle="无匹配日志"
+          emptyTitle={t("无匹配日志")}
         >
           {(d) => (
             <>
@@ -178,13 +180,13 @@ export function AuditLogsPage() {
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
-                  上一页
+                  {t("上一页")}
                 </Button>
                 <span className="hx-page-sub">
-                  第 {page} 页 · 共 {total} 条
+                  {t("第 {page} 页 · 共 {total} 条", { page, total })}
                 </span>
                 <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-                  下一页
+                  {t("下一页")}
                 </Button>
               </div>
             </>

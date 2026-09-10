@@ -22,24 +22,11 @@ import type { ArchivedGroupEventRow, ArchivedGroupRow } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { can } from "../../auth/rbac";
 import { GroupMemberExportDialog } from "./group-member-export-dialog";
+import { t, useLocale } from "../../i18n";
 
 export type GroupArchiveMode = "whatsapp" | "im";
 
-const STATUS_OPTS = [
-  { value: "", label: "全部状态" },
-  { value: "active", label: "活跃" },
-  { value: "dissolved", label: "已解散" },
-];
-
 const PAGE_SIZE = 20;
-
-const EVENT_LABEL: Record<string, string> = {
-  created: "创建",
-  updated: "更新",
-  title_changed: "标题变更",
-  member_count_changed: "人数变更",
-  dissolved: "解散",
-};
 
 function fmtTime(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "—";
@@ -59,14 +46,35 @@ function platformLabel(platform: string | null | undefined): string {
 }
 
 export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMode }) {
+  const locale = useLocale();
   const isIm = mode === "im";
+
+  const STATUS_OPTS = useMemo(
+    () => [
+      { value: "", label: t("全部状态") },
+      { value: "active", label: t("活跃") },
+      { value: "dissolved", label: t("已解散") },
+    ],
+    [locale]
+  );
+
+  const eventLabel = (event: string) => {
+    const map: Record<string, string> = {
+      created: t("创建"),
+      updated: t("更新"),
+      title_changed: t("标题变更"),
+      member_count_changed: t("人数变更"),
+      dissolved: t("解散"),
+    };
+    return map[event] ?? event;
+  };
   const { user, matrix } = useAuth();
   const canExport = can(matrix, user?.role ?? null, "ARCHIVE_EXPORT");
   const waFilters = useArchiveFilterOptions();
   const imFilters = useImArchiveFilterOptions();
   const accountOptions = isIm ? imFilters.accountOptions : waFilters.operatorOptions;
   const envOptions = waFilters.envOptions;
-  const accountLabel = isIm ? "账号" : "客服";
+  const accountLabel = isIm ? t("账号") : t("客服");
   const [platform, setPlatform] = useState<ExternalArchivePlatform>("whatsapp");
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
@@ -122,27 +130,27 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
     const base: TableColumn<ArchivedGroupRow>[] = [
       {
         key: "title",
-        header: "群标题",
+        header: t("群标题"),
         render: (r) => r.title?.trim() || "—",
       },
       {
         key: "status",
-        header: "状态",
+        header: t("状态"),
         render: (r) =>
           r.status === "dissolved" ? (
-            <Badge tone="danger">已解散</Badge>
+            <Badge tone="danger">{t("已解散")}</Badge>
           ) : (
-            <Badge tone="success">活跃</Badge>
+            <Badge tone="success">{t("活跃")}</Badge>
           ),
       },
       {
         key: "member_count",
-        header: "人数",
+        header: t("人数"),
         render: (r) => (r.member_count == null ? "—" : String(r.member_count)),
       },
       {
         key: "creator_name",
-        header: "创建人",
+        header: t("创建人"),
         render: (r) => r.creator_name?.trim() || "—",
       },
       {
@@ -155,7 +163,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       base.push(
         {
           key: "platform",
-          header: "平台",
+          header: t("平台"),
           render: (r) => (
             <Badge tone={(r.platform ?? platform) === "telegram" ? "warning" : "success"}>
               {platformLabel(r.platform ?? platform)}
@@ -164,7 +172,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         },
         {
           key: "env_id",
-          header: "环境",
+          header: t("环境"),
           render: (r) => r.env_id ?? "—",
         }
       );
@@ -172,22 +180,22 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
     base.push(
       {
         key: "created_at_src",
-        header: "创建时间",
+        header: t("创建时间"),
         render: (r) => fmtTime(r.created_at_src),
       },
       {
         key: "updated_at_src",
-        header: "修改时间",
+        header: t("修改时间"),
         render: (r) => fmtTime(r.updated_at_src),
       },
       {
         key: "dissolved_at",
-        header: "解散时间",
+        header: t("解散时间"),
         render: (r) => fmtTime(r.dissolved_at),
       },
       {
         key: "id",
-        header: "操作",
+        header: t("操作"),
         render: (r) => (
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <button
@@ -203,7 +211,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
               }}
               onClick={() => setDetailId(r.id)}
             >
-              查看详情
+              {t("查看详情")}
             </button>
             {canExport ? (
               <button
@@ -222,7 +230,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                   setExportOpen(true);
                 }}
               >
-                导出成员
+                {t("导出成员")}
               </button>
             ) : null}
           </span>
@@ -230,28 +238,28 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       }
     );
     return base;
-  }, [isIm, accountLabel, canExport, platform]);
+  }, [isIm, accountLabel, canExport, platform, locale]);
 
   const eventCols = useMemo<TableColumn<ArchivedGroupEventRow>[]>(
     () => [
       {
         key: "occurred_at",
-        header: "发生时间",
+        header: t("发生时间"),
         render: (r) => fmtTime(r.occurred_at),
       },
       {
         key: "event",
-        header: "事件",
-        render: (r) => EVENT_LABEL[r.event] ?? r.event,
+        header: t("事件"),
+        render: (r) => eventLabel(r.event),
       },
       {
         key: "title",
-        header: "标题",
+        header: t("标题"),
         render: (r) => r.title?.trim() || "—",
       },
       {
         key: "member_count",
-        header: "人数",
+        header: t("人数"),
         render: (r) => (r.member_count == null ? "—" : String(r.member_count)),
       },
       {
@@ -260,22 +268,24 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         render: (r) => operatorLabel(r),
       },
     ],
-    [accountLabel]
+    [accountLabel, locale]
   );
 
   const total = data?.pagination?.filtered_total ?? 0;
   const hasNext = page * PAGE_SIZE < total;
   const nonImGroupEmptyTitle =
-    platform === "telegram" ? "暂无 Telegram 群聊留痕" : "暂无 WhatsApp 群聊留痕";
-  const groupEmptyTitle = isIm ? "暂无 IM 群聊留痕" : nonImGroupEmptyTitle;
+    platform === "telegram" ? t("暂无 Telegram 群聊留痕") : t("暂无 WhatsApp 群聊留痕");
+  const groupEmptyTitle = isIm ? t("暂无 IM 群聊留痕") : nonImGroupEmptyTitle;
 
   return (
     <div>
-      <div className="hx-page-title">{isIm ? "IM 群聊留痕" : "群聊留痕"}</div>
+      <div className="hx-page-title">{isIm ? t("IM 群聊留痕") : t("群聊留痕")}</div>
       <Alert tone="info">
         {isIm
-          ? "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、进群时间等）。"
-          : "只读 · 按平台浏览外联群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员。"}
+          ? t(
+              "只读 · 内部 IM 群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员（昵称、进群时间等）。"
+            )
+          : t("只读 · 按平台浏览外联群创建 / 标题变更 / 人数变更 / 解散档案。可选择群后导出成员。")}
       </Alert>
 
       {!isIm ? (
@@ -321,7 +331,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           </div>
         ) : null}
         <Button variant="ghost" onClick={reload}>
-          刷新
+          {t("刷新")}
         </Button>
         {canExport ? (
           <Button
@@ -331,7 +341,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
               setExportOpen(true);
             }}
           >
-            导出群成员
+            {t("导出群成员")}
           </Button>
         ) : null}
       </div>
@@ -361,13 +371,13 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
-                  上一页
+                  {t("上一页")}
                 </Button>
                 <span className="hx-page-sub">
                   第 {page} 页 · 共 {total} 条
                 </span>
                 <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-                  下一页
+                  {t("下一页")}
                 </Button>
               </div>
             </>
@@ -377,11 +387,11 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
 
       <Modal
         open={!!detailId}
-        title={!isIm ? `群聊详情 · ${platformLabel(platform)}` : "群聊详情"}
+        title={!isIm ? `${t("群聊详情")} · ${platformLabel(platform)}` : t("群聊详情")}
         onClose={() => setDetailId(null)}
         footer={
           <Button variant="ghost" onClick={() => setDetailId(null)}>
-            关闭
+            {t("关闭")}
           </Button>
         }
       >
@@ -391,7 +401,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
           data={detailQuery.data}
           onRetry={detailQuery.reload}
           isEmpty={(d) => !d}
-          emptyTitle="暂无详情"
+          emptyTitle={t("暂无详情")}
         >
           {(d) => (
             <div
@@ -413,37 +423,37 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                   flexShrink: 0,
                 }}
               >
-                <span>群标题</span>
+                <span>{t("群标题")}</span>
                 <span>{d.group.title?.trim() || "—"}</span>
-                <span>状态</span>
-                <span>{d.group.status === "dissolved" ? "已解散" : "活跃"}</span>
+                <span>{t("状态")}</span>
+                <span>{d.group.status === "dissolved" ? t("已解散") : t("活跃")}</span>
                 {!isIm ? (
                   <>
-                    <span>平台</span>
+                    <span>{t("平台")}</span>
                     <span>{platformLabel(d.group.platform ?? platform)}</span>
                   </>
                 ) : null}
-                <span>人数</span>
+                <span>{t("人数")}</span>
                 <span>{d.group.member_count ?? "—"}</span>
-                <span>创建人</span>
+                <span>{t("创建人")}</span>
                 <span>{d.group.creator_name?.trim() || "—"}</span>
                 <span>{accountLabel}</span>
                 <span>{operatorLabel(d.group)}</span>
                 {!isIm ? (
                   <>
-                    <span>环境</span>
+                    <span>{t("环境")}</span>
                     <span>{d.group.env_id ?? "—"}</span>
                   </>
                 ) : null}
-                <span>创建时间</span>
+                <span>{t("创建时间")}</span>
                 <span>{fmtTime(d.group.created_at_src)}</span>
-                <span>修改时间</span>
+                <span>{t("修改时间")}</span>
                 <span>{fmtTime(d.group.updated_at_src)}</span>
-                <span>解散时间</span>
+                <span>{t("解散时间")}</span>
                 <span>{fmtTime(d.group.dissolved_at)}</span>
               </div>
               <div className="hx-page-sub" style={{ fontWeight: 600, flexShrink: 0 }}>
-                事件流水
+                {t("事件流水")}
               </div>
               {(() => {
                 const rows = (d.events ?? []).filter(
@@ -454,7 +464,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                       (e.member_count == null || e.member_count <= 0)
                     )
                 );
-                if (rows.length === 0) return <div className="hx-page-sub">暂无事件</div>;
+                if (rows.length === 0) return <div className="hx-page-sub">{t("暂无事件")}</div>;
                 return (
                   <div
                     style={{

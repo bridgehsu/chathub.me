@@ -26,15 +26,9 @@ import type {
 import { AsyncView } from "../../../components/AsyncView";
 import { Pagination } from "../../../components/Pagination";
 import { useAsync } from "../../../hooks/useAsync";
+import { t, useLocale } from "../../../i18n";
 
 const PAGE_SIZE = 50;
-const EVENT_LABELS: Record<MonitorActivityEventType, string> = {
-  app_focus: "应用切换",
-  process_start: "进程启动",
-  process_stop: "进程退出",
-  user_idle: "用户空闲",
-  user_active: "用户恢复活动",
-};
 
 function asIso(value: string): string | undefined {
   if (!value) return undefined;
@@ -45,17 +39,24 @@ function asIso(value: string): string | undefined {
 function formatDate(value: string): string {
   return new Date(value).toLocaleString();
 }
-function formatDuration(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const rest = seconds % 60;
-  if (hours) return `${hours}小时${minutes}分`;
-  if (minutes) return `${minutes}分${rest}秒`;
-  return `${rest}秒`;
-}
-
 export function MonitorActivityPage() {
+  useLocale();
   const navigate = useNavigate();
+  const eventLabels: Record<MonitorActivityEventType, string> = {
+    app_focus: t("应用切换"),
+    process_start: t("进程启动"),
+    process_stop: t("进程退出"),
+    user_idle: t("用户空闲"),
+    user_active: t("用户恢复活动"),
+  };
+  function formatDuration(seconds: number): string {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = seconds % 60;
+    if (hours) return t("{hours}小时{minutes}分", { hours, minutes });
+    if (minutes) return t("{minutes}分{rest}秒", { minutes, rest });
+    return t("{rest}秒", { rest });
+  }
   const [searchParams] = useSearchParams();
   const lockedDeviceId = searchParams.get("device") ?? "";
   const lockedDeviceName = searchParams.get("name") ?? "";
@@ -184,22 +185,22 @@ export function MonitorActivityPage() {
   const eventColumns: TableColumn<MonitorActivityEvent>[] = [
     {
       key: "event_ts",
-      header: "发生时间",
+      header: t("发生时间"),
       render: (row) => formatDate(row.event_ts),
     },
     {
       key: "event_type",
-      header: "事件类型",
-      render: (row) => <Badge tone="info">{EVENT_LABELS[row.event_type]}</Badge>,
+      header: t("事件类型"),
+      render: (row) => <Badge tone="info">{eventLabels[row.event_type]}</Badge>,
     },
     {
       key: "app_name",
-      header: "应用",
+      header: t("应用"),
       render: (row) => row.app_name ?? "—",
     },
     {
       key: "window_title",
-      header: "窗口标题",
+      header: t("窗口标题"),
       render: (row) => (
         <span className="hx-activity-title" title={row.window_title ?? ""}>
           {row.window_title ?? "—"}
@@ -208,27 +209,27 @@ export function MonitorActivityPage() {
     },
     {
       key: "process_id",
-      header: "进程号",
+      header: t("进程号"),
       render: (row) => row.process_id ?? "—",
     },
     {
       key: "received_at",
-      header: "接收时间",
+      header: t("接收时间"),
       render: (row) => formatDate(row.received_at),
     },
   ];
   const usageColumns: TableColumn<MonitorAppUsage>[] = [
-    { key: "app_name", header: "应用名称" },
+    { key: "app_name", header: t("应用名称") },
     {
       key: "total_seconds",
-      header: "使用时长",
+      header: t("使用时长"),
       render: (row) => formatDuration(row.total_seconds),
     },
-    { key: "focus_count", header: "切换次数" },
+    { key: "focus_count", header: t("切换次数") },
   ];
   const total = activity.data?.total ?? 0;
   const deviceOptions = [
-    { value: "", label: "请选择终端" },
+    { value: "", label: t("请选择终端") },
     ...(devices.data?.data ?? []).map((device) => ({ value: device.id, label: device.name })),
   ];
   const displayDeviceName =
@@ -245,11 +246,11 @@ export function MonitorActivityPage() {
       <div>
         <div className="hx-monitor-software-header">
           <div className="hx-page-title">
-            终端行为
+            {t("终端行为")}
             {isDeviceLocked && displayDeviceName ? ` · ${displayDeviceName}` : ""}
           </div>
           <Button variant="secondary" onClick={() => navigate("/devices")}>
-            返回设备管理
+            {t("返回设备管理")}
           </Button>
         </div>
         <div className="hx-activity-filter-panel">
@@ -273,17 +274,17 @@ export function MonitorActivityPage() {
                 changeEventType(event.target.value as "" | MonitorActivityEventType)
               }
               options={[
-                { value: "", label: "全部事件类型" },
-                ...Object.entries(EVENT_LABELS).map(([value, label]) => ({ value, label })),
+                { value: "", label: t("全部事件类型") },
+                ...Object.entries(eventLabels).map(([value, label]) => ({ value, label })),
               ]}
             />
             <Input
               value={appName}
               onChange={(event) => setAppName(event.target.value)}
-              placeholder="应用名称"
+              placeholder={t("应用名称")}
             />
             <Button variant="secondary" onClick={applyQuery}>
-              查询
+              {t("查询")}
             </Button>
             <Button
               variant="secondary"
@@ -297,26 +298,26 @@ export function MonitorActivityPage() {
               }
               onClick={resetQuery}
             >
-              重置
+              {t("重置")}
             </Button>
           </div>
         </div>
 
-        <div className="hx-activity-summary" aria-label="行为概览">
+        <div className="hx-activity-summary" aria-label={t("行为概览")}>
           <div className="hx-activity-summary__item">
-            <span>活跃应用</span>
+            <span>{t("活跃应用")}</span>
             <strong>{query.deviceId ? (usage.data?.total ?? "—") : "—"}</strong>
           </div>
           <div className="hx-activity-summary__item">
-            <span>累计使用时长</span>
+            <span>{t("累计使用时长")}</span>
             <strong>{usageDurationDisplay}</strong>
           </div>
           <div className="hx-activity-summary__item">
-            <span>行为记录</span>
-            <strong>{query.deviceId ? total.toLocaleString() : "请选择终端"}</strong>
+            <span>{t("行为记录")}</span>
+            <strong>{query.deviceId ? total.toLocaleString() : t("请选择终端")}</strong>
           </div>
           <div className="hx-activity-summary__item">
-            <span>最近活动</span>
+            <span>{t("最近活动")}</span>
             <strong className="hx-activity-summary__date">
               {latestEvent ? formatDate(latestEvent) : "—"}
             </strong>
@@ -325,15 +326,16 @@ export function MonitorActivityPage() {
 
         {usage.data?.truncated && (
           <Alert tone="warning">
-            应用使用时长仅聚合了最近 {usage.data.scanned.toLocaleString()}{" "}
-            条事件，请缩小时间范围以获取完整结果。
+            {t("应用使用时长仅聚合了最近 {count} 条事件，请缩小时间范围以获取完整结果。", {
+              count: usage.data.scanned.toLocaleString(),
+            })}
           </Alert>
         )}
         <div className="hx-monitor-table-panel hx-activity-tabs-panel">
           <Tabs
             items={[
-              { key: "timeline", label: "行为时间线" },
-              // { key: "usage", label: "应用使用排行" },
+              { key: "timeline", label: t("行为时间线") },
+              // { key: "usage", label: t("应用使用排行") },
             ]}
             value={activeTab}
             onChange={(tab) => setActiveTab(tab as "timeline" | "usage")}
@@ -342,13 +344,15 @@ export function MonitorActivityPage() {
             <>
               {query.deviceId && (
                 <div className="hx-activity-tab-meta">
-                  <Badge tone="neutral">{total.toLocaleString()} 条</Badge>
+                  <Badge tone="neutral">
+                    {t("{count} 条", { count: total.toLocaleString() })}
+                  </Badge>
                 </div>
               )}
               {!query.deviceId ? (
                 <div className="hx-activity-empty">
                   <IconDesktop size={28} />
-                  <span>请选择一台终端后查看其行为时间线。</span>
+                  <span>{t("请选择一台终端后查看其行为时间线。")}</span>
                 </div>
               ) : (
                 <div className="hx-monitor-table-panel__body">
@@ -358,8 +362,8 @@ export function MonitorActivityPage() {
                     data={activity.data}
                     onRetry={activity.reload}
                     isEmpty={(data) => data.data.length === 0}
-                    emptyTitle="暂无行为记录"
-                    emptyDescription="等待该终端上报行为事件，或调整筛选条件。"
+                    emptyTitle={t("暂无行为记录")}
+                    emptyDescription={t("等待该终端上报行为事件，或调整筛选条件。")}
                   >
                     {(data) => (
                       <>
@@ -383,7 +387,7 @@ export function MonitorActivityPage() {
               {!query.deviceId ? (
                 <div className="hx-activity-empty">
                   <IconDesktop size={28} />
-                  <span>请选择一台终端后查看其应用使用排行。</span>
+                  <span>{t("请选择一台终端后查看其应用使用排行。")}</span>
                 </div>
               ) : (
                 <div className="hx-monitor-table-panel__body">
@@ -393,8 +397,8 @@ export function MonitorActivityPage() {
                     data={usage.data}
                     onRetry={usage.reload}
                     isEmpty={(data) => data.data.length === 0}
-                    emptyTitle="暂无应用使用记录"
-                    emptyDescription="终端上报应用切换事件后会显示汇总。"
+                    emptyTitle={t("暂无应用使用记录")}
+                    emptyDescription={t("终端上报应用切换事件后会显示汇总。")}
                   >
                     {(data) => (
                       <>

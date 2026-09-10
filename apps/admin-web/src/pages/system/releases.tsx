@@ -28,13 +28,14 @@ import {
   uploadAccept,
   type ReleasePlatform,
 } from "../../api/releasePlatforms";
+import { t, useLocale } from "../../i18n";
 
 const PLATFORM_OPTS = PLATFORM_FILTER_OPTS;
 
 const statusBadge = (s: AppRelease["status"]) => {
-  if (s === "published") return <Badge tone="success">已发布</Badge>;
-  if (s === "rolled_back") return <Badge tone="danger">已回滚</Badge>;
-  return <Badge tone="neutral">草稿</Badge>;
+  if (s === "published") return <Badge tone="success">{t("已发布")}</Badge>;
+  if (s === "rolled_back") return <Badge tone="danger">{t("已回滚")}</Badge>;
+  return <Badge tone="neutral">{t("草稿")}</Badge>;
 };
 
 const formatBytes = (n: number) => {
@@ -53,6 +54,7 @@ const EMPTY_FORM: PublishReleaseReq = {
 };
 
 export function ReleasesPage() {
+  useLocale();
   const { user, matrix } = useAuth();
   const canPublish = can(matrix, user?.role ?? null, "RELEASE_PUBLISH");
 
@@ -307,7 +309,7 @@ export function ReleasesPage() {
 
   return (
     <div>
-      <div className="hx-page-title">版本发布</div>
+      <div className="hx-page-title">{t("版本发布")}</div>
 
       {canPublish && (
         <div
@@ -322,7 +324,7 @@ export function ReleasesPage() {
             className="hx-page-sub"
             style={{ marginBottom: "var(--hx-space-2)", fontWeight: 600 }}
           >
-            上传安装包
+            {t("上传安装包")}
           </div>
           <div className="hx-page-sub" style={{ marginBottom: "var(--hx-space-2)" }}>
             安装包会上传到 MinIO，自动生成下载地址与 SHA256
@@ -353,7 +355,7 @@ export function ReleasesPage() {
               />
             </label>
             <Button onClick={() => void handleUploadArtifact()} disabled={uploading || !uploadFile}>
-              {uploading ? "上传中…" : "上传到 MinIO"}
+              {uploading ? t("上传中…") : t("上传到 MinIO")}
             </Button>
           </div>
           {uploading && (
@@ -398,7 +400,7 @@ export function ReleasesPage() {
       )}
 
       <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-4)", fontWeight: 600 }}>
-        已上传安装包
+        {t("已上传安装包")}
       </div>
       <div style={{ marginTop: "var(--hx-space-2)" }}>
         <AsyncView
@@ -407,14 +409,14 @@ export function ReleasesPage() {
           data={artifacts}
           onRetry={reloadArtifacts}
           isEmpty={(d) => d.length === 0}
-          emptyTitle="暂无安装包"
+          emptyTitle={t("暂无安装包")}
         >
           {(d) => <Table columns={artifactCols} rows={d} rowKey={(r) => r.id} />}
         </AsyncView>
       </div>
 
       <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-4)", fontWeight: 600 }}>
-        版本发布记录
+        {t("版本发布记录")}
       </div>
       <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-2)" }}>
         <Select
@@ -422,7 +424,9 @@ export function ReleasesPage() {
           value={platformFilter}
           onChange={(e) => setPlatformFilter(e.target.value as "" | ReleasePlatform)}
         />
-        {canPublish && <Button onClick={() => setShowPublish(true)}>发布新版本</Button>}
+        {canPublish && (
+          <Button onClick={() => setShowPublish(true)}>{t("发布新版本")}</Button>
+        )}
         <Button
           variant="ghost"
           onClick={() => {
@@ -430,7 +434,7 @@ export function ReleasesPage() {
             reloadArtifacts();
           }}
         >
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
@@ -447,7 +451,7 @@ export function ReleasesPage() {
           data={releases}
           onRetry={reload}
           isEmpty={(d) => d.length === 0}
-          emptyTitle="暂无版本记录"
+          emptyTitle={t("暂无版本记录")}
         >
           {(d) => <Table columns={releaseCols} rows={d} rowKey={(r) => r.id} />}
         </AsyncView>
@@ -455,7 +459,7 @@ export function ReleasesPage() {
 
       <Modal
         open={showPublish}
-        title="发布新版本"
+        title={t("发布新版本")}
         onClose={() => setShowPublish(false)}
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
@@ -463,10 +467,10 @@ export function ReleasesPage() {
               onClick={() => void handlePublish()}
               disabled={publishing || !form.version || !form.artifact_id}
             >
-              {publishing ? "发布中…" : "确认发布"}
+              {publishing ? t("发布中…") : t("确认发布")}
             </Button>
             <Button variant="ghost" onClick={() => setShowPublish(false)}>
-              取消
+              {t("取消")}
             </Button>
           </span>
         }

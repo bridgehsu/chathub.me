@@ -14,6 +14,7 @@ import {
 } from "../../api/translationQualityApi";
 import { ApiError } from "../../api/errors";
 import type { GlossaryTermRow } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const CATEGORY_OPTS = [
   { value: "general", label: "通用" },
@@ -29,6 +30,7 @@ const FILTER_ENABLED_OPTS = [
 ];
 
 export function TranslationGlossaryPage() {
+  useLocale();
   const { matrix, user } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "TRANSLATION_GLOSSARY_WRITE");
 
@@ -59,7 +61,7 @@ export function TranslationGlossaryPage() {
 
   async function handleCreate() {
     if (!form.source_term.trim() || !form.target_term.trim()) {
-      setFormError("请填写源词条和目标词条");
+      setFormError(t("请填写源词条和目标词条"));
       return;
     }
     setFormError(null);
@@ -76,7 +78,7 @@ export function TranslationGlossaryPage() {
       });
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError || e instanceof Error ? e.message : "创建失败");
+      setFormError(e instanceof ApiError || e instanceof Error ? e.message : t("创建失败"));
     }
   }
 
@@ -88,7 +90,7 @@ export function TranslationGlossaryPage() {
       else await updateGlossaryTerm(row.id, { enabled: true });
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : t("操作失败"));
     } finally {
       setBusyId(null);
     }
@@ -98,7 +100,7 @@ export function TranslationGlossaryPage() {
     if (
       // eslint-disable-next-line no-alert
       !window.confirm(
-        `确认删除该术语？\nHash：${row.source_term_hash.slice(0, 16)}…\n删除后不可恢复，桌面端将不再应用该术语映射。`
+        `${t("确认删除该术语？")}\nHash：${row.source_term_hash.slice(0, 16)}…\n${t("删除后不可恢复，桌面端将不再应用该术语映射。")}`
       )
     ) {
       return;
@@ -109,7 +111,7 @@ export function TranslationGlossaryPage() {
       await deleteGlossaryTerm(row.id);
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "删除失败");
+      setActionError(e instanceof ApiError ? e.message : t("删除失败"));
     } finally {
       setBusyId(null);
     }
@@ -118,39 +120,44 @@ export function TranslationGlossaryPage() {
   const cols: TableColumn<GlossaryTermRow>[] = [
     {
       key: "source_lang",
-      header: "源语言",
+      header: t("源语言"),
       render: (r) => r.source_lang,
     },
     {
       key: "target_lang",
-      header: "目标语言",
+      header: t("目标语言"),
       render: (r) => r.target_lang,
     },
     {
       key: "category",
-      header: "分类",
-      render: (r) => CATEGORY_OPTS.find((o) => o.value === r.category)?.label ?? r.category,
+      header: t("分类"),
+      render: (r) => {
+        const opt = CATEGORY_OPTS.find((o) => o.value === r.category);
+        return opt ? t(opt.label) : r.category;
+      },
     },
     {
       key: "priority",
-      header: "优先级",
+      header: t("优先级"),
       render: (r) => String(r.priority),
     },
     {
       key: "enabled",
-      header: "状态",
+      header: t("状态"),
       render: (r) => (
-        <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "禁用"}</Badge>
+        <Badge tone={r.enabled ? "success" : "neutral"}>
+          {r.enabled ? t("启用") : t("禁用")}
+        </Badge>
       ),
     },
     {
       key: "source_term_hash",
-      header: "词条 Hash",
+      header: t("词条 Hash"),
       render: (r) => <code className="hx-page-sub">{r.source_term_hash.slice(0, 16)}…</code>,
     },
     {
       key: "created_at",
-      header: "创建时间",
+      header: t("创建时间"),
       render: (r) => r.created_at.slice(0, 10),
     },
   ];
@@ -158,9 +165,11 @@ export function TranslationGlossaryPage() {
   return (
     <div className="hx-page">
       <div className="hx-page-header">
-        <h2 className="hx-page-title">翻译术语表</h2>
+        <h2 className="hx-page-title">{t("翻译术语表")}</h2>
         <span className="hx-page-sub">
-          配置源语言词条与对应目标语言术语。词条内容加密存储，列表不显示明文与聊天内容。可启停或删除词条。
+          {t(
+            "配置源语言词条与对应目标语言术语。词条内容加密存储，列表不显示明文与聊天内容。可启停或删除词条。"
+          )}
         </span>
       </div>
 
@@ -174,18 +183,18 @@ export function TranslationGlossaryPage() {
         }}
       >
         <Select
-          label="状态筛选"
-          options={FILTER_ENABLED_OPTS}
+          label={t("状态筛选")}
+          options={FILTER_ENABLED_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={enabledFilter}
           onChange={(e) => setEnabledFilter(e.target.value)}
         />
         {canWrite && (
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            新增术语
+            {t("新增术语")}
           </Button>
         )}
         <Button variant="ghost" onClick={reload}>
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
@@ -197,7 +206,7 @@ export function TranslationGlossaryPage() {
         data={data}
         onRetry={reload}
         isEmpty={(d) => (d.data ?? []).length === 0}
-        emptyTitle="暂无术语"
+        emptyTitle={t("暂无术语")}
       >
         {(envelope) => (
           <Table<GlossaryTermRow>
@@ -207,7 +216,7 @@ export function TranslationGlossaryPage() {
                 ? [
                     {
                       key: "actions" as keyof GlossaryTermRow,
-                      header: "操作",
+                      header: t("操作"),
                       render: (r: GlossaryTermRow) => (
                         <div
                           className="hx-row"
@@ -218,14 +227,14 @@ export function TranslationGlossaryPage() {
                             disabled={busyId === r.id}
                             onClick={() => void handleToggle(r)}
                           >
-                            {r.enabled ? "禁用" : "启用"}
+                            {r.enabled ? t("禁用") : t("启用")}
                           </Button>
                           <Button
                             variant="ghost"
                             disabled={busyId === r.id}
                             onClick={() => void handleDelete(r)}
                           >
-                            删除
+                            {t("删除")}
                           </Button>
                         </div>
                       ),
@@ -240,7 +249,7 @@ export function TranslationGlossaryPage() {
       </AsyncView>
 
       {showCreate && (
-        <Modal open={showCreate} title="新增术语" onClose={() => setShowCreate(false)}>
+        <Modal open={showCreate} title={t("新增术语")} onClose={() => setShowCreate(false)}>
           <div
             style={{
               display: "flex",
@@ -250,31 +259,31 @@ export function TranslationGlossaryPage() {
           >
             {formError && <Alert tone="danger">{formError}</Alert>}
             <Input
-              label="源词条"
+              label={t("源词条")}
               value={form.source_term}
               onChange={(e) => setForm((f) => ({ ...f, source_term: e.target.value }))}
-              placeholder="原文词条（不要输入手机号/邮箱）"
+              placeholder={t("原文词条（不要输入手机号/邮箱）")}
             />
             <Input
-              label="目标词条"
+              label={t("目标词条")}
               value={form.target_term}
               onChange={(e) => setForm((f) => ({ ...f, target_term: e.target.value }))}
-              placeholder="目标语言对应词条"
+              placeholder={t("目标语言对应词条")}
             />
             <Input
-              label="源语言"
+              label={t("源语言")}
               value={form.source_lang}
               onChange={(e) => setForm((f) => ({ ...f, source_lang: e.target.value }))}
             />
             <Input
-              label="目标语言"
+              label={t("目标语言")}
               value={form.target_lang}
               onChange={(e) => setForm((f) => ({ ...f, target_lang: e.target.value }))}
             />
             <Select
-              label="分类"
+              label={t("分类")}
               value={form.category}
-              options={CATEGORY_OPTS}
+              options={CATEGORY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
             />
             <div
@@ -285,10 +294,10 @@ export function TranslationGlossaryPage() {
               }}
             >
               <Button variant="ghost" onClick={() => setShowCreate(false)}>
-                取消
+                {t("取消")}
               </Button>
               <Button variant="primary" onClick={() => void handleCreate()}>
-                创建
+                {t("创建")}
               </Button>
             </div>
           </div>

@@ -14,6 +14,7 @@ import {
 import type { ArchivedGroupMemberRow, ArchivedGroupRow } from "../../api/types";
 import { ApiError } from "../../api/errors";
 import type { GroupArchiveMode } from "./group";
+import { t, useLocale } from "../../i18n";
 
 /** 与弹窗一致的本地化时间；固定 zh-CN + 24h，避免环境 locale 导致 CSV/界面不一致 */
 export function fmtMemberTime(iso: string | null | undefined): string {
@@ -33,10 +34,10 @@ export function fmtMemberTime(iso: string | null | undefined): string {
 
 function roleLabel(role: string | null | undefined, isAdmin: boolean): string {
   const r = (role || "").toLowerCase();
-  if (r === "owner") return "群主";
-  if (r === "admin" || isAdmin) return "管理员";
-  if (r === "member") return "成员";
-  return role?.trim() || (isAdmin ? "管理员" : "成员");
+  if (r === "owner") return t("群主");
+  if (r === "admin" || isAdmin) return t("管理员");
+  if (r === "member") return t("成员");
+  return role?.trim() || (isAdmin ? t("管理员") : t("成员"));
 }
 
 /** 展示电话：纯数字补 +；已有 + 则原样 */
@@ -77,13 +78,14 @@ export function buildGroupMembersCsv(
   const isIm = mode === "im";
   const isTg = !isIm && platform === "telegram";
   let headers: string[];
-  if (isIm) headers = ["IM昵称", "账号", "角色", "进群时间", "状态"];
-  else if (isTg) headers = ["Telegram昵称", "账号", "电话", "角色", "进群时间", "状态"];
-  else headers = ["WhatsApp昵称", "电话", "角色", "进群时间", "状态"];
-  const lines = [`# 群标题: ${groupTitle || "未命名群"}`, headers.join(",")];
+  if (isIm) headers = [t("IM昵称"), t("账号"), t("角色"), t("进群时间"), t("状态")];
+  else if (isTg)
+    headers = [t("Telegram昵称"), t("账号"), t("电话"), t("角色"), t("进群时间"), t("状态")];
+  else headers = [t("WhatsApp昵称"), t("电话"), t("角色"), t("进群时间"), t("状态")];
+  const lines = [`# ${t("群标题")}: ${groupTitle || t("未命名群")}`, headers.join(",")];
   for (const m of members) {
     const joined = fmtMemberTime(m.joined_at);
-    const statusLabel = csvEscape(m.status === "left" ? "已退群" : "在群");
+    const statusLabel = csvEscape(m.status === "left" ? t("已退群") : t("在群"));
     let row: string[];
     if (isIm) {
       row = [
@@ -143,6 +145,7 @@ export function GroupMemberExportDialog({
   onClose: () => void;
   initialGroupId?: string | null;
 }) {
+  const locale = useLocale();
   const isIm = mode === "im";
   const isTg = !isIm && platform === "telegram";
   const [groups, setGroups] = useState<ArchivedGroupRow[]>([]);
@@ -182,7 +185,7 @@ export function GroupMemberExportDialog({
         setGroups(res.data ?? []);
       })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof ApiError ? e.message : "加载群列表失败");
+        if (!cancelled) setError(e instanceof ApiError ? e.message : t("加载群列表失败"));
       })
       .finally(() => {
         if (!cancelled) setLoadingGroups(false);
@@ -218,7 +221,7 @@ export function GroupMemberExportDialog({
       .catch((e) => {
         if (!cancelled) {
           setMembers([]);
-          setError(e instanceof ApiError ? e.message : "加载群成员失败");
+          setError(e instanceof ApiError ? e.message : t("加载群成员失败"));
         }
       })
       .finally(() => {
@@ -231,13 +234,13 @@ export function GroupMemberExportDialog({
 
   const groupOpts = useMemo(
     () => [
-      { value: "", label: loadingGroups ? "加载群列表…" : "请选择要导出的群" },
+      { value: "", label: loadingGroups ? t("加载群列表…") : t("请选择要导出的群") },
       ...groups.map((g) => ({
         value: g.id,
-        label: `${g.title?.trim() || "未命名群"}（${g.member_count ?? "?"}人${g.status === "dissolved" ? "·已解散" : ""}）`,
+        label: `${g.title?.trim() || t("未命名群")}（${g.member_count ?? "?"}${t("人")}${g.status === "dissolved" ? t("·已解散") : ""}）`,
       })),
     ],
-    [groups, loadingGroups]
+    [groups, loadingGroups, locale]
   );
 
   const cols = useMemo<TableColumn<ArchivedGroupMemberRow>[]>(() => {
@@ -245,28 +248,28 @@ export function GroupMemberExportDialog({
       return [
         {
           key: "display_name",
-          header: "IM昵称",
+          header: t("IM昵称"),
           render: (r) => r.display_name?.trim() || "—",
         },
         {
           key: "account",
-          header: "账号",
+          header: t("账号"),
           render: (r) => r.account?.trim() || "—",
         },
         {
           key: "role",
-          header: "角色",
+          header: t("角色"),
           render: (r) => roleLabel(r.role, r.is_admin),
         },
         {
           key: "joined_at",
-          header: "进群时间",
+          header: t("进群时间"),
           render: (r) => fmtMemberTime(r.joined_at) || "—",
         },
         {
           key: "status",
-          header: "状态",
-          render: (r) => (r.status === "left" ? "已退群" : "在群"),
+          header: t("状态"),
+          render: (r) => (r.status === "left" ? t("已退群") : t("在群")),
         },
       ];
     }
@@ -274,73 +277,75 @@ export function GroupMemberExportDialog({
       return [
         {
           key: "display_name",
-          header: "Telegram昵称",
+          header: t("Telegram昵称"),
           render: (r) => r.display_name?.trim() || "—",
         },
         {
           key: "account",
-          header: "账号",
+          header: t("账号"),
           render: (r) => r.account?.trim() || "—",
         },
         {
           key: "phone",
-          header: "电话",
+          header: t("电话"),
           render: (r) => formatMemberPhone(r.phone) || "—",
         },
         {
           key: "role",
-          header: "角色",
+          header: t("角色"),
           render: (r) => roleLabel(r.role, r.is_admin),
         },
         {
           key: "joined_at",
-          header: "进群时间",
+          header: t("进群时间"),
           render: (r) => fmtMemberTime(r.joined_at) || "—",
         },
         {
           key: "status",
-          header: "状态",
-          render: (r) => (r.status === "left" ? "已退群" : "在群"),
+          header: t("状态"),
+          render: (r) => (r.status === "left" ? t("已退群") : t("在群")),
         },
       ];
     }
     return [
       {
         key: "display_name",
-        header: "WhatsApp昵称",
+        header: t("WhatsApp昵称"),
         render: (r) => r.display_name?.trim() || "—",
       },
       {
         key: "phone",
-        header: "电话",
+        header: t("电话"),
         render: (r) => formatMemberPhone(r.phone) || "—",
       },
       {
         key: "role",
-        header: "角色",
+        header: t("角色"),
         render: (r) => roleLabel(r.role, r.is_admin),
       },
       {
         key: "joined_at",
-        header: "进群时间",
+        header: t("进群时间"),
         render: (r) => fmtMemberTime(r.joined_at) || "—",
       },
       {
         key: "status",
-        header: "状态",
-        render: (r) => (r.status === "left" ? "已退群" : "在群"),
+        header: t("状态"),
+        render: (r) => (r.status === "left" ? t("已退群") : t("在群")),
       },
     ];
-  }, [isIm, isTg]);
+  }, [isIm, isTg, locale]);
 
   const onExport = () => {
     if (exportingRef.current) return;
     if (!groupId) {
-      setError("请先选择群");
+      setError(t("请先选择群"));
       return;
     }
     if (!members.length) {
-      setError(isIm ? "该群暂无成员可导出" : "该群暂无成员快照。请确认桌面端已同步群成员后再试。");
+      setError(
+        isIm ? t("该群暂无成员可导出") : t("该群暂无成员快照。请确认桌面端已同步群成员后再试。")
+      );
       return;
     }
     exportingRef.current = true;
@@ -360,8 +365,8 @@ export function GroupMemberExportDialog({
     }
   };
 
-  const modalTitleNonIm = isTg ? "导出 Telegram 群成员" : "导出 WhatsApp 群成员";
-  const modalTitle = isIm ? "导出 IM 群成员" : modalTitleNonIm;
+  const modalTitleNonIm = isTg ? t("导出 Telegram 群成员") : t("导出 WhatsApp 群成员");
+  const modalTitle = isIm ? t("导出 IM 群成员") : modalTitleNonIm;
 
   return (
     <Modal
@@ -379,7 +384,7 @@ export function GroupMemberExportDialog({
           }}
         >
           <Button type="button" variant="ghost" onClick={onClose}>
-            关闭
+            {t("关闭")}
           </Button>
           <Button
             type="button"
@@ -387,7 +392,7 @@ export function GroupMemberExportDialog({
             disabled={!groupId || loadingMembers}
             onClick={onExport}
           >
-            导出 CSV
+            {t("导出 CSV")}
           </Button>
         </div>
       }
@@ -406,7 +411,7 @@ export function GroupMemberExportDialog({
         }}
       >
         <Select
-          label="选择群"
+          label={t("选择群")}
           options={groupOpts}
           value={groupId}
           onChange={(e) => setGroupId(e.target.value)}
@@ -425,7 +430,7 @@ export function GroupMemberExportDialog({
             </span>
           </Alert>
         ) : null}
-        {groupId && loadingMembers ? <div className="hx-page-sub">加载成员…</div> : null}
+        {groupId && loadingMembers ? <div className="hx-page-sub">{t("加载成员…")}</div> : null}
         {!loadingMembers && groupId && members.length === 0 ? (
           <Alert tone="warning">
             <span
@@ -437,19 +442,20 @@ export function GroupMemberExportDialog({
               }}
             >
               {isIm
-                ? "未找到成员。若群已解散且无快照，将无法导出历史成员。"
-                : "暂无成员快照。桌面端同步群信息后会自动采集成员，请稍后刷新再试。"}
+                ? t("未找到成员。若群已解散且无快照，将无法导出历史成员。")
+                : t("暂无成员快照。桌面端同步群信息后会自动采集成员，请稍后刷新再试。")}
             </span>
           </Alert>
         ) : null}
         {members.length > 0 ? (
           <>
             <div className="hx-page-sub">
-              {title || "未命名群"} · 共 {members.length} 人
+              {title || t("未命名群")} · {t("共 {count} 人", { count: members.length })}
               {!isIm && members.every((m) => !formatMemberPhone(m.phone)) ? (
                 <span style={{ display: "block", marginTop: 4 }}>
-                  电话为空时，请确认桌面端已重新打开该群并完成同步（WhatsApp
-                  隐私账号可能无法获取号码）。
+                  {t(
+                    "电话为空时，请确认桌面端已重新打开该群并完成同步（WhatsApp 隐私账号可能无法获取号码）。"
+                  )}
                 </span>
               ) : null}
             </div>

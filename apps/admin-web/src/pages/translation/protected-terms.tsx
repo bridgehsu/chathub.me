@@ -14,6 +14,7 @@ import {
 } from "../../api/translationQualityApi";
 import { ApiError } from "../../api/errors";
 import type { ProtectedTermRow } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const CATEGORY_OPTS = [
   { value: "brand", label: "品牌词" },
@@ -36,6 +37,7 @@ const FILTER_ENABLED_OPTS = [
 ];
 
 export function TranslationProtectedTermsPage() {
+  useLocale();
   const { matrix, user } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "TRANSLATION_TERMS_WRITE");
 
@@ -67,7 +69,7 @@ export function TranslationProtectedTermsPage() {
 
   async function handleCreate() {
     if (!form.term.trim()) {
-      setFormError("请填写词条内容");
+      setFormError(t("请填写词条内容"));
       return;
     }
     setFormError(null);
@@ -81,10 +83,10 @@ export function TranslationProtectedTermsPage() {
       });
       reload();
     } catch (e) {
-      const msg = e instanceof ApiError || e instanceof Error ? e.message : "创建失败";
+      const msg = e instanceof ApiError || e instanceof Error ? e.message : t("创建失败");
       setFormError(
         msg.toLowerCase().includes("sensitive")
-          ? "该词条含敏感信息（手机/邮箱等），不能设为保护词"
+          ? t("该词条含敏感信息（手机/邮箱等），不能设为保护词")
           : msg
       );
     }
@@ -99,7 +101,7 @@ export function TranslationProtectedTermsPage() {
       setEditing(null);
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : "保存失败");
+      setFormError(e instanceof ApiError ? e.message : t("保存失败"));
     } finally {
       setBusyId(null);
     }
@@ -113,7 +115,7 @@ export function TranslationProtectedTermsPage() {
       else await updateProtectedTerm(row.id, { enabled: true });
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : t("操作失败"));
     } finally {
       setBusyId(null);
     }
@@ -123,7 +125,7 @@ export function TranslationProtectedTermsPage() {
     if (
       // eslint-disable-next-line no-alert
       !window.confirm(
-        `确认删除该保护词？\n词条：${row.term || `${row.term_hash.slice(0, 16)}…`}\n删除后不可恢复，桌面端将不再原样保留该词。`
+        `${t("确认删除该保护词？")}\n${t("词条：")}${row.term || `${row.term_hash.slice(0, 16)}…`}\n${t("删除后不可恢复，桌面端将不再原样保留该词。")}`
       )
     ) {
       return;
@@ -134,7 +136,7 @@ export function TranslationProtectedTermsPage() {
       await deleteProtectedTerm(row.id);
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "删除失败");
+      setActionError(e instanceof ApiError ? e.message : t("删除失败"));
     } finally {
       setBusyId(null);
     }
@@ -143,34 +145,42 @@ export function TranslationProtectedTermsPage() {
   const cols: TableColumn<ProtectedTermRow>[] = [
     {
       key: "term",
-      header: "词条",
+      header: t("词条"),
       render: (r) => <span style={{ wordBreak: "break-word" }}>{r.term || "—"}</span>,
     },
     {
       key: "match_type",
-      header: "匹配类型",
-      render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type,
+      header: t("匹配类型"),
+      render: (r) => {
+        const opt = MATCH_OPTS.find((o) => o.value === r.match_type);
+        return opt ? t(opt.label) : r.match_type;
+      },
     },
     {
       key: "category",
-      header: "分类",
-      render: (r) => CATEGORY_OPTS.find((o) => o.value === r.category)?.label ?? r.category,
+      header: t("分类"),
+      render: (r) => {
+        const opt = CATEGORY_OPTS.find((o) => o.value === r.category);
+        return opt ? t(opt.label) : r.category;
+      },
     },
     {
       key: "enabled",
-      header: "状态",
+      header: t("状态"),
       render: (r) => (
-        <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "禁用"}</Badge>
+        <Badge tone={r.enabled ? "success" : "neutral"}>
+          {r.enabled ? t("启用") : t("禁用")}
+        </Badge>
       ),
     },
     {
       key: "term_hash",
-      header: "词条 Hash",
+      header: t("词条 Hash"),
       render: (r) => <code className="hx-page-sub">{r.term_hash.slice(0, 16)}…</code>,
     },
     {
       key: "created_at",
-      header: "创建时间",
+      header: t("创建时间"),
       render: (r) => r.created_at.slice(0, 10),
     },
   ];
@@ -178,13 +188,16 @@ export function TranslationProtectedTermsPage() {
   return (
     <div className="hx-page">
       <div className="hx-page-header">
-        <h2 className="hx-page-title">保护词管理</h2>
+        <h2 className="hx-page-title">{t("保护词管理")}</h2>
         <span className="hx-page-sub">
-          品牌名、产品名、专有词 —
-          翻译时原样保留。词条加密落库；管理列表可查看词文（不含聊天内容）。词文本身创建后不可修改，可改分类或启停，也可删除。
+          {t(
+            "品牌名、产品名、专有词 — 翻译时原样保留。词条加密落库；管理列表可查看词文（不含聊天内容）。词文本身创建后不可修改，可改分类或启停，也可删除。"
+          )}
         </span>
         <div style={{ marginTop: "var(--hx-space-2)" }}>
-          <Alert tone="info">手机号、邮箱、银行卡等敏感信息不得设为保护词，系统会自动拒绝。</Alert>
+          <Alert tone="info">
+            {t("手机号、邮箱、银行卡等敏感信息不得设为保护词，系统会自动拒绝。")}
+          </Alert>
         </div>
       </div>
 
@@ -198,24 +211,24 @@ export function TranslationProtectedTermsPage() {
         }}
       >
         <Select
-          label="分类筛选"
-          options={FILTER_CATEGORY_OPTS}
+          label={t("分类筛选")}
+          options={FILTER_CATEGORY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
         />
         <Select
-          label="状态筛选"
-          options={FILTER_ENABLED_OPTS}
+          label={t("状态筛选")}
+          options={FILTER_ENABLED_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={enabledFilter}
           onChange={(e) => setEnabledFilter(e.target.value)}
         />
         {canWrite && (
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            新增保护词
+            {t("新增保护词")}
           </Button>
         )}
         <Button variant="ghost" onClick={reload}>
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
@@ -227,7 +240,7 @@ export function TranslationProtectedTermsPage() {
         data={data}
         onRetry={reload}
         isEmpty={(d) => (d.data ?? []).length === 0}
-        emptyTitle="暂无保护词"
+        emptyTitle={t("暂无保护词")}
       >
         {(envelope) => (
           <Table<ProtectedTermRow>
@@ -237,7 +250,7 @@ export function TranslationProtectedTermsPage() {
                 ? [
                     {
                       key: "actions" as keyof ProtectedTermRow,
-                      header: "操作",
+                      header: t("操作"),
                       render: (r: ProtectedTermRow) => (
                         <div
                           className="hx-row"
@@ -251,21 +264,21 @@ export function TranslationProtectedTermsPage() {
                               setFormError(null);
                             }}
                           >
-                            编辑
+                            {t("编辑")}
                           </Button>
                           <Button
                             variant="ghost"
                             disabled={busyId === r.id}
                             onClick={() => void handleToggle(r)}
                           >
-                            {r.enabled ? "禁用" : "启用"}
+                            {r.enabled ? t("禁用") : t("启用")}
                           </Button>
                           <Button
                             variant="ghost"
                             disabled={busyId === r.id}
                             onClick={() => void handleDelete(r)}
                           >
-                            删除
+                            {t("删除")}
                           </Button>
                         </div>
                       ),
@@ -280,7 +293,7 @@ export function TranslationProtectedTermsPage() {
       </AsyncView>
 
       {showCreate && (
-        <Modal open={showCreate} title="新增保护词" onClose={() => setShowCreate(false)}>
+        <Modal open={showCreate} title={t("新增保护词")} onClose={() => setShowCreate(false)}>
           <div
             style={{
               display: "flex",
@@ -290,15 +303,15 @@ export function TranslationProtectedTermsPage() {
           >
             {formError && <Alert tone="danger">{formError}</Alert>}
             <Input
-              label="词条内容"
+              label={t("词条内容")}
               value={form.term}
               onChange={(e) => setForm((f) => ({ ...f, term: e.target.value }))}
-              placeholder="品牌词/产品词（不要输入手机号/邮箱）"
+              placeholder={t("品牌词/产品词（不要输入手机号/邮箱）")}
             />
             <Select
-              label="匹配类型"
+              label={t("匹配类型")}
               value={form.match_type}
-              options={MATCH_OPTS}
+              options={MATCH_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) =>
                 setForm((f) => ({
                   ...f,
@@ -307,9 +320,9 @@ export function TranslationProtectedTermsPage() {
               }
             />
             <Select
-              label="分类"
+              label={t("分类")}
               value={form.category}
-              options={CATEGORY_OPTS}
+              options={CATEGORY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
             />
             <div
@@ -320,10 +333,10 @@ export function TranslationProtectedTermsPage() {
               }}
             >
               <Button variant="ghost" onClick={() => setShowCreate(false)}>
-                取消
+                {t("取消")}
               </Button>
               <Button variant="primary" onClick={() => void handleCreate()}>
-                创建
+                {t("创建")}
               </Button>
             </div>
           </div>
@@ -331,7 +344,7 @@ export function TranslationProtectedTermsPage() {
       )}
 
       {editing && (
-        <Modal open title="编辑保护词" onClose={() => setEditing(null)}>
+        <Modal open title={t("编辑保护词")} onClose={() => setEditing(null)}>
           <div
             style={{
               display: "flex",
@@ -341,18 +354,18 @@ export function TranslationProtectedTermsPage() {
           >
             {formError && <Alert tone="danger">{formError}</Alert>}
             <Alert tone="info">
-              词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。
+              {t("词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。")}
             </Alert>
             <div className="hx-page-sub">
-              词条：
+              {t("词条：")}
               {editing.term || "—"} · Hash：
-              <code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：
+              <code>{editing.term_hash.slice(0, 16)}…</code> · {t("匹配：")}
               {editing.match_type}
             </div>
             <Select
-              label="分类"
+              label={t("分类")}
               value={editCategory}
-              options={CATEGORY_OPTS}
+              options={CATEGORY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) => setEditCategory(e.target.value)}
             />
             <div
@@ -363,14 +376,14 @@ export function TranslationProtectedTermsPage() {
               }}
             >
               <Button variant="ghost" onClick={() => setEditing(null)}>
-                取消
+                {t("取消")}
               </Button>
               <Button
                 variant="primary"
                 loading={busyId === editing.id}
                 onClick={() => void handleSaveEdit()}
               >
-                保存
+                {t("保存")}
               </Button>
             </div>
           </div>

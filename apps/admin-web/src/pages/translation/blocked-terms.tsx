@@ -14,6 +14,7 @@ import {
 } from "../../api/translationQualityApi";
 import { ApiError } from "../../api/errors";
 import type { BlockedTermRow } from "../../api/types";
+import { t, useLocale } from "../../i18n";
 
 const SEVERITY_TONE = {
   low: "info",
@@ -46,6 +47,7 @@ const FILTER_ENABLED_OPTS = [
 ];
 
 export function TranslationBlockedTermsPage() {
+  useLocale();
   const { matrix, user } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "TRANSLATION_TERMS_WRITE");
 
@@ -77,7 +79,7 @@ export function TranslationBlockedTermsPage() {
 
   async function handleCreate() {
     if (!form.term.trim()) {
-      setFormError("请填写词条内容");
+      setFormError(t("请填写词条内容"));
       return;
     }
     setFormError(null);
@@ -91,7 +93,7 @@ export function TranslationBlockedTermsPage() {
       });
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError || e instanceof Error ? e.message : "创建失败");
+      setFormError(e instanceof ApiError || e instanceof Error ? e.message : t("创建失败"));
     }
   }
 
@@ -104,7 +106,7 @@ export function TranslationBlockedTermsPage() {
       setEditing(null);
       reload();
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : "保存失败");
+      setFormError(e instanceof ApiError ? e.message : t("保存失败"));
     } finally {
       setBusyId(null);
     }
@@ -118,7 +120,7 @@ export function TranslationBlockedTermsPage() {
       else await updateBlockedTerm(row.id, { enabled: true });
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : t("操作失败"));
     } finally {
       setBusyId(null);
     }
@@ -128,7 +130,7 @@ export function TranslationBlockedTermsPage() {
     if (
       // eslint-disable-next-line no-alert
       !window.confirm(
-        `确认删除该黑名单词？\n词条：${row.term || `${row.term_hash.slice(0, 16)}…`}\n删除后不可恢复，桌面端将不再匹配该词。`
+        `${t("确认删除该黑名单词？")}\n${t("词条：")}${row.term || `${row.term_hash.slice(0, 16)}…`}\n${t("删除后不可恢复，桌面端将不再匹配该词。")}`
       )
     )
       return;
@@ -138,7 +140,7 @@ export function TranslationBlockedTermsPage() {
       await deleteBlockedTerm(row.id);
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "删除失败");
+      setActionError(e instanceof ApiError ? e.message : t("删除失败"));
     } finally {
       setBusyId(null);
     }
@@ -147,38 +149,43 @@ export function TranslationBlockedTermsPage() {
   const cols: TableColumn<BlockedTermRow>[] = [
     {
       key: "term",
-      header: "词条",
+      header: t("词条"),
       render: (r) => <span style={{ wordBreak: "break-word" }}>{r.term || "—"}</span>,
     },
     {
       key: "match_type",
-      header: "匹配类型",
-      render: (r) => MATCH_OPTS.find((o) => o.value === r.match_type)?.label ?? r.match_type,
+      header: t("匹配类型"),
+      render: (r) => {
+        const opt = MATCH_OPTS.find((o) => o.value === r.match_type);
+        return opt ? t(opt.label) : r.match_type;
+      },
     },
     {
       key: "severity",
-      header: "严重等级",
+      header: t("严重等级"),
       render: (r) => (
         <Badge tone={SEVERITY_TONE[r.severity] ?? "neutral"}>
-          {SEVERITY_LABEL[r.severity] ?? r.severity}
+          {t(SEVERITY_LABEL[r.severity] ?? r.severity)}
         </Badge>
       ),
     },
     {
       key: "enabled",
-      header: "状态",
+      header: t("状态"),
       render: (r) => (
-        <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "启用" : "禁用"}</Badge>
+        <Badge tone={r.enabled ? "success" : "neutral"}>
+          {r.enabled ? t("启用") : t("禁用")}
+        </Badge>
       ),
     },
     {
       key: "term_hash",
-      header: "词条 Hash",
+      header: t("词条 Hash"),
       render: (r) => <code className="hx-page-sub">{r.term_hash.slice(0, 16)}…</code>,
     },
     {
       key: "created_at",
-      header: "创建时间",
+      header: t("创建时间"),
       render: (r) => r.created_at.slice(0, 10),
     },
   ];
@@ -186,10 +193,11 @@ export function TranslationBlockedTermsPage() {
   return (
     <div className="hx-page">
       <div className="hx-page-header">
-        <h2 className="hx-page-title">黑名单词管理</h2>
+        <h2 className="hx-page-title">{t("黑名单词管理")}</h2>
         <span className="hx-page-sub">
-          不允许出现在翻译结果（译文）中的词。
-          命中后标记低质量，并记入翻译质量统计。词条加密落库；管理列表可查看词文。词文创建后不可修改，可改严重等级或启停，也可删除。
+          {t(
+            "不允许出现在翻译结果（译文）中的词。命中后标记低质量，并记入翻译质量统计。词条加密落库；管理列表可查看词文。词文创建后不可修改，可改严重等级或启停，也可删除。"
+          )}
         </span>
       </div>
 
@@ -203,24 +211,24 @@ export function TranslationBlockedTermsPage() {
         }}
       >
         <Select
-          label="等级筛选"
-          options={FILTER_SEVERITY_OPTS}
+          label={t("等级筛选")}
+          options={FILTER_SEVERITY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={severityFilter}
           onChange={(e) => setSeverityFilter(e.target.value)}
         />
         <Select
-          label="状态筛选"
-          options={FILTER_ENABLED_OPTS}
+          label={t("状态筛选")}
+          options={FILTER_ENABLED_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
           value={enabledFilter}
           onChange={(e) => setEnabledFilter(e.target.value)}
         />
         {canWrite && (
           <Button variant="primary" onClick={() => setShowCreate(true)}>
-            新增黑名单词
+            {t("新增黑名单词")}
           </Button>
         )}
         <Button variant="ghost" onClick={reload}>
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
@@ -232,7 +240,7 @@ export function TranslationBlockedTermsPage() {
         data={data}
         onRetry={reload}
         isEmpty={(d) => (d.data ?? []).length === 0}
-        emptyTitle="暂无黑名单词"
+        emptyTitle={t("暂无黑名单词")}
       >
         {(envelope) => (
           <Table<BlockedTermRow>
@@ -242,7 +250,7 @@ export function TranslationBlockedTermsPage() {
                 ? [
                     {
                       key: "actions" as keyof BlockedTermRow,
-                      header: "操作",
+                      header: t("操作"),
                       render: (r: BlockedTermRow) => (
                         <div
                           className="hx-row"
@@ -256,21 +264,21 @@ export function TranslationBlockedTermsPage() {
                               setFormError(null);
                             }}
                           >
-                            编辑
+                            {t("编辑")}
                           </Button>
                           <Button
                             variant="ghost"
                             disabled={busyId === r.id}
                             onClick={() => void handleToggle(r)}
                           >
-                            {r.enabled ? "禁用" : "启用"}
+                            {r.enabled ? t("禁用") : t("启用")}
                           </Button>
                           <Button
                             variant="ghost"
                             disabled={busyId === r.id}
                             onClick={() => void handleDelete(r)}
                           >
-                            删除
+                            {t("删除")}
                           </Button>
                         </div>
                       ),
@@ -285,7 +293,7 @@ export function TranslationBlockedTermsPage() {
       </AsyncView>
 
       {showCreate && (
-        <Modal open={showCreate} title="新增黑名单词" onClose={() => setShowCreate(false)}>
+        <Modal open={showCreate} title={t("新增黑名单词")} onClose={() => setShowCreate(false)}>
           <div
             style={{
               display: "flex",
@@ -295,15 +303,15 @@ export function TranslationBlockedTermsPage() {
           >
             {formError && <Alert tone="danger">{formError}</Alert>}
             <Input
-              label="词条内容"
+              label={t("词条内容")}
               value={form.term}
               onChange={(e) => setForm((f) => ({ ...f, term: e.target.value }))}
-              placeholder="禁止在翻译结果中出现的词"
+              placeholder={t("禁止在翻译结果中出现的词")}
             />
             <Select
-              label="匹配类型"
+              label={t("匹配类型")}
               value={form.match_type}
-              options={MATCH_OPTS}
+              options={MATCH_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) =>
                 setForm((f) => ({
                   ...f,
@@ -312,9 +320,9 @@ export function TranslationBlockedTermsPage() {
               }
             />
             <Select
-              label="严重等级"
+              label={t("严重等级")}
               value={form.severity}
-              options={SEVERITY_OPTS}
+              options={SEVERITY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) =>
                 setForm((f) => ({ ...f, severity: e.target.value as "low" | "medium" | "high" }))
               }
@@ -327,10 +335,10 @@ export function TranslationBlockedTermsPage() {
               }}
             >
               <Button variant="ghost" onClick={() => setShowCreate(false)}>
-                取消
+                {t("取消")}
               </Button>
               <Button variant="primary" onClick={() => void handleCreate()}>
-                创建
+                {t("创建")}
               </Button>
             </div>
           </div>
@@ -338,7 +346,7 @@ export function TranslationBlockedTermsPage() {
       )}
 
       {editing && (
-        <Modal open title="编辑黑名单词" onClose={() => setEditing(null)}>
+        <Modal open title={t("编辑黑名单词")} onClose={() => setEditing(null)}>
           <div
             style={{
               display: "flex",
@@ -348,18 +356,18 @@ export function TranslationBlockedTermsPage() {
           >
             {formError && <Alert tone="danger">{formError}</Alert>}
             <Alert tone="info">
-              词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。
+              {t("词条创建后不可修改（库内仍加密存储）。如需换词，请新建后删除或禁用旧词。")}
             </Alert>
             <div className="hx-page-sub">
-              词条：
+              {t("词条：")}
               {editing.term || "—"} · Hash：
-              <code>{editing.term_hash.slice(0, 16)}…</code> · 匹配：
+              <code>{editing.term_hash.slice(0, 16)}…</code> · {t("匹配：")}
               {editing.match_type}
             </div>
             <Select
-              label="严重等级"
+              label={t("严重等级")}
               value={editSeverity}
-              options={SEVERITY_OPTS}
+              options={SEVERITY_OPTS.map((o) => ({ value: o.value, label: t(o.label) }))}
               onChange={(e) => setEditSeverity(e.target.value as "low" | "medium" | "high")}
             />
             <div
@@ -370,14 +378,14 @@ export function TranslationBlockedTermsPage() {
               }}
             >
               <Button variant="ghost" onClick={() => setEditing(null)}>
-                取消
+                {t("取消")}
               </Button>
               <Button
                 variant="primary"
                 loading={busyId === editing.id}
                 onClick={() => void handleSaveEdit()}
               >
-                保存
+                {t("保存")}
               </Button>
             </div>
           </div>

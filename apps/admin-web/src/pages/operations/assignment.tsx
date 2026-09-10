@@ -3,7 +3,7 @@
  * 接入 GET/PUT /assignment/config，GET /customers。
  * Admin/Manager 可查看，Admin/Manager 可改策略。
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Table, Select, Input, Button, Alert, Badge, Switch } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
@@ -18,74 +18,88 @@ import {
 } from "../../api/assignmentApi";
 import { ApiError } from "../../api/errors";
 import type { CustomerRow, AssignmentConfig } from "../../api/types";
-
-const PLATFORM_OPTS = [
-  { value: "", label: "全部平台" },
-  { value: "whatsapp", label: "WhatsApp" },
-  { value: "telegram", label: "Telegram" },
-  { value: "instagram", label: "Instagram" },
-  { value: "other", label: "其他" },
-];
-
-const STATUS_OPTS = [
-  { value: "", label: "全部状态" },
-  { value: "active", label: "活跃" },
-  { value: "closed", label: "已关闭" },
-];
-
-const SCOPE_OPTS = [
-  { value: "env", label: "按会话环境" },
-  { value: "team", label: "按团队" },
-];
+import { t, useLocale } from "../../i18n";
 
 const PAGE_SIZE = 20;
 
-const customerCols: TableColumn<CustomerRow>[] = [
-  {
-    key: "first_seen_at",
-    header: "首次出现",
-    render: (r) => new Date(r.first_seen_at).toLocaleString(),
-  },
-  {
-    key: "platform",
-    header: "平台",
-    render: (r) => <Badge tone="neutral">{r.platform}</Badge>,
-  },
-  {
-    key: "source",
-    header: "来源",
-    render: (r) => r.source,
-  },
-  { key: "ref_masked", header: "联系人（脱敏）" },
-  {
-    key: "display_name_masked",
-    header: "显示名",
-    render: (r) => r.display_name_masked ?? "—",
-  },
-  {
-    key: "assigned_user_id",
-    header: "分配客服",
-    render: (r) => r.assigned_user_id ?? <span className="hx-page-sub">未分配</span>,
-  },
-  {
-    key: "assigned_at",
-    header: "分配时间",
-    render: (r) => (r.assigned_at ? new Date(r.assigned_at).toLocaleString() : "—"),
-  },
-  {
-    key: "status",
-    header: "状态",
-    render: (r) => (
-      <Badge tone={r.status === "active" ? "success" : "neutral"}>
-        {r.status === "active" ? "活跃" : "已关闭"}
-      </Badge>
-    ),
-  },
-];
-
 export function AssignmentPage() {
+  const locale = useLocale();
   const { user, matrix } = useAuth();
   const canWrite = can(matrix, user?.role ?? null, "ASSIGNMENT_WRITE");
+
+  const PLATFORM_OPTS = useMemo(
+    () => [
+      { value: "", label: t("全部平台") },
+      { value: "whatsapp", label: "WhatsApp" },
+      { value: "telegram", label: "Telegram" },
+      { value: "instagram", label: "Instagram" },
+      { value: "other", label: t("其他") },
+    ],
+    [locale]
+  );
+
+  const STATUS_OPTS = useMemo(
+    () => [
+      { value: "", label: t("全部状态") },
+      { value: "active", label: t("活跃") },
+      { value: "closed", label: t("已关闭") },
+    ],
+    [locale]
+  );
+
+  const SCOPE_OPTS = useMemo(
+    () => [
+      { value: "env", label: t("按会话环境") },
+      { value: "team", label: t("按团队") },
+    ],
+    [locale]
+  );
+
+  const customerCols: TableColumn<CustomerRow>[] = useMemo(
+    () => [
+      {
+        key: "first_seen_at",
+        header: t("首次出现"),
+        render: (r) => new Date(r.first_seen_at).toLocaleString(),
+      },
+      {
+        key: "platform",
+        header: t("平台"),
+        render: (r) => <Badge tone="neutral">{r.platform}</Badge>,
+      },
+      {
+        key: "source",
+        header: t("来源"),
+        render: (r) => r.source,
+      },
+      { key: "ref_masked", header: t("联系人（脱敏）") },
+      {
+        key: "display_name_masked",
+        header: t("显示名"),
+        render: (r) => r.display_name_masked ?? "—",
+      },
+      {
+        key: "assigned_user_id",
+        header: t("分配客服"),
+        render: (r) => r.assigned_user_id ?? <span className="hx-page-sub">{t("未分配")}</span>,
+      },
+      {
+        key: "assigned_at",
+        header: t("分配时间"),
+        render: (r) => (r.assigned_at ? new Date(r.assigned_at).toLocaleString() : "—"),
+      },
+      {
+        key: "status",
+        header: t("状态"),
+        render: (r) => (
+          <Badge tone={r.status === "active" ? "success" : "neutral"}>
+            {r.status === "active" ? t("活跃") : t("已关闭")}
+          </Badge>
+        ),
+      },
+    ],
+    [locale]
+  );
 
   // 分配策略
   const {
@@ -109,7 +123,7 @@ export function AssignmentPage() {
       setCfgDraft(null);
       reloadConfig();
     } catch (e) {
-      setCfgActionError(e instanceof ApiError ? e.message : "保存失败");
+      setCfgActionError(e instanceof ApiError ? e.message : t("保存失败"));
     } finally {
       setCfgSaving(false);
     }
@@ -140,12 +154,12 @@ export function AssignmentPage() {
 
   return (
     <div>
-      <div className="hx-page-title">客服分配</div>
+      <div className="hx-page-title">{t("客服分配")}</div>
 
       {/* 分配策略 */}
       <div style={{ marginBottom: "var(--hx-space-4)" }}>
         <div className="hx-page-sub" style={{ fontWeight: 600, marginBottom: "var(--hx-space-2)" }}>
-          分配策略
+          {t("分配策略")}
         </div>
         <AsyncView loading={cfgLoading} error={cfgError} data={config} onRetry={reloadConfig}>
           {() =>
@@ -159,7 +173,7 @@ export function AssignmentPage() {
                 }}
               >
                 <label>
-                  <div className="hx-page-sub">分配范围</div>
+                  <div className="hx-page-sub">{t("分配范围")}</div>
                   <Select
                     options={SCOPE_OPTS}
                     value={displayConfig.scope}
@@ -170,7 +184,7 @@ export function AssignmentPage() {
                   />
                 </label>
                 <label>
-                  <div className="hx-page-sub">跳过离线客服</div>
+                  <div className="hx-page-sub">{t("跳过离线客服")}</div>
                   <Switch
                     checked={displayConfig.skip_offline}
                     disabled={!canWrite}
@@ -178,7 +192,7 @@ export function AssignmentPage() {
                   />
                 </label>
                 <label>
-                  <div className="hx-page-sub">按平台分别轮询</div>
+                  <div className="hx-page-sub">{t("按平台分别轮询")}</div>
                   <Switch
                     checked={displayConfig.per_platform}
                     disabled={!canWrite}
@@ -187,12 +201,12 @@ export function AssignmentPage() {
                 </label>
                 {canWrite && cfgDraft && (
                   <Button onClick={() => void saveConfig()} disabled={cfgSaving}>
-                    {cfgSaving ? "保存中…" : "保存策略"}
+                    {cfgSaving ? t("保存中…") : t("保存策略")}
                   </Button>
                 )}
                 {canWrite && cfgDraft && (
                   <Button variant="ghost" onClick={() => setCfgDraft(null)}>
-                    取消
+                    {t("取消")}
                   </Button>
                 )}
               </div>
@@ -208,10 +222,10 @@ export function AssignmentPage() {
 
       {/* 客户列表 */}
       <div className="hx-page-sub" style={{ fontWeight: 600, marginBottom: "var(--hx-space-2)" }}>
-        客户列表（脱敏）
+        {t("客户列表（脱敏）")}
       </div>
       <Alert tone="info">
-        联系人号码以脱敏形式显示。查看原始号码需 SENSITIVE_VIEW 权限并记录审计。
+        {t("联系人号码以脱敏形式显示。查看原始号码需 SENSITIVE_VIEW 权限并记录审计。")}
       </Alert>
       <div className="hx-page-actions" style={{ flexWrap: "wrap", gap: "var(--hx-space-2)" }}>
         <Select
@@ -227,12 +241,12 @@ export function AssignmentPage() {
           }
         />
         <Input
-          placeholder="分配客服 user_id"
+          placeholder={t("分配客服 user_id")}
           value={filters.assigned_user_id ?? ""}
           onChange={(e) => setFilter({ assigned_user_id: e.target.value || undefined })}
         />
         <Button variant="ghost" onClick={reloadCustomers}>
-          刷新
+          {t("刷新")}
         </Button>
       </div>
 
@@ -243,7 +257,7 @@ export function AssignmentPage() {
           data={customers}
           onRetry={reloadCustomers}
           isEmpty={(d) => (d.data ?? []).length === 0}
-          emptyTitle="暂无客户记录"
+          emptyTitle={t("暂无客户记录")}
         >
           {(d) => (
             <>
@@ -261,13 +275,13 @@ export function AssignmentPage() {
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
-                  上一页
+                  {t("上一页")}
                 </Button>
                 <span className="hx-page-sub">
                   第 {page} 页 · 共 {total} 条
                 </span>
                 <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-                  下一页
+                  {t("下一页")}
                 </Button>
               </div>
             </>
