@@ -1,4 +1,4 @@
-import { t } from "../i18n/t";
+import { t, useLocale } from "../i18n";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 
@@ -25,19 +25,16 @@ function lockDetailFromStatus(st: LockStatus): string {
 
 /** 一级 DLP 锁定：全屏遮挡（保留顶部「退出 HX」）。 */
 export function DlpSessionLockOverlay({ onLockedChange }: Props) {
+  useLocale();
   const auth = useAuth();
   const [locked, setLocked] = useState(false);
-  const [detail, setDetail] = useState<string>("");
+  const [lockStatus, setLockStatus] = useState<LockStatus>({});
   const [exiting, setExiting] = useState(false);
 
   const applyStatus = useCallback((st: LockStatus | null | undefined) => {
     const isLocked = !!st?.locked;
     setLocked(isLocked);
-    if (isLocked) {
-      setDetail(lockDetailFromStatus(st ?? {}));
-    } else {
-      setDetail("");
-    }
+    setLockStatus(isLocked ? (st ?? {}) : {});
   }, []);
 
   useEffect(() => {
@@ -80,6 +77,8 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
 
   if (!locked) return null;
 
+  const reason = lockDetailFromStatus(lockStatus);
+
   return (
     <div className="hx-dlp-lock-overlay" role="alertdialog" aria-modal="true" aria-label={t("会话已锁定")}>
       <div className="hx-dlp-lock-overlay__panel">
@@ -109,7 +108,7 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
           <div className="hx-dlp-lock-overlay__body">
             <div className="hx-dlp-lock-overlay__title">{t("会话已锁定")}</div>
             <p className="hx-dlp-lock-overlay__desc">
-              触发原因：检测到 {detail || t("发送策略 DLP")}。请联系管理员在后台解锁锁定。
+              {t("触发原因：检测到 {reason}。请联系管理员在后台解锁。", { reason })}
             </p>
             <div className="hx-dlp-lock-overlay__actions">
               <button

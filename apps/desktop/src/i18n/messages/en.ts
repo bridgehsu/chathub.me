@@ -950,4 +950,5 @@ export const EN_MESSAGES: Record<string, string> = {
   "接管人：{name}": "Taken over by: {name}",
   "被接管人：{name}": "Target agent: {name}",
   " · 开始 {time}": " · started {time}",
+  "触发原因：检测到 {reason}。请联系管理员在后台解锁。": "Reason: {reason} detected. Contact an admin to unlock in the console.",
 };
