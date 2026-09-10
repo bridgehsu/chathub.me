@@ -7,9 +7,16 @@ body,
 }
 
 .hx-admin-login {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 100vh;
+}
+.hx-admin-login__locale {
+  position: absolute;
+  top: var(--hx-space-4, 16px);
+  right: var(--hx-space-4, 16px);
+  z-index: 2;
 }
 
 .hx-admin {

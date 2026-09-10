@@ -7,6 +7,7 @@ import { Button, Input, PasswordInput, Alert, Card } from "@hx/ui";
 import { useAuth } from "../auth/AuthContext";
 import { ApiError } from "../api/errors";
 import { t, useLocale } from "../i18n";
+import { AdminLocaleSwitcher } from "./AdminLocaleSwitcher";
 
 export function LoginPage() {
   useLocale();
@@ -32,6 +33,9 @@ export function LoginPage() {
 
   return (
     <div className="hx-root hx-starfield hx-admin-login">
+      <div className="hx-admin-login__locale">
+        <AdminLocaleSwitcher />
+      </div>
       <Card title={t("HX 后台 · 登录")}>
         <form className="hx-stack" style={{ minWidth: 320 }} onSubmit={onSubmit}>
           <Input

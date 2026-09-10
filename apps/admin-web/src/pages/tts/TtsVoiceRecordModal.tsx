@@ -48,7 +48,7 @@ export function TtsVoiceRecordModal({
   onClose,
   onCompleted
 }: TtsVoiceRecordModalProps) {
-  useLocale();
+  const locale = useLocale();
   const enabledKeys = useMemo(() => apiKeys.filter((k) => k.enabled), [apiKeys]);
 
   const LANGUAGE_OPTS = useMemo(
@@ -56,7 +56,7 @@ export function TtsVoiceRecordModal({
       { value: "zh", label: t("中文") },
       { value: "en", label: t("英文") },
     ],
-    []
+    [locale]
   );
 
   const [voiceName, setVoiceName] = useState(() => t("客服专属声音"));
@@ -103,7 +103,7 @@ export function TtsVoiceRecordModal({
   }, [open, enabledKeys]);
 
   const stopTracks = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
   };
 
@@ -167,12 +167,14 @@ export function TtsVoiceRecordModal({
         stopTracks();
 
         if (duration < VOICE_CLONE_MIN_SEGMENT_SEC) {
-          setError(`本段录音至少 ${VOICE_CLONE_MIN_SEGMENT_SEC} 秒，请重新录制。`);
+          setError(
+            t("本段录音至少 {sec} 秒，请重新录制。", { sec: VOICE_CLONE_MIN_SEGMENT_SEC })
+          );
           return;
         }
 
         const previewUrl = URL.createObjectURL(nextBlob);
-        const segmentTitle = script.segments.find((s) => s.id === segmentId)?.title ?? "本段";
+        const segmentTitle = script.segments.find((s) => s.id === segmentId)?.title ?? t("本段");
         setRecorded((prev) => {
           revokeRecorded(prev.filter((r) => r.segmentId === segmentId));
           const without = prev.filter((r) => r.segmentId !== segmentId);
@@ -187,7 +189,7 @@ export function TtsVoiceRecordModal({
           if (nextIdx >= 0) queueMicrotask(() => setActiveSegmentIndex(nextIdx));
           return next;
         });
-        setNotice(`「${segmentTitle}」已保存，可试听或继续下一段。`);
+        setNotice(t("「{title}」已保存，可试听或继续下一段。", { title: segmentTitle }));
       };
       recorder.start(250);
       setRecording(true);
@@ -202,7 +204,7 @@ export function TtsVoiceRecordModal({
         });
       }, 1000);
     } catch {
-      setError("无法访问麦克风，请检查浏览器权限。");
+      setError(t("无法访问麦克风，请检查浏览器权限。"));
       stopTracks();
     }
   };
@@ -226,7 +228,7 @@ export function TtsVoiceRecordModal({
 
   const handleLanguageChange = (next: TtsLanguage) => {
     if (next === language) return;
-    if (recorded.length > 0 && !window.confirm("切换语言将清空已录制的样本，是否继续？")) return;
+    if (recorded.length > 0 && !window.confirm(t("切换语言将清空已录制的样本，是否继续？"))) return;
     setLanguage(next);
     setRecorded((prev) => {
       revokeRecorded(prev);
@@ -239,19 +241,19 @@ export function TtsVoiceRecordModal({
 
   const handleSubmit = async () => {
     if (!apiKeyId) {
-      setError("请选择 API Key");
+      setError(t("请选择 API Key"));
       return;
     }
     if (!voiceName.trim()) {
-      setError("请填写声音名称");
+      setError(t("请填写声音名称"));
       return;
     }
     if (!consent) {
-      setError("请确认您已获得本人授权进行声音克隆");
+      setError(t("请确认您已获得本人授权进行声音克隆"));
       return;
     }
     if (!requiredDone) {
-      setError(`请完成全部 ${script.requiredSegmentIds.length} 段朗读录音`);
+      setError(t("请完成全部 {count} 段朗读录音", { count: script.requiredSegmentIds.length }));
       return;
     }
 
@@ -261,7 +263,7 @@ export function TtsVoiceRecordModal({
 
     setSubmitting(true);
     setError(null);
-    setNotice("正在提交声音克隆…");
+    setNotice(t("正在提交声音克隆…"));
     try {
       const files = ordered.map((item, index) => blobToFile(item.blob, item.segmentId, index));
       const result = await cloneTtsVoiceAdmin({
@@ -272,11 +274,15 @@ export function TtsVoiceRecordModal({
         durationSec: totalDurationSec,
         samples: files
       });
-      setNotice(`录制专属模板「${result.template_name}」已提交，待管理员审核启用后方可绑定客服。`);
+      setNotice(
+        t("录制专属模板「{name}」已提交，待管理员审核启用后方可绑定客服。", {
+          name: result.template_name,
+        })
+      );
       onCompleted();
       onClose();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "声音克隆失败");
+      setError(e instanceof ApiError ? e.message : t("声音克隆失败"));
       setNotice(null);
     } finally {
       setSubmitting(false);
@@ -304,7 +310,7 @@ export function TtsVoiceRecordModal({
     >
       <div className="hx-stack">
         <Alert tone="info">
-          分段录制与桌面端一致；提交后进入待审核状态，管理员启用模板后方可绑定客服账号。
+          {t("分段录制与桌面端一致；提交后进入待审核状态，管理员启用模板后方可绑定客服账号。")}
         </Alert>
 
         <Input
@@ -333,7 +339,10 @@ export function TtsVoiceRecordModal({
         <div className="hx-tts-script-header">
           <span className="hx-tts-script-header__title">{script.title}</span>
           <Badge tone={requiredDone ? "success" : "warning"}>
-            {recorded.length}/{script.requiredSegmentIds.length} 段已完成
+            {t("{done}/{total} 段已完成", {
+              done: recorded.length,
+              total: script.requiredSegmentIds.length,
+            })}
           </Badge>
         </div>
 
@@ -370,14 +379,16 @@ export function TtsVoiceRecordModal({
           <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
             {!recording ? (
               <Button variant="secondary" disabled={submitting} onClick={() => void startRecording()}>
-                {recordedMap.has(activeSegment?.id ?? "") ? "重新录制本段" : "开始录制本段"}
+                {recordedMap.has(activeSegment?.id ?? "") ? t("重新录制本段") : t("开始录制本段")}
               </Button>
             ) : (
-              <Button variant="danger" onClick={() => void stopRecording()}>停止本段</Button>
+              <Button variant="danger" onClick={() => void stopRecording()}>
+                {t("停止本段")}
+              </Button>
             )}
             {activeSegment && recordedMap.has(activeSegment.id) && !recording && (
               <Button variant="ghost" disabled={submitting} onClick={() => removeSegment(activeSegment.id)}>
-                删除本段
+                {t("删除本段")}
               </Button>
             )}
           </div>
@@ -394,7 +405,7 @@ export function TtsVoiceRecordModal({
             disabled={submitting || recording}
             onChange={(e) => setConsent(e.target.checked)}
           />
-          <span>我确认这是本人声音，或已获得被采样者的明确授权。</span>
+          <span>{t("我确认这是本人声音，或已获得被采样者的明确授权。")}</span>
         </label>
 
         {error && <Alert tone="danger">{error}</Alert>}

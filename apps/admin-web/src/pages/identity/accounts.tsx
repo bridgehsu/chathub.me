@@ -478,7 +478,7 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
       });
       onCreated();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "创建失败。");
+      setErr(e instanceof ApiError ? e.message : t("创建失败。"));
     } finally {
       setBusy(false);
     }

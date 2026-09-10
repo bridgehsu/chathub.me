@@ -189,7 +189,7 @@ export function CrashReportsPage() {
                   {t("上一页")}
                 </Button>
                 <span className="hx-page-sub">
-                  第 {page} 页 · 共 {total} 条
+                  {t("第 {page} 页 · 共 {total} 条", { page, total })}
                 </span>
                 <Button
                   variant="ghost"
