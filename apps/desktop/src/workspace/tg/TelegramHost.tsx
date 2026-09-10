@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser } from "../../api/types";
@@ -228,7 +229,7 @@ export const TelegramHost = ({
     if (!tg || !envId || !persistKey || !viewVisible) return;
     const tick = () => {
       // 用户正在重新加载/重建时不插一杠，避免「正在重新加载…」被 ensure 覆盖成“未启用”
-      if (archiveHint?.message?.includes("正在重新加载")) return;
+      if (archiveHint?.message?.includes(t("正在重新加载"))) return;
       void tg.getStatus().then((s) => {
         if (!s || typeof s !== "object") return;
         const st = (s as { state?: string }).state;
@@ -257,7 +258,7 @@ export const TelegramHost = ({
       void (async () => {
         if (cancelled) return;
         setStatus((s) => ({ ...s, state: "loading" }));
-        setArchiveHint({ message: "Telegram 视图异常，正在自动重建…" });
+        setArchiveHint({ message: t("Telegram 视图异常，正在自动重建…") });
         const token = apiClient.tokens.getAccess() || undefined;
         const opened = await tg.openEnvironment(getOpenEnvPayload(token));
         if (cancelled) return;
@@ -336,7 +337,7 @@ export const TelegramHost = ({
       setPartitionSnapshotState("upload_failed");
       setPartitionSnapshotError(
         reason === "fingerprint_required"
-          ? "当前会话缺少指纹配置，无法上传协议包。请先确认指纹已保存后再试。"
+          ? t("当前会话缺少指纹配置，无法上传协议包。请先确认指纹已保存后再试。")
           : reason
       );
       setProtocolModalPhase("error");
@@ -374,7 +375,7 @@ export const TelegramHost = ({
       window.alert(
         path
           ? `已导出 Telegram 环境包${bytes !== null ? `（${Math.round(bytes / 1024)}KB）` : ""}：\n${path}`
-          : "已导出 Telegram 环境包。"
+          : t("已导出 Telegram 环境包。")
       );
     } catch {
       setPartitionSnapshotState("export_failed");
@@ -402,7 +403,7 @@ export const TelegramHost = ({
     void (async () => {
       setToolsOpen(false);
       setStatus((s) => ({ ...s, state: "loading" }));
-      setArchiveHint({ message: "正在重新加载 Telegram…" });
+      setArchiveHint({ message: t("正在重新加载 Telegram…") });
       tg.setVisible(true);
       resetBoundsCache();
       syncNativeBounds(true);
@@ -452,7 +453,7 @@ export const TelegramHost = ({
       }, 400);
       if (out && typeof out === "object" && (out as { ok?: boolean }).ok === false) {
         setArchiveHint({
-          message: "重新加载失败：Telegram 视图未就绪。请切换到其它会话再切回来，或点击重新加载重试。"
+          message: t("重新加载失败：Telegram 视图未就绪。请切换到其它会话再切回来，或点击重新加载重试。")
         });
       } else if (out?.ok) {
         setArchiveHint(null);
@@ -463,7 +464,7 @@ export const TelegramHost = ({
   if (!tg) {
     return (
       <div className="hx-wa hx-wa--empty">
-        <Alert tone="warning">Telegram 桥未就绪（需 Electron 桌面端）</Alert>
+        <Alert tone="warning">{t("Telegram 桥未就绪（需 Electron 桌面端）")}</Alert>
       </div>
     );
   }
@@ -534,11 +535,11 @@ export const TelegramHost = ({
         />
       )}
 
-      <div ref={regionRef} className="hx-wa__region" aria-label="Telegram Web 容器">
+      <div ref={regionRef} className="hx-wa__region" aria-label={t("Telegram Web 容器")}>
         {!active ? (
-          <div className="hx-wa__placeholder">Telegram 视图已隐藏（弹层打开中）</div>
+          <div className="hx-wa__placeholder">{t("Telegram 视图已隐藏（弹层打开中）")}</div>
         ) : status.state === "loading" || status.state === "disabled" || !nativeBoundsReady ? (
-          <div className="hx-wa__placeholder">正在加载 Telegram Web…</div>
+          <div className="hx-wa__placeholder">{t("正在加载 Telegram Web…")}</div>
         ) : null}
       </div>
 

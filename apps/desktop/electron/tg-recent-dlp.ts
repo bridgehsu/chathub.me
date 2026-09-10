@@ -28,6 +28,7 @@ import {
   isTgFileOrVideoBubble
 } from "./tg-adapter.js";
 import { serializeForInjection } from "./injection-serialize.js";
+import { localizeInjectionSource } from "./ui-locale.js";
 
 const inj = serializeForInjection;
 
@@ -1219,7 +1220,7 @@ export function getTgRecentDlpDiagnostics(): Record<string, unknown> {
 }
 
 function buildDefs(): string {
-  return [
+  const raw = [
     "var TG_RECENT_DLP_VERSION=" + JSON.stringify(TG_RECENT_DLP_VERSION) + ";",
     "var RECENT_WINDOW_SIZE=" + JSON.stringify(RECENT_WINDOW_SIZE) + ";",
     "var RECENT_DLP_THRESHOLD=" + JSON.stringify(RECENT_DLP_THRESHOLD) + ";",
@@ -1302,6 +1303,7 @@ function buildDefs(): string {
     "var getTgRecentDlpStatus=" + inj(getTgRecentDlpStatus) + ";",
     "var getTgRecentDlpDiagnostics=" + inj(getTgRecentDlpDiagnostics) + ";"
   ].join("\n");
+  return localizeInjectionSource(raw);
 }
 
 export function buildTgRecentDlpEnableInjection(opts?: TgRecentDlpInstallOpts): string {

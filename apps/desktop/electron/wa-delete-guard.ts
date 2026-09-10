@@ -11,6 +11,8 @@
  * 注入：Main executeJavaScript（非 preload）。不在 DOM 消失后再判断。
  */
 
+import { localizeInjectionSource } from "./ui-locale.js";
+
 export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.6.0";
 export const DELETE_GUARD_RULE_ID = "seed_l3_delete_has_digit";
 export const DELETE_GUARD_REASON = "违规删除";
@@ -1218,7 +1220,7 @@ function fnForPageInject(fn: (...args: never[]) => unknown): string {
 }
 
 function buildWaDeleteGuardDefs(): string {
-  return [
+  const raw = [
     "var WA_DELETE_GUARD_VERSION=" + JSON.stringify(WA_DELETE_GUARD_VERSION) + ";",
     "var DELETE_GUARD_RULE_ID=" + JSON.stringify(DELETE_GUARD_RULE_ID) + ";",
     "var DELETE_GUARD_REASON=" + JSON.stringify(DELETE_GUARD_REASON) + ";",
@@ -1289,6 +1291,7 @@ function buildWaDeleteGuardDefs(): string {
     "var drainWaDeleteGuardEvents=" + fnForPageInject(drainWaDeleteGuardEvents) + ";",
     "var getWaDeleteGuardStatus=" + fnForPageInject(getWaDeleteGuardStatus) + ";"
   ].join("\n");
+  return localizeInjectionSource(raw);
 }
 
 export function buildWaDeleteGuardEnableInjection(opts?: { ctx?: DeleteGuardCtx }): string {

@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Tabs, Button, Select } from "@hx/ui";
 import type { Group } from "@hx/shared-types";
@@ -113,7 +114,7 @@ export function SessionConfigModal({
     if (!beginSubmit()) return;
     if (protocol.enabled) {
       if (!isValidProtocolCode(protocol.protocol_code)) {
-        setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
+        setProtocolError(t("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。"));
         setTab("protocol");
         endSubmit();
         return;
@@ -132,7 +133,7 @@ export function SessionConfigModal({
     if (!beginSubmit()) return;
     if (protocol.enabled) {
       if (!isValidProtocolCode(protocol.protocol_code)) {
-        setProtocolError("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。");
+        setProtocolError(t("已开启协议号登录，请填写完整的 32 位协议号（0-9 / a-f）。"));
         setTab("protocol");
         endSubmit();
         return;
@@ -150,7 +151,7 @@ export function SessionConfigModal({
   return (
     <Modal
       open={open}
-      title={isEdit ? "编辑指纹环境" : "会话配置"}
+      title={isEdit ? t("编辑指纹环境") : t("会话配置")}
       onClose={onClose}
       hideCloseButton
       closeOnBackdropClick={false}
@@ -167,18 +168,18 @@ export function SessionConfigModal({
               setProtocolError(null);
             }}
           >
-            生成新指纹
+            {t("生成新指纹")}
           </Button>
           <Button variant="ghost" disabled={submitting} onClick={onClose}>
-            取消
+            {t("取消")}
           </Button>
           {isEdit ? (
             <Button variant="primary" disabled={submitting} loading={submitting} onClick={validateAndSaveEdit}>
-              {submitting ? "保存中…" : "保存并重建环境"}
+              {submitting ? t("保存中…") : t("保存并重建环境")}
             </Button>
           ) : (
             <Button variant="primary" disabled={submitting || restoreBusy} loading={submitting} onClick={validateAndLaunch}>
-              {submitting ? "启动中…" : "直接启动"}
+              {submitting ? t("启动中…") : t("直接启动")}
             </Button>
           )}
         </>
@@ -187,8 +188,8 @@ export function SessionConfigModal({
       {!isEdit ? (
         <div style={{ marginBottom: "var(--hx-space-3)" }}>
           <Select
-            label="所属分组"
-            options={groupOptions.length > 0 ? groupOptions : [{ value: "", label: "默认分组" }]}
+            label={t("所属分组")}
+            options={groupOptions.length > 0 ? groupOptions : [{ value: "", label: t("默认分组") }]}
             value={groupId}
             onChange={(e) => setGroupId(e.target.value)}
           />
@@ -198,9 +199,9 @@ export function SessionConfigModal({
         value={tab}
         onChange={setTab}
         items={[
-          { key: "fingerprint", label: "指纹配置" },
-          { key: "proxy", label: "代理配置" },
-          { key: "protocol", label: "协议号登录" }
+          { key: "fingerprint", label: t("指纹配置") },
+          { key: "proxy", label: t("代理配置") },
+          { key: "protocol", label: t("协议号登录") }
         ]}
       >
         <div style={{ paddingTop: "var(--hx-space-3)" }}>

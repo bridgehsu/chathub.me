@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/t";
 import { useCallback, useEffect, useState } from "react";
 import type { Role } from "../../../api/types";
 import { confirmAction } from "../helpers";
@@ -81,7 +82,7 @@ export function useTgSafetyTools(opts: {
     if (!tg?.recentDlp?.enable) return;
     if (
       !confirmAction(
-        "仅在【测试会话】启用最近10条消息数字 DLP：检测到疑似敏感数字序列（手机号/银行卡/拆分号码等）将立即锁定会话、禁止输入与发送。不要在真实客户会话使用。确认？"
+        t("仅在【测试会话】启用最近10条消息数字 DLP：检测到疑似敏感数字序列（手机号/银行卡/拆分号码等）将立即锁定会话、禁止输入与发送。不要在真实客户会话使用。确认？")
       )
     ) {
       return;
@@ -102,7 +103,7 @@ export function useTgSafetyTools(opts: {
     if (userRole !== "Admin" && userRole !== "Manager") return;
     if (
       !confirmAction(
-        "以 Admin 身份解锁当前会话。解锁会重扫最近10条，风险仍在将被拒绝并重新锁定。确认？"
+        t("以 Admin 身份解锁当前会话。解锁会重扫最近10条，风险仍在将被拒绝并重新锁定。确认？")
       )
     ) {
       return;

@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Badge, Button, Input, Select } from "@hx/ui";
 import { ApiError } from "../../api/errors";
@@ -49,7 +50,7 @@ export function TtsVoiceSampleSection({
   backendOnline,
   onCompleted
 }: TtsVoiceSampleSectionProps) {
-  const [voiceName, setVoiceName] = useState("我的客服声音");
+  const [voiceName, setVoiceName] = useState(t("我的客服声音"));
   const [language, setLanguage] = useState<TtsLanguage>("zh");
   const [consent, setConsent] = useState(false);
   const [activeSegmentIndex, setActiveSegmentIndex] = useState(0);
@@ -144,7 +145,7 @@ export function TtsVoiceSampleSection({
         }
 
         const previewUrl = URL.createObjectURL(nextBlob);
-        const segmentTitle = script.segments.find((s) => s.id === segmentId)?.title ?? "本段";
+        const segmentTitle = script.segments.find((s) => s.id === segmentId)?.title ?? t("本段");
         setRecorded((prev) => {
           revokeRecorded(prev.filter((r) => r.segmentId === segmentId));
           const without = prev.filter((r) => r.segmentId !== segmentId);
@@ -174,7 +175,7 @@ export function TtsVoiceSampleSection({
         });
       }, 1000);
     } catch {
-      setError("无法访问麦克风，请检查系统权限。");
+      setError(t("无法访问麦克风，请检查系统权限。"));
       stopTracks();
     }
   };
@@ -198,7 +199,7 @@ export function TtsVoiceSampleSection({
 
   const handleLanguageChange = (next: TtsLanguage) => {
     if (next === language) return;
-    if (recorded.length > 0 && !window.confirm("切换语言将清空已录制的样本，是否继续？")) return;
+    if (recorded.length > 0 && !window.confirm(t("切换语言将清空已录制的样本，是否继续？"))) return;
     setLanguage(next);
     setRecorded((prev) => {
       revokeRecorded(prev);
@@ -211,15 +212,15 @@ export function TtsVoiceSampleSection({
 
   const handleSubmit = async () => {
     if (!backendOnline) {
-      setError("后端不可用，无法提交采样");
+      setError(t("后端不可用，无法提交采样"));
       return;
     }
     if (!voiceName.trim()) {
-      setError("请填写声音名称");
+      setError(t("请填写声音名称"));
       return;
     }
     if (!consent) {
-      setError("请确认您已获得本人授权进行声音克隆");
+      setError(t("请确认您已获得本人授权进行声音克隆"));
       return;
     }
     if (!requiredDone) {
@@ -233,7 +234,7 @@ export function TtsVoiceSampleSection({
 
     setSubmitting(true);
     setError(null);
-    setNotice("正在后台提交声音克隆，您可切回「合成语音」继续操作…");
+    setNotice(t("正在后台提交声音克隆，您可切回「合成语音」继续操作…"));
     try {
       const files = ordered.map((item, index) => blobToFile(item.blob, item.segmentId, index));
       const result = await cloneTtsVoice({
@@ -259,7 +260,7 @@ export function TtsVoiceSampleSection({
       });
       onCompleted?.(result.template_id);
     } catch (e) {
-      const msg = e instanceof ApiError ? `${e.message}${e.reasonCode ? ` (${e.reasonCode})` : ""}` : "声音克隆失败";
+      const msg = e instanceof ApiError ? `${e.message}${e.reasonCode ? ` (${e.reasonCode})` : ""}` : t("声音克隆失败");
       setError(msg);
       setNotice(null);
       await recordDesktopAudit({
@@ -281,20 +282,20 @@ export function TtsVoiceSampleSection({
   return (
     <div className="hx-stack">
       <Alert tone="info">
-        在文字转语音弹窗内完成分段录制；提交后进入待审核，管理员启用并绑定您的账号后方可选用。
+        {t("在文字转语音弹窗内完成分段录制；提交后进入待审核，管理员启用并绑定您的账号后方可选用。")}
       </Alert>
-      {!backendOnline && <Alert tone="warning">后端离线，无法提交采样。</Alert>}
+      {!backendOnline && <Alert tone="warning">{t("后端离线，无法提交采样。")}</Alert>}
 
       <Input
-        label="声音名称"
+        label={t("声音名称")}
         value={voiceName}
         disabled={submitting || recording}
         onChange={(e) => setVoiceName(e.target.value)}
-        placeholder="例如：我的客服声音"
+        placeholder={t("例如：我的客服声音")}
       />
 
       <Select
-        label="主要语言"
+        label={t("主要语言")}
         options={LANGUAGE_OPTS}
         value={language}
         disabled={submitting || recording}
@@ -341,14 +342,14 @@ export function TtsVoiceSampleSection({
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
           {!recording ? (
             <Button variant="secondary" disabled={submitting} onClick={() => void startRecording()}>
-              {recordedMap.has(activeSegment?.id ?? "") ? "重新录制本段" : "开始录制本段"}
+              {recordedMap.has(activeSegment?.id ?? "") ? t("重新录制本段") : t("开始录制本段")}
             </Button>
           ) : (
-            <Button variant="danger" onClick={() => void stopRecording()}>停止本段</Button>
+            <Button variant="danger" onClick={() => void stopRecording()}>{t("停止本段")}</Button>
           )}
           {activeSegment && recordedMap.has(activeSegment.id) && !recording && (
             <Button variant="ghost" disabled={submitting} onClick={() => removeSegment(activeSegment.id)}>
-              删除本段
+              {t("删除本段")}
             </Button>
           )}
         </div>
@@ -370,7 +371,7 @@ export function TtsVoiceSampleSection({
           disabled={submitting || recording}
           onChange={(e) => setConsent(e.target.checked)}
         />
-        <span>我确认这是本人声音，或已获得被采样者的明确授权。</span>
+        <span>{t("我确认这是本人声音，或已获得被采样者的明确授权。")}</span>
       </label>
 
       <Button variant="primary" loading={submitting} disabled={!canSubmit} onClick={() => void handleSubmit()}>

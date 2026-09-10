@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { PlatformIconButton } from "@hx/ui";
 import { platforms } from "@hx/mock-data";
 import type { Platform } from "@hx/shared-types";
@@ -14,8 +15,8 @@ const GLYPH: Record<Platform, string> = {
   chrome: "CR"
 };
 
-/** Instagram 等仍占位；Telegram 已启用不再显示「后续接入」。 */
-const NOTE: Partial<Record<Platform, string>> = {
+/** Instagram 等仍占位；Telegram 已启用不再显示「后续接入」。中文源键，渲染时 t()。 */
+const NOTE_ZH: Partial<Record<Platform, string>> = {
   instagram: "后续接入"
 };
 
@@ -37,7 +38,7 @@ export function PlatformRail({ selected, onSelect, settingsActive = false, onOpe
             glyph={GLYPH[p.key]}
             active={p.status === "active" && selected === p.key}
             placeholder={p.status === "placeholder"}
-            note={NOTE[p.key] ?? "即将上线"}
+            note={t(NOTE_ZH[p.key] ?? "即将上线")}
             onClick={() => p.status === "active" && onSelect(p.key)}
           />
         ))}

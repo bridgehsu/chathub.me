@@ -395,6 +395,9 @@ const tg = {
 
 const ui = {
   setTheme: (theme: "light" | "dark") => ipcRenderer.invoke("hx:ui:set-theme", { theme }),
+  /** Push renderer localStorage `hx_ui_locale` so main-process overlays match. */
+  setLocale: (locale: "zh" | "en") => ipcRenderer.invoke("hx:ui:set-locale", { locale }),
+  getLocale: () => ipcRenderer.invoke("hx:ui:get-locale") as Promise<{ locale: "zh" | "en" }>,
   openThemePopup: (input: { x: number; y: number; theme: "light" | "dark"; width?: number; height?: number }) =>
     ipcRenderer.invoke("hx:ui:theme-popup-open", input),
   closeThemePopup: () => ipcRenderer.invoke("hx:ui:theme-popup-close"),

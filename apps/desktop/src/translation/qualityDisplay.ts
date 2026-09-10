@@ -6,6 +6,7 @@
 //
 // DLP / sensitive detection always runs BEFORE protected term processing.
 
+import { t } from "../i18n/t";
 import {
   evaluateTranslationQuality,
   applyProtectedTerms,
@@ -125,23 +126,23 @@ export function processTranslationResult(
 
   if (qualityResult.emptyTranslation) {
     status = "empty_translation";
-    warningMessage = "翻译结果为空，请重试";
+    warningMessage = t("翻译结果为空，请重试");
     canAutoInsert = false;
     requiresUserConfirmation = false;
   } else if (qualityResult.blockedTermsDetected.length > 0) {
     // 🔴 Blocked term detected: NEVER auto-insert
     status = "blocked_term_detected";
-    warningMessage = "翻译结果含有黑名单词，不可自动插入，请手动确认";
+    warningMessage = t("翻译结果含有黑名单词，不可自动插入，请手动确认");
     canAutoInsert = false;
     requiresUserConfirmation = true;
   } else if (qualityResult.unsafeSensitiveDetected) {
     status = "unsafe_sensitive_in_result";
-    warningMessage = "翻译结果含有疑似敏感信息，请人工确认后再使用";
+    warningMessage = t("翻译结果含有疑似敏感信息，请人工确认后再使用");
     canAutoInsert = false;
     requiresUserConfirmation = true;
   } else if (!qualityResult.protectedTermsPreserved) {
     status = "protected_term_missing";
-    warningMessage = "保护词未能保留在翻译结果中，请检查后使用";
+    warningMessage = t("保护词未能保留在翻译结果中，请检查后使用");
     canAutoInsert = true;
     requiresUserConfirmation = true;
   } else if (qualityResult.score < 70) {

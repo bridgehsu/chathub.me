@@ -4,6 +4,7 @@
  */
 import { WebContentsView, ipcMain, type BrowserWindow } from "electron";
 import path from "node:path";
+import { et, getUiLocale } from "./ui-locale.js";
 
 export type ThemePopupTheme = "light" | "dark";
 
@@ -57,7 +58,7 @@ function buildPopupHtml(input: { theme: ThemePopupTheme }): string {
   const shadow = isLight ? "0 8px 24px rgba(29,33,41,.12)" : "0 12px 32px rgba(0,0,0,.45)";
 
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="${theme}">
+<html lang="${getUiLocale() === "en" ? "en" : "zh-CN"}" data-theme="${theme}">
 <head>
   <meta charset="UTF-8" />
   <style>
@@ -82,13 +83,13 @@ function buildPopupHtml(input: { theme: ThemePopupTheme }): string {
   </style>
 </head>
 <body>
-  <div id="menu" role="menu" aria-label="主题设置">
-    <div class="title">外观主题</div>
+  <div id="menu" role="menu" aria-label="${et("主题设置")}">
+    <div class="title">${et("外观主题")}</div>
     <button type="button" data-theme="light" class="${theme === "light" ? "is-active" : ""}" role="menuitemradio" aria-checked="${theme === "light"}">
-      <span class="swatch swatch-light" aria-hidden="true"></span>白色主题
+      <span class="swatch swatch-light" aria-hidden="true"></span>${et("白色主题")}
     </button>
     <button type="button" data-theme="dark" class="${theme === "dark" ? "is-active" : ""}" role="menuitemradio" aria-checked="${theme === "dark"}">
-      <span class="swatch swatch-dark" aria-hidden="true"></span>黑色主题
+      <span class="swatch swatch-dark" aria-hidden="true"></span>${et("黑色主题")}
     </button>
   </div>
   <script>

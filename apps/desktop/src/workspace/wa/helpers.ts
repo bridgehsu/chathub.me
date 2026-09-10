@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { resolveElectronApiBaseUrl } from "../../api/resolveApiBaseUrl";
 import type { FingerprintConfig, ProxyConfig } from "../../api/sessionEnvApi";
 import type { ArchiveTraceHint, ArchiveTraceStartResult, ArchiveTraceStatus } from "./types";
@@ -46,7 +47,7 @@ export const applyArchiveStartResult = (
     setArchiveHint({
       deferred: true,
       reason: reason || "waiting_whatsapp_session",
-      message: "已请求启动，等待 WhatsApp 会话就绪后会自动注入（请确认已登录且左侧聊天列表已出现）"
+      message: t("已请求启动，等待 WhatsApp 会话就绪后会自动注入（请确认已登录且左侧聊天列表已出现）")
     });
     return;
   }
@@ -54,7 +55,7 @@ export const applyArchiveStartResult = (
     setArchiveHint({ message: `启动失败：${err}` });
     return;
   }
-  if (!next?.enabled) setArchiveHint({ message: "归档尚未启动，将自动重试" });
+  if (!next?.enabled) setArchiveHint({ message: t("归档尚未启动，将自动重试") });
 };
 
 export const WEBRTC_LABEL: Record<string, string> = {
@@ -75,6 +76,7 @@ export const formatAppliedAt = (iso?: string): string => {
   }
 };
 
+/** 中文源文案；展示时再 t()，避免模块加载时冻住语言。 */
 export const STATE_LABEL: Record<string, string> = {
   disabled: "未启用",
   loading: "加载中",
@@ -167,13 +169,13 @@ export const snapshotBadgeTone = (state: string | null): "danger" | "success" | 
       : "info";
 
 export const hardwareExpectation = (setting: number | "system_default" | undefined, unit: string) =>
-  setting === "system_default" ? "系统默认值" : setting == null ? "—" : `手动选择 ${setting} ${unit}`;
+  setting === "system_default" ? t("系统默认值") : setting == null ? "—" : `手动选择 ${setting} ${unit}`;
 
 export const hardwareConsistency = (
   setting: number | "system_default" | undefined,
   actual: number | null | undefined
 ) => {
-  if (setting === "system_default") return "系统默认值（无需比对）";
-  if (setting == null) return "未配置";
-  return actual === setting ? "一致" : `不一致：期望 ${setting}，实际 ${actual ?? "—"}`;
+  if (setting === "system_default") return t("系统默认值（无需比对）");
+  if (setting == null) return t("未配置");
+  return actual === setting ? t("一致") : `不一致：期望 ${setting}，实际 ${actual ?? "—"}`;
 };

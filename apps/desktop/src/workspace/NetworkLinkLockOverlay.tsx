@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 
@@ -55,12 +56,12 @@ export function NetworkLinkLockOverlay({ onLockedChange }: Props) {
   if (!locked) return null;
 
   return (
-    <div className="hx-network-lock-overlay" role="alertdialog" aria-modal="true" aria-label="网络已断开">
+    <div className="hx-network-lock-overlay" role="alertdialog" aria-modal="true" aria-label={t("网络已断开")}>
       <div className="hx-network-lock-overlay__panel">
         <button
           type="button"
           className="hx-network-lock-overlay__close"
-          aria-label="返回登录界面"
+          aria-label={t("返回登录界面")}
           onClick={() => void leaveToLogin()}
           disabled={exiting}
         >
@@ -94,9 +95,9 @@ export function NetworkLinkLockOverlay({ onLockedChange }: Props) {
             </svg>
           </div>
           <div className="hx-network-lock-overlay__body">
-            <div className="hx-network-lock-overlay__title">网络已断开</div>
+            <div className="hx-network-lock-overlay__title">{t("网络已断开")}</div>
             <p className="hx-network-lock-overlay__desc">
-              检测到网线或 Wi-Fi 未连接。连接恢复后将自动解锁，无需管理员操作。
+              {t("检测到网线或 Wi-Fi 未连接。连接恢复后将自动解锁，无需管理员操作。")}
             </p>
             <div className="hx-network-lock-overlay__actions">
               <button
@@ -105,7 +106,7 @@ export function NetworkLinkLockOverlay({ onLockedChange }: Props) {
                 onClick={() => void leaveToLogin()}
                 disabled={exiting}
               >
-                {exiting ? "返回中…" : "退出登录"}
+                {exiting ? t("返回中…") : t("退出登录")}
               </button>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/t";
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AuthUser } from "../../../api/types";
 import { apiClient } from "../../../api/apiClient";
@@ -69,7 +70,7 @@ export function useWaOpenLifecycle(opts: {
       if (!visibleRef.current) return null;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken) {
-        if (!cancelled && !quiet) setArchiveHint({ message: "未登录或缺少 access token，无法启动归档" });
+        if (!cancelled && !quiet) setArchiveHint({ message: t("未登录或缺少 access token，无法启动归档") });
         return null;
       }
       await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
@@ -105,7 +106,7 @@ export function useWaOpenLifecycle(opts: {
 
       if (!res.opened) {
         setStatus({ state: "error", urlHost: "", title: "" });
-        setArchiveHint({ message: "WhatsApp 环境打开失败，归档无法启动" });
+        setArchiveHint({ message: t("WhatsApp 环境打开失败，归档无法启动") });
         return;
       }
 

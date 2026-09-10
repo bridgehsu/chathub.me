@@ -1,6 +1,7 @@
 import { hashStr } from "./wa-visible-redaction.js";
 import { detectNumericRisk, aggregateRecentRisk, stripRecentDlpTimeNoise, RECENT_WINDOW_SIZE, RECENT_DLP_THRESHOLD } from "./numeric-sequence-detector.js";
 import type { AggregateRisk } from "./numeric-sequence-detector.js";
+import { localizeInjectionSource } from "./ui-locale.js";
 
 /*
  * M3.10 — Recent Message DLP Lock（注入 WhatsApp 页面上下文）。
@@ -1401,7 +1402,7 @@ export function getRecentDlpDiagnostics(): Record<string, unknown> {
 
 /* ----------------------------- 注入构建器（主进程运行，串成自包含闭包） ----------------------------- */
 function buildRecentDlpDefs(): string {
-  return [
+  const raw = [
     "var hashStr=" + hashStr.toString() + ";",
     "var ENGLISH_NUMBER_WORDS=" + JSON.stringify(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "oh"]) + ";",
     "var RECENT_DLP_THRESHOLD=9;",
@@ -1486,6 +1487,7 @@ function buildRecentDlpDefs(): string {
     "var wa_visible_redaction_js_1={hashStr:hashStr};",
     "var numeric_sequence_detector_js_1={detectNumericRisk:detectNumericRisk,aggregateRecentRisk:aggregateRecentRisk,stripRecentDlpTimeNoise:stripRecentDlpTimeNoise,ENGLISH_NUMBER_WORDS:ENGLISH_NUMBER_WORDS,RECENT_DLP_THRESHOLD:RECENT_DLP_THRESHOLD,RECENT_WINDOW_SIZE:RECENT_WINDOW_SIZE};"
   ].join("\n");
+  return localizeInjectionSource(raw);
 }
 
 export function buildRecentDlpEnableInjection(opts?: RecentDlpInstallOpts): string {

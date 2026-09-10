@@ -1,6 +1,7 @@
 /*
  * 桌面端会话环境分组 / 环境 API（对接 /session-env/*）。
  */
+import { t } from "../i18n/t";
 import { apiClient } from "./apiClient.js";
 import type { ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
@@ -217,7 +218,7 @@ export async function resolveBackendPartitionRandomKey(
     const created = await createSessionEnvironment(
       {
         id: envId,
-        name: platform === "telegram" ? "环境 · TG" : "环境 · WA",
+        name: platform === "telegram" ? t("环境 · TG") : t("环境 · WA"),
         platform,
         partition_random_key: fromLocal
       },

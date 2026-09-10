@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useState } from "react";
 import { Alert, Button, Modal } from "@hx/ui";
 import type { ProtocolModalPhase } from "../wa/WaProtocolModal";
@@ -39,26 +40,26 @@ export const TgProtocolModal = ({
   return (
     <Modal
       open={open}
-      title="协议号"
+      title={t("协议号")}
       hideCloseButton
       onClose={phase === "uploading" ? () => undefined : onClose}
       footer={
         phase === "uploading" ? null : phase === "error" ? (
           <>
             <Button variant="primary" onClick={onRetry}>
-              重试同步
+              {t("重试同步")}
             </Button>
             <Button variant="secondary" onClick={onClose}>
-              关闭
+              {t("关闭")}
             </Button>
           </>
         ) : (
           <>
             <Button variant="primary" disabled={!protocolCode} onClick={() => void copy()}>
-              {copied ? "已复制" : "复制"}
+              {copied ? t("已复制") : t("复制")}
             </Button>
             <Button variant="secondary" onClick={onClose}>
-              关闭
+              {t("关闭")}
             </Button>
           </>
         )
@@ -66,29 +67,29 @@ export const TgProtocolModal = ({
     >
       {phase === "uploading" ? (
         <div className="hx-protocol-modal">
-          <Alert tone="info">正在同步云端快照…</Alert>
-          <p className="hx-protocol-modal__text">同步成功后可复制协议号，在其他设备用「协议号登录」恢复。</p>
+          <Alert tone="info">{t("正在同步云端快照…")}</Alert>
+          <p className="hx-protocol-modal__text">{t("同步成功后可复制协议号，在其他设备用「协议号登录」恢复。")}</p>
         </div>
       ) : null}
 
       {phase === "success" ? (
         <div className="hx-protocol-modal">
-          <Alert tone="success">云端已同步，可复制协议号给其他设备使用。</Alert>
+          <Alert tone="success">{t("云端已同步，可复制协议号给其他设备使用。")}</Alert>
           <div className="hx-protocol-modal__field">
-            <span className="hx-protocol-modal__label">本会话协议号</span>
-            <code className="hx-protocol-modal__code">{protocolCode || "暂无协议号"}</code>
+            <span className="hx-protocol-modal__label">{t("本会话协议号")}</span>
+            <code className="hx-protocol-modal__code">{protocolCode || t("暂无协议号")}</code>
           </div>
           <p className="hx-protocol-modal__text">
-            用法：新增会话 → 开启「协议号登录」→ 粘贴上述协议号。本地文件恢复请用新增会话里的「从环境包恢复」。
+            {t("用法：新增会话 → 开启「协议号登录」→ 粘贴上述协议号。本地文件恢复请用新增会话里的「从环境包恢复」。")}
           </p>
         </div>
       ) : null}
 
       {phase === "error" ? (
         <div className="hx-protocol-modal">
-          <Alert tone="danger">云端同步失败，协议号暂不可用于跨设备恢复。</Alert>
+          <Alert tone="danger">{t("云端同步失败，协议号暂不可用于跨设备恢复。")}</Alert>
           <div className="hx-protocol-modal__field">
-            <span className="hx-protocol-modal__label">失败原因</span>
+            <span className="hx-protocol-modal__label">{t("失败原因")}</span>
             <pre className="hx-protocol-modal__error">{error || "unknown_error"}</pre>
           </div>
         </div>

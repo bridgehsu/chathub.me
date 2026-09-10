@@ -1,3 +1,5 @@
+import { t } from "../i18n/t";
+import { useLocale } from "../i18n/I18nContext";
 import { Gallery } from "@hx/ui";
 import { LoginScreen } from "../screens/LoginScreen";
 import { ClientShell } from "../workspace/ClientShell";
@@ -9,8 +11,10 @@ const params = new URLSearchParams(window.location.search);
 const showGallery = params.has("gallery");
 
 export function App() {
+  // 订阅语言：locale 变化时重渲染整棵壳层，t() 取到新文案；不 remount 以保留主题与会话。
+  useLocale();
   if (showGallery) {
-    return <Gallery appName="HX Translator 客户端（Electron）" appTag="HX 客户端" />;
+    return <Gallery appName={t("HX Translator 客户端（Electron）")} appTag={t("HX 客户端")} />;
   }
   return (
     <UpdateProvider>
@@ -28,7 +32,7 @@ function AuthedApp() {
       <div className="hx-root hx-starfield hx-login">
         <div className="hx-login__card">
           <div className="hx-login__title">HX Translator</div>
-          <div className="hx-login__hint">正在恢复 HX 登录态…</div>
+          <div className="hx-login__hint">{t("正在恢复 HX 登录态…")}</div>
         </div>
       </div>
     );

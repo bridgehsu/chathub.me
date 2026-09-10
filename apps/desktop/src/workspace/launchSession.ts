@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import type { Group, SessionEnv } from "@hx/shared-types";
 import type { AuthUser } from "../api/types";
 import type {
@@ -17,7 +18,7 @@ const PROTOCOL_KEY = "hx_desktop_protocols";
 const PARTITION_KEY = "hx_desktop_partition_persist_keys";
 const NICK_MAX = 8;
 
-const FALLBACK_GROUPS: Group[] = [{ id: "g-default", name: "默认分组", isDefault: true }];
+const FALLBACK_GROUPS: Group[] = [{ id: "g-default", name: t("默认分组"), isDefault: true }];
 
 export type LaunchInput = {
   user: AuthUser;
@@ -68,7 +69,7 @@ const loadGroups = (user: AuthUser): Group[] => {
     if (!Array.isArray(parsed) || parsed.length === 0) return FALLBACK_GROUPS;
     return (parsed as unknown[]).map(parseGroup).filter((g): g is Group => g !== null);
   } catch {
-    return [{ id: "g-default", name: "默认分组", isDefault: true }];
+    return [{ id: "g-default", name: t("默认分组"), isDefault: true }];
   }
 };
 

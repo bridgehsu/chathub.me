@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import type { ArchiveTraceStatus } from "./wa/types";
 
 export const ARCHIVE_SYNC_TOAST_MS = 2200;
@@ -9,7 +10,7 @@ export function isArchiveTraceOperational(st: ArchiveTraceStatus | null | undefi
 
 /** 冷打开时用 toast 提示，避免手风琴 Alert 撑布局。 */
 export function showArchiveSyncToast(platform: "whatsapp" | "telegram"): void {
-  const message = "正在同步会话留痕…";
+  const message = t("正在同步会话留痕…");
   if (platform === "telegram") {
     void window.hx?.tg?.translation?.showToast?.({ message, tone: "info", ms: ARCHIVE_SYNC_TOAST_MS });
   } else {

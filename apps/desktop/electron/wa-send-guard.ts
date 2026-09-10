@@ -1,5 +1,6 @@
 import { redactText, buildRedactTextInjectionSource } from "./redaction.js";
 import { hashStr } from "./wa-visible-redaction.js";
+import { localizeInjectionSource } from "./ui-locale.js";
 
 /*
  * M3.9 — Outbound Sensitive Replacement Send Guard（注入 WhatsApp 页面上下文）。
@@ -3699,7 +3700,7 @@ export function getSendGuardDiagnostics(): Record<string, unknown> {
 
 /* ----------------------------- 注入构建器（在主进程运行，串成自包含闭包） ----------------------------- */
 function buildSendGuardDefs(): string {
-  return [
+  const raw = [
     buildRedactTextInjectionSource(),
     "var hashStr=" + hashStr.toString() + ";",
     "var SEND_GUARD_PLACEHOLDER=" + JSON.stringify(SEND_GUARD_PLACEHOLDER) + ";",
@@ -3832,6 +3833,7 @@ function buildSendGuardDefs(): string {
     "var redaction_js_1={redactText:redactText};",
     "var wa_visible_redaction_js_1={hashStr:hashStr};"
   ].join("\n");
+  return localizeInjectionSource(raw);
 }
 
 export function buildSendGuardPolicyUnlockInjection(): string {

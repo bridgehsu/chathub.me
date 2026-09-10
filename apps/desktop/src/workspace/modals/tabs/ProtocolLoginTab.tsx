@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/t";
 import { Textarea, Alert, Button, Switch } from "@hx/ui";
 import type { ProtocolConfig } from "../../../api/sessionEnvApi.js";
 
@@ -41,19 +42,19 @@ export function ProtocolLoginTab({
           }}
         >
           <Alert tone="info">
-            与 example 相同：选择本机导出的环境包（指纹 + Partition），新建会话并恢复登录态，无需扫码。
+            {t("与 example 相同：选择本机导出的环境包（指纹 + Partition），新建会话并恢复登录态，无需扫码。")}
           </Alert>
           <Button variant="primary" disabled={restoreBusy} onClick={onRestoreFromBundle}>
-            {restoreBusy ? "恢复中…" : "从环境包恢复"}
+            {restoreBusy ? t("恢复中…") : t("从环境包恢复")}
           </Button>
         </div>
       ) : null}
 
       <div className="hx-panel-row" style={{ marginBottom: "var(--hx-space-3)" }}>
-        <span>协议号登录</span>
+        <span>{t("协议号登录")}</span>
         <Switch
           checked={value.enabled === true}
-          label="协议号登录"
+          label={t("协议号登录")}
           onChange={(enabled) =>
             onChange({
               ...value,
@@ -68,15 +69,15 @@ export function ProtocolLoginTab({
       </div>
 
       {!value.enabled ? (
-        <Alert tone="info">协议号登录已关闭。直接启动将创建普通新会话（自动分配新协议号）。</Alert>
+        <Alert tone="info">{t("协议号登录已关闭。直接启动将创建普通新会话（自动分配新协议号）。")}</Alert>
       ) : (
         <>
-          <Alert tone="info">已开启协议号登录：请粘贴已有会话的 32 位协议号（即 partition_random_key），提交后从云端环境包恢复。</Alert>
+          <Alert tone="info">{t("已开启协议号登录：请粘贴已有会话的 32 位协议号（即 partition_random_key），提交后从云端环境包恢复。")}</Alert>
           <div className="hx-form-grid hx-form-grid--full" style={{ marginTop: "var(--hx-space-3)" }}>
             <Textarea
-              label="协议号"
+              label={t("协议号")}
               value={value.protocol_code || ""}
-              placeholder="粘贴 32 位协议号"
+              placeholder={t("粘贴 32 位协议号")}
               maxLength={32}
               rows={3}
               onChange={(e) => {

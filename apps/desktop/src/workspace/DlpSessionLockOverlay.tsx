@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 
@@ -15,11 +16,11 @@ type LockStatus = {
 
 function lockDetailFromStatus(st: LockStatus): string {
   const parts: string[] = [];
-  if (st.wa_recent_dlp_locked) parts.push("最近消息 DLP");
-  if (st.wa_policy_locked) parts.push("发送策略 DLP");
+  if (st.wa_recent_dlp_locked) parts.push(t("最近消息 DLP"));
+  if (st.wa_policy_locked) parts.push(t("发送策略 DLP"));
   if (st.tg_recent_dlp_locked) parts.push("Telegram DLP");
-  if (st.backend_locked && parts.length === 0) parts.push("后台会话锁定");
-  return parts.join(" · ") || "安全策略";
+  if (st.backend_locked && parts.length === 0) parts.push(t("后台会话锁定"));
+  return parts.join(" · ") || t("安全策略");
 }
 
 /** 一级 DLP 锁定：全屏遮挡（保留顶部「退出 HX」）。 */
@@ -80,12 +81,12 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
   if (!locked) return null;
 
   return (
-    <div className="hx-dlp-lock-overlay" role="alertdialog" aria-modal="true" aria-label="会话已锁定">
+    <div className="hx-dlp-lock-overlay" role="alertdialog" aria-modal="true" aria-label={t("会话已锁定")}>
       <div className="hx-dlp-lock-overlay__panel">
         <button
           type="button"
           className="hx-dlp-lock-overlay__close"
-          aria-label="返回登录界面"
+          aria-label={t("返回登录界面")}
           onClick={() => void leaveToLogin()}
           disabled={exiting}
         >
@@ -106,9 +107,9 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
             </svg>
           </div>
           <div className="hx-dlp-lock-overlay__body">
-            <div className="hx-dlp-lock-overlay__title">会话已锁定</div>
+            <div className="hx-dlp-lock-overlay__title">{t("会话已锁定")}</div>
             <p className="hx-dlp-lock-overlay__desc">
-              触发原因：检测到 {detail || "发送策略 DLP"}。请联系管理员在后台解锁锁定。
+              触发原因：检测到 {detail || t("发送策略 DLP")}。请联系管理员在后台解锁锁定。
             </p>
             <div className="hx-dlp-lock-overlay__actions">
               <button
@@ -117,7 +118,7 @@ export function DlpSessionLockOverlay({ onLockedChange }: Props) {
                 onClick={() => void leaveToLogin()}
                 disabled={exiting}
               >
-                {exiting ? "返回中…" : "知道了"}
+                {exiting ? t("返回中…") : t("知道了")}
               </button>
             </div>
           </div>

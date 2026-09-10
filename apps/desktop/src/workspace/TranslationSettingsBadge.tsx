@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useEffect, useState } from "react";
 import { displayLang } from "../api/translationLang";
 import { readGlobalLanguageSettings, readTranslationToggles } from "../api/translationSettings";
@@ -42,10 +43,10 @@ export function TranslationSettingsBadge() {
   return (
     <span
       className={`hx-translation-settings-badge${recvOn ? " is-on" : " is-off"}`}
-      title={`接收翻译：${recvOn ? "开" : "关"} · 接收语：${displayLang(targetLang)} · 发送语：${displayLang(sendTargetLang)}`}
+      title={`接收翻译：${recvOn ? t("开") : t("关")} · 接收语：${displayLang(targetLang)} · 发送语：${displayLang(sendTargetLang)}`}
     >
       <i className="hx-translation-settings-badge__dot" aria-hidden />
-      接收 {recvOn ? "开" : "关"} · {displayLang(targetLang)}
+      接收 {recvOn ? t("开") : t("关")} · {displayLang(targetLang)}
       <span className="hx-translation-settings-badge__sep">|</span>
       发送 {displayLang(sendTargetLang)}
     </span>

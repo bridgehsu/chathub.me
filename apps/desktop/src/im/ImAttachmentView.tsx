@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useEffect, useState } from "react";
 import { fetchMessageContent, type ImMessageRow } from "../api/imApi";
 
@@ -48,7 +49,7 @@ export function ImAttachmentView({
 
   if (!att || message.deleted) return null;
 
-  const name = att.file_name || "附件";
+  const name = att.file_name || t("附件");
   const meta = formatBytes(att.size_bytes);
 
   const download = () => {
@@ -62,8 +63,8 @@ export function ImAttachmentView({
   if (att.kind === "image") {
     return (
       <div className="hx-im__attach">
-        {loading && <span className="hx-im__attach-status">图片加载中…</span>}
-        {error && <span className="hx-im__attach-status">图片加载失败</span>}
+        {loading && <span className="hx-im__attach-status">{t("图片加载中…")}</span>}
+        {error && <span className="hx-im__attach-status">{t("图片加载失败")}</span>}
         {url && (
           <button type="button" className="hx-im__attach-media" onClick={() => onPreview("image", url, name)}>
             <img src={url} alt={name} />
@@ -73,7 +74,7 @@ export function ImAttachmentView({
           <span>{name}</span>
           {meta && <em>{meta}</em>}
           <button type="button" disabled={!url} onClick={download}>
-            下载
+            {t("下载")}
           </button>
         </div>
       </div>
@@ -83,13 +84,13 @@ export function ImAttachmentView({
   if (att.kind === "video") {
     return (
       <div className="hx-im__attach">
-        {loading && <span className="hx-im__attach-status">视频加载中…</span>}
-        {error && <span className="hx-im__attach-status">视频加载失败</span>}
+        {loading && <span className="hx-im__attach-status">{t("视频加载中…")}</span>}
+        {error && <span className="hx-im__attach-status">{t("视频加载失败")}</span>}
         {url && (
           <div className="hx-im__attach-video">
             <video src={url} controls preload="metadata" />
             <button type="button" className="hx-im__attach-expand" onClick={() => onPreview("video", url, name)}>
-              放大
+              {t("放大")}
             </button>
           </div>
         )}
@@ -97,7 +98,7 @@ export function ImAttachmentView({
           <span>{name}</span>
           {meta && <em>{meta}</em>}
           <button type="button" disabled={!url} onClick={download}>
-            下载
+            {t("下载")}
           </button>
         </div>
       </div>
@@ -126,13 +127,13 @@ export function ImAttachmentView({
 
   return (
     <div className="hx-im__attach hx-im__attach--file">
-      <div className="hx-im__attach-fileicon">文件</div>
+      <div className="hx-im__attach-fileicon">{t("文件")}</div>
       <div className="hx-im__attach-filemeta">
         <strong>{name}</strong>
-        <span>{error ? "加载失败" : meta || att.mime_type || "附件"}</span>
+        <span>{error ? t("加载失败") : meta || att.mime_type || t("附件")}</span>
       </div>
       <button type="button" className="hx-im__btn hx-im__btn--primary" disabled={loading} onClick={ensureAndDownload}>
-        {loading ? "准备中…" : "下载查看"}
+        {loading ? t("准备中…") : t("下载查看")}
       </button>
     </div>
   );

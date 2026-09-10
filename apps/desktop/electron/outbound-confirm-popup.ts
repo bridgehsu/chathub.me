@@ -17,6 +17,7 @@ import {
   type ConfirmChromePalette,
   type HxWebTheme
 } from "./web-theme.js";
+import { et, getUiLocale } from "./ui-locale.js";
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type ConfirmPlatform = "whatsapp" | "telegram";
@@ -123,7 +124,7 @@ function buildHtml(snap: OutboundConfirmOverlaySnap, palette: ConfirmChromePalet
   } = palette;
   const tgAttr = palette.tgTheme ? ` data-tg-theme="${palette.tgTheme}"` : "";
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="${theme}" data-platform="${palette.platform}"${tgAttr}><head><meta charset="UTF-8"/>
+<html lang="${getUiLocale() === "en" ? "en" : "zh-CN"}" data-theme="${theme}" data-platform="${palette.platform}"${tgAttr}><head><meta charset="UTF-8"/>
 <style>
   html,body{margin:0;width:100%;height:100%;background:${bg};overflow:hidden;
     font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
@@ -173,20 +174,20 @@ function buildHtml(snap: OutboundConfirmOverlaySnap, palette: ConfirmChromePalet
     cursor:pointer;padding:4px 20px;border-radius:8px;min-height:28px;}
   .btn-send:disabled{opacity:.45;cursor:not-allowed;}
 </style></head><body>
-<div class="panel" role="dialog" aria-label="翻译发送">
+<div class="panel" role="dialog" aria-label="${et("翻译发送")}">
   <div class="head">
-    <div class="brand"><img src="${icons.sparkle}" alt=""/><span class="title">翻译发送</span></div>
+    <div class="brand"><img src="${icons.sparkle}" alt=""/><span class="title">${et("翻译发送")}</span></div>
     <div class="pair"><span>${escapeHtml(send.lang_label || "—")}</span><img src="${icons.langArrow}" alt=""/><span>${escapeHtml(verify.lang_label || "—")}</span></div>
     ${banner || '<div class="head-spacer"></div>'}
-    <button type="button" class="btn-icon" data-act="dismiss" aria-label="关闭"><img src="${icons.close}" alt=""/></button>
+    <button type="button" class="btn-icon" data-act="dismiss" aria-label="${et("关闭")}"><img src="${icons.close}" alt=""/></button>
   </div>
   <div class="body">
     <div class="row">
       <div class="box">
         <div class="box-head">
-          <span class="box-label">发送内容</span>
+          <span class="box-label">${et("发送内容")}</span>
           <span class="lang-pill">${escapeHtml(send.lang_label || "—")}</span>
-          <button type="button" class="chip" data-act="to-verify" ${send.loading || send.sending ? "disabled" : ""}>翻译为回译</button>
+          <button type="button" class="chip" data-act="to-verify" ${send.loading || send.sending ? "disabled" : ""}>${et("翻译为回译")}</button>
         </div>
         <hr class="box-rule"/>
         <textarea id="ta-send"${send.loading || send.sending ? " disabled" : ""}>${escapeHtml(send.text || "")}</textarea>
@@ -195,9 +196,9 @@ function buildHtml(snap: OutboundConfirmOverlaySnap, palette: ConfirmChromePalet
       <div class="swap" aria-hidden="true"><img src="${icons.swap}" alt=""/></div>
       <div class="box">
         <div class="box-head">
-          <span class="box-label">回译参考</span>
+          <span class="box-label">${et("回译参考")}</span>
           <span class="lang-pill">${escapeHtml(verify.lang_label || "—")}</span>
-          <button type="button" class="chip" data-act="to-send" ${verify.loading ? "disabled" : ""}>翻译为发送语</button>
+          <button type="button" class="chip" data-act="to-send" ${verify.loading ? "disabled" : ""}>${et("翻译为发送语")}</button>
         </div>
         <hr class="box-rule"/>
         <textarea id="ta-verify"${verify.loading ? " disabled" : ""}>${escapeHtml(verify.text || "")}</textarea>
@@ -206,8 +207,8 @@ function buildHtml(snap: OutboundConfirmOverlaySnap, palette: ConfirmChromePalet
     </div>
   </div>
   <div class="foot">
-    <button type="button" class="btn-cancel" data-act="cancel">取消</button>
-    <button type="button" class="btn-send" data-act="send" ${sendDisabled ? "disabled" : ""}>${send.sending ? "发送中…" : "发送"}</button>
+    <button type="button" class="btn-cancel" data-act="cancel">${et("取消")}</button>
+    <button type="button" class="btn-send" data-act="send" ${sendDisabled ? "disabled" : ""}>${send.sending ? et("发送中…") : et("发送")}</button>
   </div>
 </div>
 <script>

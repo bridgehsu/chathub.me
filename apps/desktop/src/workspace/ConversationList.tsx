@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { Input, Badge, EmptyState } from "@hx/ui";
 import { conversationItems } from "@hx/mock-data";
 import type { SessionEnv } from "@hx/shared-types";
@@ -14,17 +15,17 @@ export function ConversationList({ envId, envLoginStatus, selectedConversationId
   return (
     <>
       <div className="hx-conv__search">
-        <Input placeholder="搜索会话（mock）" />
+        <Input placeholder={t("搜索会话（mock）")} />
       </div>
       <div className="hx-conv__note">
-        mock 会话列表 —— MVP 2 才替换为原生 WhatsApp Web 会话列表
+        {t("mock 会话列表 —— MVP 2 才替换为原生 WhatsApp Web 会话列表")}
       </div>
       {items.length === 0 ? (
         <div className="hx-state-fill">
           {envLoginStatus === "logged_out" ? (
-            <EmptyState title="环境未登录" description="请在该会话环境扫码登录后查看会话（MVP 2 接入，mock）" />
+            <EmptyState title={t("环境未登录")} description={t("请在该会话环境扫码登录后查看会话（MVP 2 接入，mock）")} />
           ) : (
-            <EmptyState title="暂无会话" description="该环境暂无会话记录（mock）" />
+            <EmptyState title={t("暂无会话")} description={t("该环境暂无会话记录（mock）")} />
           )}
         </div>
       ) : (

@@ -783,6 +783,8 @@ declare global {
       };
       ui?: {
         setTheme(theme: "light" | "dark"): Promise<{ ok?: boolean; theme?: string; error?: string }>;
+        setLocale(locale: "zh" | "en"): Promise<{ ok?: boolean; locale?: "zh" | "en"; error?: string }>;
+        getLocale(): Promise<{ locale: "zh" | "en" }>;
         openThemePopup(input: {
           x: number;
           y: number;

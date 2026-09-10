@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 /** 译发可选目标语（与后端 users/allowed-send-languages 对齐）。 */
 export const SEND_LANG_OPTIONS = [
   { value: "en", label: "英语" },
@@ -50,7 +51,7 @@ const CYRILLIC_RE = /[\u0400-\u04ff]/;
 
 function allowedLabels(allowed: readonly SendLangCode[]): string {
   const map = new Map(SEND_LANG_OPTIONS.map((o) => [o.value, o.label] as const));
-  return allowed.map((code) => map.get(code) || code).join("、");
+  return allowed.map((code) => t(map.get(code) || code)).join(t("、"));
 }
 
 /**
@@ -70,17 +71,20 @@ export function assertSendTextMatchesAllowedLanguages(
   // en / ms / id 均以拉丁字母为主，不因拉丁文拦截
 
   const hits: string[] = [];
-  if (CJK_RE.test(sample) && !allowCjk) hits.push("中文");
-  if (KANA_RE.test(sample) && !allowKana) hits.push("日文");
-  if (HANGUL_RE.test(sample)) hits.push("韩文");
-  if (ARABIC_RE.test(sample)) hits.push("阿拉伯文");
-  if (CYRILLIC_RE.test(sample)) hits.push("西里尔文");
+  if (CJK_RE.test(sample) && !allowCjk) hits.push(t("中文"));
+  if (KANA_RE.test(sample) && !allowKana) hits.push(t("日文"));
+  if (HANGUL_RE.test(sample)) hits.push(t("韩文"));
+  if (ARABIC_RE.test(sample)) hits.push(t("阿拉伯文"));
+  if (CYRILLIC_RE.test(sample)) hits.push(t("西里尔文"));
 
   if (hits.length === 0) return { ok: true };
 
   const unique = [...new Set(hits)];
   return {
     ok: false,
-    message: `检测到非允许语言字符（${unique.join("、")}），当前账号仅允许发送：${allowedLabels(allowed)}。请改为对应语言后再发送。`
+    message: t("检测到非允许语言字符（{hits}），当前账号仅允许发送：{allowed}。请改为对应语言后再发送。", {
+      hits: unique.join(t("、")),
+      allowed: allowedLabels(allowed)
+    })
   };
 }

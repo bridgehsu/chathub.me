@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Card, Input, Modal, Select, Textarea } from "@hx/ui";
 import type { CustomerProfileRecord } from "@hx/shared-types";
@@ -24,10 +25,10 @@ type ActiveConversation = {
 };
 
 const AI_STATUS_LABEL: Record<string, string> = {
-  none: "未初始化",
-  pending: "AI 初始化中",
-  done: "AI 已初始化",
-  manual: "人工维护"
+  none: t("未初始化"),
+  pending: t("AI 初始化中"),
+  done: t("AI 已初始化"),
+  manual: t("人工维护")
 };
 
 function tagsToString(tags: string[]): string {
@@ -77,27 +78,27 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
 function ProfileDetailView({ profile }: { profile: CustomerProfileRecord }) {
   return (
     <div className="hx-stack" style={{ gap: "var(--hx-space-2)" }}>
-      <DetailRow label="平台">
+      <DetailRow label={t("平台")}>
         <Badge tone="neutral">{profile.platform}</Badge>
       </DetailRow>
-      <DetailRow label="环境">{profile.env_id}</DetailRow>
-      <DetailRow label="联系人">{profile.peer_name || "—"}</DetailRow>
-      <DetailRow label="会话 ID">{profile.conversation_id_masked || profile.conversation_id || "—"}</DetailRow>
-      <DetailRow label="画像状态">
+      <DetailRow label={t("环境")}>{profile.env_id}</DetailRow>
+      <DetailRow label={t("联系人")}>{profile.peer_name || "—"}</DetailRow>
+      <DetailRow label={t("会话 ID")}>{profile.conversation_id_masked || profile.conversation_id || "—"}</DetailRow>
+      <DetailRow label={t("画像状态")}>
         <Badge tone="info">{AI_STATUS_LABEL[profile.ai_init_status] || profile.ai_init_status}</Badge>
       </DetailRow>
-      <DetailRow label="姓名">{profile.name || "—"}</DetailRow>
-      <DetailRow label="地区">{profile.region || "—"}</DetailRow>
-      <DetailRow label="语言">{profile.language || "—"}</DetailRow>
-      <DetailRow label="手机号">{profile.phone_masked || "—"}</DetailRow>
-      <DetailRow label="邮箱">{profile.email_masked || "—"}</DetailRow>
-      <DetailRow label="摘要">{profile.summary || "—"}</DetailRow>
-      <DetailRow label="标签">{profile.tags?.length ? profile.tags.join(" · ") : "—"}</DetailRow>
-      <DetailRow label="历史充值">{profile.recharge_history_placeholder || "—"}</DetailRow>
-      <DetailRow label="来源渠道">{profile.source || "—"}</DetailRow>
-      <DetailRow label="风险提示">{profile.risk || "—"}</DetailRow>
-      <DetailRow label="AI 总结">{profile.ai_summary || "—"}</DetailRow>
-      <DetailRow label="跟进记录">
+      <DetailRow label={t("姓名")}>{profile.name || "—"}</DetailRow>
+      <DetailRow label={t("地区")}>{profile.region || "—"}</DetailRow>
+      <DetailRow label={t("语言")}>{profile.language || "—"}</DetailRow>
+      <DetailRow label={t("手机号")}>{profile.phone_masked || "—"}</DetailRow>
+      <DetailRow label={t("邮箱")}>{profile.email_masked || "—"}</DetailRow>
+      <DetailRow label={t("摘要")}>{profile.summary || "—"}</DetailRow>
+      <DetailRow label={t("标签")}>{profile.tags?.length ? profile.tags.join(" · ") : "—"}</DetailRow>
+      <DetailRow label={t("历史充值")}>{profile.recharge_history_placeholder || "—"}</DetailRow>
+      <DetailRow label={t("来源渠道")}>{profile.source || "—"}</DetailRow>
+      <DetailRow label={t("风险提示")}>{profile.risk || "—"}</DetailRow>
+      <DetailRow label={t("AI 总结")}>{profile.ai_summary || "—"}</DetailRow>
+      <DetailRow label={t("跟进记录")}>
         {profile.follow_ups?.length ? (
           <ul style={{ margin: 0, paddingLeft: "var(--hx-space-4)" }}>
             {profile.follow_ups.map((item, i) => (
@@ -108,9 +109,9 @@ function ProfileDetailView({ profile }: { profile: CustomerProfileRecord }) {
           "—"
         )}
       </DetailRow>
-      <DetailRow label="客服备注">{profile.agent_note || "—"}</DetailRow>
-      <DetailRow label="最后编辑">{profile.updated_by_username || profile.updated_by_user_id || "—"}</DetailRow>
-      <DetailRow label="更新时间">
+      <DetailRow label={t("客服备注")}>{profile.agent_note || "—"}</DetailRow>
+      <DetailRow label={t("最后编辑")}>{profile.updated_by_username || profile.updated_by_user_id || "—"}</DetailRow>
+      <DetailRow label={t("更新时间")}>
         {profile.updated_at ? new Date(profile.updated_at).toLocaleString() : "—"}
       </DetailRow>
     </div>
@@ -154,11 +155,19 @@ export function ProfilePanel({
   const contextReady = Boolean(accountEnvId && effectiveConversationId && !isGroup);
 
   const regionOptions = useMemo(
-    () => withCurrentOption(PROFILE_REGION_OPTIONS, form?.region || ""),
+    () =>
+      withCurrentOption(PROFILE_REGION_OPTIONS, form?.region || "").map((o) => ({
+        ...o,
+        label: t(o.label)
+      })),
     [form?.region]
   );
   const languageOptions = useMemo(
-    () => withCurrentOption(PROFILE_LANGUAGE_OPTIONS, form?.language || ""),
+    () =>
+      withCurrentOption(PROFILE_LANGUAGE_OPTIONS, form?.language || "").map((o) => ({
+        ...o,
+        label: t(o.label)
+      })),
     [form?.language]
   );
 
@@ -189,7 +198,7 @@ export function ProfilePanel({
       setTagsInput(tagsToString(profile.tags));
       setFollowUpsInput(followUpsToString(profile.follow_ups));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "加载客户画像失败");
+      setError(e instanceof ApiError ? e.message : t("加载客户画像失败"));
       setForm(
         emptyCustomerProfile({
           env_id: accountEnvId,
@@ -254,7 +263,7 @@ export function ProfilePanel({
       setListRows(res.rows || []);
     } catch (e) {
       setListRows([]);
-      setListError(e instanceof ApiError ? e.message : "加载已建档画像失败");
+      setListError(e instanceof ApiError ? e.message : t("加载已建档画像失败"));
     } finally {
       setListLoading(false);
     }
@@ -291,9 +300,9 @@ export function ProfilePanel({
       setForm(saved);
       setTagsInput(tagsToString(saved.tags));
       setFollowUpsInput(followUpsToString(saved.follow_ups));
-      setSaveOk("已保存");
+      setSaveOk(t("已保存"));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "保存失败");
+      setError(e instanceof ApiError ? e.message : t("保存失败"));
     } finally {
       setSaving(false);
     }
@@ -312,9 +321,9 @@ export function ProfilePanel({
       });
     } catch (e) {
       if (e instanceof ApiError && (e.reasonCode === "ai_not_enabled" || e.status === 501)) {
-        setError("AI 初始化尚未接入，当前请手动维护画像。");
+        setError(t("AI 初始化尚未接入，当前请手动维护画像。"));
       } else {
-        setError(e instanceof ApiError ? e.message : "AI 初始化请求失败");
+        setError(e instanceof ApiError ? e.message : t("AI 初始化请求失败"));
       }
     } finally {
       setAiBusy(false);
@@ -329,23 +338,23 @@ export function ProfilePanel({
   const filedModal = (
     <Modal
       open={listOpen}
-      title={detailProfile ? "画像详情" : "已建档画像"}
+      title={detailProfile ? t("画像详情") : t("已建档画像")}
       onClose={closeFiledModal}
       style={{ width: "min(560px, 92vw)", maxHeight: "80vh" }}
       footer={
         detailProfile ? (
           <div className="hx-row" style={{ gap: "var(--hx-space-2)", justifyContent: "flex-end" }}>
             <Button variant="ghost" onClick={() => setDetailProfile(null)}>
-              返回列表
+              {t("返回列表")}
             </Button>
             <Button variant="secondary" onClick={closeFiledModal}>
-              关闭
+              {t("关闭")}
             </Button>
           </div>
         ) : (
           <div className="hx-row" style={{ justifyContent: "flex-end" }}>
             <Button variant="secondary" onClick={closeFiledModal}>
-              关闭
+              {t("关闭")}
             </Button>
           </div>
         )
@@ -357,10 +366,10 @@ export function ProfilePanel({
         </div>
       ) : (
         <div className="hx-stack">
-          {listLoading && <Alert tone="info">加载中…</Alert>}
+          {listLoading && <Alert tone="info">{t("加载中…")}</Alert>}
           {listError && <Alert tone="danger">{listError}</Alert>}
           {!listLoading && !listError && listRows.length === 0 && (
-            <Alert tone="info">当前环境暂无已建档画像。</Alert>
+            <Alert tone="info">{t("当前环境暂无已建档画像。")}</Alert>
           )}
           {!listLoading &&
             listRows.map((row) => (
@@ -383,13 +392,13 @@ export function ProfilePanel({
               >
                 <div className="hx-stack" style={{ gap: 4, width: "100%" }}>
                   <div className="hx-row" style={{ justifyContent: "space-between", gap: 8 }}>
-                    <strong>{row.name || row.peer_name || "未命名客户"}</strong>
+                    <strong>{row.name || row.peer_name || t("未命名客户")}</strong>
                     <Badge tone="info">{AI_STATUS_LABEL[row.ai_init_status] || row.ai_init_status}</Badge>
                   </div>
                   <div className="hx-row" style={{ gap: 8, flexWrap: "wrap", color: "var(--hx-text-secondary)", fontSize: "var(--hx-fs-12)" }}>
                     <Badge tone="neutral">{row.platform}</Badge>
-                    <span>{row.region || "未填地区"}</span>
-                    <span>{row.language || "未填语言"}</span>
+                    <span>{row.region || t("未填地区")}</span>
+                    <span>{row.language || t("未填语言")}</span>
                     <span>{row.updated_at ? new Date(row.updated_at).toLocaleString() : ""}</span>
                   </div>
                 </div>
@@ -401,14 +410,14 @@ export function ProfilePanel({
   );
 
   if (!accountEnvId) {
-    return <Alert tone="info">请先选择会话环境。</Alert>;
+    return <Alert tone="info">{t("请先选择会话环境。")}</Alert>;
   }
 
   if (waMode && !effectiveConversationId) {
     return (
       <div className="hx-stack">
         <Button variant="secondary" onClick={() => void openFiledList()}>
-          查看已建档画像
+          {t("查看已建档画像")}
         </Button>
         <Alert tone="info">
           请在 {platform === "telegram" ? "Telegram" : "WhatsApp"} 中打开一个聊天后再编辑客户画像。
@@ -421,9 +430,9 @@ export function ProfilePanel({
     return (
       <div className="hx-stack">
         <Button variant="secondary" onClick={() => void openFiledList()}>
-          查看已建档画像
+          {t("查看已建档画像")}
         </Button>
-        <Alert tone="info">请先选择会话。</Alert>
+        <Alert tone="info">{t("请先选择会话。")}</Alert>
         {filedModal}
       </div>
     );
@@ -432,10 +441,10 @@ export function ProfilePanel({
     return (
       <div className="hx-stack">
         <Button variant="secondary" onClick={() => void openFiledList()}>
-          查看已建档画像
+          {t("查看已建档画像")}
         </Button>
         <Alert tone="info">
-          当前是群组聊天，不支持客户画像。请切换到与个人的私聊后再查看或编辑画像。
+          {t("当前是群组聊天，不支持客户画像。请切换到与个人的私聊后再查看或编辑画像。")}
         </Alert>
         {filedModal}
       </div>
@@ -446,84 +455,84 @@ export function ProfilePanel({
     <div className="hx-stack">
       <div className="hx-row" style={{ justifyContent: "flex-end" }}>
         <Button variant="secondary" onClick={() => void openFiledList()}>
-          查看已建档画像
+          {t("查看已建档画像")}
         </Button>
       </div>
 
-      <Card title="会话上下文">
+      <Card title={t("会话上下文")}>
         <div className="hx-stack" style={{ gap: "var(--hx-space-1)" }}>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">平台</span>
+            <span className="hx-panel-label">{t("平台")}</span>
             <Badge tone="neutral">{platform}</Badge>
           </div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">会话类型</span>
-            <Badge tone="neutral">私聊</Badge>
+            <span className="hx-panel-label">{t("会话类型")}</span>
+            <Badge tone="neutral">{t("私聊")}</Badge>
           </div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">环境</span>
+            <span className="hx-panel-label">{t("环境")}</span>
             <span>{accountEnvId}</span>
           </div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">会话 ID</span>
+            <span className="hx-panel-label">{t("会话 ID")}</span>
             <span style={{ wordBreak: "break-all" }}>{effectiveConversationId}</span>
           </div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">联系人</span>
+            <span className="hx-panel-label">{t("联系人")}</span>
             <span>{effectivePeerName || "—"}</span>
           </div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">画像状态</span>
-            <Badge tone={exists ? "success" : "neutral"}>{exists ? "已建档" : "未建档"}</Badge>
+            <span className="hx-panel-label">{t("画像状态")}</span>
+            <Badge tone={exists ? "success" : "neutral"}>{exists ? t("已建档") : t("未建档")}</Badge>
             <Badge tone="info">{statusLabel}</Badge>
           </div>
         </div>
       </Card>
 
       {error && <Alert tone="danger">{error}</Alert>}
-      {loading && <Alert tone="info">加载中…</Alert>}
+      {loading && <Alert tone="info">{t("加载中…")}</Alert>}
 
       {form && (
         <>
-          <Card title="客户基础信息">
+          <Card title={t("客户基础信息")}>
             <div className="hx-stack">
-              <Input label="姓名" value={form.name} onChange={(e) => patchField("name", e.target.value)} />
+              <Input label={t("姓名")} value={form.name} onChange={(e) => patchField("name", e.target.value)} />
               <Select
-                label="地区"
+                label={t("地区")}
                 searchable
-                searchPlaceholder="搜索地区…"
+                searchPlaceholder={t("搜索地区…")}
                 value={form.region}
                 options={regionOptions}
                 onChange={(e) => patchField("region", e.target.value)}
               />
               <Select
-                label="语言"
+                label={t("语言")}
                 searchable
-                searchPlaceholder="搜索语言…"
+                searchPlaceholder={t("搜索语言…")}
                 value={form.language}
                 options={languageOptions}
                 onChange={(e) => patchField("language", e.target.value)}
               />
               <Input
-                label="手机号（脱敏展示）"
+                label={t("手机号（脱敏展示）")}
                 value={form.phone_masked}
                 onChange={(e) => patchField("phone_masked", e.target.value)}
               />
               <Input
-                label="邮箱（脱敏展示）"
+                label={t("邮箱（脱敏展示）")}
                 value={form.email_masked}
                 onChange={(e) => patchField("email_masked", e.target.value)}
               />
             </div>
           </Card>
 
-          <Card title="最近聊天摘要">
+          <Card title={t("最近聊天摘要")}>
             <Textarea value={form.summary} onChange={(e) => patchField("summary", e.target.value)} rows={4} />
           </Card>
 
-          <Card title="标签">
+          <Card title={t("标签")}>
             <Input
-              label="标签（逗号分隔）"
+              label={t("标签（逗号分隔）")}
               value={tagsInput}
               onChange={(e) => {
                 setTagsInput(e.target.value);
@@ -532,33 +541,33 @@ export function ProfilePanel({
             />
           </Card>
 
-          <Card title="历史充值">
+          <Card title={t("历史充值")}>
             <Input
               value={form.recharge_history_placeholder}
               onChange={(e) => patchField("recharge_history_placeholder", e.target.value)}
             />
           </Card>
 
-          <Card title="来源渠道">
+          <Card title={t("来源渠道")}>
             <Input value={form.source} onChange={(e) => patchField("source", e.target.value)} />
           </Card>
 
-          <Card title="风险提示">
+          <Card title={t("风险提示")}>
             <Textarea value={form.risk} onChange={(e) => patchField("risk", e.target.value)} rows={3} />
           </Card>
 
-          <Card title="AI 总结">
+          <Card title={t("AI 总结")}>
             <Textarea
               value={form.ai_summary}
               onChange={(e) => patchField("ai_summary", e.target.value)}
               rows={4}
-              placeholder="AI 接入后可自动填充，当前可手动填写"
+              placeholder={t("AI 接入后可自动填充，当前可手动填写")}
             />
           </Card>
 
-          <Card title="跟进记录">
+          <Card title={t("跟进记录")}>
             <Textarea
-              label="每行一条"
+              label={t("每行一条")}
               value={followUpsInput}
               onChange={(e) => {
                 setFollowUpsInput(e.target.value);
@@ -568,26 +577,26 @@ export function ProfilePanel({
             />
           </Card>
 
-          <Card title="客服备注">
+          <Card title={t("客服备注")}>
             <Textarea value={form.agent_note} onChange={(e) => patchField("agent_note", e.target.value)} rows={4} />
           </Card>
 
           <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button variant="primary" disabled={saving || loading} onClick={() => void onSave()}>
-              {saving ? "保存中…" : "保存画像"}
+              {saving ? t("保存中…") : t("保存画像")}
             </Button>
             <Button variant="secondary" disabled={aiBusy || loading} onClick={() => void onAiInit()}>
-              {aiBusy ? "请求中…" : "AI 初始化（预留）"}
+              {aiBusy ? t("请求中…") : t("AI 初始化（预留）")}
             </Button>
             <Button variant="ghost" disabled={loading} onClick={() => void loadProfile()}>
-              刷新
+              {t("刷新")}
             </Button>
           </div>
 
           {saveOk && <Alert tone="success">{saveOk}</Alert>}
 
           <Alert tone="info">
-            当前为手动维护版本。AI 接入后将支持：1）AI 初始化基础信息；2）人工校准后保存。
+            {t("当前为手动维护版本。AI 接入后将支持：1）AI 初始化基础信息；2）人工校准后保存。")}
           </Alert>
         </>
       )}

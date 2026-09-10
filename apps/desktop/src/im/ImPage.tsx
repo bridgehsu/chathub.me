@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Modal } from "@hx/ui";
 import type { AuthUser } from "../api/types";
@@ -43,9 +44,9 @@ const RECALL_WINDOW_MS = 5 * 60 * 1000;
 const GROUP_TITLE_MAX = 20;
 
 function roleLabel(role: string): string {
-  if (role === "owner") return "群主";
-  if (role === "admin") return "管理员";
-  return "成员";
+  if (role === "owner") return t("群主");
+  if (role === "admin") return t("管理员");
+  return t("成员");
 }
 
 function canRecallOwn(m: ImMessageRow, now = Date.now()): boolean {
@@ -130,7 +131,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
   const nameOf = useCallback(
     (uid: string): string => {
-      if (uid === user.user_id) return "我";
+      if (uid === user.user_id) return t("我");
       const fromDir = directory.find((x) => x.user_id === uid)?.username;
       if (fromDir) return fromDir;
       const fromMem = detail?.members.find((m) => m.user_id === uid)?.username;
@@ -182,7 +183,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         setDirectory(dir);
         setPresence(Object.fromEntries(dir.map((d) => [d.user_id, d.online])));
       } catch {
-        flash("加载会话失败，请稍后重试");
+        flash(t("加载会话失败，请稍后重试"));
       }
     })();
 
@@ -235,7 +236,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
               setDetail(null);
               setMessages([]);
               setPanel(null);
-              flash("你已离开该会话");
+              flash(t("你已离开该会话"));
             } else {
               void reloadDetail(String(d.id));
             }
@@ -295,7 +296,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         if (seq !== loadSeq.current) return;
         setMessages([]);
         setDetail(null);
-        flash("加载消息失败");
+        flash(t("加载消息失败"));
       }
     })();
   }, [selId, searchQ, flash, markLatestRead]);
@@ -339,7 +340,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       void reloadConvs();
     } catch {
       setComposer(text);
-      flash("发送失败");
+      flash(t("发送失败"));
     }
   };
 
@@ -354,9 +355,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       setComposer("");
       addMessage(row);
       void reloadConvs();
-      flash(`${uploaded.kind === "image" ? "图片" : uploaded.kind === "video" ? "视频" : "文件"}已发送`);
+      flash(`${uploaded.kind === "image" ? t("图片") : uploaded.kind === "video" ? t("视频") : t("文件")}已发送`);
     } catch {
-      flash("附件发送失败（请检查大小：图片≤10MB / 视频≤200MB / 文件≤50MB）");
+      flash(t("附件发送失败（请检查大小：图片≤10MB / 视频≤200MB / 文件≤50MB）"));
     } finally {
       setUploading(false);
     }
@@ -387,7 +388,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       setTab("chats");
       selectConv(r.id);
     } catch {
-      flash("发起私聊失败");
+      flash(t("发起私聊失败"));
     } finally {
       setBusy(false);
     }
@@ -409,7 +410,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const submitNewGroup = async () => {
     const title = groupTitle.trim();
     if (!title) {
-      flash("请先填写群名称");
+      flash(t("请先填写群名称"));
       groupTitleRef.current?.focus();
       return;
     }
@@ -426,7 +427,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       setGroupTitle("");
       selectConv(r.id);
     } catch {
-      flash("建群失败");
+      flash(t("建群失败"));
     } finally {
       setBusy(false);
     }
@@ -437,12 +438,12 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setBusy(true);
     try {
       const r = await addMembers(selId, pickIds);
-      flash(r.added > 0 ? `已添加 ${r.added} 人` : "没有新成员被添加");
+      flash(r.added > 0 ? `已添加 ${r.added} 人` : t("没有新成员被添加"));
       setPickIds([]);
       setPanel("members");
       await Promise.all([reloadConvs(), reloadDetail(selId)]);
     } catch {
-      flash("添加成员失败（需群主/管理员）");
+      flash(t("添加成员失败（需群主/管理员）"));
     } finally {
       setBusy(false);
     }
@@ -458,7 +459,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     if (!selId || !canManage || selConv?.type !== "group") return;
     const next = renameDraft.trim();
     if (!next) {
-      flash("群名称不能为空");
+      flash(t("群名称不能为空"));
       return;
     }
     if (next.length > GROUP_TITLE_MAX) {
@@ -475,10 +476,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
       setConvs((prev) => prev.map((c) => (c.id === selId ? { ...c, title: res.title } : c)));
       setDetail((d) => (d && d.id === selId ? { ...d, title: res.title } : d));
       setRenaming(false);
-      flash("群名称已更新");
+      flash(t("群名称已更新"));
       void reloadConvs();
     } catch {
-      flash("改名失败（需群主/管理员）");
+      flash(t("改名失败（需群主/管理员）"));
     } finally {
       setBusy(false);
     }
@@ -487,9 +488,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const doLeave = async () => {
     if (!selId || selConv?.type !== "group" || isOwner) return;
     openConfirm({
-      title: "退出群聊",
-      body: "确定退出该群？",
-      confirmLabel: "退出",
+      title: t("退出群聊"),
+      body: t("确定退出该群？"),
+      confirmLabel: t("退出"),
       onConfirm: async () => {
         setBusy(true);
         try {
@@ -502,7 +503,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           await reloadConvs();
           recoverInputs();
         } catch {
-          flash("退群失败");
+          flash(t("退群失败"));
         } finally {
           setBusy(false);
         }
@@ -516,9 +517,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     try {
       await setMemberRole(selId, uid, role);
       await reloadDetail(selId);
-      flash(role === "admin" ? "已设为管理员" : "已取消管理员");
+      flash(role === "admin" ? t("已设为管理员") : t("已取消管理员"));
     } catch {
-      flash("操作失败（仅群主可设置管理员）");
+      flash(t("操作失败（仅群主可设置管理员）"));
     } finally {
       setBusy(false);
     }
@@ -527,18 +528,18 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const doTransfer = async (uid: string) => {
     if (!selId || !isOwner) return;
     openConfirm({
-      title: "转让群主",
+      title: t("转让群主"),
       body: `将群主转让给「${nameOf(uid)}」？转让后你将变为管理员。`,
-      confirmLabel: "确认转让",
+      confirmLabel: t("确认转让"),
       onConfirm: async () => {
         setBusy(true);
         try {
           await transferOwnership(selId, uid);
           await Promise.all([reloadConvs(), reloadDetail(selId)]);
-          flash("群主已转让");
+          flash(t("群主已转让"));
           recoverInputs();
         } catch {
-          flash("转让失败（只能转让给管理员）");
+          flash(t("转让失败（只能转让给管理员）"));
         } finally {
           setBusy(false);
         }
@@ -550,9 +551,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     if (!selId || !isOwner) return;
     const dissolvingId = selId;
     openConfirm({
-      title: "解散群聊",
-      body: "解散后无法继续发消息，确定解散该群？",
-      confirmLabel: "确认解散",
+      title: t("解散群聊"),
+      body: t("解散后无法继续发消息，确定解散该群？"),
+      confirmLabel: t("确认解散"),
       onConfirm: async () => {
         setBusy(true);
         try {
@@ -568,10 +569,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
             prev.map((c) => (c.id === dissolvingId ? { ...c, status: "dissolved" as const } : c))
           );
           await reloadConvs();
-          flash("群已解散，请选择其他会话继续聊天");
+          flash(t("群已解散，请选择其他会话继续聊天"));
           recoverInputs();
         } catch {
-          flash("解散失败（仅群主）");
+          flash(t("解散失败（仅群主）"));
         } finally {
           setBusy(false);
         }
@@ -583,9 +584,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     const targetRole = detail?.members.find((m) => m.user_id === uid)?.role ?? "member";
     if (!selId || !canRemoveMember(targetRole) || uid === user.user_id) return;
     openConfirm({
-      title: "移出成员",
+      title: t("移出成员"),
       body: `将「${nameOf(uid)}」移出群聊？`,
-      confirmLabel: "移出",
+      confirmLabel: t("移出"),
       onConfirm: async () => {
         setBusy(true);
         try {
@@ -593,7 +594,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
           await Promise.all([reloadConvs(), reloadDetail(selId)]);
           recoverInputs();
         } catch {
-          flash("移除失败");
+          flash(t("移除失败"));
         } finally {
           setBusy(false);
         }
@@ -605,20 +606,20 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   const doRecallOwn = async (m: ImMessageRow) => {
     if (m.deleted || m.sender_id !== user.user_id) return;
     if (!canRecallOwn(m)) {
-      flash("已超过 5 分钟，无法撤回");
+      flash(t("已超过 5 分钟，无法撤回"));
       return;
     }
     const text = m.body ?? "";
     const row = await deleteMessage(m.id).catch(() => null);
     if (!row) {
-      flash("撤回失败（可能已超时）");
+      flash(t("撤回失败（可能已超时）"));
       return;
     }
     addMessage(row);
     setComposer(row.recalled_body ?? text);
     stickBottom.current = true;
     void reloadConvs();
-    flash("已撤回，内容已填回输入框，可修改后重发");
+    flash(t("已撤回，内容已填回输入框，可修改后重发"));
   };
 
   const doDeleteOthers = async (m: ImMessageRow) => {
@@ -627,7 +628,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     if (row) {
       addMessage(row);
       void reloadConvs();
-    } else flash("删除失败");
+    } else flash(t("删除失败"));
   };
 
   const loadOlder = async () => {
@@ -653,7 +654,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         if (el) el.scrollTop = el.scrollHeight - prevHeight;
       });
     } catch {
-      flash("加载更早消息失败");
+      flash(t("加载更早消息失败"));
     } finally {
       setLoadingOlder(false);
     }
@@ -678,7 +679,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
     setShowSearch(false);
   };
 
-  const convTitle = (c: ImConversationRow) => c.title ?? (c.peer ? c.peer.username : "（会话）");
+  const convTitle = (c: ImConversationRow) => c.title ?? (c.peer ? c.peer.username : t("（会话）"));
   const convOnline = (c: ImConversationRow) => (c.peer ? !!presence[c.peer.user_id] : false);
 
   const peopleForPanel = directory.filter((d) => d.user_id !== user.user_id);
@@ -687,11 +688,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
   return (
     <div className="hx-im">
       <header className="hx-im__bar">
-        <button type="button" className="hx-im__back" onClick={onClose} title="返回工作台">
-          ← 返回
+        <button type="button" className="hx-im__back" onClick={onClose} title={t("返回工作台")}>
+          {t("← 返回")}
         </button>
-        <span className="hx-im__title">内部聊天</span>
-        <span className={`hx-im__conn ${connected ? "is-on" : "is-off"}`}>{connected ? "已连接" : "连接中…"}</span>
+        <span className="hx-im__title">{t("内部聊天")}</span>
+        <span className={`hx-im__conn ${connected ? "is-on" : "is-off"}`}>{connected ? t("已连接") : t("连接中…")}</span>
         {notice && <span className="hx-im__notice">{notice}</span>}
         <span className="hx-im__me">我：{user.username}</span>
       </header>
@@ -700,17 +701,17 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
         <aside className={`hx-im__side ${picking ? "is-picking" : ""}`}>
           {picking ? (
             <div className="hx-im__pickhead">
-              <strong>{panel === "newGroup" ? "新建群聊" : "添加成员"}</strong>
+              <strong>{panel === "newGroup" ? t("新建群聊") : t("添加成员")}</strong>
               <span>
                 {panel === "newGroup"
-                  ? "填写群名并勾选同事"
+                  ? t("填写群名并勾选同事")
                   : `加入「${selConv ? convTitle(selConv) : ""}」`}
               </span>
             </div>
           ) : (
             <div className="hx-im__tabs">
               <button type="button" className={tab === "chats" ? "is-active" : ""} onClick={() => setTab("chats")}>
-                会话
+                {t("会话")}
               </button>
               <button
                 type="button"
@@ -720,10 +721,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   setPanel(null);
                 }}
               >
-                同事
+                {t("同事")}
               </button>
-              <button type="button" className="hx-im__newgroup" onClick={openNewGroup} title="新建群聊">
-                ＋群
+              <button type="button" className="hx-im__newgroup" onClick={openNewGroup} title={t("新建群聊")}>
+                {t("＋群")}
               </button>
             </div>
           )}
@@ -759,7 +760,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
           {tab === "chats" && !picking ? (
             <ul className="hx-im__list">
-              {convs.length === 0 && <li className="hx-im__empty">还没有会话，去「同事」发起私聊或点「＋群」</li>}
+              {convs.length === 0 && <li className="hx-im__empty">{t("还没有会话，去「同事」发起私聊或点「＋群」")}</li>}
               {convs.map((c) => (
                 <li
                   key={c.id}
@@ -767,7 +768,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   onClick={() => selectConv(c.id)}
                 >
                   <span className={`hx-im__avatar ${c.type === "group" ? "is-group" : ""}`}>
-                    {c.type === "group" ? "群" : convTitle(c).slice(0, 1)}
+                    {c.type === "group" ? t("群") : convTitle(c).slice(0, 1)}
                     {c.type === "direct" && convOnline(c) && <i className="hx-im__dot" />}
                   </span>
                   <span className="hx-im__conv-main">
@@ -775,11 +776,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                       <span className="hx-im__conv-name">
                         {convTitle(c)}
                         {c.type === "group" && <em className="hx-im__cnt"> · {c.member_count}人</em>}
-                        {c.status === "dissolved" && <em className="hx-im__cnt"> · 已解散</em>}
+                        {c.status === "dissolved" && <em className="hx-im__cnt"> {t("· 已解散")}</em>}
                       </span>
                       {c.unread_count > 0 && <span className="hx-im__badge">{c.unread_count}</span>}
                     </span>
-                    <span className="hx-im__conv-sub">{c.last_message?.preview || "暂无消息"}</span>
+                    <span className="hx-im__conv-sub">{c.last_message?.preview || t("暂无消息")}</span>
                   </span>
                 </li>
               ))}
@@ -809,13 +810,13 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     <span className="hx-im__conv-main">
                       <span className="hx-im__conv-name">{d.username}</span>
                       <span className="hx-im__conv-sub">
-                        {alreadyIn ? "已在群内" : `${d.role} · ${presence[d.user_id] ? "在线" : "离线"}`}
+                        {alreadyIn ? t("已在群内") : `${d.role} · ${presence[d.user_id] ? t("在线") : t("离线")}`}
                       </span>
                     </span>
                   </li>
                 );
               })}
-              {!picking && <li className="hx-im__hint">点击同事发起私聊</li>}
+              {!picking && <li className="hx-im__hint">{t("点击同事发起私聊")}</li>}
             </ul>
           )}
 
@@ -831,17 +832,17 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   else setPanel(null);
                 }}
               >
-                取消
+                {t("取消")}
               </button>
               {panel === "newGroup" ? (
                 <button
                   type="button"
                   className="hx-im__btn hx-im__btn--primary"
                   disabled={busy}
-                  title={groupTitle.trim() ? "创建群聊" : "请先填写上方群名称"}
+                  title={groupTitle.trim() ? t("创建群聊") : t("请先填写上方群名称")}
                   onClick={() => void submitNewGroup()}
                 >
-                  创建群聊
+                  {t("创建群聊")}
                 </button>
               ) : (
                 <button
@@ -859,7 +860,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
         <section className="hx-im__main">
           {!selConv ? (
-            <div className="hx-im__placeholder">选择左侧会话开始聊天</div>
+            <div className="hx-im__placeholder">{t("选择左侧会话开始聊天")}</div>
           ) : (
             <>
               <div className="hx-im__mainhead">
@@ -869,7 +870,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                   {selConv.type === "direct" && (
                     <em className={convOnline(selConv) ? "on" : "off"}>
                       {" "}
-                      · {convOnline(selConv) ? "在线" : "离线"}
+                      · {convOnline(selConv) ? t("在线") : t("离线")}
                     </em>
                   )}
                   {myRole && selConv.type === "group" && <em> · {roleLabel(myRole)}</em>}
@@ -880,7 +881,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     className={showSearch ? "is-active" : ""}
                     onClick={() => setShowSearch((v) => !v)}
                   >
-                    搜索
+                    {t("搜索")}
                   </button>
                   {selConv.type === "group" && (
                     <>
@@ -892,7 +893,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                           void reloadDetail(selConv.id);
                         }}
                       >
-                        成员
+                        {t("成员")}
                       </button>
                       {canManage && selConv.status === "active" && (
                         <button
@@ -909,7 +910,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                             setTab("people");
                           }}
                         >
-                          加人
+                          {t("加人")}
                         </button>
                       )}
                       {canManage && selConv.status === "active" && (
@@ -918,18 +919,18 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                           className={renaming ? "is-active" : ""}
                           onClick={() => (renaming ? setRenaming(false) : openRename())}
                         >
-                          改名
+                          {t("改名")}
                         </button>
                       )}
                       {/* 群主不能退群，只能解散；管理员/成员可退群；管理员不能解散 */}
                       {selConv.status === "active" && !isOwner && (
                         <button type="button" onClick={() => void doLeave()}>
-                          退群
+                          {t("退群")}
                         </button>
                       )}
                       {isOwner && selConv.status === "active" && (
                         <button type="button" className="is-danger" onClick={() => void doDissolve()}>
-                          解散
+                          {t("解散")}
                         </button>
                       )}
                     </>
@@ -954,10 +955,10 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     {renameDraft.trim().length}/{GROUP_TITLE_MAX}
                   </span>
                   <button type="button" disabled={busy || !renameDraft.trim()} onClick={() => void submitRename()}>
-                    保存
+                    {t("保存")}
                   </button>
                   <button type="button" className="is-ghost" onClick={() => setRenaming(false)}>
-                    取消
+                    {t("取消")}
                   </button>
                 </div>
               )}
@@ -966,18 +967,18 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 <div className="hx-im__search">
                   <input
                     value={searchInput}
-                    placeholder="搜索历史消息"
+                    placeholder={t("搜索历史消息")}
                     onChange={(e) => setSearchInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") applySearch();
                     }}
                   />
                   <button type="button" onClick={applySearch}>
-                    查找
+                    {t("查找")}
                   </button>
                   {searchQ && (
                     <button type="button" className="is-ghost" onClick={clearSearch}>
-                      清除
+                      {t("清除")}
                     </button>
                   )}
                 </div>
@@ -992,11 +993,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                       disabled={loadingOlder}
                       onClick={() => void loadOlder()}
                     >
-                      {loadingOlder ? "加载中…" : "加载更早消息"}
+                      {loadingOlder ? t("加载中…") : t("加载更早消息")}
                     </button>
                   )}
                   {messages.length === 0 && (
-                    <div className="hx-im__empty-stream">{searchQ ? "没有匹配的消息" : "暂无消息，打个招呼吧"}</div>
+                    <div className="hx-im__empty-stream">{searchQ ? t("没有匹配的消息") : t("暂无消息，打个招呼吧")}</div>
                   )}
                   {messages.map((m) => {
                     const mine = m.sender_id === user.user_id;
@@ -1009,7 +1010,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                         )}
                         <div className="hx-im__bubble">
                           {m.deleted ? (
-                            <span className="hx-im__deleted">已撤回</span>
+                            <span className="hx-im__deleted">{t("已撤回")}</span>
                           ) : (
                             <>
                               {m.attachment && (
@@ -1018,7 +1019,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                               {m.body && (!m.attachment || m.body !== m.attachment.file_name) && (
                                 <span className="hx-im__text">{m.body}</span>
                               )}
-                              {m.edited && <span className="hx-im__edited">已编辑</span>}
+                              {m.edited && <span className="hx-im__edited">{t("已编辑")}</span>}
                             </>
                           )}
                         </div>
@@ -1033,7 +1034,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                 void doRecallOwn(m);
                               }}
                             >
-                              撤回
+                              {t("撤回")}
                             </button>
                           </span>
                         )}
@@ -1047,7 +1048,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                 void doDeleteOthers(m);
                               }}
                             >
-                              删除
+                              {t("删除")}
                             </button>
                           </span>
                         )}
@@ -1062,11 +1063,11 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     <header>
                       <strong>成员 ({detail.members.length})</strong>
                       <button type="button" className="is-ghost" onClick={() => setPanel(null)}>
-                        关闭
+                        {t("关闭")}
                       </button>
                     </header>
                     {isOwner && selConv.status === "active" && (
-                      <p className="hx-im__members-tip">可设管理员；转让群主仅限管理员。</p>
+                      <p className="hx-im__members-tip">{t("可设管理员；转让群主仅限管理员。")}</p>
                     )}
                     <ul>
                       {detail.members.map((m) => (
@@ -1078,7 +1079,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                           <span className="hx-im__conv-main">
                             <span className="hx-im__conv-name">
                               {m.username ?? m.user_id.slice(0, 6)}
-                              {m.user_id === user.user_id ? "（我）" : ""}
+                              {m.user_id === user.user_id ? t("（我）") : ""}
                             </span>
                             <span className="hx-im__conv-sub">{roleLabel(m.role)}</span>
                           </span>
@@ -1091,7 +1092,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                   disabled={busy}
                                   onClick={() => void doSetRole(m.user_id, "admin")}
                                 >
-                                  设管理员
+                                  {t("设管理员")}
                                 </button>
                               )}
                               {isOwner && m.role === "admin" && (
@@ -1102,7 +1103,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                     disabled={busy}
                                     onClick={() => void doTransfer(m.user_id)}
                                   >
-                                    转让群主
+                                    {t("转让群主")}
                                   </button>
                                   <button
                                     type="button"
@@ -1110,7 +1111,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                     disabled={busy}
                                     onClick={() => void doSetRole(m.user_id, "member")}
                                   >
-                                    取消管理
+                                    {t("取消管理")}
                                   </button>
                                 </>
                               )}
@@ -1121,7 +1122,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                                   disabled={busy}
                                   onClick={() => void doRemoveMember(m.user_id)}
                                 >
-                                  移出
+                                  {t("移出")}
                                 </button>
                               )}
                             </span>
@@ -1161,7 +1162,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     disabled={chatLocked}
                     onClick={() => imageInputRef.current?.click()}
                   >
-                    图片
+                    {t("图片")}
                   </button>
                   <button
                     type="button"
@@ -1169,7 +1170,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     disabled={chatLocked}
                     onClick={() => videoInputRef.current?.click()}
                   >
-                    视频
+                    {t("视频")}
                   </button>
                   <button
                     type="button"
@@ -1177,9 +1178,9 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     disabled={chatLocked}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    文件
+                    {t("文件")}
                   </button>
-                  {uploading && <span className="hx-im__attach-uploading">上传发送中…</span>}
+                  {uploading && <span className="hx-im__attach-uploading">{t("上传发送中…")}</span>}
                 </div>
                 <div className="hx-im__composer">
                   <textarea
@@ -1187,8 +1188,8 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     value={composer}
                     placeholder={
                       chatStatus === "dissolved"
-                        ? "群已解散，无法发送"
-                        : "输入消息，Enter 发送；也可先写说明再点图片/视频/文件"
+                        ? t("群已解散，无法发送")
+                        : t("输入消息，Enter 发送；也可先写说明再点图片/视频/文件")
                     }
                     disabled={chatLocked}
                     onChange={(e) => onComposerChange(e.target.value)}
@@ -1210,7 +1211,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                     disabled={!composer.trim() || chatLocked}
                     onClick={() => void doSend()}
                   >
-                    发送
+                    {t("发送")}
                   </button>
                 </div>
               </div>
@@ -1225,7 +1226,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
             <header>
               <strong>{preview.name}</strong>
               <button type="button" onClick={() => setPreview(null)}>
-                关闭
+                {t("关闭")}
               </button>
             </header>
             {preview.kind === "image" ? (
@@ -1239,7 +1240,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
 
       <Modal
         open={Boolean(confirmDlg)}
-        title={confirmDlg?.title ?? "确认"}
+        title={confirmDlg?.title ?? t("确认")}
         onClose={() => {
           setConfirmDlg(null);
           recoverInputs();
@@ -1254,7 +1255,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 recoverInputs();
               }}
             >
-              取消
+              {t("取消")}
             </Button>
             <Button
               variant="primary"
@@ -1265,7 +1266,7 @@ export function ImPage({ user, onClose }: { user: AuthUser; onClose: () => void 
                 if (run) void Promise.resolve(run()).finally(() => recoverInputs());
               }}
             >
-              {confirmDlg?.confirmLabel ?? "确认"}
+              {confirmDlg?.confirmLabel ?? t("确认")}
             </Button>
           </span>
         }

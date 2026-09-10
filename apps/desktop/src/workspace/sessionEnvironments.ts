@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { sessionEnvs as defaultSessionEnvs } from "@hx/mock-data";
 import type { Group, SessionEnv } from "@hx/shared-types";
 import type { AuthUser } from "../api/types";
@@ -154,7 +155,7 @@ function envFromDto(e: SessionEnvironmentDto, user: AuthUser, prev?: SessionEnv 
 
 /** 仅默认分组；勿再塞本地假 id（如 g-vip），否则同步时会按名反复在后端新建「VIP 客户」。 */
 function defaultLocalGroups(): Group[] {
-  return [{ id: "g-default", name: "默认分组", isDefault: true }];
+  return [{ id: "g-default", name: t("默认分组"), isDefault: true }];
 }
 
 /** 侧栏/缓存按「同名只留一条」折叠；默认分组优先保留 isDefault。 */
@@ -522,7 +523,7 @@ export async function deleteGroupRemote(
     await deleteSessionEnvGroup(groupId);
   } catch (e) {
     if (e instanceof ApiError && (e.status === 400 || e.reasonCode === "default_group_forbidden")) {
-      return { ok: false, error: e.message || "默认分组不可删除" };
+      return { ok: false, error: e.message || t("默认分组不可删除") };
     }
     // 离线/本地分组：继续清本地缓存
   }
@@ -561,7 +562,7 @@ export async function deleteEnvironmentRemote(
   try {
     await deleteSessionEnvironment(envId);
   } catch {
-    return { ok: false, error: "后端会话删除失败；本机 partition 已清理" };
+    return { ok: false, error: t("后端会话删除失败；本机 partition 已清理") };
   }
   const remaining = loadSessionEnvironments(user).filter((e) => e.id !== envId);
   saveLocalSessionEnvironments(user, remaining);

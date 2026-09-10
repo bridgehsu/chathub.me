@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "../state/useWorkspace";
 import { PlatformRail } from "./PlatformRail";
@@ -91,7 +92,7 @@ const cls = (...parts: Array<string | false | null | undefined>) => parts.filter
 const fingerprintSaveFailureMessage = (error: unknown, afterSaveAction: string): string => {
   const prefix = `指纹环境保存到数据库失败，${afterSaveAction}。`;
   if (!(error instanceof ApiError)) return `${prefix}\n发生未知错误，请查看桌面端和后端日志。`;
-  const status = error.status ? `HTTP ${error.status}` : "未建立 HTTP 连接";
+  const status = error.status ? `HTTP ${error.status}` : t("未建立 HTTP 连接");
   const reason = error.reasonCode ? `（${error.reasonCode}）` : "";
   return `${prefix}\n${status}：${error.message}${reason}`;
 };
@@ -117,13 +118,13 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     activePanel: open === "ai" ? "ai" : null,
     sessionConfigOpen: open === "session",
     translateConfirmOpen: open === "confirm",
-    composer: open === "confirm" ? "你好，最近怎么样？" : ""
+    composer: open === "confirm" ? t("你好，最近怎么样？") : ""
   });
   const [sessionEnvs, setSessionEnvs] = useState(() => loadSessionEnvironments(user));
   const [envGroups, setEnvGroups] = useState<Group[]>(() => loadCachedGroups(user));
   const [collapsedGroupIds, setCollapsedGroupIds] = useState(() => loadCollapsedGroupIds(user));
   const [newGroupOpen, setNewGroupOpen] = useState(false);
-  const [newGroupName, setNewGroupName] = useState("新分组");
+  const [newGroupName, setNewGroupName] = useState(t("新分组"));
   const [deleteConfirm, setDeleteConfirm] = useState<
     | { kind: "group"; id: string; name: string; sessionCount: number }
     | { kind: "env"; id: string; name: string }
@@ -356,7 +357,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       ws.setSelectedEnvId(result.nextEnv.id);
       resetSessionConfigUi();
     } catch (error) {
-      window.alert(fingerprintSaveFailureMessage(error, "未启动 WebUI"));
+      window.alert(fingerprintSaveFailureMessage(error, t("未启动 WebUI")));
     }
   };
 
@@ -398,7 +399,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       }
       window.setTimeout(() => window.alert(result.message), 0);
     } catch (error) {
-      window.alert(fingerprintSaveFailureMessage(error, "环境包恢复未完成"));
+      window.alert(fingerprintSaveFailureMessage(error, t("环境包恢复未完成")));
     } finally {
       setRestoreFromBundleBusy(false);
     }
@@ -469,7 +470,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
     }
 
     if (!patchedOnline) {
-      window.alert(fingerprintSaveFailureMessage(saveError, "未将新配置传入 WebUI"));
+      window.alert(fingerprintSaveFailureMessage(saveError, t("未将新配置传入 WebUI")));
       return;
     }
 
@@ -513,7 +514,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
   const handleNewGroup = () => {
     hideNativeViewForOverlay();
-    setNewGroupName("新分组");
+    setNewGroupName(t("新分组"));
     setNewGroupOpen(true);
   };
 
@@ -1075,32 +1076,32 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         const reason = e.reasonCode || "";
         const blob = `${reason} ${e.message} ${e.code}`;
         if (/MEDIA_PROVIDER_NOT_CONFIGURED|PROVIDER_NOT_CONFIGURED|google_api_key/i.test(blob)) {
-          return "未启用图片/语音翻译，或 Google API Key 未配置";
+          return t("未启用图片/语音翻译，或 Google API Key 未配置");
         }
         if (/PROVIDER_AUTH_FAILED/i.test(blob)) {
-          return "Google Vision/Speech API 未启用或 Key 无权限，请在 GCP 开通对应 API";
+          return t("Google Vision/Speech API 未启用或 Key 无权限，请在 GCP 开通对应 API");
         }
-        if (/UNSUPPORTED_AUDIO/i.test(blob)) return "音频格式无法识别，请先播放语音后再试";
-        if (/PROVIDER_TIMEOUT/i.test(blob)) return "识别超时，请稍后重试";
-        if (/PROVIDER_RATE_LIMITED/i.test(blob)) return "识别限流或配额不足，请稍后重试";
+        if (/UNSUPPORTED_AUDIO/i.test(blob)) return t("音频格式无法识别，请先播放语音后再试");
+        if (/PROVIDER_TIMEOUT/i.test(blob)) return t("识别超时，请稍后重试");
+        if (/PROVIDER_RATE_LIMITED/i.test(blob)) return t("识别限流或配额不足，请稍后重试");
         if (/PROVIDER_NETWORK_ERROR|media_recognize_failed/i.test(blob)) {
-          return "调用 Google 识别失败，请检查后端出站网络/代理";
+          return t("调用 Google 识别失败，请检查后端出站网络/代理");
         }
-        if (/translate_failed/i.test(blob)) return "已识别但翻译失败，请稍后重试";
-        if (/NO_TEXT_DETECTED|no_text/i.test(blob)) return "未识别到文字内容";
-        if (/media_too_large|413/i.test(blob)) return "媒体文件过大，请压缩后重试";
-        if (/media_extract/i.test(blob)) return "无法读取图片/语音内容，请确保预览已显示后再试";
-        if (e.code === "network") return "无法连接后端，请确认服务已启动";
+        if (/translate_failed/i.test(blob)) return t("已识别但翻译失败，请稍后重试");
+        if (/NO_TEXT_DETECTED|no_text/i.test(blob)) return t("未识别到文字内容");
+        if (/media_too_large|413/i.test(blob)) return t("媒体文件过大，请压缩后重试");
+        if (/media_extract/i.test(blob)) return t("无法读取图片/语音内容，请确保预览已显示后再试");
+        if (e.code === "network") return t("无法连接后端，请确认服务已启动");
         // 后端若返回了安全 message，优先展示（避免笼统「服务异常」）
-        if (e.message && e.message !== "服务异常，请稍后重试。" && e.message !== "请求参数不合法。") {
+        if (e.message && e.message !== t("服务异常，请稍后重试。") && e.message !== t("请求参数不合法。")) {
           return e.message;
         }
-        return e.message || "识别翻译失败";
+        return e.message || t("识别翻译失败");
       }
       const msg = e instanceof Error ? e.message : String(e);
-      if (/not_configured|provider|api.?key/i.test(msg)) return "未启用图片/语音翻译，或 Google API Key 未配置";
-      if (/timeout|Timeout/i.test(msg)) return "识别超时，请稍后重试";
-      return msg || "识别翻译失败";
+      if (/not_configured|provider|api.?key/i.test(msg)) return t("未启用图片/语音翻译，或 Google API Key 未配置");
+      if (/timeout|Timeout/i.test(msg)) return t("识别超时，请稍后重试");
+      return msg || t("识别翻译失败");
     };
     const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> =>
       new Promise((resolve, reject) => {
@@ -1153,8 +1154,8 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
               lastDeferredToastAt = now;
               toast(
                 mediaPlatform === "telegram"
-                  ? "Telegram 未就绪，请完成登录后再试识别翻译"
-                  : "WhatsApp 未就绪，请完成登录后再试识别翻译",
+                  ? t("Telegram 未就绪，请完成登录后再试识别翻译")
+                  : t("WhatsApp 未就绪，请完成登录后再试识别翻译"),
                 "danger",
                 2800
               );
@@ -1179,21 +1180,21 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
               error_code: err.error,
               error_safe_message:
                 err.error === "media_extract_timeout"
-                  ? "读取媒体超时，请确保预览已显示后再试"
+                  ? t("读取媒体超时，请确保预览已显示后再试")
                   : err.error === "viewer_image_not_ready"
-                    ? "请保持大图打开，待图片加载清晰后再点「翻译图片」"
+                    ? t("请保持大图打开，待图片加载清晰后再点「翻译图片」")
                   : err.error === "message_pending"
-                    ? "消息还在发送中，请等发送成功后再点翻译"
+                    ? t("消息还在发送中，请等发送成功后再点翻译")
                   : err.error === "media_extract_failed" || err.error === "media_url_missing"
                     ? (err.kind === "audio"
-                      ? "无法读取语音，请先点击播放待波形加载后再点「点击翻译语音」"
-                      : "无法读取图片内容，请点开预览加载完成后再试")
+                      ? t("无法读取语音，请先点击播放待波形加载后再点「点击翻译语音」")
+                      : t("无法读取图片内容，请点开预览加载完成后再试"))
                   : err.error === "bubble_not_found"
-                    ? "找不到对应消息气泡，请滚动到该消息后再试"
-                    : "媒体翻译请求无效"
+                    ? t("找不到对应消息气泡，请滚动到该消息后再试")
+                    : t("媒体翻译请求无效")
             }));
             await bridge.applyMediaResults?.(mapped);
-            toast(mapped[0]?.error_safe_message || "媒体翻译失败", "danger", 3200);
+            toast(mapped[0]?.error_safe_message || t("媒体翻译失败"), "danger", 3200);
           }
           if (!mediaReqs.length) return;
 
@@ -1214,7 +1215,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
               continue;
             }
             if (!policy.translation_allowed) {
-              const msg = policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译";
+              const msg = policy.quota_exceeded ? t("翻译配额已用尽") : t("当前策略不允许翻译");
               finishMediaJob(req.message_id, generation);
               await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
@@ -1227,7 +1228,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
               continue;
             }
             if (!backendOnline) {
-              const msg = "后端离线，无法识别翻译";
+              const msg = t("后端离线，无法识别翻译");
               finishMediaJob(req.message_id, generation);
               await bridge.applyMediaResults?.([{
                 message_id: req.message_id,
@@ -1240,7 +1241,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
               continue;
             }
             try {
-              toast(req.kind === "image" ? "正在识别图片并翻译…" : "正在转写语音并翻译…", "info", 1600);
+              toast(req.kind === "image" ? t("正在识别图片并翻译…") : t("正在转写语音并翻译…"), "info", 1600);
               // 长语音（约 >55s）：走后端分段 + SSE 流式展示；短语音保持同步 recognize
               if (req.kind === "audio") {
                 const { estimateWavDurationMsFromBase64, LONG_SPEECH_THRESHOLD_MS: threshold } = await import("../speech/constants");
@@ -1275,7 +1276,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                   let translatedShown = "";
                   let lastProgress = 0;
                   let totalSegments = 0;
-                  let statusHint = "准备识别…";
+                  let statusHint = t("准备识别…");
                   let failedHint = "";
                   let finished = false;
                   let recognitionDone = false;
@@ -1290,7 +1291,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                     if (!stillActive() && opts?.final) return;
                     const isFinal = Boolean(opts?.final) || finished;
                     const recog =
-                      sourceConfirmed || sourceShown || (isFinal ? (failedHint || "未识别到文字") : (failedHint || statusHint || "识别中…"));
+                      sourceConfirmed || sourceShown || (isFinal ? (failedHint || t("未识别到文字")) : (failedHint || statusHint || t("识别中…")));
                     let trans: string;
                     if (isFinal && (translatedConfirmed || translatedShown)) {
                       trans = translatedConfirmed || translatedShown;
@@ -1300,18 +1301,18 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                         trans = src;
                         skippedSameLang = true;
                       } else {
-                        trans = "译文生成失败，请重试";
+                        trans = t("译文生成失败，请重试");
                       }
                     } else if (recognitionDone) {
                       // 识别已全部完成：进度条消失，译文区只提示「正在翻译」
-                      trans = statusHint || "正在翻译…";
+                      trans = statusHint || t("正在翻译…");
                     } else if (lastProgress > 0 || statusHint) {
                       // 识别进行中：进度只放在译文行，不覆盖已识别原文
                       trans = lastProgress > 0
-                        ? `${statusHint || "识别中"} ${lastProgress}%`
-                        : (statusHint || "等待识别…");
+                        ? `${statusHint || t("识别中")} ${lastProgress}%`
+                        : (statusHint || t("等待识别…"));
                     } else {
-                      trans = "等待识别…";
+                      trans = t("等待识别…");
                     }
                     await bridge.applyMediaResults?.([{
                       message_id: req.message_id,
@@ -1383,14 +1384,14 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                         if (!sourceConfirmed && snap.status === "processing") {
                           statusHint = totalSegments
                             ? `正在识别（共 ${totalSegments} 段）…`
-                            : "正在识别…";
+                            : t("正在识别…");
                         }
                         void applyPartial();
                         if (["completed", "partially_completed", "failed", "cancelled"].includes(snap.status)) {
                           window.clearInterval(snapTimer);
                           finished = true;
                           recognitionDone = true;
-                          statusHint = "完成";
+                          statusHint = t("完成");
                           if (snap.status === "cancelled") userCancelled = true;
                           else void applyPartial({ final: true });
                         }
@@ -1414,7 +1415,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                         return;
                       }
                       if (!sourceConfirmed || !translatedConfirmed) await finishWithSnapshot();
-                      statusHint = "完成";
+                      statusHint = t("完成");
                       await applyPartial({ final: true });
                       resolve();
                     };
@@ -1452,7 +1453,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                         if (!stillActive() && event !== "task.cancelled") return;
                         if (event === "audio.metadata") {
                           totalSegments = Number(payload.segmentCount || 0);
-                          statusHint = totalSegments > 0 ? `已切片 ${totalSegments} 段，开始识别…` : "开始识别…";
+                          statusHint = totalSegments > 0 ? `已切片 ${totalSegments} 段，开始识别…` : t("开始识别…");
                           void applyPartial();
                         } else if (event === "transcript.segment") {
                           const piece = String(payload.text || "");
@@ -1469,7 +1470,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                             sourceTw.flush();
                             sourceShown = rec;
                           }
-                          statusHint = "识别完成，正在翻译…";
+                          statusHint = t("识别完成，正在翻译…");
                           lastProgress = 0;
                           void applyPartial();
                         } else if (event === "translation.segment") {
@@ -1487,7 +1488,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                               skippedSameLang = true;
                             }
                           }
-                          statusHint = "翻译完成";
+                          statusHint = t("翻译完成");
                           void applyPartial();
                         } else if (event === "task.progress") {
                           if (finished || !stillActive()) return;
@@ -1498,24 +1499,24 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                             statusHint = payload.message
                               ? String(payload.message)
                               : stage === "finalize"
-                                ? "整理结果…"
-                                : "识别完成，正在翻译…";
+                                ? t("整理结果…")
+                                : t("识别完成，正在翻译…");
                           } else {
                             lastProgress = Math.max(lastProgress, Number(payload.progress || 0));
                             const idx = payload.recognizingIndex != null ? Number(payload.recognizingIndex) + 1 : null;
                             const total = Number(payload.totalSegments || totalSegments || 0);
                             if (payload.message) statusHint = String(payload.message);
                             else if (idx && total) statusHint = `正在识别 ${idx}/${total}`;
-                            else if (stage === "recognize") statusHint = "正在识别…";
-                            else if (stage === "segment") statusHint = "正在切片…";
+                            else if (stage === "recognize") statusHint = t("正在识别…");
+                            else if (stage === "segment") statusHint = t("正在切片…");
                           }
                           void applyPartial();
                         } else if (event === "segment.failed") {
                           const idx = Number(payload.segmentIndex || 0) + 1;
                           const stage = String(payload.stage || "recognition");
                           failedHint = stage === "translation"
-                            ? "翻译失败，请重试"
-                            : (idx > 0 ? `第 ${idx} 段识别失败，继续处理…` : "部分识别失败，继续处理…");
+                            ? t("翻译失败，请重试")
+                            : (idx > 0 ? `第 ${idx} 段识别失败，继续处理…` : t("部分识别失败，继续处理…"));
                           void applyPartial();
                         } else if (event === "task.completed") {
                           const rec = String(payload.recognizedText || "");
@@ -1575,7 +1576,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
                     message_id: req.message_id,
                     kind: "audio",
                     ok: true,
-                    recognized_text: sourceConfirmed || failedHint || "未识别到文字",
+                    recognized_text: sourceConfirmed || failedHint || t("未识别到文字"),
                     translated_text: translatedConfirmed || sourceConfirmed || "",
                     skipped_same_language: skippedSameLang,
                     quiet: false
@@ -1740,18 +1741,18 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       <DlpSessionLockOverlay onLockedChange={setDlpSessionLocked} />
       <NetworkLinkLockOverlay onLockedChange={setNetworkLocked} />
       <div className="hx-authbar">
-        <span>HX 子账号 <b>{user.username}</b></span>
-        <span>当前版本 <b>{currentVersion}</b></span>
-        <span>角色 <b>{user.role}</b></span>
-        <span>Tenant <b>{user.tenant_id}</b></span>
-        <span>Backend <b>{backendOnline ? "online" : "offline"}</b></span>
-        <span>Audit <b>{auditStatus ?? "idle"}</b></span>
-        {!backendOnline && <span className="hx-authbar__warn">后台不可用，DLP / Send Guard 继续本地生效</span>}
+        <span>{t("HX 子账号")} <b>{user.username}</b></span>
+        <span>{t("当前版本")} <b>{currentVersion}</b></span>
+        <span>{t("角色")} <b>{user.role}</b></span>
+        <span>{t("租户")} <b>{user.tenant_id}</b></span>
+        <span>{t("后台")} <b>{backendOnline ? t("在线") : t("离线")}</b></span>
+        <span>{t("审计")} <b>{auditStatus ?? t("空闲")}</b></span>
+        {!backendOnline && <span className="hx-authbar__warn">{t("后台不可用，DLP / Send Guard 继续本地生效")}</span>}
         <span className="hx-authbar__spacer" />
         <TranslationSettingsBadge />
         <TranslationLatencyBadge accountEnvId={ws.selectedEnvId} backendOnline={backendOnline} />
         {isQaOpen() ? <QaCrashTestPanel /> : null}
-        <button className="hx-authbar__logout" onClick={() => void onLogout()}>退出 HX</button>
+        <button className="hx-authbar__logout" onClick={() => void onLogout()}>{t("退出 HX")}</button>
       </div>
       <div
         className={cls(
@@ -1760,7 +1761,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           envSidebarCollapsed && "hx-shell--env-collapsed"
         )}
       >
-        <div className="hx-shell__col" aria-label="平台栏">
+        <div className="hx-shell__col" data-hx-chrome="rail" aria-label={t("平台栏")}>
           <PlatformRail
             selected={ws.selectedPlatform}
             onSelect={ws.setSelectedPlatform}
@@ -1768,7 +1769,11 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             onOpenSettings={openSettings}
           />
         </div>
-        <div className={cls("hx-shell__col", envSidebarCollapsed && !settingsOpen && "hx-shell__col--env-rail")} aria-label="会话环境栏">
+        <div
+          className={cls("hx-shell__col", envSidebarCollapsed && !settingsOpen && "hx-shell__col--env-rail")}
+          data-hx-chrome="env"
+          aria-label={t("会话环境栏")}
+        >
           {settingsOpen ? (
             <SettingsSidebar onBack={closeSettings} />
           ) : (
@@ -1797,17 +1802,17 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           <div
             ref={imColRef}
             className={cls("hx-shell__col", "hx-shell__col--im")}
-            aria-label={activePlatform === "telegram" ? "Telegram 容器" : "WhatsApp 容器"}
+            aria-label={activePlatform === "telegram" ? t("Telegram 容器") : t("WhatsApp 容器")}
           >
             <div className="hx-im-host">
             {!hasSelectedSession ? (
               <div className="hx-wa hx-wa--empty" style={{ justifyContent: "center", alignItems: "center", padding: "var(--hx-space-6)" }}>
                 <EmptyState
-                  title={activePlatform === "telegram" ? "暂无 Telegram 会话" : "暂无 WhatsApp 会话"}
-                  description="请先点击左侧「新增会话」创建环境，再打开对应页面。"
+                  title={activePlatform === "telegram" ? t("暂无 Telegram 会话") : t("暂无 WhatsApp 会话")}
+                  description={t("请先点击左侧「新增会话」创建环境，再打开对应页面。")}
                   action={
                     <Button variant="primary" onClick={openNewSession}>
-                      + 新增会话
+                      {t("+ 新增会话")}
                     </Button>
                   }
                 />
@@ -1881,10 +1886,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           </div>
         ) : (
           <>
-            <div className="hx-shell__col" aria-label="会话列表">
+            <div className="hx-shell__col" aria-label={t("会话列表")}>
               <ConversationList envId={ws.selectedEnvId} envLoginStatus={env?.loginStatus ?? "offline"} selectedConversationId={ws.selectedConversationId} onSelect={ws.setSelectedConversationId} />
             </div>
-            <div ref={imColRef} className={cls("hx-shell__col", "hx-shell__col--im")} aria-label="聊天区">
+            <div ref={imColRef} className={cls("hx-shell__col", "hx-shell__col--im")} aria-label={t("聊天区")}>
               <div className="hx-im-host">
               <ChatArea
                 conversationId={ws.selectedConversationId}
@@ -1914,7 +1919,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             </div>
           </>
         )}
-        <div className="hx-shell__col" aria-label="工具栏">
+        <div className="hx-shell__col" data-hx-chrome="toolbar" aria-label={t("工具栏")}>
           <Toolbar
             activePanel={ws.activePanel}
             role={user.role}
@@ -1922,10 +1927,10 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
             onToggleExpand={waMode ? toggleWaExpand : undefined}
             onOpen={ws.togglePanel}
             onOpenProxy={openProxyConfig}
-            proxyDisabledReason={hasSelectedSession ? undefined : "请先选择会话环境"}
+            proxyDisabledReason={hasSelectedSession ? undefined : t("请先选择会话环境")}
             onOpenTts={backendOnline && hasSelectedSession ? ws.openTtsGenerate : undefined}
             ttsDisabledReason={
-              !hasSelectedSession ? "请先选择会话环境" : !backendOnline ? "后端离线" : undefined
+              !hasSelectedSession ? t("请先选择会话环境") : !backendOnline ? t("后端离线") : undefined
             }
             onPermissionDenied={onPermissionDenied}
             onOpenInternalChat={() => setImOpen(true)}
@@ -1935,7 +1940,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       {imOpen && <ImPage user={user} onClose={() => setImOpen(false)} />}
 
-      <Drawer open={ws.activePanel !== null} title={PANEL_TITLE[ws.activePanel ?? "translation"]} onClose={ws.closePanel}>
+      <Drawer open={ws.activePanel !== null} title={t(PANEL_TITLE[ws.activePanel ?? "translation"])} onClose={ws.closePanel}>
         {ws.activePanel === "translation" && (
           <TranslationPanel accountEnvId={ws.selectedEnvId} platform={activePlatform} />
         )}
@@ -1989,32 +1994,32 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
         open={fingerprintInfoEnvId !== null}
         title={`当前环境指纹${fingerprintInfoEnvId ? ` · ${sessionEnvs.find((item) => item.id === fingerprintInfoEnvId)?.name ?? fingerprintInfoEnvId}` : ""}`}
         onClose={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}
-        footer={<Button variant="primary" onClick={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}>关闭</Button>}
+        footer={<Button variant="primary" onClick={() => { setFingerprintInfoEnvId(null); setFingerprintInfoSnapshot(null); }}>{t("关闭")}</Button>}
       >
         {fingerprintInfoSnapshot ? (
           <pre className="hx-wa__diag-json">{JSON.stringify(fingerprintInfoSnapshot, null, 2)}</pre>
         ) : (
-          <div className="hx-page-sub">当前环境尚未生成指纹实例。</div>
+          <div className="hx-page-sub">{t("当前环境尚未生成指纹实例。")}</div>
         )}
       </Modal>
 
       <Modal
         open={newGroupOpen}
-        title="新增分组"
+        title={t("新增分组")}
         onClose={() => setNewGroupOpen(false)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setNewGroupOpen(false)}>
-              取消
+              {t("取消")}
             </Button>
             <Button variant="primary" disabled={!newGroupName.trim()} onClick={() => void submitNewGroup()}>
-              创建
+              {t("创建")}
             </Button>
           </>
         }
       >
         <Input
-          label="分组名称"
+          label={t("分组名称")}
           value={newGroupName}
           maxLength={64}
           autoFocus
@@ -2027,15 +2032,15 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
 
       <Modal
         open={deleteConfirm !== null}
-        title={deleteConfirm?.kind === "group" ? "删除分组" : "删除会话"}
+        title={deleteConfirm?.kind === "group" ? t("删除分组") : t("删除会话")}
         onClose={closeDeleteConfirm}
         footer={
           <>
             <Button variant="ghost" disabled={deleteBusy} onClick={closeDeleteConfirm}>
-              取消
+              {t("取消")}
             </Button>
             <Button variant="primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>
-              {deleteBusy ? "删除中…" : "确认删除"}
+              {deleteBusy ? t("删除中…") : t("确认删除")}
             </Button>
           </>
         }
@@ -2046,7 +2051,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
           </div>
         ) : deleteConfirm?.kind === "env" ? (
           <div>
-            删除后本机登录分区会清理，且列表中不可恢复。若已同步环境快照，仍可用该会话协议号在其他设备新建并启用「协议号登录」拉取云端镜像。
+            {t("删除后本机登录分区会清理，且列表中不可恢复。若已同步环境快照，仍可用该会话协议号在其他设备新建并启用「协议号登录」拉取云端镜像。")}
           </div>
         ) : null}
         {deleteError ? (

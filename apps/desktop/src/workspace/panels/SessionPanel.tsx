@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useState } from "react";
 import { Card, Badge, StatusDot, Alert } from "@hx/ui";
 import { groups } from "@hx/mock-data";
@@ -26,7 +27,7 @@ type TakeoverState = {
 };
 
 function maskAccount(v: string | null | undefined): string {
-  if (!v) return "未知";
+  if (!v) return t("未知");
   if (v.length <= 6) return v;
   return `${v.slice(0, 3)}…${v.slice(-4)}`;
 }
@@ -35,7 +36,7 @@ function peerLabel(s: TakeoverSessionItem): string {
   if (s.peer_name) return s.peer_name;
   if (s.peer_account) return maskAccount(s.peer_account);
   if (s.conversation_id) return maskAccount(s.conversation_id);
-  return "未知会话";
+  return t("未知会话");
 }
 
 export function SessionPanel({
@@ -82,7 +83,7 @@ export function SessionPanel({
     };
   }, []);
 
-  if (!e) return <Alert tone="info">未选择会话环境。</Alert>;
+  if (!e) return <Alert tone="info">{t("未选择会话环境。")}</Alert>;
   const group = groups.find((g) => g.id === e.groupId);
   const dot = e.loginStatus === "online" ? "online" : e.loginStatus === "logged_out" ? "error" : "offline";
   const takenSessions = takeover.sessions ?? [];
@@ -90,46 +91,46 @@ export function SessionPanel({
 
   return (
     <div className="hx-stack">
-      <Card title="当前环境信息">
+      <Card title={t("当前环境信息")}>
         <div className="hx-stack" style={{ gap: "var(--hx-space-1)" }}>
-          <div className="hx-panel-row"><span className="hx-panel-label">环境名称</span><span>{e.name}</span></div>
-          <div className="hx-panel-row"><span className="hx-panel-label">平台</span><Badge tone="info">WhatsApp</Badge></div>
-          <div className="hx-panel-row"><span className="hx-panel-label">分组</span><span>{group?.name}</span></div>
-          <div className="hx-panel-row"><span className="hx-panel-label">所属员工</span><span>@{e.nickname || e.owner}</span></div>
-          <div className="hx-panel-row"><span className="hx-panel-label">登录状态</span><span className="hx-row" style={{ gap: "var(--hx-space-1)" }}><StatusDot status={dot} />{e.loginStatus}</span></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("环境名称")}</span><span>{e.name}</span></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("平台")}</span><Badge tone="info">WhatsApp</Badge></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("分组")}</span><span>{group?.name}</span></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("所属员工")}</span><span>@{e.nickname || e.owner}</span></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("登录状态")}</span><span className="hx-row" style={{ gap: "var(--hx-space-1)" }}><StatusDot status={dot} />{e.loginStatus}</span></div>
           <div className="hx-panel-row">
-            <span className="hx-panel-label">代理状态</span>
+            <span className="hx-panel-label">{t("代理状态")}</span>
             {onEditProxy ? (
               <button
                 type="button"
                 className="hx-env__fingerprint-button"
-                title="配置当前会话代理"
+                title={t("配置当前会话代理")}
                 onClick={() => onEditProxy(e.id)}
               >
-                <Badge tone={e.proxyOn ? "success" : "neutral"}>代理 {e.proxyOn ? "on" : "off"}</Badge>
+                <Badge tone={e.proxyOn ? "success" : "neutral"}>{t("代理")} {e.proxyOn ? "on" : "off"}</Badge>
               </button>
             ) : (
-              <Badge tone={e.proxyOn ? "success" : "neutral"}>代理 {e.proxyOn ? "on" : "off"}</Badge>
+              <Badge tone={e.proxyOn ? "success" : "neutral"}>{t("代理")} {e.proxyOn ? "on" : "off"}</Badge>
             )}
           </div>
-          <div className="hx-panel-row"><span className="hx-panel-label">最近同步</span><span>{e.lastSyncAt || "—"}</span></div>
+          <div className="hx-panel-row"><span className="hx-panel-label">{t("最近同步")}</span><span>{e.lastSyncAt || "—"}</span></div>
         </div>
       </Card>
 
-      <Card title="已接管的会话（被接管）">
+      <Card title={t("已接管的会话（被接管）")}>
         {takenSessions.length === 0 ? (
-          <div className="hx-page-sub">当前没有被管理员接管的会话。</div>
+          <div className="hx-page-sub">{t("当前没有被管理员接管的会话。")}</div>
         ) : (
           <ul style={{ margin: 0, paddingLeft: "var(--hx-space-4)", color: "var(--hx-text-secondary)" }}>
             {takenSessions.map((s) => (
               <li key={s.session_id} style={{ marginBottom: 8 }}>
                 <div className="hx-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <Badge tone="danger">被接管</Badge>
+                  <Badge tone="danger">{t("被接管")}</Badge>
                   <span>{peerLabel(s)}</span>
-                  <Badge tone="neutral">{s.chat_type === "group" ? "群聊" : "私聊"}</Badge>
+                  <Badge tone="neutral">{s.chat_type === "group" ? t("群聊") : t("私聊")}</Badge>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 2 }}>
-                  接管人：{s.by_username || s.by_user_id || "管理员"}
+                  接管人：{s.by_username || s.by_user_id || t("管理员")}
                   {s.wa_account ? ` · WA ${maskAccount(s.wa_account)}` : ""}
                   {s.since ? ` · 开始 ${new Date(s.since).toLocaleString()}` : ""}
                 </div>
@@ -139,25 +140,25 @@ export function SessionPanel({
         )}
         <div style={{ marginTop: 8 }}>
           <Alert tone="warning">
-            进入被接管会话会立刻遮挡并禁止发送；切换其他会话不受影响。
+            {t("进入被接管会话会立刻遮挡并禁止发送；切换其他会话不受影响。")}
           </Alert>
         </div>
       </Card>
 
-      <Card title="我发起的接管">
+      <Card title={t("我发起的接管")}>
         {controllingSessions.length === 0 ? (
-          <div className="hx-page-sub">当前没有你正在接管的会话。</div>
+          <div className="hx-page-sub">{t("当前没有你正在接管的会话。")}</div>
         ) : (
           <ul style={{ margin: 0, paddingLeft: "var(--hx-space-4)", color: "var(--hx-text-secondary)" }}>
             {controllingSessions.map((s) => (
               <li key={s.session_id} style={{ marginBottom: 8 }}>
                 <div className="hx-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <Badge tone="warning">已接管</Badge>
+                  <Badge tone="warning">{t("已接管")}</Badge>
                   <span>{peerLabel(s)}</span>
-                  <Badge tone="neutral">{s.chat_type === "group" ? "群聊" : "私聊"}</Badge>
+                  <Badge tone="neutral">{s.chat_type === "group" ? t("群聊") : t("私聊")}</Badge>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 2 }}>
-                  被接管人：{s.target_username || s.target_user_id || "客服"}
+                  被接管人：{s.target_username || s.target_user_id || t("客服")}
                   {s.wa_account ? ` · WA ${maskAccount(s.wa_account)}` : ""}
                   {s.since ? ` · 开始 ${new Date(s.since).toLocaleString()}` : ""}
                 </div>
@@ -166,7 +167,7 @@ export function SessionPanel({
           </ul>
         )}
         <div style={{ marginTop: 8 }}>
-          <Alert tone="info">打开已接管会话时，聊天顶部会提示「当前会话已接管」。</Alert>
+          <Alert tone="info">{t("打开已接管会话时，聊天顶部会提示「当前会话已接管」。")}</Alert>
         </div>
       </Card>
     </div>

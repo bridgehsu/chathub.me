@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { checkForUpdates } from "../api/updatesApi.js";
 import type { UpdateCheckResult } from "../api/types.js";
@@ -137,7 +138,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       <div className="hx-root hx-starfield hx-login">
         <div className="hx-login__card">
           <div className="hx-login__title">HX Translator</div>
-          <div className="hx-login__hint">{checking ? "正在检查客户端版本…" : "准备检查客户端版本…"}</div>
+          <div className="hx-login__hint">{checking ? t("正在检查客户端版本…") : t("准备检查客户端版本…")}</div>
         </div>
       </div>
     );

@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { Button, Badge, Alert } from "@hx/ui";
 import type {
   ArchiveTraceHint,
@@ -52,32 +53,32 @@ export const TgToolsPanel = ({
         <span className="hx-wa__accordion-chevron" aria-hidden>
           {toolsOpen ? "▼" : "▶"}
         </span>
-        工具与安全
+        {t("工具与安全")}
       </span>
       <span className="hx-wa__accordion-summary">
         <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-          归档 {archiveTrace?.enabled ? "开" : "关"}
+          归档 {archiveTrace?.enabled ? t("开") : t("关")}
         </Badge>
-        <Badge tone={redaction?.enabled || redaction?.ok ? "success" : "neutral"}>脱敏</Badge>
+        <Badge tone={redaction?.enabled || redaction?.ok ? "success" : "neutral"}>{t("脱敏")}</Badge>
         <Badge tone={guard?.enabled ? "success" : "neutral"}>
-          发送保护 {guard?.enabled ? "开" : "关"}
+          发送保护 {guard?.enabled ? t("开") : t("关")}
         </Badge>
         <Badge tone={dlp?.locked ? "danger" : dlp?.enabled ? "success" : "neutral"}>
-          DLP {dlp?.locked ? "锁定" : dlp?.enabled ? "开" : "关"}
+          DLP {dlp?.locked ? t("锁定") : dlp?.enabled ? t("开") : t("关")}
         </Badge>
-        <span className="hx-page-sub">{toolsOpen ? "收起" : "展开"}</span>
+        <span className="hx-page-sub">{toolsOpen ? t("收起") : t("展开")}</span>
       </span>
     </button>
 
     {toolsOpen ? (
       <div className="hx-wa__accordion-panel">
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
-          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>客户/群聊留痕归档</span>
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>{t("客户/群聊留痕归档")}</span>
           <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-            {archiveTrace?.enabled ? "已启动" : "未启动"}
+            {archiveTrace?.enabled ? t("已启动") : t("未启动")}
           </Badge>
           <Badge tone={archiveTrace?.installed ? "success" : "warning"}>
-            {archiveTrace?.installed ? "已注入" : "等待会话"}
+            {archiveTrace?.installed ? t("已注入") : t("等待会话")}
           </Badge>
           <Badge tone={(archiveTrace?.last_scan_bubble_count ?? 0) > 0 ? "success" : "warning"}>
             扫描气泡 {archiveTrace?.last_scan_bubble_count ?? 0}
@@ -87,18 +88,18 @@ export const TgToolsPanel = ({
           </Badge>
           {archiveTrace?.last_error ? (
             <span title={archiveTrace.last_error}>
-              <Badge tone="danger">同步异常</Badge>
+              <Badge tone="danger">{t("同步异常")}</Badge>
             </span>
           ) : null}
           <div className="hx-wa__spacer" />
           <Button variant="ghost" disabled={archiveRefreshing} onClick={onRefreshArchive}>
-            {archiveRefreshing ? "刷新中…" : "刷新归档状态"}
+            {archiveRefreshing ? t("刷新中…") : t("刷新归档状态")}
           </Button>
         </div>
 
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
-          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>可见脱敏（电话/邮箱）</span>
-          <Badge tone="success">登录后自动开启</Badge>
+          <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>{t("可见脱敏（电话/邮箱）")}</span>
+          <Badge tone="success">{t("登录后自动开启")}</Badge>
           {typeof redaction?.redacted_nodes === "number" ? (
             <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-secondary)" }}>
               已处理节点 {redaction.redacted_nodes}
@@ -106,29 +107,29 @@ export const TgToolsPanel = ({
           ) : null}
           <div className="hx-wa__spacer" />
           {guard?.enabled ? (
-            <span className="hx-wa__send-guard-pill" title="发送保护实时状态">
+            <span className="hx-wa__send-guard-pill" title={t("发送保护实时状态")}>
               🛡 发送保护 开 · 拦截{guard.blocked_count ?? 0}
             </span>
           ) : (
-            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">🛡 发送保护 关</span>
+            <span className="hx-wa__send-guard-pill hx-wa__send-guard-pill--off">{t("🛡 发送保护 关")}</span>
           )}
         </div>
 
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
           <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-            发送保护 / 译发（敏感→🔒）
+            {t("发送保护 / 译发（敏感→🔒）")}
           </span>
           <Button variant="primary" onClick={onEnableGuard}>
-            启用
+            {t("启用")}
           </Button>
           <Button variant="ghost" onClick={onDisableGuard}>
-            关闭
+            {t("关闭")}
           </Button>
           <Button variant="ghost" onClick={onRefreshGuardPolicies}>
-            刷新规则
+            {t("刷新规则")}
           </Button>
           <Button variant="ghost" onClick={onRefreshSafety}>
-            刷新状态
+            {t("刷新状态")}
           </Button>
           <div className="hx-wa__spacer" />
           {guard ? (
@@ -142,10 +143,10 @@ export const TgToolsPanel = ({
               }}
             >
               <Badge tone={guard.enabled ? "success" : "neutral"}>
-                {guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : "未开启"}
+                {guard.enabled ? `已开启（${guard.placeholder ?? "🔒"}）` : t("未开启")}
               </Badge>
                 <Badge tone={guard.outbound_translation_enabled ? "success" : "neutral"}>
-                  译发确认 {guard.outbound_translation_enabled ? "开" : "关"}
+                  译发确认 {guard.outbound_translation_enabled ? t("开") : t("关")}
                 </Badge>
               <Badge tone={(guard.backend_policy_count ?? 0) > 0 ? "success" : "warning"}>
                 规则 {guard.policy_rule_count ?? guard.backend_policy_count ?? 0}
@@ -154,7 +155,7 @@ export const TgToolsPanel = ({
                 guard.policy_rule_count !== guard.backend_policy_count
                   ? `/${guard.backend_policy_count}`
                   : ""}
-                {guard.backend_policy_configured === false ? "（未登录/无 token）" : ""}
+                {guard.backend_policy_configured === false ? t("（未登录/无 token）") : ""}
               </Badge>
               <span>拦截 {guard.blocked_count ?? 0}</span>
               <span>队列 {guard.local_queue_total ?? 0}</span>
@@ -164,23 +165,23 @@ export const TgToolsPanel = ({
 
         <div className="hx-wa__bar" style={{ borderTop: "none" }}>
           <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-            最近消息数字 DLP 锁定
+            {t("最近消息数字 DLP 锁定")}
           </span>
           <Button variant="primary" onClick={onEnableDlp}>
-            启用
+            {t("启用")}
           </Button>
           <Button variant="ghost" onClick={onDisableDlp}>
-            关闭
+            {t("关闭")}
           </Button>
           <Button variant="ghost" onClick={onRefreshSafety}>
-            刷新状态
+            {t("刷新状态")}
           </Button>
           {canAdminUnlock ? (
             <Button variant="ghost" onClick={onAdminUnlockDlp}>
-              解锁
+              {t("解锁")}
             </Button>
           ) : (
-            <Badge tone="warning">当前角色不可解锁</Badge>
+            <Badge tone="warning">{t("当前角色不可解锁")}</Badge>
           )}
           <div className="hx-wa__spacer" />
           {dlp ? (
@@ -194,7 +195,7 @@ export const TgToolsPanel = ({
               }}
             >
               <Badge tone={dlp.locked ? "danger" : dlp.enabled ? "success" : "neutral"}>
-                {dlp.locked ? "已锁定" : dlp.enabled ? "监控中" : "未启用"}
+                {dlp.locked ? t("已锁定") : dlp.enabled ? t("监控中") : t("未启用")}
               </Badge>
               <span>锁定 {dlp.lock_count ?? 0}</span>
               <span>报警 {dlp.alert_count ?? 0}</span>
@@ -206,7 +207,7 @@ export const TgToolsPanel = ({
 
         {dlp?.locked ? (
           <Alert tone="danger">
-            当前会话已被安全锁定：最近消息检测到疑似敏感数字序列。已暂停输入与发送，解锁请联系 Manager / Admin。
+            {t("当前会话已被安全锁定：最近消息检测到疑似敏感数字序列。已暂停输入与发送，解锁请联系 Manager / Admin。")}
           </Alert>
         ) : null}
 

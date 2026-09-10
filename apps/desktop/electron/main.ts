@@ -169,6 +169,7 @@ import {
   refreshOutboundConfirmForTheme,
   getOutboundConfirmPlatform
 } from "./outbound-confirm-popup";
+import { getUiLocale, setUiLocale } from "./ui-locale.js";
 import {
   buildWaActiveConversationInjection,
   buildTgActiveConversationInjection
@@ -5237,6 +5238,17 @@ function registerIpc(): void {
             : "mac_x64"
           : null
   }));
+
+  // Renderer boots from localStorage `hx_ui_locale` and calls setLocale — main keeps memory only.
+  ipcMain.handle("hx:ui:set-locale", async (_e, payload: unknown) => {
+    const raw =
+      payload && typeof payload === "object" && typeof (payload as { locale?: unknown }).locale === "string"
+        ? String((payload as { locale: string }).locale)
+        : "";
+    const locale = setUiLocale(raw);
+    return { ok: true, locale };
+  });
+  ipcMain.handle("hx:ui:get-locale", async () => ({ locale: getUiLocale() }));
 
   ipcMain.handle("hx:ui:set-theme", async (_e, payload: unknown) => {
     const raw =

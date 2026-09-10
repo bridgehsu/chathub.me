@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../api/errors";
 import { probeTranslationLatency } from "../api/translationApi";
@@ -53,10 +54,10 @@ export function TranslationLatencyBadge({ accountEnvId, backendOnline }: { accou
       : state.status === "checking"
         ? "..."
         : state.status === "offline"
-          ? "离线"
+          ? t("离线")
           : state.status === "unavailable"
-            ? "未配置"
-            : "错误";
+            ? t("未配置")
+            : t("错误");
 
   return (
     <button
@@ -64,10 +65,10 @@ export function TranslationLatencyBadge({ accountEnvId, backendOnline }: { accou
       className={`hx-translation-latency hx-translation-latency--${tone}`}
       onClick={() => void runProbe()}
       disabled={state.status === "checking"}
-      title="Google 翻译接口延迟"
+      title={t("Google 翻译接口延迟")}
     >
       <span className="hx-translation-latency__dot" />
-      <span>翻译</span>
+      <span>{t("翻译")}</span>
       <b>{label}</b>
     </button>
   );

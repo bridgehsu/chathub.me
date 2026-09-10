@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { cls } from "./helpers";
 
 export interface WaExpandEdgeProps {
@@ -24,15 +25,15 @@ export const WaExpandEdge = ({
   >
     {showExpandTip ? (
       <div className="hx-wa__expand-tip" role="status">
-        若要退出全屏模式，请按 <span className="hx-wa__expand-tip__key">Esc</span>
+        {t("若要退出全屏模式，请按")} <span className="hx-wa__expand-tip__key">Esc</span>
       </div>
     ) : null}
     {expandEdgeHot && !showExpandTip ? (
       <button
         type="button"
         className="hx-wa__expand-close"
-        title="退出全屏（Esc）"
-        aria-label="退出全屏"
+        title={t("退出全屏（Esc）")}
+        aria-label={t("退出全屏")}
         onClick={() => onExitExpand?.()}
       >
         ×

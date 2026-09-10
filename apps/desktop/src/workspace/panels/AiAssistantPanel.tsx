@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useState } from "react";
 import { Button, Card, SafetyNotice, Skeleton } from "@hx/ui";
 import { aiSuggestions, conversationItems } from "@hx/mock-data";
@@ -19,13 +20,13 @@ export function AiAssistantPanel({ conversationId, onInsert }: AiAssistantPanelP
 
   return (
     <div className="hx-stack">
-      <Card title="当前会话摘要">
+      <Card title={t("当前会话摘要")}>
         <div style={{ color: "var(--hx-text-secondary)" }}>
-          与 {conv?.peerName ?? "客户"} 的会话：客户咨询价格与配送，意向较高（mock 摘要）。
+          与 {conv?.peerName ?? t("客户")} 的会话：客户咨询价格与配送，意向较高（mock 摘要）。
         </div>
       </Card>
 
-      <SafetyNotice>AI 只生成建议，<b>不会自动发送</b>；点击「插入输入框」仅填入 mock 输入框，需用户确认后才发送。</SafetyNotice>
+      <SafetyNotice>{t("AI 只生成建议，")}<b>{t("不会自动发送")}</b>{t("；点击「插入输入框」仅填入 mock 输入框，需用户确认后才发送。")}</SafetyNotice>
 
       {generating ? (
         <div className="hx-stack">
@@ -37,7 +38,7 @@ export function AiAssistantPanel({ conversationId, onInsert }: AiAssistantPanelP
             <div className="hx-stack">
               <span>{s.text}</span>
               <div className="hx-row">
-                <Button variant="secondary" onClick={() => onInsert(s.text)}>插入输入框</Button>
+                <Button variant="secondary" onClick={() => onInsert(s.text)}>{t("插入输入框")}</Button>
               </div>
             </div>
           </Card>
@@ -45,7 +46,7 @@ export function AiAssistantPanel({ conversationId, onInsert }: AiAssistantPanelP
       )}
 
       <div className="hx-row">
-        <Button variant="ghost" loading={generating} onClick={regenerate}>重新生成</Button>
+        <Button variant="ghost" loading={generating} onClick={regenerate}>{t("重新生成")}</Button>
       </div>
     </div>
   );

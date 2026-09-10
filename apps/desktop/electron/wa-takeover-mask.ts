@@ -5,6 +5,8 @@
  * 页内常驻监听（点击/Mutation/200ms），避免轮询延迟留下发送窗口。
  */
 
+import { localizeInjectionSource } from "./ui-locale.js";
+
 export interface TakeoverMaskTarget {
   conversation_id: string;
   role?: "target" | "admin";
@@ -54,7 +56,7 @@ export function waConversationIdsEqual(a: unknown, b: unknown): boolean {
 
 export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): string {
   const payload = JSON.stringify(targets);
-  return `
+  return localizeInjectionSource(`
 (() => {
   const targets = ${payload};
   const w = window;
@@ -273,11 +275,11 @@ export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): 
       const since = match.since ? new Date(match.since).toLocaleString() : "";
       el.innerHTML =
         '<div class="hx-takeover-card">' +
-          '<p class="hx-takeover-title">当前会话已被接管</p>' +
-          '<p class="hx-takeover-sub">管理员 <b>' + esc(by) + "</b> 正在接管此聊天" +
+          '<p class="hx-takeover-title">' + "当前会话已被接管" + '</p>' +
+          '<p class="hx-takeover-sub">' + "管理员 " + '<b>' + esc(by) + '</b>' + " 正在接管此聊天" +
             (peer ? "（" + esc(peer) + "）" : "") +
             "。请切换其他会话继续工作；解除后可恢复。" +
-            (since ? "<br/>开始时间：" + esc(since) : "") +
+            (since ? "<br/>" + "开始时间：" + esc(since) : "") +
           "</p>" +
         "</div>";
       store.lastKey = key;
@@ -307,7 +309,7 @@ export function buildTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): 
 
   return tick();
 })()
-`;
+`);
 }
 
 export function buildTakeoverMaskClearInjection(): string {

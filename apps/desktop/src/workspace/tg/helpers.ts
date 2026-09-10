@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import type { ArchiveTraceHint, ArchiveTraceStartResult, ArchiveTraceStatus } from "./types";
 
 /** 与 WA 共用 digest / bounds / 样式工具，避免双份实现分叉。 */
@@ -30,12 +31,12 @@ export const applyTgArchiveStartResult = (
   const err = String(result?.error || "").trim();
   if (err.includes("tg_view_not_ready")) {
     setArchiveHint({
-      message: "Telegram 视图已失效（可能被主题切换打断）。请点「重新加载」重建会话窗口。"
+      message: t("Telegram 视图已失效（可能被主题切换打断）。请点「重新加载」重建会话窗口。")
     });
     return;
   }
   if (opts?.quiet && !err) {
     return;
   }
-  setArchiveHint({ message: err || "归档启动失败" });
+  setArchiveHint({ message: err || t("归档启动失败") });
 };

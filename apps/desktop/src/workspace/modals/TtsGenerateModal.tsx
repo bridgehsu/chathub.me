@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useState } from "react";
 import { Alert, Button, Modal, Select, Textarea } from "@hx/ui";
 import { ApiError } from "../../api/errors";
@@ -15,8 +16,8 @@ import { loadDesktopTranslationPolicy, resolveDesktopTranslationPolicy } from ".
 import { apiClient } from "../../api/apiClient";
 
 const LANGUAGE_OPTS = [
-  { value: "zh", label: "中文" },
-  { value: "en", label: "英文" }
+  { value: "zh", label: t("中文") },
+  { value: "en", label: t("英文") }
 ];
 
 type ProgressPhase =
@@ -32,13 +33,13 @@ type ProgressPhase =
 type Step = "compose" | "confirm";
 const PHASE_LABELS: Record<ProgressPhase, string> = {
   idle: "",
-  clearing: "正在清空输入框…",
-  synthesizing: "正在合成语音…",
-  downloading: "正在下载音频…",
-  converting: "正在转换语音格式…",
-  sending: "正在发送…",
-  sending_fallback: "正在自动发送音频…",
-  done: "完成"
+  clearing: t("正在清空输入框…"),
+  synthesizing: t("正在合成语音…"),
+  downloading: t("正在下载音频…"),
+  converting: t("正在转换语音格式…"),
+  sending: t("正在发送…"),
+  sending_fallback: t("正在自动发送音频…"),
+  done: t("完成")
 };
 
 /** 英文模板：译文若含汉字则禁止合成发送。 */
@@ -146,7 +147,7 @@ export function TtsGenerateModal({
       })
       .catch((e) => {
         setTemplates([]);
-        setError(e instanceof ApiError ? e.message : "加载模板失败");
+        setError(e instanceof ApiError ? e.message : t("加载模板失败"));
       })
       .finally(() => setLoadingTemplates(false));
   }, [open, initialText, presetTemplateId]);
@@ -165,7 +166,7 @@ export function TtsGenerateModal({
   const isEnglishTemplate = normalizeLangCode(language) === "en";
   const translationHasChinese = isEnglishTemplate && containsChineseChars(translatedText);
   const translationBlockedReason = translationHasChinese
-    ? "英文模板的译文不能包含中文，请修改译文或返回修改原文后再次翻译。"
+    ? t("英文模板的译文不能包含中文，请修改译文或返回修改原文后再次翻译。")
     : null;
 
   useEffect(() => {
@@ -175,13 +176,13 @@ export function TtsGenerateModal({
   const readFromWhatsApp = async () => {
     const bridge = window.hx?.wa;
     if (!bridge?.readComposeText) {
-      setError("当前环境无法读取 WhatsApp 输入框");
+      setError(t("当前环境无法读取 WhatsApp 输入框"));
       return;
     }
     setError(null);
     const res = await bridge.readComposeText();
     if (!res.ok || !res.text) {
-      setError(res.reason ?? res.error ?? "WhatsApp 输入框为空或读取失败");
+      setError(res.reason ?? res.error ?? t("WhatsApp 输入框为空或读取失败"));
       return;
     }
     setText(res.text);
@@ -189,11 +190,11 @@ export function TtsGenerateModal({
 
   const validateCompose = (source = text): string | null => {
     const trimmed = source.trim();
-    if (!trimmed) return "请输入要转换的文字";
-    if (!templateId) return "请选择语音模板";
-    if (!backendOnline) return "后端不可用，无法生成语音";
+    if (!trimmed) return t("请输入要转换的文字");
+    if (!templateId) return t("请选择语音模板");
+    if (!backendOnline) return t("后端不可用，无法生成语音");
     if (selectedTemplate && language !== selectedTemplate.language) {
-      return `语言需与模板一致（${selectedTemplate.language === "zh" ? "中文" : "英文"}）`;
+      return `语言需与模板一致（${selectedTemplate.language === "zh" ? t("中文") : t("英文")}）`;
     }
     return null;
   };
@@ -202,11 +203,11 @@ export function TtsGenerateModal({
   const runSynthesizeAndSend = async (speechText: string) => {
     const trimmed = speechText.trim();
     if (!trimmed) {
-      setError("没有可合成的文本");
+      setError(t("没有可合成的文本"));
       return;
     }
     if (isEnglishTemplate && containsChineseChars(trimmed)) {
-      setError("英文模板的译文不能包含中文，不允许转换语音发送。");
+      setError(t("英文模板的译文不能包含中文，不允许转换语音发送。"));
       return;
     }
 
@@ -221,20 +222,20 @@ export function TtsGenerateModal({
         if (reason === "recent10_send_blocked" || reason === "recent_session_locked") {
           setError(
             preflight.locked
-              ? "译文与最近聊天数字已超阈值，会话已锁定，不允许转换语音发送。"
-              : "译文与最近聊天数字已超阈值，已阻止语音发送。"
+              ? t("译文与最近聊天数字已超阈值，会话已锁定，不允许转换语音发送。")
+              : t("译文与最近聊天数字已超阈值，已阻止语音发送。")
           );
         } else if (reason === "policy_level1_lock" || reason === "policy_session_locked") {
-          setError("译文命中敏感规则，会话已锁定，不允许转换语音发送。");
+          setError(t("译文命中敏感规则，会话已锁定，不允许转换语音发送。"));
         } else if (reason === "policy_level2_block_tts" || reason === "builtin_sensitive_blocked") {
-          setError("译文命中敏感规则（关键词/敏感类型），不允许转换语音发送。");
+          setError(t("译文命中敏感规则（关键词/敏感类型），不允许转换语音发送。"));
         } else {
-          setError("安全规则已拦截，不允许转换语音发送。");
+          setError(t("安全规则已拦截，不允许转换语音发送。"));
         }
         return;
       }
       if (preflight?.alerted) {
-        setNotice("译文已触发三级报警（已放行合成）；请注意合规。");
+        setNotice(t("译文已触发三级报警（已放行合成）；请注意合规。"));
       }
     } catch {
       /* 预检失败不阻断合成，与译发路径「未就绪不拦」一致；主进程侧失败会返回 blocked */
@@ -263,7 +264,7 @@ export function TtsGenerateModal({
       });
 
       if (!result.audioUrl) {
-        setError("语音生成失败：未返回音频地址");
+        setError(t("语音生成失败：未返回音频地址"));
         return;
       }
 
@@ -318,11 +319,11 @@ export function TtsGenerateModal({
         setNotice(
           platform === "telegram"
             ? (mode === "voice_note"
-              ? "语音已生成并自动发送到 Telegram（语音消息，可即时播放）。"
-              : "语音已生成并已发送到 Telegram（附件兜底；若未发出请在聊天窗口确认）。")
+              ? t("语音已生成并自动发送到 Telegram（语音消息，可即时播放）。")
+              : t("语音已生成并已发送到 Telegram（附件兜底；若未发出请在聊天窗口确认）。"))
             : (mode === "voice_note"
-              ? "语音已生成并自动发送到 WhatsApp（语音消息，可即时播放）。"
-              : "语音已生成并已发送到 WhatsApp（附件兜底；若未发出请在聊天窗口确认）。")
+              ? t("语音已生成并自动发送到 WhatsApp（语音消息，可即时播放）。")
+              : t("语音已生成并已发送到 WhatsApp（附件兜底；若未发出请在聊天窗口确认）。"))
         );
         setSuccessDone(true);
         await recordDesktopAudit({
@@ -340,8 +341,8 @@ export function TtsGenerateModal({
         setProgress(95);
         setError(
           platform === "telegram"
-            ? `语音已附加到 Telegram，但未能自动发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送。`
-            : `语音已附加到 WhatsApp，但未能自动点击发送（${sendRes.reason ?? "等待发送按钮"}）。请在聊天窗口确认发送音频，勿发送输入框文字。`
+            ? `语音已附加到 Telegram，但未能自动发送（${sendRes.reason ?? t("等待发送按钮")}）。请在聊天窗口确认发送。`
+            : `语音已附加到 WhatsApp，但未能自动点击发送（${sendRes.reason ?? t("等待发送按钮")}）。请在聊天窗口确认发送音频，勿发送输入框文字。`
         );
         await recordDesktopAudit({
           action_type: "TTS_SEND_FAILED",
@@ -355,7 +356,7 @@ export function TtsGenerateModal({
       } else {
         setError(
           sendRes.error === "audio_download_failed"
-            ? "语音已生成，但下载音频失败（请确认后端地址含端口，如 http://127.0.0.1:4000）。"
+            ? t("语音已生成，但下载音频失败（请确认后端地址含端口，如 http://127.0.0.1:4000）。")
             : (sendRes.error ?? sendRes.reason ?? `语音已生成，但发送到 ${platformLabel} 失败`)
         );
         await recordDesktopAudit({
@@ -369,7 +370,7 @@ export function TtsGenerateModal({
         });
       }
     } catch (e) {
-      const msg = e instanceof ApiError ? `${e.message}${e.reasonCode ? ` (${e.reasonCode})` : ""}` : "生成失败";
+      const msg = e instanceof ApiError ? `${e.message}${e.reasonCode ? ` (${e.reasonCode})` : ""}` : t("生成失败");
       setError(msg);
       await recordDesktopAudit({
         action_type: "TTS_GENERATE_FAILED",
@@ -415,7 +416,7 @@ export function TtsGenerateModal({
 
       const alreadyTarget = looksLikeTargetLanguage(trimmed, translateTarget);
       if (!policy.translation_allowed && !alreadyTarget) {
-        setError(policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译");
+        setError(policy.quota_exceeded ? t("翻译配额已用尽") : t("当前策略不允许翻译"));
         return;
       }
 
@@ -452,16 +453,16 @@ export function TtsGenerateModal({
       if (same) {
         setNotice(`检测为${displayLang(result.detected_source_lang || translateTarget)}，与模板语言一致，已跳过翻译。`);
       } else if (isEnglishTemplate && containsChineseChars(nextTranslated)) {
-        setError("译文仍含中文，英文模板不允许转换语音发送。请修改原文或译文后再次翻译。");
+        setError(t("译文仍含中文，英文模板不允许转换语音发送。请修改原文或译文后再次翻译。"));
       } else if (opts?.fromConfirm) {
-        setNotice("已按修改后的原文重新翻译，请确认译文后再合成。");
+        setNotice(t("已按修改后的原文重新翻译，请确认译文后再合成。"));
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/UNSAFE|敏感|sensitive/i.test(msg)) {
-        setError("内容含敏感信息，已拦截，不能翻译合成");
+        setError(t("内容含敏感信息，已拦截，不能翻译合成"));
       } else {
-        setError(msg || "翻译失败");
+        setError(msg || t("翻译失败"));
       }
     } finally {
       setTranslating(false);
@@ -490,22 +491,22 @@ export function TtsGenerateModal({
     !!translatedText.trim() && !translationBlockedReason;
 
   const primaryLabel = (() => {
-    if (successDone) return "完成";
+    if (successDone) return t("完成");
     if (step === "confirm") {
-      if (generating) return waMode ? "生成发送中…" : "生成中…";
-      return waMode ? "确认生成并发送" : "确认生成预览";
+      if (generating) return waMode ? t("生成发送中…") : t("生成中…");
+      return waMode ? t("确认生成并发送") : t("确认生成预览");
     }
-    if (translating) return "翻译中…";
-    return "翻译并确认";
+    if (translating) return t("翻译中…");
+    return t("翻译并确认");
   })();
 
   const modalTitle = successDone
     ? waMode
-      ? "发送完成"
-      : "生成完成"
+      ? t("发送完成")
+      : t("生成完成")
     : step === "confirm"
-      ? "确认翻译后合成语音"
-      : "文字转语音";
+      ? t("确认翻译后合成语音")
+      : t("文字转语音");
 
   return (
     <Modal
@@ -516,7 +517,7 @@ export function TtsGenerateModal({
       footer={(
         successDone ? (
           <Button variant="primary" onClick={onClose}>
-            完成
+            {t("完成")}
           </Button>
         ) : (
           <>
@@ -530,10 +531,10 @@ export function TtsGenerateModal({
                   setNotice(null);
                 }}
               >
-                返回修改
+                {t("返回修改")}
               </Button>
             ) : (
-              <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
+              <Button variant="ghost" onClick={onClose} disabled={busy}>{t("取消")}</Button>
             )}
             <Button
               variant="primary"
@@ -553,7 +554,7 @@ export function TtsGenerateModal({
             {(phase === "done" || progress > 0) && (
               <div className="hx-tts-progress" aria-live="polite">
                 <div className="hx-tts-progress__label">
-                  <span>{PHASE_LABELS.done || "完成"}</span>
+                  <span>{PHASE_LABELS.done || t("完成")}</span>
                   <span>100%</span>
                 </div>
                 <div className="hx-tts-progress__track">
@@ -564,40 +565,40 @@ export function TtsGenerateModal({
             {notice && <Alert tone="info">{notice}</Alert>}
             {previewUrl && !waMode && (
               <div className="hx-stack">
-                <span className="hx-page-sub">生成预览</span>
+                <span className="hx-page-sub">{t("生成预览")}</span>
                 <audio controls src={previewUrl} className="hx-tts-audio" />
               </div>
             )}
-            <Alert tone="info">点击「完成」关闭后将返回聊天窗口。</Alert>
+            <Alert tone="info">{t("点击「完成」关闭后将返回聊天窗口。")}</Alert>
           </>
         ) : (
           <>
-            {!backendOnline && <Alert tone="warning">后端离线，无法生成语音。</Alert>}
+            {!backendOnline && <Alert tone="warning">{t("后端离线，无法生成语音。")}</Alert>}
             {!waMode && open && step === "compose" && (
               <Alert tone="info">当前为 mock 模式，仅可生成预览，不会发送到 {platform === "telegram" ? "Telegram" : "WhatsApp"}。</Alert>
             )}
             {waMode && step === "compose" && (
               <Alert tone="info">
                 {platform === "telegram"
-                  ? "将强制检定并翻译为模板语言后，确认译文再合成并发送到 Telegram。"
-                  : "将强制检定并翻译为模板语言后，确认译文再合成并发送到 WhatsApp。"}
+                  ? t("将强制检定并翻译为模板语言后，确认译文再合成并发送到 Telegram。")
+                  : t("将强制检定并翻译为模板语言后，确认译文再合成并发送到 WhatsApp。")}
                 {isEnglishTemplate
-                  ? " 英文模板：译文不能含中文。"
-                  : " 中文模板：译文语言不限。"}
-                {" 同源语言可跳过翻译，直接确认合成。"}
+                  ? t(" 英文模板：译文不能含中文。")
+                  : t(" 中文模板：译文语言不限。")}
+                {t(" 同源语言可跳过翻译，直接确认合成。")}
               </Alert>
             )}
             {!loadingTemplates && !hasTemplates && (
-              <Alert tone="warning">暂无可用 TTS 模板。请联系管理员在后台配置并绑定您的账号。</Alert>
+              <Alert tone="warning">{t("暂无可用 TTS 模板。请联系管理员在后台配置并绑定您的账号。")}</Alert>
             )}
 
             {step === "compose" && (
               <>
                 <Select
-                  label="语音模板"
-                  options={templates.map((t) => ({
-                    value: t.id,
-                    label: `${t.template_name} · ${t.voice_name}${t.is_personal ? "（专属）" : ""} (${t.language === "zh" ? "中文" : "英文"})`
+                  label={t("语音模板")}
+                  options={templates.map((tpl) => ({
+                    value: tpl.id,
+                    label: `${tpl.template_name} · ${tpl.voice_name}${tpl.is_personal ? t("（专属）") : ""} (${tpl.language === "zh" ? t("中文") : t("英文")})`
                   }))}
                   value={templateId}
                   disabled={!hasTemplates || busy}
@@ -605,7 +606,7 @@ export function TtsGenerateModal({
                 />
 
                 <Select
-                  label="语言"
+                  label={t("语言")}
                   options={LANGUAGE_OPTS}
                   value={language}
                   disabled={!hasTemplates || busy || Boolean(selectedTemplate)}
@@ -613,17 +614,17 @@ export function TtsGenerateModal({
                 />
 
                 <Textarea
-                  label="待转换文本"
+                  label={t("待转换文本")}
                   value={text}
                   rows={4}
                   disabled={busy}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder="输入或从 WhatsApp 输入框读取文字…"
+                  placeholder={t("输入或从 WhatsApp 输入框读取文字…")}
                 />
 
                 {waMode && (
                   <Button variant="secondary" disabled={busy} onClick={() => void readFromWhatsApp()}>
-                    从 WhatsApp 输入框读取
+                    {t("从 WhatsApp 输入框读取")}
                   </Button>
                 )}
               </>
@@ -634,10 +635,10 @@ export function TtsGenerateModal({
                 <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
                   <span className="hx-lang-pill">模板语言：{displayLang(translateTarget)}</span>
                   {detectedLang ? <span className="hx-lang-pill">检测源语：{displayLang(detectedLang)}</span> : null}
-                  {sameLang ? <span className="hx-lang-pill">已是目标语言，跳过翻译</span> : null}
+                  {sameLang ? <span className="hx-lang-pill">{t("已是目标语言，跳过翻译")}</span> : null}
                 </div>
                 <Textarea
-                  label="原文（可修改；修改后请点「再次翻译」）"
+                  label={t("原文（可修改；修改后请点「再次翻译」）")}
                   value={text}
                   rows={3}
                   disabled={busy}
@@ -653,13 +654,13 @@ export function TtsGenerateModal({
                     disabled={busy || !text.trim()}
                     onClick={() => void handleTranslatePreview({ fromConfirm: true })}
                   >
-                    再次翻译
+                    {t("再次翻译")}
                   </Button>
                 </div>
                 <Textarea
                   label={
                     sameLang
-                      ? "将合成文本（原文）"
+                      ? t("将合成文本（原文）")
                       : `译文（目标：${displayLang(translateTarget)}）— 可微调后再确认`
                   }
                   value={translatedText}
@@ -675,9 +676,9 @@ export function TtsGenerateModal({
                 )}
                 <Alert tone="info">
                   {isEnglishTemplate
-                    ? "英文模板：译文不得含中文，否则不允许转换语音发送。"
-                    : "中文/其他语言模板：译文语言不限。"}
-                  {" 确认后会按出站规则检定译文（最近10条数字、关键词等），再调用语音合成"}
+                    ? t("英文模板：译文不得含中文，否则不允许转换语音发送。")
+                    : t("中文/其他语言模板：译文语言不限。")}
+                  {t(" 确认后会按出站规则检定译文（最近10条数字、关键词等），再调用语音合成")}
                   {waMode ? `并发送到 ${platform === "telegram" ? "Telegram" : "WhatsApp"}` : ""}
                   ；敏感内容会被拦截。
                 </Alert>
@@ -687,7 +688,7 @@ export function TtsGenerateModal({
             {(generating || phase === "done") && progress > 0 && (
               <div className="hx-tts-progress" aria-live="polite">
                 <div className="hx-tts-progress__label">
-                  <span>{PHASE_LABELS[phase] || "处理中…"}</span>
+                  <span>{PHASE_LABELS[phase] || t("处理中…")}</span>
                   <span>{Math.round(progress)}%</span>
                 </div>
                 <div className="hx-tts-progress__track">
@@ -700,7 +701,7 @@ export function TtsGenerateModal({
             {notice && <Alert tone="info">{notice}</Alert>}
             {previewUrl && !waMode && (
               <div className="hx-stack">
-                <span className="hx-page-sub">生成预览</span>
+                <span className="hx-page-sub">{t("生成预览")}</span>
                 <audio controls src={previewUrl} className="hx-tts-audio" />
               </div>
             )}

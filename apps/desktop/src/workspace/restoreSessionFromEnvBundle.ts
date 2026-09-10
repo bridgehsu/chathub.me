@@ -2,6 +2,7 @@
  * 环境包 / 协议号恢复：拆成短步骤，便于断点与平台对齐。
  * 流程：拿包 → 建会话 → 导入 partition → 写回配置 → 打开 WebUI（导入后硬刷）。
  */
+import { t } from "../i18n/t";
 import { flushSync } from "react-dom";
 import type { AuthUser } from "../api/types";
 import type { Group, SessionEnv } from "@hx/shared-types";
@@ -176,7 +177,7 @@ function mergeImportedConfigs(
       : seedProxy;
   if (!isUsableFingerprint(fingerprint)) {
     return {
-      error: "环境包缺少可用指纹配置。请回到源会话确认指纹已保存后重新导出/上传，再试恢复。"
+      error: t("环境包缺少可用指纹配置。请回到源会话确认指纹已保存后重新导出/上传，再试恢复。")
     };
   }
   return { fingerprint, proxy };
@@ -304,7 +305,7 @@ export async function restoreSessionFromEnvBundle(
 ): Promise<RestoreSessionResult> {
   const bridge = platformBridge(input.platform);
   if (!bridge) {
-    return { ok: false, message: "从环境包恢复失败：桌面桥不可用，请重启桌面端" };
+    return { ok: false, message: t("从环境包恢复失败：桌面桥不可用，请重启桌面端") };
   }
 
   // —— step: pick / download ——
@@ -321,7 +322,7 @@ export async function restoreSessionFromEnvBundle(
   }
   if ("canceled" in picked && picked.canceled) return { ok: false, message: "", canceled: true };
   if (!("path" in picked) || !picked.path) {
-    return { ok: false, message: "从环境包恢复失败：环境包路径无效" };
+    return { ok: false, message: t("从环境包恢复失败：环境包路径无效") };
   }
 
   const fallbackGroupId = input.envGroups.find((g) => g.isDefault)?.id || input.envGroups[0]?.id;
@@ -392,7 +393,7 @@ export async function restoreSessionFromEnvBundle(
     return {
       ok: false,
       message:
-        "登录分区导入异常：未检测到 Telegram auth_key。请确认导出前已登录成功，并重新导出后再试。"
+        t("登录分区导入异常：未检测到 Telegram auth_key。请确认导出前已登录成功，并重新导出后再试。")
     };
   }
   if (input.platform === "whatsapp" && !skippedLocal && idbBytes !== null && idbBytes < 1024) {
@@ -460,8 +461,8 @@ export async function restoreSessionFromEnvBundle(
   const fromRemote = Boolean(input.remotePartitionKey);
   const okMsg =
     idbBytes !== null
-      ? `已${fromRemote ? "从远端环境包" : "从环境包"}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
-      : `已${fromRemote ? "从远端环境包" : "从环境包"}恢复。`;
+      ? `已${fromRemote ? t("从远端环境包") : t("从环境包")}恢复（IndexedDB ${Math.round(idbBytes / 1024)}KB）。`
+      : `已${fromRemote ? t("从远端环境包") : t("从环境包")}恢复。`;
 
   if (!opened.opened) {
     return {

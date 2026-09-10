@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Button, StatusDot, Badge, SidebarItem } from "@hx/ui";
@@ -164,14 +165,14 @@ export const EnvSidebar = ({
         <button
           type="button"
           className="hx-env__rail-expand"
-          title="展开会话环境"
+          title={t("展开会话环境")}
           aria-expanded={false}
           onClick={() => onCollapsedChange(false)}
         >
           <span className="hx-env__rail-chevron" aria-hidden>
             ›
           </span>
-          <span className="hx-env__rail-label">会话环境</span>
+          <span className="hx-env__rail-label">{t("会话环境")}</span>
           {selected ? <StatusDot status={loginDot(selected.loginStatus)} label={selected.loginStatus} /> : null}
         </button>
       </div>
@@ -199,26 +200,26 @@ export const EnvSidebar = ({
         <button
           type="button"
           className="hx-env__collapse-btn"
-          title="向左收起"
+          title={t("向左收起")}
           aria-expanded
           onClick={() => onCollapsedChange(true)}
         >
           <span className="hx-env__collapse-chevron" aria-hidden>
             ‹
           </span>
-          <span>会话环境</span>
+          <span>{t("会话环境")}</span>
         </button>
       </div>
       <div className="hx-env__actions">
         <Button variant="secondary" onClick={onNewGroup}>
-          + 新增分组
+          {t("+ 新增分组")}
         </Button>
         <Button variant="primary" onClick={onNewSession}>
-          + 新增会话
+          {t("+ 新增会话")}
         </Button>
       </div>
       <div style={{ padding: "0 var(--hx-space-2)" }}>
-        <SidebarItem label="聚合会话" icon="✦" />
+        <SidebarItem label={t("聚合会话")} icon="✦" />
       </div>
       <div className="hx-col-scroll">
         {groups.map((g) => {
@@ -230,7 +231,7 @@ export const EnvSidebar = ({
                 <button
                   type="button"
                   className="hx-env__group-toggle"
-                  title={isCollapsed ? "展开分组" : "收起分组"}
+                  title={isCollapsed ? t("展开分组") : t("收起分组")}
                   aria-expanded={!isCollapsed}
                   onClick={() => onToggleGroupCollapsed(g.id)}
                 >
@@ -244,17 +245,17 @@ export const EnvSidebar = ({
                   <button
                     type="button"
                     className="hx-env__group-name"
-                    title="双击改名"
+                    title={t("双击改名")}
                     onDoubleClick={() => startRenameGroup(g)}
                   >
-                    {g.name}
+                    {g.isDefault ? t("默认分组") : g.name}
                   </button>
                 )}
-                {g.isDefault ? <Badge tone="neutral">默认</Badge> : null}
+                {g.isDefault ? <Badge tone="neutral">{t("默认")}</Badge> : null}
                 <button
                   type="button"
                   className="hx-env__group-edit"
-                  title="重命名分组"
+                  title={t("重命名分组")}
                   onClick={() => startRenameGroup(g)}
                 >
                   ✎
@@ -263,7 +264,7 @@ export const EnvSidebar = ({
                   <button
                     type="button"
                     className="hx-env__group-delete"
-                    title="删除分组"
+                    title={t("删除分组")}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       onRequestDeleteGroup(g.id);
@@ -293,7 +294,7 @@ export const EnvSidebar = ({
                           <button
                             type="button"
                             className="hx-env__item-delete"
-                            title="删除会话"
+                            title={t("删除会话")}
                             onClick={(ev) => {
                               ev.stopPropagation();
                               onRequestDeleteEnv(e.id);
@@ -306,27 +307,27 @@ export const EnvSidebar = ({
                       <span className="hx-env__item-meta">
                         <Badge tone="info">WhatsApp</Badge>
                         <Badge tone={e.proxyOn ? "success" : "neutral"}>
-                          代理 {e.proxyOn ? "on" : "off"}
+                          {t("代理")} {e.proxyOn ? "on" : "off"}
                         </Badge>
                         {isFptOpen() ? (
                           <button
                             type="button"
                             className="hx-env__fingerprint-button"
-                            title="查看当前环境指纹信息"
+                            title={t("查看当前环境指纹信息")}
                             onClick={(ev) => {
                               ev.stopPropagation();
                               onViewFingerprint?.(e.id);
                             }}
                           >
                             <Badge tone={e.fingerprintOn ? "success" : "neutral"}>
-                              指纹 {e.fingerprintOn ? "on" : "off"}
+                              {t("指纹")} {e.fingerprintOn ? "on" : "off"}
                             </Badge>
                           </button>
                         ) : null}
                         <Badge tone="neutral">@{e.nickname || e.owner}</Badge>
                       </span>
                       <span style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)" }}>
-                        最近同步 {e.lastSyncAt || "—"}
+                        {t("最近同步")} {e.lastSyncAt || "—"}
                       </span>
                     </div>
                   ))
@@ -340,7 +341,7 @@ export const EnvSidebar = ({
         ? createPortal(
             <div ref={menuRef} className="hx-env__ctx" style={{ left: ctx.left, top: ctx.top }} role="menu">
               <button type="button" className="hx-env__ctx-item" role="menuitem" onClick={() => startRenameEnv(ctxEnv)}>
-                重命名环境
+                {t("重命名环境")}
               </button>
               {onEditFingerprint ? (
                 <button
@@ -352,7 +353,7 @@ export const EnvSidebar = ({
                     closeCtx();
                   }}
                 >
-                  编辑指纹
+                  {t("编辑指纹")}
                 </button>
               ) : null}
               {onViewFingerprint ? (
@@ -365,11 +366,11 @@ export const EnvSidebar = ({
                     closeCtx();
                   }}
                 >
-                  查看当前指纹
+                  {t("查看当前指纹")}
                 </button>
               ) : null}
               <div className="hx-env__ctx-sep" />
-              <div className="hx-env__ctx-label">迁移到分组</div>
+              <div className="hx-env__ctx-label">{t("迁移到分组")}</div>
               {groups.map((g) => (
                 <button
                   key={g.id}
@@ -382,8 +383,8 @@ export const EnvSidebar = ({
                     closeCtx();
                   }}
                 >
-                  {g.name}
-                  {g.id === ctxEnv.groupId ? " · 当前" : ""}
+                  {g.isDefault ? t("默认分组") : g.name}
+                  {g.id === ctxEnv.groupId ? t(" · 当前") : ""}
                 </button>
               ))}
             </div>,

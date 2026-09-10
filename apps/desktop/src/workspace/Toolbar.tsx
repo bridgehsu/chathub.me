@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import type { ComponentType } from "react";
 import {
   IconExpand, IconProxy, IconTranslate, IconProfile, IconMic,
@@ -16,6 +17,7 @@ type Tool =
   | { key: ToolPanel; label: string; Icon: IconC; kind: "panel" }
   | { kind: "divider" };
 
+/** label 存中文源文，渲染时再 t()，以便切换语言生效。 */
 const TOOLS: Tool[] = [
   { key: "expand", label: "展开", Icon: IconExpand, kind: "expand" },
   { key: "proxy", label: "代理", Icon: IconProxy, kind: "proxy" },
@@ -62,90 +64,91 @@ export function Toolbar({
   return (
     <div className="hx-toolbar">
       {caps.canManageDlpRules && (
-        <button className="hx-tool hx-tool--placeholder" disabled title="DLP 规则管理请在 Admin Web 操作">
+        <button className="hx-tool hx-tool--placeholder" disabled title={t("DLP 规则管理请在 Admin Web 操作")}>
           <span className="hx-tool__glyph"><IconMaterial size={18} /></span>
-          DLP规则
+          {t("DLP规则")}
         </button>
       )}
-      {TOOLS.map((t, i) => {
-        if (t.kind === "divider") return <div key={`d${i}`} className="hx-toolbar__divider" />;
-        const Icon = t.Icon;
-        if (t.kind === "expand") {
+      {TOOLS.map((tool, i) => {
+        if (tool.kind === "divider") return <div key={`d${i}`} className="hx-toolbar__divider" />;
+        const Icon = tool.Icon;
+        const label = t(tool.label);
+        if (tool.kind === "expand") {
           return (
             <button
-              key={t.key}
+              key={tool.key}
               type="button"
               className={["hx-tool", waExpanded ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
               onClick={() => onToggleExpand?.()}
-              title={waExpanded ? "退出全屏（Esc / 再次点击）" : "整个桌面端全屏"}
+              title={waExpanded ? t("退出全屏（Esc / 再次点击）") : t("整个桌面端全屏")}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
-              {waExpanded ? "收起" : t.label}
+              {waExpanded ? t("收起") : label}
             </button>
           );
         }
-        if (t.kind === "proxy") {
+        if (tool.kind === "proxy") {
           const disabled = Boolean(proxyDisabledReason) || !onOpenProxy;
           return (
             <button
-              key={t.key}
+              key={tool.key}
               type="button"
               className={["hx-tool", disabled ? "hx-tool--placeholder" : ""].filter(Boolean).join(" ")}
               disabled={disabled}
               onClick={() => onOpenProxy?.()}
-              title={proxyDisabledReason || "配置当前会话代理"}
+              title={proxyDisabledReason || t("配置当前会话代理")}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
-              {t.label}
+              {label}
             </button>
           );
         }
-        if (t.kind === "tts") {
+        if (tool.kind === "tts") {
           const disabled = Boolean(ttsDisabledReason) || !onOpenTts;
           return (
             <button
-              key={t.key}
+              key={tool.key}
               type="button"
               className={["hx-tool", disabled ? "hx-tool--placeholder" : ""].filter(Boolean).join(" ")}
               disabled={disabled}
               onClick={() => onOpenTts?.()}
-              title={ttsDisabledReason || t.label}
+              title={ttsDisabledReason || label}
             >
               <span className="hx-tool__glyph"><Icon size={18} /></span>
-              {t.label}
+              {label}
             </button>
           );
         }
-        if (t.kind === "placeholder") {
+        if (tool.kind === "placeholder") {
           return (
-            <button key={t.key} className="hx-tool hx-tool--placeholder" disabled title={`${t.label}（即将上线）`}>
+            <button key={tool.key} className="hx-tool hx-tool--placeholder" disabled title={`${label}${t("（即将上线）")}`}>
               <span className="hx-tool__glyph"><Icon size={18} /></span>
-              {t.label}
+              {label}
             </button>
           );
         }
         return (
           <button
-            key={t.key}
-            className={["hx-tool", activePanel === t.key ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
+            key={tool.key}
+            className={["hx-tool", activePanel === tool.key ? "hx-tool--active" : ""].filter(Boolean).join(" ")}
             onClick={() => {
-              if (t.key === "ai" && role === "Agent") {
+              if (tool.key === "ai" && role === "Agent") {
                 void onPermissionDenied("AGENT_AI_PANEL_DENIED");
                 return;
               }
-              onOpen(t.key);
+              onOpen(tool.key);
             }}
-            title={t.label}
+            title={label}
           >
             <span className="hx-tool__glyph"><Icon size={18} /></span>
-            {t.label}
+            {label}
           </button>
         );
       })}
       <div className="hx-toolbar__divider" />
-      <button className="hx-tool" onClick={onOpenInternalChat} title="内部聊天（员工）">
+      <button className="hx-tool" onClick={onOpenInternalChat} title={t("内部聊天（员工）")}>
         <span className="hx-tool__glyph"><IconSession size={18} /></span>
-        内聊
+        {t("内聊")}
       </button>
     </div>
   );

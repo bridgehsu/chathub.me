@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { apiClient, type ApiClient } from "./apiClient.js";
 import { ApiError } from "./errors.js";
 import { langsEquivalent, looksLikeTargetLanguage } from "./translationLang.js";
@@ -230,7 +231,7 @@ async function applyQualityGate(
       return {
         text: "",
         blocked: true,
-        warning: gated.displayResult.warningMessage || "翻译结果含有黑名单词，已拦截",
+        warning: gated.displayResult.warningMessage || t("翻译结果含有黑名单词，已拦截"),
         matchedBlockedTerms: gated.matchedBlockedTerms
       };
     }
@@ -270,7 +271,7 @@ async function worker(
     if (!target) return;
     if (target.unsafe || target.locked) {
       stats.skipped += 1;
-      out.push({ trace_id: target.trace_id, ok: false, error_code: target.locked ? "CHAT_LOCKED" : "UNSAFE_PAYLOAD_REJECTED", error_safe_message: "翻译失败，可重试", retry_count: 0 });
+      out.push({ trace_id: target.trace_id, ok: false, error_code: target.locked ? "CHAT_LOCKED" : "UNSAFE_PAYLOAD_REJECTED", error_safe_message: t("翻译失败，可重试"), retry_count: 0 });
       continue;
     }
     // 同源语言：不调 provider，省 token；仍做黑名单检测供「查看安全状态」
@@ -332,7 +333,7 @@ async function worker(
           trace_id: target.trace_id,
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
-          error_safe_message: gated.warning || "翻译结果含有黑名单词，已拦截展示",
+          error_safe_message: gated.warning || t("翻译结果含有黑名单词，已拦截展示"),
           retry_count: cached.retry_count ?? 0,
           blocked_terms: gated.matchedBlockedTerms
         });
@@ -398,7 +399,7 @@ async function worker(
           trace_id: target.trace_id,
           ok: false,
           error_code: "BLOCKED_TERM_DETECTED",
-          error_safe_message: gatedMiss.warning || "翻译结果含有黑名单词，已拦截展示",
+          error_safe_message: gatedMiss.warning || t("翻译结果含有黑名单词，已拦截展示"),
           retry_count: translated.retry_count ?? 0,
           blocked_terms: gatedMiss.matchedBlockedTerms
         });
@@ -425,7 +426,7 @@ async function worker(
         trace_id: target.trace_id,
         ok: false,
         error_code: error instanceof ApiError ? (error.reasonCode ?? error.code) : "UNKNOWN_ERROR",
-        error_safe_message: "翻译失败，可重试",
+        error_safe_message: t("翻译失败，可重试"),
         retry_count: opts.retryCountLimit
       });
     }

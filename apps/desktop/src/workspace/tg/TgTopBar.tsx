@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { Button, Badge } from "@hx/ui";
 import { isDevOpen, isDevToolsOpen } from "../../config/desktopUiConfig";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
@@ -36,21 +37,21 @@ export const TgTopBar = ({
   const displayState = useDebouncedStatusState(status.state);
   return (
   <div className="hx-wa__bar">
-    <Badge tone={STATE_TONE[displayState] || "neutral"}>{STATE_LABEL[displayState] || displayState}</Badge>
+    <Badge tone={STATE_TONE[displayState] || "neutral"}>{t(STATE_LABEL[displayState] || displayState)}</Badge>
     <Badge tone={archiveTrace?.enabled ? "success" : "neutral"}>
-      归档 {archiveTrace?.enabled ? "开" : "关"}
+      {t("归档")} {archiveTrace?.enabled ? t("开") : t("关")}
     </Badge>
     <Button variant="secondary" disabled={!tgReady || protocolSyncing} onClick={onViewProtocol}>
-      {protocolSyncing ? "同步中…" : "查看协议号"}
+      {protocolSyncing ? t("同步中…") : t("查看协议号")}
     </Button>
     {isDevOpen() ? (
       <Button
         variant="ghost"
         disabled={!tgReady || exportBusy || protocolSyncing}
-        title="导出当前 Telegram 会话环境包（指纹 + Partition）到本机"
+        title={t("导出当前 Telegram 会话环境包（指纹 + Partition）到本机")}
         onClick={onExportBundle}
       >
-        {exportBusy ? "导出中…" : "导出环境包"}
+        {exportBusy ? t("导出中…") : t("导出环境包")}
       </Button>
     ) : null}
     {archiveTrace?.enabled ? (
@@ -58,20 +59,20 @@ export const TgTopBar = ({
         消息 {archiveTrace.synced_message_count ?? 0} / 捕获 {archiveTrace.captured_message_count ?? 0}
       </div>
     ) : null}
-    {!backendOnline ? <Badge tone="warning">后端离线</Badge> : null}
+    {!backendOnline ? <Badge tone="warning">{t("后端离线")}</Badge> : null}
     <div className="hx-wa__spacer" />
     {expanded && onExitExpand ? (
       <Button variant="secondary" onClick={onExitExpand}>
-        退出全屏
+        {t("退出全屏")}
       </Button>
     ) : null}
     {isDevToolsOpen() && onOpenDevTools ? (
-      <Button variant="ghost" disabled={!tgReady} onClick={onOpenDevTools} title="打开 Telegram Web DevTools">
+      <Button variant="ghost" disabled={!tgReady} onClick={onOpenDevTools} title={t("打开 Telegram Web DevTools")}>
         DevTools
       </Button>
     ) : null}
     <Button variant="secondary" onClick={onReload}>
-      重新加载
+      {t("重新加载")}
     </Button>
   </div>
   );

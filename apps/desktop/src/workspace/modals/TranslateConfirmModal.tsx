@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { translateReceived } from "../../api/translationApi";
 import { displayLang, langsEquivalent, looksLikeTargetLanguage } from "../../api/translationLang";
@@ -182,7 +183,7 @@ export function TranslateConfirmModal({
     gen: number;
   }): Promise<{ text: string; detected?: string } | { error: string }> {
     const text = opts.text.trim();
-    if (!text) return { error: "请先输入要翻译的内容" };
+    if (!text) return { error: t("请先输入要翻译的内容") };
     try {
       const loaded = await loadDesktopTranslationPolicy(apiClient);
       if (isStale(opts.gen)) return { error: "stale" };
@@ -195,7 +196,7 @@ export function TranslateConfirmModal({
         !looksLikeTargetLanguage(text, opts.toLang) &&
         !langsEquivalent(opts.fromLang, opts.toLang)
       ) {
-        return { error: policy.quota_exceeded ? "翻译配额已用尽" : "当前策略不允许翻译" };
+        return { error: policy.quota_exceeded ? t("翻译配额已用尽") : t("当前策略不允许翻译") };
       }
       if (langsEquivalent(opts.fromLang, opts.toLang) || looksLikeTargetLanguage(text, opts.toLang)) {
         return { text };
@@ -237,7 +238,7 @@ export function TranslateConfirmModal({
       if (isStale(opts.gen)) return { error: "stale" };
       const st = gated.displayResult.status;
       if (st === "unsafe_sensitive_in_result" || st === "empty_translation") {
-        return { error: gated.displayResult.warningMessage || "翻译结果不可用，请重试" };
+        return { error: gated.displayResult.warningMessage || t("翻译结果不可用，请重试") };
       }
       return {
         text: gated.restoredText || result.translated_text || "",
@@ -245,7 +246,7 @@ export function TranslateConfirmModal({
       };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      return { error: /UNSAFE|敏感|sensitive/i.test(msg) ? "内容含敏感信息，已拦截，不能翻译发送" : msg || "翻译失败" };
+      return { error: /UNSAFE|敏感|sensitive/i.test(msg) ? t("内容含敏感信息，已拦截，不能翻译发送") : msg || t("翻译失败") };
     }
   }
 
@@ -313,8 +314,8 @@ export function TranslateConfirmModal({
     if (!from) return;
     const text = resolveConfirmSendText({ textareaValue: liveText, hopText: from.text }).trim();
     if (!text) {
-      setBannerError("请先输入要翻译的内容");
-      void syncOverlay(buildSnap(hopsRef.current, sendingRef.current, "请先输入要翻译的内容"));
+      setBannerError(t("请先输入要翻译的内容"));
+      void syncOverlay(buildSnap(hopsRef.current, sendingRef.current, t("请先输入要翻译的内容")));
       return;
     }
     const nextRole = oppositeChainRole(from.role);
@@ -381,8 +382,8 @@ export function TranslateConfirmModal({
     const sendHop = hopsRef.current.find((h) => h.role === "send");
     const text = resolveConfirmSendText({ textareaValue: liveText, hopText: sendHop?.text }).trim();
     if (!text) {
-      setBannerError("发送内容为空");
-      void syncOverlay(buildSnap(hopsRef.current, false, "发送内容为空"));
+      setBannerError(t("发送内容为空"));
+      void syncOverlay(buildSnap(hopsRef.current, false, t("发送内容为空")));
       return;
     }
     const langGate = assertSendTextMatchesAllowedLanguages(text, user?.allowed_send_languages);
@@ -408,9 +409,9 @@ export function TranslateConfirmModal({
         const msg =
           code === "recent10_send_blocked"
             ? failed?.locked
-              ? "最近10条长数字规则已触发：该条已阻止发送，会话已锁定"
-              : "最近10条长数字规则已触发：该条已阻止发送"
-            : failed?.error || failed?.reason || "发送失败";
+              ? t("最近10条长数字规则已触发：该条已阻止发送，会话已锁定")
+              : t("最近10条长数字规则已触发：该条已阻止发送")
+            : failed?.error || failed?.reason || t("发送失败");
         setBannerError(msg);
         void syncOverlay(buildSnap(hopsRef.current, false, msg));
         return;
@@ -418,7 +419,7 @@ export function TranslateConfirmModal({
       sentOk = true;
       onSent();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "发送失败";
+      const msg = e instanceof Error ? e.message : t("发送失败");
       setBannerError(msg);
       void syncOverlay(buildSnap(hopsRef.current, false, msg));
     } finally {
@@ -443,14 +444,14 @@ export function TranslateConfirmModal({
     setSending(false);
     const text = original.trim();
     if (!text) {
-      setBannerError("输入框为空，请先输入要发送的内容");
+      setBannerError(t("输入框为空，请先输入要发送的内容"));
       const empty = [
         { ...makeEmptyHop("send", sendLang), loading: false, text: "" },
         { ...makeEmptyHop("verify", resolvedSourceLang()), loading: false, text: "" }
       ];
       hopsRef.current = empty;
       setHops(empty);
-      void syncOverlay(buildSnap(empty, false, "输入框为空，请先输入要发送的内容"));
+      void syncOverlay(buildSnap(empty, false, t("输入框为空，请先输入要发送的内容")));
       return;
     }
     void runInitialChain(text, gen);

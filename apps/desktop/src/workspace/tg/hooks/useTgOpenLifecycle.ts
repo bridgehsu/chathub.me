@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/t";
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AuthUser } from "../../../api/types";
 import { apiClient } from "../../../api/apiClient";
@@ -67,7 +68,7 @@ export function useTgOpenLifecycle(opts: {
     if (!tg || !accountEnvId) return;
     if (!persistKey) {
       setStatus({ state: "error", urlHost: "", title: "", errorDesc: "missing_partition_persist_key" });
-      setArchiveHint({ message: "缺少本机 partition 绑定，请重新创建 Telegram 会话" });
+      setArchiveHint({ message: t("缺少本机 partition 绑定，请重新创建 Telegram 会话") });
       return;
     }
     let cancelled = false;
@@ -80,7 +81,7 @@ export function useTgOpenLifecycle(opts: {
       if (!visibleRef.current) return;
       const accessToken = apiClient.tokens.getAccess();
       if (!accessToken || !tg.archiveTrace) {
-        if (!cancelled && !quiet) setArchiveHint({ message: "未登录或归档桥不可用" });
+        if (!cancelled && !quiet) setArchiveHint({ message: t("未登录或归档桥不可用") });
         return;
       }
       await window.hx?.auth?.syncAccessToken?.(accessToken, reason);
@@ -129,7 +130,7 @@ export function useTgOpenLifecycle(opts: {
 
       if (!opened.opened) {
         setStatus((s) => ({ ...s, state: "error", errorDesc: opened.error || "open_failed" }));
-        setArchiveHint({ message: "Telegram 环境打开失败，归档无法启动" });
+        setArchiveHint({ message: t("Telegram 环境打开失败，归档无法启动") });
         return;
       }
 

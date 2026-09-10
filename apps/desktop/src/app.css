@@ -415,14 +415,15 @@ body > .hx-overlay {
 }
 
 /* ───────── 平台栏 ───────── */
-/* ───────── 外壳浅色区域（平台栏 / 环境栏 / 工具栏 / 抽屉）───────── */
+/* ───────── 外壳浅色区域（平台栏 / 环境栏 / 工具栏 / 抽屉）─────────
+   用 data-hx-chrome 锚定样式，勿依赖已国际化的 aria-label。 */
 .hx-chrome-sidebar,
 .hx-env.hx-chrome-sidebar,
 .hx-rail,
 .hx-toolbar,
-.hx-shell__col[aria-label="平台栏"],
-.hx-shell__col[aria-label="会话环境栏"],
-.hx-shell__col[aria-label="会话环境栏"] .hx-env {
+.hx-shell__col[data-hx-chrome="rail"],
+.hx-shell__col[data-hx-chrome="env"],
+.hx-shell__col[data-hx-chrome="env"] .hx-env {
   --hx-text-primary: #1f2937;
   --hx-text-secondary: #4b5563;
   --hx-text-muted: #6b7280;
@@ -704,6 +705,17 @@ html[data-theme="light"] .hx-theme-pop {
 .hx-settings__item:hover {
   background: var(--hx-bg-space-700);
 }
+.hx-settings__item.is-active {
+  background: var(--hx-bg-space-700);
+}
+.hx-settings__item-label {
+  flex: 1;
+}
+.hx-settings__item-meta {
+  color: var(--hx-text-muted);
+  font-size: var(--hx-fs-13);
+  margin-right: 8px;
+}
 .hx-settings__item-chevron {
   color: var(--hx-text-muted);
   font-size: 18px;
@@ -753,10 +765,10 @@ html[data-theme="light"] .hx-theme-pop {
   height: 100%;
   background: var(--hx-chrome-sidebar-bg, var(--hx-env-bg, var(--hx-bg-space-900)));
 }
-.hx-shell__col[aria-label="平台栏"] {
+.hx-shell__col[data-hx-chrome="rail"] {
   background: var(--hx-chrome-sidebar-bg, var(--hx-rail-bg, var(--hx-bg-space-900)));
 }
-.hx-shell__col[aria-label="会话环境栏"] {
+.hx-shell__col[data-hx-chrome="env"] {
   background: var(--hx-chrome-sidebar-bg, var(--hx-env-bg, var(--hx-bg-space-900)));
 }
 .hx-env__head {
@@ -816,12 +828,16 @@ html[data-theme="light"] .hx-theme-pop {
   line-height: 1;
 }
 .hx-env__rail-label {
+  /* 竖排时拉丁字母也保持正向（一字一行），避免整词旋转 90° */
   writing-mode: vertical-rl;
-  text-orientation: mixed;
+  text-orientation: upright;
   font-size: var(--hx-fs-12);
   font-weight: var(--hx-fw-semibold);
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   color: var(--hx-text-muted);
+  line-height: 1.15;
+  max-height: 100%;
+  overflow: hidden;
 }
 .hx-shell--env-collapsed {
   grid-template-columns: 64px 44px 300px minmax(420px, 1fr) 56px;

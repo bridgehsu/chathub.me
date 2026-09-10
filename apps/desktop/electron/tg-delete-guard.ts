@@ -19,6 +19,7 @@ import {
   joinDeleteGuardTriggerTexts,
   textHasDigit
 } from "./wa-delete-guard.js";
+import { localizeInjectionSource } from "./ui-locale.js";
 
 export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.6.0";
 /** 诊断红标：正式 digit-only 关闭 */
@@ -1079,7 +1080,7 @@ function fnForPageInject(fn: (...args: never[]) => unknown): string {
 }
 
 function buildTgDeleteGuardDefs(): string {
-  return [
+  const raw = [
     "var TG_DELETE_GUARD_VERSION=" + JSON.stringify(TG_DELETE_GUARD_VERSION) + ";",
     "var TG_SHOW_INJECT_BADGE=" + JSON.stringify(TG_SHOW_INJECT_BADGE) + ";",
     "var TG_HARD_BLOCK_ALL_FINAL_DELETE=" + JSON.stringify(TG_HARD_BLOCK_ALL_FINAL_DELETE) + ";",
@@ -1144,6 +1145,7 @@ function buildTgDeleteGuardDefs(): string {
     "var drainTgDeleteGuardEvents=" + fnForPageInject(drainTgDeleteGuardEvents) + ";",
     "var getTgDeleteGuardStatus=" + fnForPageInject(getTgDeleteGuardStatus) + ";"
   ].join("\n");
+  return localizeInjectionSource(raw);
 }
 
 export function buildTgDeleteGuardEnableInjection(opts?: { ctx?: TgDeleteGuardCtx }): string {

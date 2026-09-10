@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiClient } from "../api/apiClient.js";
 import { ApiError, isBackendDown } from "../api/errors.js";
@@ -55,7 +56,7 @@ function normalizeAuthUser(user: AuthUser): AuthUser {
 
 function friendlyError(error: unknown): string {
   if (error instanceof ApiError) return error.message;
-  return "发生未知错误。";
+  return t("发生未知错误。");
 }
 
 function monitorSessionUser(user: AuthUser) {
@@ -131,7 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       apiClient.tokens.clear();
       void closeNativeImEnvironments("auth_unauthorized");
       clearSession();
-      setError("账号已在其他地方登录或登录态已失效，请重新登录。");
+      setError(t("账号已在其他地方登录或登录态已失效，请重新登录。"));
     };
   }, [clearSession]);
 
@@ -177,7 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apiClient.tokens.clear();
           void closeNativeImEnvironments("account_disabled");
           clearSession();
-          setError("账号已停用，请联系管理员。");
+          setError(t("账号已停用，请联系管理员。"));
           return;
         }
         const next = normalizeAuthUser(me);
@@ -206,8 +207,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setError(
             err.message ||
               (kicked
-                ? "账号已在其他地方登录或登录态已失效，请重新登录。"
-                : "账号已停用，请重新登录。")
+                ? t("账号已在其他地方登录或登录态已失效，请重新登录。")
+                : t("账号已停用，请重新登录。"))
           );
         }
       }
@@ -259,7 +260,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (isBackendDown(err)) {
           setBackendOnline(false);
           setStatus("anonymous");
-          setError("无法连接服务，请检查后端是否已启动。");
+          setError(t("无法连接服务，请检查后端是否已启动。"));
           void recordDesktopAudit({
             action_type: "DESKTOP_BACKEND_UNAVAILABLE",
             reason_code: "AUTH_ME_NETWORK",
@@ -307,7 +308,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       if (isBackendDown(err)) {
         setBackendOnline(false);
-        setError("无法连接服务，请检查后端是否已启动。");
+        setError(t("无法连接服务，请检查后端是否已启动。"));
         void recordDesktopAudit({
           action_type: "DESKTOP_BACKEND_UNAVAILABLE",
           reason_code: "LOGIN_NETWORK",
@@ -351,8 +352,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const reason = typeof p?.reason === "string" ? p.reason : "";
       setError(
         reason === "permission_version_mismatch"
-          ? "账号已在其他地方登录或权限已变更，请重新登录。"
-          : "管理员已解除锁定，请重新登录。"
+          ? t("账号已在其他地方登录或权限已变更，请重新登录。")
+          : t("管理员已解除锁定，请重新登录。")
       );
       void logout();
     });

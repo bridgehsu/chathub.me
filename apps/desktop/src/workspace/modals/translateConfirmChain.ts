@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 /** 译发确认：固定两框 — 发送语（待发）↔ 回译校对；原文留在原生输入框。 */
 
 export type ChainRole = "send" | "verify";
@@ -23,8 +24,8 @@ export function langForChainRole(role: ChainRole, sourceLang: string, sendLang: 
 }
 
 export function hopLabel(role: ChainRole): string {
-  if (role === "send") return "发送语";
-  return "回译校对";
+  if (role === "send") return t("发送语");
+  return t("回译校对");
 }
 
 export function makeHopId(): string {

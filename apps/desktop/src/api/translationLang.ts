@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 /** 翻译语言归一 / 同源判断（桌面端，节约无效翻译调用）。 */
 
 export function normalizeLangCode(lang: string | null | undefined): string {
@@ -45,13 +46,13 @@ export function looksLikeTargetLanguage(text: string, targetLang: string): boole
 }
 
 export const LANG_DISPLAY: Record<string, string> = {
-  auto: "自动",
-  zh: "中文",
-  "zh-cn": "中文",
-  en: "英语",
-  ms: "马来语",
-  id: "印尼语",
-  ja: "日语"
+  auto: t("自动"),
+  zh: t("中文"),
+  "zh-cn": t("中文"),
+  en: t("英语"),
+  ms: t("马来语"),
+  id: t("印尼语"),
+  ja: t("日语")
 };
 
 export function displayLang(lang: string | null | undefined): string {

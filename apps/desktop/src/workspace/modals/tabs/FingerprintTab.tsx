@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/t";
 import { Switch, Select, Input } from "@hx/ui";
 import type { SelectOption } from "@hx/ui";
 import type { FingerprintConfig, FingerprintSnapshot } from "../../../api/sessionEnvApi";
@@ -11,7 +12,7 @@ export function createFingerprintSnapshot(): FingerprintSnapshot {
   return { instance_id, generated_at: new Date().toISOString(), status: "pending" };
 }
 
-/** 启动前把"系统默认值"解析为此环境固定使用的具体参数。 */
+/** 启动前把「系统默认值」解析为此环境固定使用的具体参数。 */
 export async function resolveFingerprintInstance(config: FingerprintConfig): Promise<FingerprintConfig> {
   const nav = navigator as Navigator & { deviceMemory?: number; gpu?: unknown; getBattery?: () => Promise<{ charging?: boolean; level?: number }> };
   const chromeVersion = navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] || "130.0.0.0";
@@ -112,10 +113,10 @@ export function FingerprintTab({ value, onChange }: { value: FingerprintConfig; 
   const update = <K extends keyof FingerprintConfig>(key: K, next: FingerprintConfig[K]) => onChange({ ...value, [key]: next });
   const fields = (keys: string[]) => selectFields.filter((field) => keys.includes(field.key));
   const renderFields = (keys: string[]) => fields(keys).map((field) => (
-    <Select key={field.key} label={field.label} value={value[field.key]} options={options(field.values).map((option) => ({ ...option, label: optionLabels[option.value] ?? option.label }))} onChange={(event) => update(field.key, event.currentTarget.value)} />
+    <Select key={field.key} label={t(field.label)} value={value[field.key]} options={options(field.values).map((option) => ({ ...option, label: t(optionLabels[option.value] ?? option.label) }))} onChange={(event) => update(field.key, event.currentTarget.value)} />
   ));
   const hardwareControl = <K extends "cpu_cores" | "memory">(key: K, label: string, values: number[], unit: string) =>
-    <Select key={key} label={label} value={String(value[key])} options={[{ value: "system_default", label: "系统默认值" }, ...values.map((n) => ({ value: String(n), label: `${n} ${unit}` }))]} onChange={(event) => update(key, (event.currentTarget.value === "system_default" ? "system_default" : Number(event.currentTarget.value)) as FingerprintConfig[K])} />;
+    <Select key={key} label={t(label)} value={String(value[key])} options={[{ value: "system_default", label: t("系统默认值") }, ...values.map((n) => ({ value: String(n), label: `${n} ${unit}` }))]} onChange={(event) => update(key, (event.currentTarget.value === "system_default" ? "system_default" : Number(event.currentTarget.value)) as FingerprintConfig[K])} />;
   const setOs = (os: string) => {
     const next: Partial<FingerprintConfig> = { os };
     if (os === "Windows") {
@@ -152,28 +153,28 @@ export function FingerprintTab({ value, onChange }: { value: FingerprintConfig; 
   const webglRenderer = value.webgl_renderer ?? "";
   const speechVoicesConflict = value.os === "Windows" && value.speech_voices === "system_default";
   return <div className="hx-modal-scroll">
-    <div className="hx-panel-row"><span>指纹开关</span><Switch checked={value.enabled} onChange={(enabled) => update("enabled", enabled)} label="指纹开关" /></div>
-    <div className="hx-form-group-title">基础</div>
+    <div className="hx-panel-row"><span>{t("指纹开关")}</span><Switch checked={value.enabled} onChange={(enabled) => update("enabled", enabled)} label={t("指纹开关")} /></div>
+    <div className="hx-form-group-title">{t("基础")}</div>
     <div className="hx-form-grid">
       {renderFields(["browser"])}
-      <Select label="操作系统" value={value.os} options={[{ value: "Windows", label: "Windows" }, { value: "macOS", label: "macOS" }]} onChange={(event) => setOs(event.currentTarget.value)} />
-      <Input label="User Agent" value={value.user_agent} placeholder="留空则使用系统默认 UA" maxLength={512} onChange={(event) => update("user_agent", event.currentTarget.value)} />
+      <Select label={t("操作系统")} value={value.os} options={[{ value: "Windows", label: "Windows" }, { value: "macOS", label: "macOS" }]} onChange={(event) => setOs(event.currentTarget.value)} />
+      <Input label="User Agent" value={value.user_agent} placeholder={t("留空则使用系统默认 UA")} maxLength={512} onChange={(event) => update("user_agent", event.currentTarget.value)} />
     </div>
-    <div className="hx-form-group-title">硬件</div>
+    <div className="hx-form-group-title">{t("硬件")}</div>
     <div className="hx-form-grid">
-      {hardwareControl("cpu_cores", "CPU 内核", [2, 4, 8, 12], "核")}
-      {hardwareControl("memory", "内存", [4, 8, 16, 32], "GB")}
-      <Select label="WebGL 元数据" value={value.webgl_metadata} options={[{ value: "system_default", label: "系统默认值" }, { value: "software_renderer", label: "软件渲染" }]} onChange={(event) => setWebglMetadata(event.currentTarget.value)} />
-      {graphicsControl("webgpu", "WebGPU", value.webgpu, value.webgpu === "disabled" ? { value: "disabled", label: "禁用（软件渲染联动）" } : { value: "system_default", label: "系统默认值（WebGL 联动）" })}
-      {graphicsControl("webgl_image", "WebGL 图像", value.webgl_image, { value: "system_default", label: "系统默认值（WebGL 联动）" })}
-      {showWebglCustom && <Input label="WebGL Vendor" value={webglVendor} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_vendor", event.currentTarget.value)} />}
-      {showWebglCustom && <Input label="WebGL Renderer" value={webglRenderer} placeholder={value.os === "Windows" ? "建议填写 Windows GPU 信息" : "留空则读取系统真实值"} maxLength={256} onChange={(event) => update("webgl_renderer", event.currentTarget.value)} />}
+      {hardwareControl("cpu_cores", t("CPU 内核"), [2, 4, 8, 12], t("核"))}
+      {hardwareControl("memory", t("内存"), [4, 8, 16, 32], "GB")}
+      <Select label={t("WebGL 元数据")} value={value.webgl_metadata} options={[{ value: "system_default", label: t("系统默认值") }, { value: "software_renderer", label: t("软件渲染") }]} onChange={(event) => setWebglMetadata(event.currentTarget.value)} />
+      {graphicsControl("webgpu", "WebGPU", value.webgpu, value.webgpu === "disabled" ? { value: "disabled", label: t("禁用（软件渲染联动）") } : { value: "system_default", label: t("系统默认值（WebGL 联动）") })}
+      {graphicsControl("webgl_image", t("WebGL 图像"), value.webgl_image, { value: "system_default", label: t("系统默认值（WebGL 联动）") })}
+      {showWebglCustom && <Input label="WebGL Vendor" value={webglVendor} placeholder={value.os === "Windows" ? t("建议填写 Windows GPU 信息") : t("留空则读取系统真实值")} maxLength={256} onChange={(event) => update("webgl_vendor", event.currentTarget.value)} />}
+      {showWebglCustom && <Input label="WebGL Renderer" value={webglRenderer} placeholder={value.os === "Windows" ? t("建议填写 Windows GPU 信息") : t("留空则读取系统真实值")} maxLength={256} onChange={(event) => update("webgl_renderer", event.currentTarget.value)} />}
     </div>
-    {webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-color-warning, #f59e0b)", marginTop: "var(--hx-space-2)" }}>⚠ 操作系统为 Windows 但 WebGL 留空，将回退读取本机真实 GPU（可能暴露 macOS 身份）。</div>}
-    {!webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)", marginTop: "var(--hx-space-2)" }}>可选择系统默认值，或手动选择固定硬件档位。</div>}
-    <div className="hx-form-group-title">隐私</div><div className="hx-form-grid">{renderFields(["speech_voices", "bluetooth", "battery", "do_not_track", "client_rects"])}</div>
-    {speechVoicesConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-color-warning, #f59e0b)", marginTop: "var(--hx-space-2)" }}>⚠ 操作系统为 Windows 但 SpeechVoices 未限制，将暴露本机 macOS 语音列表。建议设为"限制访问"。</div>}
-    <div className="hx-form-group-title">网络</div><div className="hx-form-grid">{renderFields(["webrtc", "port_scan_protection"])}</div>
-    <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)", marginTop: "var(--hx-space-2)" }}>限制本地端口探测时，页面无法访问本机服务端口；不提供普通用户端口白名单配置。</div>
+    {webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-color-warning, #f59e0b)", marginTop: "var(--hx-space-2)" }}>{t("⚠ 操作系统为 Windows 但 WebGL 留空，将回退读取本机真实 GPU（可能暴露 macOS 身份）。")}</div>}
+    {!webglMetaConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)", marginTop: "var(--hx-space-2)" }}>{t("可选择系统默认值，或手动选择固定硬件档位。")}</div>}
+    <div className="hx-form-group-title">{t("隐私")}</div><div className="hx-form-grid">{renderFields(["speech_voices", "bluetooth", "battery", "do_not_track", "client_rects"])}</div>
+    {speechVoicesConflict && <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-color-warning, #f59e0b)", marginTop: "var(--hx-space-2)t(" }}>{t("⚠ 操作系统为 Windows 但 SpeechVoices 未限制，将暴露本机 macOS 语音列表。建议设为\")限制访问\"。")}</div>}
+    <div className="hx-form-group-title">{t("网络")}</div><div className="hx-form-grid">{renderFields(["webrtc", "port_scan_protection"])}</div>
+    <div style={{ fontSize: "var(--hx-fs-12)", color: "var(--hx-text-muted)", marginTop: "var(--hx-space-2)" }}>{t("限制本地端口探测时，页面无法访问本机服务端口；不提供普通用户端口白名单配置。")}</div>
   </div>;
 }

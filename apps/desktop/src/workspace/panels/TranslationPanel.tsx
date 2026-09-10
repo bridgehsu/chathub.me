@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Switch, Select, Badge, Alert, Button } from "@hx/ui";
 import { defaultTranslationSettings } from "@hx/mock-data";
@@ -64,7 +65,7 @@ export function TranslationPanel({
     const allow = new Set(allowedSendLanguages);
     return SEND_LANG_OPTIONS.filter((opt) => allow.has(opt.value)).map((opt) => ({
       value: opt.value,
-      label: opt.label
+      label: t(opt.label)
     }));
   }, [allowedSendKey, allowedSendLanguages]);
   const [sendTargetLang, setSendTargetLang] = useState<string>(() =>
@@ -123,7 +124,7 @@ export function TranslationPanel({
       const loaded = await refreshPolicy();
       const policy = resolveDesktopTranslationPolicy(loaded.policy, { source_lang: sourceLang, target_lang: targetLang });
       if (!policy.translation_allowed) {
-        setCheckResult({ tone: "warning", text: "后台策略暂不允许翻译请求。" });
+        setCheckResult({ tone: "warning", text: t("后台策略暂不允许翻译请求。") });
         return;
       }
       const latencyMs = await probeTranslationLatency({ accountEnvId, targetLang });
@@ -133,11 +134,11 @@ export function TranslationPanel({
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
-        setCheckResult({ tone: "warning", text: "后端尚未配置 Google 翻译 key，翻译通道未启用。" });
+        setCheckResult({ tone: "warning", text: t("后端尚未配置 Google 翻译 key，翻译通道未启用。") });
       } else if (err instanceof ApiError && err.reasonCode === "SENSITIVE_TRANSLATION_INPUT") {
-        setCheckResult({ tone: "danger", text: "翻译输入被安全策略拒绝。" });
+        setCheckResult({ tone: "danger", text: t("翻译输入被安全策略拒绝。") });
       } else {
-        setCheckResult({ tone: "danger", text: err instanceof Error ? err.message : "翻译检查失败。" });
+        setCheckResult({ tone: "danger", text: err instanceof Error ? err.message : t("翻译检查失败。") });
       }
     } finally {
       setChecking(false);
@@ -216,7 +217,7 @@ export function TranslationPanel({
           });
         }
       } catch (err) {
-        if (!cancelled) setOperationResult(err instanceof Error ? err.message : "发送翻译配置失败");
+        if (!cancelled) setOperationResult(err instanceof Error ? err.message : t("发送翻译配置失败"));
       }
     })();
     return () => { cancelled = true; };
@@ -235,7 +236,7 @@ export function TranslationPanel({
     const bridge =
       platform === "telegram" ? window.hx?.tg?.translation : window.hx?.wa?.translation;
     if (!bridge) {
-      throw new Error(platform === "telegram" ? "Telegram 翻译桥不可用。" : "WhatsApp 翻译桥不可用。");
+      throw new Error(platform === "telegram" ? t("Telegram 翻译桥不可用。") : t("WhatsApp 翻译桥不可用。"));
     }
     if (prepareSurface) await prepareGoogleTranslationSurface();
     const collected = await bridge.collectVisible({ target_lang: targetLang, source_lang: sourceLang, limit: 30 });
@@ -250,7 +251,7 @@ export function TranslationPanel({
     };
   }, [platform, prepareGoogleTranslationSurface, sendTargetLang, sourceLang, targetLang]);
 
-  const restoreVisibleTranslations = useCallback(async (message = "已恢复原展示") => {
+  const restoreVisibleTranslations = useCallback(async (message = t("已恢复原展示")) => {
     setWorking(true);
     try {
       await prepareGoogleTranslationSurface();
@@ -282,7 +283,7 @@ export function TranslationPanel({
             no_sensitive_value_logged: true
           }
         });
-        if (trigger !== "auto") setOperationResult(policy.quota_exceeded ? "后台 quota 已用尽，未调用真实翻译 provider" : "后台已禁用翻译 provider");
+        if (trigger !== "auto") setOperationResult(policy.quota_exceeded ? t("后台 quota 已用尽，未调用真实翻译 provider") : t("后台已禁用翻译 provider"));
         return;
       }
       await recordDesktopAudit({
@@ -334,7 +335,7 @@ export function TranslationPanel({
           no_sensitive_value_logged: true
         }
       });
-      const prefix = trigger === "auto" ? "已自动翻译当前可见消息" : "完成";
+      const prefix = trigger === "auto" ? t("已自动翻译当前可见消息") : t("完成");
       setOperationResult(`${prefix} ${translated.stats.success}，失败 ${translated.stats.failed}，跳过 ${translated.stats.skipped}，缓存 ${translated.stats.cache_hit}`);
       refreshReliability();
     } catch (err) {
@@ -350,7 +351,7 @@ export function TranslationPanel({
           no_sensitive_value_logged: true
         }
       });
-      setOperationResult(err instanceof Error ? err.message : "操作失败");
+      setOperationResult(err instanceof Error ? err.message : t("操作失败"));
       refreshReliability();
     } finally {
       if (trigger !== "auto") setWorking(false);
@@ -376,7 +377,7 @@ export function TranslationPanel({
           if (cancelled) return;
           await retranslateVisible("visible_batch", "auto");
         } catch (err) {
-          if (!cancelled) setOperationResult(err instanceof Error ? err.message : "自动翻译失败");
+          if (!cancelled) setOperationResult(err instanceof Error ? err.message : t("自动翻译失败"));
         } finally {
           autoTranslationRunningRef.current = false;
         }
@@ -476,24 +477,24 @@ export function TranslationPanel({
               void retranslateVisible("visible_batch");
             }}
           >
-            启用并翻译全部
+            {t("启用并翻译全部")}
           </Button>
-          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("visible_batch")}>重扫当前可见消息</Button>
+          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("visible_batch")}>{t("重扫当前可见消息")}</Button>
           <Button
             variant="ghost"
             loading={working}
             onClick={() => {
               setRecvOn(false);
-              void restoreVisibleTranslations("接收消息翻译已关闭，当前可见翻译已恢复");
+              void restoreVisibleTranslations(t("接收消息翻译已关闭，当前可见翻译已恢复"));
             }}
           >
-            关闭并恢复
+            {t("关闭并恢复")}
           </Button>
-          <Button variant="ghost" loading={working} onClick={() => void restoreVisibleTranslations("已清理旧测试标记和当前翻译标记")}>清标记</Button>
-          <Button variant="ghost" onClick={() => { refreshReliability(); void refreshPolicy(); }}>刷新状态</Button>
+          <Button variant="ghost" loading={working} onClick={() => void restoreVisibleTranslations(t("已清理旧测试标记和当前翻译标记"))}>{t("清标记")}</Button>
+          <Button variant="ghost" onClick={() => { refreshReliability(); void refreshPolicy(); }}>{t("刷新状态")}</Button>
         </div>
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap", marginTop: "var(--hx-space-2)" }}>
-          <Badge tone={recvOn ? "success" : "neutral"}>{recvOn ? "已启用" : "未启用"}</Badge>
+          <Badge tone={recvOn ? "success" : "neutral"}>{recvOn ? t("已启用") : t("未启用")}</Badge>
           <Badge tone="info">{resolvedPolicy.provider === "google" ? "Google Cloud Translation" : "Mock Translation"}</Badge>
           <Badge tone={policyState.backend_online ? "success" : "warning"}>policy {policyState.source}</Badge>
           <Badge tone="neutral">已处理 {reliability.cache_hit_count + reliability.cache_miss_count}</Badge>
@@ -502,22 +503,22 @@ export function TranslationPanel({
         </div>
       </div>
       <div className="hx-panel-row">
-        <span>接收消息翻译</span>
-        <Switch checked={recvOn} onChange={setRecvOn} label="接收消息翻译" />
+        <span>{t("接收消息翻译")}</span>
+        <Switch checked={recvOn} onChange={setRecvOn} label={t("接收消息翻译")} />
       </div>
       <div className="hx-panel-row">
-        <span>发送翻译</span>
-        <span className="hx-page-sub">发送时译发确认（子账号权限可关）</span>
+        <span>{t("发送翻译")}</span>
+        <span className="hx-page-sub">{t("发送时译发确认（子账号权限可关）")}</span>
       </div>
       <div className="hx-panel-section">
-        <div className="hx-panel-label">翻译通道</div>
+        <div className="hx-panel-label">{t("翻译通道")}</div>
         <Badge tone={resolvedPolicy.real_provider_allowed ? "info" : "warning"}>
-          {resolvedPolicy.real_provider_allowed ? "Google Cloud Translation" : resolvedPolicy.fallback_enabled ? "后台策略使用安全兜底" : "后台策略限制真实 provider"}
+          {resolvedPolicy.real_provider_allowed ? "Google Cloud Translation" : resolvedPolicy.fallback_enabled ? t("后台策略使用安全兜底") : t("后台策略限制真实 provider")}
         </Badge>
       </div>
       <div className="hx-panel-section">
         <Select
-          label="发送语言"
+          label={t("发送语言")}
           value={sendTargetLang}
           onChange={(e) => {
             const next = e.currentTarget.value;
@@ -529,39 +530,39 @@ export function TranslationPanel({
         />
         <span className="hx-page-sub" style={{ display: "block", marginTop: 4 }}>
           {sendLangOptions.length <= 1
-            ? "当前账号仅允许发送英语（由子账号权限配置）"
+            ? t("当前账号仅允许发送英语（由子账号权限配置）")
             : `当前账号允许：${sendLangOptions.map((o) => o.label).join("、")}`}
         </span>
       </div>
       <div className="hx-panel-section">
-        <Select label="接收语言" value={targetLang} onChange={(e) => setTargetLang(e.currentTarget.value)} options={[{ value: "zh-cn", label: "简体中文" }, { value: "en", label: "英语" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }]} />
+        <Select label={t("接收语言")} value={targetLang} onChange={(e) => setTargetLang(e.currentTarget.value)} options={[{ value: "zh-cn", label: t("简体中文") }, { value: "en", label: t("英语") }, { value: "ms", label: t("马来语") }, { value: "id", label: t("印尼语") }]} />
       </div>
       <div className="hx-panel-section">
-        <Select label="源语言" value={sourceLang} onChange={(e) => setSourceLang(e.currentTarget.value)} options={[{ value: "auto", label: "自动检测" }, { value: "en", label: "英语" }, { value: "zh-cn", label: "简体中文" }, { value: "ms", label: "马来语" }, { value: "id", label: "印尼语" }]} />
+        <Select label={t("源语言")} value={sourceLang} onChange={(e) => setSourceLang(e.currentTarget.value)} options={[{ value: "auto", label: t("自动检测") }, { value: "en", label: t("英语") }, { value: "zh-cn", label: t("简体中文") }, { value: "ms", label: t("马来语") }, { value: "id", label: t("印尼语") }]} />
       </div>
       <div className="hx-panel-row">
-        <span>自动检测语言</span>
-        <Switch checked={autoDetect} onChange={setAutoDetect} label="自动检测语言" />
+        <span>{t("自动检测语言")}</span>
+        <Switch checked={autoDetect} onChange={setAutoDetect} label={t("自动检测语言")} />
       </div>
       <div className="hx-panel-section">
-        <Select label="翻译失败显示方式" defaultValue="retry" options={[{ value: "retry", label: "安全失败提示" }, { value: "code", label: "错误代码 + 重试" }]} />
+        <Select label={t("翻译失败显示方式")} defaultValue="retry" options={[{ value: "retry", label: t("安全失败提示") }, { value: "code", label: t("错误代码 + 重试") }]} />
       </div>
       <div className="hx-panel-section">
-        <div className="hx-panel-label">图片 / 语音翻译</div>
-        <Badge tone="neutral">混合识别 · Google Vision / Speech</Badge>
+        <div className="hx-panel-label">{t("图片 / 语音翻译")}</div>
+        <Badge tone="neutral">{t("混合识别 · Google Vision / Speech")}</Badge>
       </div>
       <div className="hx-panel-section">
-        <div className="hx-panel-label">后端翻译通道</div>
+        <div className="hx-panel-label">{t("后端翻译通道")}</div>
         <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
           <Badge tone={resolvedPolicy.quota_exceeded ? "danger" : "info"}>{resolvedPolicy.reason_code}</Badge>
-          <Button variant="secondary" loading={checking || policyRefreshing} onClick={() => void runBackendTranslationCheck()}>检查通道</Button>
+          <Button variant="secondary" loading={checking || policyRefreshing} onClick={() => void runBackendTranslationCheck()}>{t("检查通道")}</Button>
         </div>
       </div>
       <div className="hx-panel-section">
-        <div className="hx-panel-label">翻译可靠性</div>
+        <div className="hx-panel-label">{t("翻译可靠性")}</div>
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
           <Badge tone="info">provider {reliability.provider_status}</Badge>
-          <Badge tone="neutral">fallback {reliability.fallback_provider === "mock" ? "安全兜底" : reliability.fallback_provider}</Badge>
+          <Badge tone="neutral">fallback {reliability.fallback_provider === "mock" ? t("安全兜底") : reliability.fallback_provider}</Badge>
           <Badge tone={reliability.retry_enabled ? "success" : "warning"}>retry {reliability.retry_count_limit}</Badge>
           <Badge tone={reliability.cache_enabled ? "success" : "warning"}>cache on</Badge>
           <Badge tone="neutral">hit {reliability.cache_hit_count}</Badge>
@@ -572,16 +573,16 @@ export function TranslationPanel({
       </div>
       <div className="hx-panel-section">
         <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
-          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("retry")}>重试失败翻译</Button>
-          <Button variant="secondary" onClick={() => void cancelRetryQueue()}>取消重试队列</Button>
-          <Button variant="secondary" loading={working} onClick={() => void clearCurrentConversationCache()}>清当前会话翻译缓存</Button>
-          {caps.canUseDevSafetyActions && <Button variant="secondary" loading={working} onClick={() => void clearAllCache()}>清全部翻译缓存</Button>}
-          <Button variant="secondary" loading={working} onClick={() => void restoreVisibleTranslations()}>恢复原展示</Button>
+          <Button variant="secondary" loading={working} onClick={() => void retranslateVisible("retry")}>{t("重试失败翻译")}</Button>
+          <Button variant="secondary" onClick={() => void cancelRetryQueue()}>{t("取消重试队列")}</Button>
+          <Button variant="secondary" loading={working} onClick={() => void clearCurrentConversationCache()}>{t("清当前会话翻译缓存")}</Button>
+          {caps.canUseDevSafetyActions && <Button variant="secondary" loading={working} onClick={() => void clearAllCache()}>{t("清全部翻译缓存")}</Button>}
+          <Button variant="secondary" loading={working} onClick={() => void restoreVisibleTranslations()}>{t("恢复原展示")}</Button>
         </div>
       </div>
-      {operationResult && <Alert tone={operationResult.includes("失败") || operationResult.includes("不能") ? "warning" : "success"}>{operationResult}</Alert>}
+      {operationResult && <Alert tone={operationResult.includes(t("失败")) || operationResult.includes(t("不能")) ? "warning" : "success"}>{operationResult}</Alert>}
       {checkResult && <Alert tone={checkResult.tone}>{checkResult.text}</Alert>}
-      <Alert tone="info">接收翻译可自动扫描可见消息；发送时若账号开启翻译预览功能，非英文内容会弹出译发确认条（英文直发）。敏感内容会被拦截，不会发送原文。</Alert>
+      <Alert tone="info">{t("接收翻译可自动扫描可见消息；发送时若账号开启翻译预览功能，非英文内容会弹出译发确认条（英文直发）。敏感内容会被拦截，不会发送原文。")}</Alert>
     </div>
   );
 }

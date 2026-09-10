@@ -6,6 +6,7 @@
  * 遮罩用 fixed + getBoundingClientRect 贴在中间列上；MO 只观察窄范围，避免反馈环。
  */
 import type { TakeoverMaskTarget } from "./wa-takeover-mask.js";
+import { localizeInjectionSource } from "./ui-locale.js";
 
 export type { TakeoverMaskTarget };
 
@@ -43,7 +44,7 @@ export function tgPeersEqual(a: unknown, b: unknown): boolean {
 
 export function buildTgTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[]): string {
   const payload = JSON.stringify(targets);
-  return `
+  return localizeInjectionSource(`
 (() => {
   const targets = ${payload};
   const w = window;
@@ -291,11 +292,11 @@ export function buildTgTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[])
       const since = hit.since ? new Date(hit.since).toLocaleString() : "";
       overlay.innerHTML =
         '<div class="hx-takeover-card">' +
-          '<p class="hx-takeover-title">会话已被管理员接管</p>' +
-          '<p class="hx-takeover-sub">管理员 <b>' + esc(by) + "</b> 正在接管此聊天" +
+          '<p class="hx-takeover-title">' + "会话已被管理员接管" + '</p>' +
+          '<p class="hx-takeover-sub">' + "管理员 " + '<b>' + esc(by) + '</b>' + " 正在接管此聊天" +
             (peer ? "（" + esc(peer) + "）" : "") +
             "。请切换其他会话继续工作；结束后将自动恢复。" +
-            (since ? "<br/>开始时间：" + esc(since) : "") +
+            (since ? "<br/>" + "开始时间：" + esc(since) : "") +
           "</p>" +
         "</div>";
       store.lastKey = key;
@@ -360,7 +361,7 @@ export function buildTgTakeoverMaskApplyInjection(targets: TakeoverMaskTarget[])
 
   return tick();
 })()
-`;
+`);
 }
 
 export function buildTgTakeoverMaskClearInjection(): string {

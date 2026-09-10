@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@hx/ui";
 import type { AuthUser, Role } from "../../api/types";
@@ -237,7 +238,7 @@ export const WhatsAppHost = ({
       setPartitionSnapshotState("upload_failed");
       setPartitionSnapshotError(
         reason === "fingerprint_required"
-          ? "当前会话缺少指纹配置，无法上传协议包。请先确认指纹已保存后再试。"
+          ? t("当前会话缺少指纹配置，无法上传协议包。请先确认指纹已保存后再试。")
           : reason
       );
       setProtocolModalPhase("error");
@@ -280,7 +281,7 @@ export const WhatsAppHost = ({
       window.alert(
         path
           ? `已导出环境包${bytes !== null ? `（${Math.round(bytes / 1024)}KB）` : ""}：\n${path}`
-          : "已导出环境包。"
+          : t("已导出环境包。")
       );
     } catch {
       setPartitionSnapshotState("export_failed");
@@ -326,7 +327,7 @@ export const WhatsAppHost = ({
 
   const clearSession = async () => {
     if (!wa) return;
-    if (!confirmAction("确认清除 WhatsApp 登录会话？清除后需重新扫码登录。")) return;
+    if (!confirmAction(t("确认清除 WhatsApp 登录会话？清除后需重新扫码登录。"))) return;
     const cleared = await wa.clearSession();
     if (!cleared || !(cleared as { cleared?: boolean }).cleared) return;
     setStatus({ state: "loading", urlHost: "", title: "" });
@@ -411,8 +412,8 @@ export const WhatsAppHost = ({
               {status.errorDesc ? `（${status.errorDesc}${status.errorCode != null ? ` / ${status.errorCode}` : ""}）` : ""}
               。当前网络访问 web.whatsapp.com 失败
               {status.proxyConfigured
-                ? "；已配置代理，请确认代理可用后点「重新加载」。"
-                : "；未检测到可用代理。可在会话「代理配置」中启用，或在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 http://127.0.0.1:7890）后重启桌面端。"}
+                ? t("；已配置代理，请确认代理可用后点「重新加载」。")
+                : t("；未检测到可用代理。可在会话「代理配置」中启用，或在 apps/desktop/.env.development.local 设置 HX_WA_PROXY（如 http://127.0.0.1:7890）后重启桌面端。")}
             </Alert>
           ) : null}
         </>
@@ -420,13 +421,13 @@ export const WhatsAppHost = ({
       <div className="hx-wa__region" ref={regionRef}>
         {showDiag ? (
           <div className="hx-wa__diag">
-            <Alert tone="info">只读 DOM 诊断采样（不修改 DOM / 不取正文 / 无发送）。字段仅含计数与状态。</Alert>
-            <pre className="hx-wa__diag-json">{diag ? JSON.stringify(diag, null, 2) : "运行中…"}</pre>
+            <Alert tone="info">{t("只读 DOM 诊断采样（不修改 DOM / 不取正文 / 无发送）。字段仅含计数与状态。")}</Alert>
+            <pre className="hx-wa__diag-json">{diag ? JSON.stringify(diag, null, 2) : t("运行中…")}</pre>
           </div>
         ) : (
           <div className="hx-wa__placeholder">
-            WhatsApp Web 容器（WebContentsView）— 由主进程加载与管理。
-            <br />未显示时请检查网络或点「重新加载」。
+            {t("WhatsApp Web 容器（WebContentsView）— 由主进程加载与管理。")}
+            <br />{t("未显示时请检查网络或点「重新加载」。")}
           </div>
         )}
       </div>

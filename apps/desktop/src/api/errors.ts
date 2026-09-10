@@ -1,3 +1,4 @@
+import { t } from "../i18n/t";
 /*
  * 统一 API 错误。code 用于 UI 决策（403 友好提示 / 5xx 服务异常 / 网络断开 / 登录失败）。
  * 红线：message 仅承载非敏感的错误码/状态——绝不放 token、密码、聊天原文或敏感原文，
@@ -14,17 +15,20 @@ export type ApiErrorCode =
   | "network" // fetch 失败 / 后端不可达
   | "unknown";
 
-const FRIENDLY: Record<ApiErrorCode, string> = {
-  unauthorized: "账号已在其他地方登录或登录态已失效，请重新登录。",
-  forbidden: "权限不足：当前角色无权执行该操作。",
-  not_found: "资源不存在或已被移除。",
-  conflict: "操作冲突，请稍后重试。",
-  invalid_credentials: "用户名或密码错误。",
-  bad_request: "请求参数不合法。",
-  server_error: "服务异常，请稍后重试。",
-  network: "无法连接服务，请检查后端是否已启动。",
-  unknown: "发生未知错误。"
-};
+function friendlyMessage(code: ApiErrorCode): string {
+  const map: Record<ApiErrorCode, string> = {
+    unauthorized: t("账号已在其他地方登录或登录态已失效，请重新登录。"),
+    forbidden: t("权限不足：当前角色无权执行该操作。"),
+    not_found: t("资源不存在或已被移除。"),
+    conflict: t("操作冲突，请稍后重试。"),
+    invalid_credentials: t("用户名或密码错误。"),
+    bad_request: t("请求参数不合法。"),
+    server_error: t("服务异常，请稍后重试。"),
+    network: t("无法连接服务，请检查后端是否已启动。"),
+    unknown: t("发生未知错误。")
+  };
+  return map[code] ?? map.unknown;
+}
 
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
@@ -32,7 +36,7 @@ export class ApiError extends Error {
   readonly reasonCode?: string;
 
   constructor(code: ApiErrorCode, status = 0, reasonCode?: string, messageOverride?: string) {
-    super(messageOverride ?? FRIENDLY[code] ?? FRIENDLY.unknown);
+    super(messageOverride ?? friendlyMessage(code));
     this.name = "ApiError";
     this.code = code;
     this.status = status;

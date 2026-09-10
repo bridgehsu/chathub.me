@@ -1,3 +1,4 @@
+import { t } from "../../i18n/t";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Input, SafetyNotice, Tabs } from "@hx/ui";
 import { ApiError } from "../../api/errors";
@@ -149,7 +150,7 @@ export function MaterialPanel({
     const toTg = platform === "telegram";
     const sendFn = toTg ? materialsApi?.sendRemoteToTelegram : materialsApi?.sendRemoteToWhatsApp;
     if (!sendFn) {
-      setError("素材发送接口不可用，请使用 Electron 桌面端。");
+      setError(t("素材发送接口不可用，请使用 Electron 桌面端。"));
       return;
     }
     setSendingId(item.id);
@@ -178,24 +179,24 @@ export function MaterialPanel({
         const platformLabel = toTg ? "Telegram" : "WhatsApp";
         const msg =
           res.error === "unauthorized"
-            ? "登录态已失效，请重新登录。"
+            ? t("登录态已失效，请重新登录。")
             : res.error === "media_not_found"
-              ? "素材不存在或已被删除。"
+              ? t("素材不存在或已被删除。")
               : res.error === "remote_fetch_failed"
                 ? `素材下载失败（HTTP ${(res as { status?: number }).status ?? "?"}），请确认后端已部署最新版本。`
                 : res.error === "platform_send_failed" || res.reason === "platform_send_failed"
-                  ? `${platformLabel} 发送失败${platformErr ? `：${platformErr}` : "，请检查文件格式与大小后重试。"}`
+                  ? `${platformLabel} 发送失败${platformErr ? `：${platformErr}` : t("，请检查文件格式与大小后重试。")}`
                   : res.reason === "message_ack_failed" || res.reason === "message_ack_timeout"
                     ? `${platformLabel} 未确认发送成功，请检查网络或文件大小后重试。`
-                    : res.reason ?? res.error ?? "发送失败";
+                    : res.reason ?? res.error ?? t("发送失败");
         setError(msg);
         return;
       }
       if (res.sent) {
-        setNotice(item.type === "text" ? "文字已发送" : `已发送：${item.name}`);
+        setNotice(item.type === "text" ? t("文字已发送") : `已发送：${item.name}`);
       } else {
         setNotice(
-          `素材已附加到 ${toTg ? "Telegram" : "WhatsApp"}，请手动确认发送（${res.reason ?? "等待发送按钮"}）`
+          `素材已附加到 ${toTg ? "Telegram" : "WhatsAppt("}，请手动确认发送（${res.reason ?? ")等待发送按钮"}）`
         );
         if (toTg) onNeedManualConfirm?.();
       }
@@ -211,12 +212,13 @@ export function MaterialPanel({
   return (
     <div className="hx-stack">
       <SafetyNotice>
-        素材来自后台线上素材库。点击素材将<b>直接发送到当前 {platformLabel} 会话</b>
-        （仅内存拉取，不保存到本地），发送前请确认聊天对象正确。
+        {t("素材来自后台线上素材库。点击素材将直接发送到当前 {platform} 会话（仅内存拉取，不保存到本地），发送前请确认聊天对象正确。", {
+          platform: platformLabel
+        })}
       </SafetyNotice>
 
       <Tabs
-        items={[...TAB_ITEMS]}
+        items={TAB_ITEMS.map((item) => ({ ...item, label: t(item.label) }))}
         value={activeTab}
         onChange={(key) => setActiveTab(key as TabKey)}
       />
@@ -225,28 +227,28 @@ export function MaterialPanel({
         <div className="hx-row hx-materials-search">
           <Input
             value={keyword}
-            placeholder="搜索素材名称"
+            placeholder={t("搜索素材名称")}
             onChange={(e) => setKeyword(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") setSearchKw(keyword.trim());
             }}
           />
-          <Button variant="secondary" onClick={() => setSearchKw(keyword.trim())}>搜索</Button>
-          <Button variant="ghost" loading={loading} onClick={() => void refresh()}>刷新</Button>
+          <Button variant="secondary" onClick={() => setSearchKw(keyword.trim())}>{t("搜索")}</Button>
+          <Button variant="ghost" loading={loading} onClick={() => void refresh()}>{t("刷新")}</Button>
         </div>
       </div>
 
       {!waMode && (
-        <Alert tone="warning">当前未进入 IM 容器模式，发送功能不可用。请使用 Electron 并打开 WhatsApp / Telegram 会话。</Alert>
+        <Alert tone="warning">{t("当前未进入 IM 容器模式，发送功能不可用。请使用 Electron 并打开 WhatsApp / Telegram 会话。")}</Alert>
       )}
 
       {error && <Alert tone="danger">{error}</Alert>}
       {notice && <Alert tone="info">{notice}</Alert>}
 
       {loading ? (
-        <div className="hx-materials-empty">加载中…</div>
+        <div className="hx-materials-empty">{t("加载中…")}</div>
       ) : items.length === 0 ? (
-        <div className="hx-materials-empty">该分类暂无素材，请先在后台管理系统上传。</div>
+        <div className="hx-materials-empty">{t("该分类暂无素材，请先在后台管理系统上传。")}</div>
       ) : (
         <div className="hx-materials-grid">
           {items.map((item) => (
@@ -255,7 +257,7 @@ export function MaterialPanel({
               type="button"
               className={`hx-materials-card${item.type === "text" ? " hx-materials-card--text" : ""}`}
               disabled={!waMode || sendingId !== null}
-              title={item.type === "text" ? "点击发送文字" : `发送 ${item.name}`}
+              title={item.type === "text" ? t("点击发送文字") : `发送 ${item.name}`}
               onClick={() => void sendMaterial(item)}
             >
               <MaterialThumb item={item} />
@@ -264,7 +266,7 @@ export function MaterialPanel({
                 {item.type !== "text" && <span className="hx-materials-card__size">{formatSize(item.size)}</span>}
                 {item.remark && <span className="hx-materials-card__remark">{item.remark}</span>}
               </div>
-              {sendingId === item.id && <span className="hx-materials-card__sending">发送中…</span>}
+              {sendingId === item.id && <span className="hx-materials-card__sending">{t("发送中…")}</span>}
             </button>
           ))}
         </div>
@@ -273,11 +275,11 @@ export function MaterialPanel({
       {totalPages > 1 && (
         <div className="hx-row hx-materials-pagination">
           <Button variant="ghost" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-            上一页
+            {t("上一页")}
           </Button>
           <span className="hx-materials-page-info">{page} / {totalPages}</span>
           <Button variant="ghost" disabled={page >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>
-            下一页
+            {t("下一页")}
           </Button>
         </div>
       )}
