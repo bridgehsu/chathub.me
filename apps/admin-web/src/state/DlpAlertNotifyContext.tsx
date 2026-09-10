@@ -122,7 +122,8 @@ export function DlpAlertToastHost() {
         {t("{account} 于 {when} 触发警告", { account, when })}
       </div>
       <div className="hx-dlp-alert-toast__reason">
-        {t("原因：")}{toast.reason}
+        {t("原因：")}
+        {t(toast.reason)}
       </div>
       <span
         className="hx-dlp-alert-toast__close"

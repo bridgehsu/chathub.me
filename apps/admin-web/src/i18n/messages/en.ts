@@ -1190,4 +1190,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "请先添加并启用 API Key": "Add and enable an API Key first",
   "请完成全部 {count} 段朗读录音": "Complete all {count} reading segments",
   "配置 ElevenLabs API Key 与语音模板。密钥加密存储，页面仅显示脱敏格式。": "Configure ElevenLabs API Keys and voice templates. Keys are stored encrypted; the page only shows masked values.",
+  "{account} 于 {when} 触发警告": "{account} triggered an alert at {when}",
+  "原因：": "Reason: ",
+  "计数：{counts}": "Counts: {counts}",
 };
