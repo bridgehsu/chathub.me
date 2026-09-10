@@ -626,6 +626,40 @@ describe("M3.10 reads message body only (timestamps must NOT inflate digit count
     expect(getRecentDlpStatus().locked).toBe(true);
   });
 
+  it("quoted reply: ignores contact name digits and quoted body; only counts send body", () => {
+    // 引用块里名字「100哥 刘」与被引用文案先出现；本人发送正文在后。旧逻辑会先命中名字里的 100。
+    document.body.innerHTML = `
+      <div id="main">
+        <div data-testid="conversation-panel-messages">
+          <div data-testid="msg-container" class="message-out" data-id="true_out_quote_1">
+            <div data-testid="quoted-message" class="quoted-mention">
+              <span class="selectable-text">100哥 刘</span>
+              <span class="selectable-text">That's really kind of you 1234567890</span>
+            </div>
+            <div class="copyable-text">
+              <span class="selectable-text"><span>Hahaha</span></span>
+            </div>
+            <div data-testid="msg-meta"><span>11:14</span></div>
+          </div>
+          <div data-testid="msg-container" class="message-out" data-id="true_out_plain_1">
+            <div class="copyable-text">
+              <span class="selectable-text"><span>哈哈哈哈</span></span>
+            </div>
+          </div>
+        </div>
+        <footer>
+          <div data-testid="conversation-compose-box-input" contenteditable="true" role="textbox"></div>
+          <button data-testid="send">send</button>
+        </footer>
+      </div>`;
+    installWithL1Policies();
+    expect(readRecentMessages()).toEqual(["Hahaha", "哈哈哈哈"]);
+    expect(getRecentDlpStatus().locked).toBe(false);
+    expect(lockViaSend("ok").hit).toBe(false);
+    const diag = getRecentDlpDiagnostics();
+    expect((diag.per_message_digit_units as number[]).every((n) => n === 0)).toBe(true);
+  });
+
   it("diagnostics report per-message digit units from body text (timestamp excluded)", () => {
     buildRealisticChat(["hello there", "see you soon"]);
     installWithL1Policies();

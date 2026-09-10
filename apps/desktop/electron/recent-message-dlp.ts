@@ -241,7 +241,7 @@ function dedupeWaMessageRows(rows: Element[]): Element[] {
   return out;
 }
 
-/** 语音播放器 / 图标 / HX「点击翻译语音」等非聊天正文，innerText 会带出 0:05、1× 等数字。 */
+/** 语音播放器 / 图标 / HX「点击翻译语音」/ 引用块等非本人发送正文，innerText 会带出时间戳或联系人名字里的数字。 */
 const WA_RECENT_DLP_TEXT_NOISE_SELS = [
   '[data-testid="msg-meta"]',
   "time",
@@ -250,6 +250,9 @@ const WA_RECENT_DLP_TEXT_NOISE_SELS = [
   '[data-icon="msg-time"]',
   '[data-testid="msg-status"]',
   'span[data-testid="msg-time"]',
+  // 引用回复：只计发送正文，忽略引用块内名字与被引用内容（如「100哥 刘」）
+  '[data-testid="quoted-message"]',
+  ".quoted-mention",
   "[data-hx-ui]",
   "[data-hx-media-translate-button]",
   "[data-hx-translated]",
@@ -263,6 +266,16 @@ const WA_RECENT_DLP_TEXT_NOISE_SELS = [
   "[data-icon]",
   "svg"
 ].join(", ");
+
+const WA_QUOTE_BLOCK_SEL = '[data-testid="quoted-message"], .quoted-mention';
+
+function isInsideWaQuotedMessage(el: Element): boolean {
+  try {
+    return !!el.closest(WA_QUOTE_BLOCK_SEL);
+  } catch {
+    return false;
+  }
+}
 
 function isWaRecentDlpMediaChrome(el: Element): boolean {
   try {
@@ -282,21 +295,27 @@ function sanitizeWaRecentDlpChromeText(text: string): string {
 }
 
 /**
- * 提取单条消息「正文文本」，排除时间戳 / 已读状态等 meta（修复：整条 innerText 含时间戳
- * 数字会让最近10条恒触发，看起来「不是检测对话内容」）。只取消息正文文本节点。
+ * 提取单条消息「本人发送正文」，排除：
+ * - 时间戳 / 已读状态等 meta（整条 innerText 含时间戳数字会误触发）
+ * - 引用块内联系人名字与被引用原文（如回复「100哥 刘」时名字里的数字）
  */
 function messageTextOf(row: Element): string {
   if (isWaRecentDlpExcludedElement(row)) return "";
   try {
-    const t = row.querySelector('span.selectable-text, [data-testid="msg-text"], .copyable-text span.selectable-text, .copyable-text span[dir="ltr"], .copyable-text span[dir="rtl"], .copyable-text span[dir="auto"]');
-    if (t && !isWaRecentDlpMediaChrome(t)) {
+    const nodes = row.querySelectorAll(
+      'span.selectable-text, [data-testid="msg-text"], .copyable-text span.selectable-text, .copyable-text span[dir="ltr"], .copyable-text span[dir="rtl"], .copyable-text span[dir="auto"]'
+    );
+    for (let i = 0; i < nodes.length; i++) {
+      const t = nodes[i];
+      if (!t || isInsideWaQuotedMessage(t) || isWaRecentDlpMediaChrome(t)) continue;
       const h = t as HTMLElement;
-      return sanitizeWaRecentDlpChromeText((h.innerText != null ? h.innerText : t.textContent) || "");
+      const text = sanitizeWaRecentDlpChromeText((h.innerText != null ? h.innerText : t.textContent) || "");
+      if (text) return text;
     }
   } catch {
     /* */
   }
-  // 兜底：克隆后去掉 meta/时间/语音控件/HX 翻译按钮，再读文本。
+  // 兜底：克隆后去掉引用块 / meta / 时间 / 语音控件 / HX 翻译按钮，再读文本。
   try {
     const clone = row.cloneNode(true) as HTMLElement;
     clone.querySelectorAll(WA_RECENT_DLP_TEXT_NOISE_SELS).forEach((n) => n.remove());
@@ -1403,6 +1422,8 @@ function buildRecentDlpDefs(): string {
     "var isWaRecentDlpScannableRow=" + isWaRecentDlpScannableRow.toString() + ";",
     "var dedupeWaMessageRows=" + dedupeWaMessageRows.toString() + ";",
     "var WA_RECENT_DLP_TEXT_NOISE_SELS=" + JSON.stringify(WA_RECENT_DLP_TEXT_NOISE_SELS) + ";",
+    "var WA_QUOTE_BLOCK_SEL=" + JSON.stringify(WA_QUOTE_BLOCK_SEL) + ";",
+    "var isInsideWaQuotedMessage=" + isInsideWaQuotedMessage.toString() + ";",
     "var isWaRecentDlpMediaChrome=" + isWaRecentDlpMediaChrome.toString() + ";",
     "var sanitizeWaRecentDlpChromeText=" + sanitizeWaRecentDlpChromeText.toString() + ";",
     "var messageTextOf=" + messageTextOf.toString() + ";",
