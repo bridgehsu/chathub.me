@@ -2,7 +2,7 @@
  * 素材管理：四分类 Tab（图片 / 视频 / 文字 / 文件）分开展示与分页。
  * 图片：缩略图网格 + 弹窗预览；视频：图标卡片 + 弹窗播放；文件：图标卡片 + 下载；文字：表格。
  */
-import { useState, useRef, useCallback, useEffect, type ReactNode } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, Select, Tabs, Textarea } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
@@ -53,11 +53,11 @@ async function copyToClipboard(text: string): Promise<void> {
   const ok = document.execCommand("copy");
   document.body.removeChild(el);
   if (!ok) {
-    throw new Error("当前浏览器不支持复制");
+    throw new Error(t("当前浏览器不支持复制"));
   }
 }
 
-const TYPE_LABELS: Record<MediaFileType, string> = {
+const TYPE_LABEL_KEYS: Record<MediaFileType, string> = {
   image: "图片",
   video: "视频",
   text: "文字",
@@ -71,42 +71,38 @@ const TYPE_TONES: Record<MediaFileType, "success" | "info" | "warning" | "neutra
   file: "neutral",
 };
 
-const ACCESS_LABELS: Record<MediaAccessMode, string> = {
+const ACCESS_LABEL_KEYS: Record<MediaAccessMode, string> = {
   public: "公开",
   presigned: "临时链接",
 };
 
-const CATEGORY_TABS: { key: MediaFileType; label: string }[] = [
-  { key: "image", label: "图片" },
-  { key: "video", label: "视频" },
-  { key: "text", label: "文字" },
-  { key: "file", label: "文件" },
+const CATEGORY_TAB_SPECS: { key: MediaFileType; labelKey: string }[] = [
+  { key: "image", labelKey: "图片" },
+  { key: "video", labelKey: "视频" },
+  { key: "text", labelKey: "文字" },
+  { key: "file", labelKey: "文件" },
 ];
 
-const ACCESS_OPTS = [
-  { value: "presigned", label: "临时链接（1小时）" },
-  { value: "public", label: "公开访问" },
+const ACCESS_OPT_SPECS = [
+  { value: "presigned", labelKey: "临时链接（1小时）" },
+  { value: "public", labelKey: "公开访问" },
 ];
 
-const PAGE_SIZE_OPTS = [
-  { value: "10", label: "10 条/页" },
-  { value: "20", label: "20 条/页" },
-  { value: "50", label: "50 条/页" },
-  { value: "100", label: "100 条/页" },
-];
+const PAGE_SIZE_VALUES = ["10", "20", "50", "100"] as const;
+const PAGE_SIZE_LABEL_KEYS = ["10 条/页", "20 条/页", "50 条/页", "100 条/页"] as const;
 
-const UPLOAD_TAB_ITEMS = [
-  { key: "file", label: "文件上传" },
-  { key: "text", label: "文字素材" },
+const UPLOAD_TAB_SPECS = [
+  { key: "file", labelKey: "文件上传" },
+  { key: "text", labelKey: "文字素材" },
 ] as const;
 
-const TEXT_UPLOAD_TAB_ITEMS = [
-  { key: "type", label: "输入文字" },
-  { key: "txt", label: "上传 txt" },
+const TEXT_UPLOAD_TAB_SPECS = [
+  { key: "type", labelKey: "输入文字" },
+  { key: "txt", labelKey: "上传 txt" },
 ] as const;
 
-type UploadTabKey = (typeof UPLOAD_TAB_ITEMS)[number]["key"];
-type TextUploadTabKey = (typeof TEXT_UPLOAD_TAB_ITEMS)[number]["key"];
+type UploadTabKey = (typeof UPLOAD_TAB_SPECS)[number]["key"];
+type TextUploadTabKey = (typeof TEXT_UPLOAD_TAB_SPECS)[number]["key"];
 type PageMap = Record<MediaFileType, number>;
 
 const INITIAL_PAGES: PageMap = {
@@ -190,31 +186,41 @@ function useMediaUrl(fileId: string | null): {
 }
 
 function MediaMeta({ file }: { file: MediaFile }) {
+  useLocale();
   return (
     <div className="hx-media-card__meta">
       <div className="hx-media-card__name" title={file.name}>
         {truncateText(file.name, 48)}
       </div>
       <div className="hx-media-card__sub">
-        {formatSize(file.size)} · {ACCESS_LABELS[file.access_mode]}
+        {formatSize(file.size)} · {t(ACCESS_LABEL_KEYS[file.access_mode])}
       </div>
       <div className="hx-media-card__sub">{new Date(file.created_at).toLocaleString()}</div>
       {file.remark ? (
         <div className="hx-media-card__sub" title={file.remark}>
-          备注：{truncateText(file.remark, 36)}
+          {t("备注：")}
+          {truncateText(file.remark, 36)}
         </div>
       ) : null}
-      <div className="hx-media-card__sub">上传人：{file.uploaded_by}</div>
+      <div className="hx-media-card__sub">
+        {t("上传人：")}
+        {file.uploaded_by}
+      </div>
     </div>
   );
 }
 
 function ImageThumb({ fileId, alt }: { fileId: string; alt: string }) {
+  useLocale();
   const { url, loading, error } = useMediaUrl(fileId);
   if (loading)
-    return <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">加载中…</div>;
+    return (
+      <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">{t("加载中…")}</div>
+    );
   if (error || !url)
-    return <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">无法加载</div>;
+    return (
+      <div className="hx-media-card__thumb hx-media-card__thumb--placeholder">{t("无法加载")}</div>
+    );
   return <img className="hx-media-card__thumb" src={url} alt={alt} loading="lazy" />;
 }
 
@@ -228,8 +234,33 @@ type PreviewState =
 // ── 主组件 ────────────────────────────────────────────────────────────────────
 
 export function FilesPage() {
-  useLocale();
+  const locale = useLocale();
   const { user, matrix } = useAuth();
+
+  const categoryTabs = useMemo(
+    () => CATEGORY_TAB_SPECS.map(({ key, labelKey }) => ({ key, label: t(labelKey) })),
+    [locale]
+  );
+  const accessOpts = useMemo(
+    () => ACCESS_OPT_SPECS.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [locale]
+  );
+  const pageSizeOpts = useMemo(
+    () =>
+      PAGE_SIZE_VALUES.map((value, index) => ({
+        value,
+        label: t(PAGE_SIZE_LABEL_KEYS[index]),
+      })),
+    [locale]
+  );
+  const uploadTabItems = useMemo(
+    () => UPLOAD_TAB_SPECS.map(({ key, labelKey }) => ({ key, label: t(labelKey) })),
+    [locale]
+  );
+  const textUploadTabItems = useMemo(
+    () => TEXT_UPLOAD_TAB_SPECS.map(({ key, labelKey }) => ({ key, label: t(labelKey) })),
+    [locale]
+  );
   const canWrite = can(matrix, user?.role ?? null, "MEDIA_WRITE");
 
   const [activeType, setActiveType] = useState<MediaFileType>("image");
@@ -312,7 +343,12 @@ export function FilesPage() {
       const type = detectFrontendType(f.type);
       const limitMb = sizeConfig[type];
       if (f.size > limitMb * 1024 * 1024) {
-        setActionError(`文件超出 ${TYPE_LABELS[type]} 上限 ${limitMb}MB`);
+        setActionError(
+          t("文件超出 {type} 上限 {limitMb}MB", {
+            type: t(TYPE_LABEL_KEYS[type]),
+            limitMb,
+          })
+        );
         setUploadFile(null);
         e.target.value = "";
       } else {
@@ -329,14 +365,14 @@ export function FilesPage() {
     if (!f) return;
 
     if (!f.name.toLowerCase().endsWith(".txt") && f.type !== "text/plain") {
-      setActionError("请上传 .txt 文件");
+      setActionError(t("请上传 .txt 文件"));
       setUploadFile(null);
       e.target.value = "";
       return;
     }
 
     if (sizeConfig && f.size > sizeConfig.text * 1024 * 1024) {
-      setActionError(`文件超出文字素材上限 ${sizeConfig.text}MB`);
+      setActionError(t("文件超出文字素材上限 {limit}MB", { limit: sizeConfig.text }));
       setUploadFile(null);
       e.target.value = "";
       return;
@@ -347,11 +383,11 @@ export function FilesPage() {
         const segments = parseTextSegments(raw);
         setTxtPreview(segments);
         if (segments.length === 0) {
-          setActionError("txt 文件中没有有效文字段落（空行会被忽略）");
+          setActionError(t("txt 文件中没有有效文字段落（空行会被忽略）"));
         }
       })
       .catch(() => {
-        setActionError("无法读取 txt 文件");
+        setActionError(t("无法读取 txt 文件"));
         setUploadFile(null);
         e.target.value = "";
       });
@@ -368,7 +404,7 @@ export function FilesPage() {
     setActionError(null);
     setUploadSuccess(null);
     try {
-      let successMsg = "上传成功";
+      let successMsg = t("上传成功");
       let jumpType: MediaFileType = activeType;
       if (uploadTab === "text") {
         if (textUploadTab === "type") {
@@ -381,7 +417,7 @@ export function FilesPage() {
             accessMode: uploadAccessMode,
             remark: uploadRemark || undefined,
           });
-          successMsg = "已上传 1 条文字素材";
+          successMsg = t("已上传 1 条文字素材");
           jumpType = "text";
         } else {
           if (!uploadFile || txtPreview.length === 0) return;
@@ -393,7 +429,7 @@ export function FilesPage() {
             sourceLabel: uploadFile.name,
           });
           const total = res.total ?? res.files?.length ?? txtPreview.length;
-          successMsg = `已批量上传 ${total} 条文字素材`;
+          successMsg = t("已批量上传 {total} 条文字素材", { total });
           jumpType = "text";
         }
       } else {
@@ -412,7 +448,7 @@ export function FilesPage() {
       setPages((prev) => ({ ...prev, [jumpType]: 1 }));
       reload();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "上传失败");
+      setActionError(e instanceof Error ? e.message : t("上传失败"));
     } finally {
       setUploading(false);
     }
@@ -451,7 +487,7 @@ export function FilesPage() {
       const text = await fetchMediaFileText(f.id);
       setEditContent(text);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "加载文字内容失败");
+      setActionError(e instanceof Error ? e.message : t("加载文字内容失败"));
       setEditTarget(null);
     } finally {
       setEditContentLoading(false);
@@ -478,7 +514,7 @@ export function FilesPage() {
       resetEditForm();
       reload();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "保存失败");
+      setActionError(e instanceof Error ? e.message : t("保存失败"));
     } finally {
       setSaving(false);
     }
@@ -486,13 +522,18 @@ export function FilesPage() {
 
   async function handleDelete(f: MediaFile) {
     // eslint-disable-next-line no-alert
-    if (!confirm(`确认删除「${truncateText(f.name, 40)}」？此操作不可恢复。`)) return;
+    if (
+      !confirm(
+        t("确认删除「{name}」？此操作不可恢复。", { name: truncateText(f.name, 40) })
+      )
+    )
+      return;
     setActionError(null);
     try {
       await deleteMediaFile(f.id);
       reload();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "删除失败");
+      setActionError(e instanceof Error ? e.message : t("删除失败"));
     }
   }
 
@@ -502,11 +543,11 @@ export function FilesPage() {
     try {
       const { url } = await getMediaFileUrl(f.id);
       await copyToClipboard(url);
-      setCopySuccess("链接已复制到剪贴板");
+      setCopySuccess(t("链接已复制到剪贴板"));
       if (copyTipTimer.current) clearTimeout(copyTipTimer.current);
       copyTipTimer.current = setTimeout(() => setCopySuccess(null), 2500);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "获取链接失败");
+      setActionError(e instanceof Error ? e.message : t("获取链接失败"));
     }
   }
 
@@ -521,7 +562,7 @@ export function FilesPage() {
         url,
       });
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "获取预览链接失败");
+      setActionError(e instanceof Error ? e.message : t("获取预览链接失败"));
     } finally {
       setPreviewLoadingId(null);
     }
@@ -540,7 +581,7 @@ export function FilesPage() {
       a.click();
       document.body.removeChild(a);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "下载失败");
+      setActionError(e instanceof Error ? e.message : t("下载失败"));
     }
   }
 
@@ -554,16 +595,16 @@ export function FilesPage() {
   }
 
   function switchType(key: string) {
-    const t = key as MediaFileType;
-    setActiveType(t);
+    setActiveType(key as MediaFileType);
     setActionError(null);
   }
 
   // ── 文字表格列 ────────────────────────────────────────────────────────────
-  const textCols: TableColumn<MediaFile>[] = [
+  const textCols: TableColumn<MediaFile>[] = useMemo(
+    () => [
     {
       key: "name",
-      header: "名称 / 内容",
+      header: t("名称 / 内容"),
       render: (r) => (
         <span
           style={{
@@ -578,57 +619,59 @@ export function FilesPage() {
     },
     {
       key: "type",
-      header: "类型",
-      render: () => <Badge tone={TYPE_TONES.text}>{TYPE_LABELS.text}</Badge>,
+      header: t("类型"),
+      render: () => <Badge tone={TYPE_TONES.text}>{t(TYPE_LABEL_KEYS.text)}</Badge>,
     },
     {
       key: "size",
-      header: "大小",
+      header: t("大小"),
       render: (r) => formatSize(r.size),
     },
     {
       key: "access_mode",
-      header: "访问模式",
+      header: t("访问模式"),
       render: (r) => (
         <Badge tone={r.access_mode === "public" ? "success" : "neutral"}>
-          {ACCESS_LABELS[r.access_mode]}
+          {t(ACCESS_LABEL_KEYS[r.access_mode])}
         </Badge>
       ),
     },
     {
       key: "uploaded_by",
-      header: "上传人",
+      header: t("上传人"),
       render: (r) => r.uploaded_by,
     },
     {
       key: "created_at",
-      header: "上传时间",
+      header: t("上传时间"),
       render: (r) => new Date(r.created_at).toLocaleString(),
     },
     {
       key: "remark",
-      header: "备注",
+      header: t("备注"),
       render: (r) => r.remark ?? "—",
     },
     {
       key: "ops",
-      header: "操作",
+      header: t("操作"),
       render: (r) => (
         <span className="hx-row" style={{ gap: "var(--hx-space-1)" }}>
           {canWrite && (
             <Button variant="ghost" onClick={() => void openEdit(r)}>
-              编辑
+              {t("编辑")}
             </Button>
           )}
           {canWrite && (
             <Button variant="ghost" onClick={() => void handleDelete(r)}>
-              删除
+              {t("删除")}
             </Button>
           )}
         </span>
       ),
     },
-  ];
+  ],
+    [locale, canWrite]
+  );
 
   const totalPages = pagination
     ? Math.max(1, Math.ceil(pagination.total / pagination.page_size))
@@ -642,7 +685,7 @@ export function FilesPage() {
         data={files}
         onRetry={reload}
         isEmpty={(d) => d.length === 0}
-        emptyTitle={`暂无${TYPE_LABELS[kind]}素材`}
+        emptyTitle={t("暂无{type}素材", { type: t(TYPE_LABEL_KEYS[kind]) })}
       >
         {(d) => (
           <div className="hx-media-grid">
@@ -691,7 +734,7 @@ export function FilesPage() {
                       disabled={previewLoadingId === f.id}
                       onClick={() => void openInPagePreview(f, "image")}
                     >
-                      {previewLoadingId === f.id ? "…" : "预览"}
+                      {previewLoadingId === f.id ? "…" : t("预览")}
                     </Button>
                   )}
                   {kind === "video" && (
@@ -700,25 +743,25 @@ export function FilesPage() {
                       disabled={previewLoadingId === f.id}
                       onClick={() => void openInPagePreview(f, "video")}
                     >
-                      {previewLoadingId === f.id ? "…" : "预览"}
+                      {previewLoadingId === f.id ? "…" : t("预览")}
                     </Button>
                   )}
                   {kind === "file" && (
                     <Button variant="ghost" onClick={() => void handleDownload(f)}>
-                      下载
+                      {t("下载")}
                     </Button>
                   )}
                   <Button variant="ghost" onClick={() => void handleCopyUrl(f)}>
-                    复制链接
+                    {t("复制链接")}
                   </Button>
                   {canWrite && (
                     <Button variant="ghost" onClick={() => void openEdit(f)}>
-                      编辑
+                      {t("编辑")}
                     </Button>
                   )}
                   {canWrite && (
                     <Button variant="ghost" onClick={() => void handleDelete(f)}>
-                      删除
+                      {t("删除")}
                     </Button>
                   )}
                 </MediaCardActions>
@@ -734,11 +777,13 @@ export function FilesPage() {
     <div>
       <div className="hx-page-title">{t("素材管理")}</div>
 
-      <Tabs items={CATEGORY_TABS} value={activeType} onChange={switchType} />
+      <Tabs items={categoryTabs} value={activeType} onChange={switchType} />
 
       <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-3)" }}>
         <Input
-          placeholder={activeType === "text" ? "搜索名称或文字内容…" : "搜索文件名…"}
+          placeholder={
+            activeType === "text" ? t("搜索名称或文字内容…") : t("搜索文件名…")
+          }
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={(e) => {
@@ -792,7 +837,7 @@ export function FilesPage() {
             data={files}
             onRetry={reload}
             isEmpty={(d) => d.length === 0}
-            emptyTitle="暂无文字素材"
+            emptyTitle={t("暂无文字素材")}
           >
             {(d) => <Table columns={textCols} rows={d} rowKey={(r) => r.id} />}
           </AsyncView>
@@ -811,23 +856,27 @@ export function FilesPage() {
           }}
         >
           <Select
-            options={PAGE_SIZE_OPTS}
+            options={pageSizeOpts}
             value={String(pageSize)}
             onChange={(e) => setPageSizeForActive(Number(e.target.value) || 10)}
           />
           <Button variant="ghost" disabled={page <= 1} onClick={() => setPageForActive(page - 1)}>
-            上一页
+            {t("上一页")}
           </Button>
           <span className="hx-page-sub">
-            {TYPE_LABELS[activeType]} · 第 {page} 页 / 共 {totalPages} 页（共 {pagination.total}{" "}
-            条）
+            {t("{typeLabel} · 第 {page} 页 / 共 {totalPages} 页（共 {total} 条）", {
+              typeLabel: t(TYPE_LABEL_KEYS[activeType]),
+              page,
+              totalPages,
+              total: pagination.total,
+            })}
           </span>
           <Button
             variant="ghost"
             disabled={page >= totalPages}
             onClick={() => setPageForActive(page + 1)}
           >
-            下一页
+            {t("下一页")}
           </Button>
         </div>
       )}
@@ -835,7 +884,11 @@ export function FilesPage() {
       {/* 图片 / 视频预览弹窗 */}
       <Modal
         open={!!preview}
-        title={preview ? `预览 · ${truncateText(preview.file.name, 40)}` : "预览"}
+        title={
+          preview
+            ? t("预览 · {name}", { name: truncateText(preview.file.name, 40) })
+            : t("预览")
+        }
         onClose={() => setPreview(null)}
         footer={
           preview?.kind === "video" ? (
@@ -846,15 +899,15 @@ export function FilesPage() {
                   if (preview) window.open(preview.url, "_blank");
                 }}
               >
-                新窗口打开
+                {t("新窗口打开")}
               </Button>
               <Button variant="ghost" onClick={() => setPreview(null)}>
-                关闭
+                {t("关闭")}
               </Button>
             </span>
           ) : (
             <Button variant="ghost" onClick={() => setPreview(null)}>
-              关闭
+              {t("关闭")}
             </Button>
           )
         }
@@ -894,7 +947,7 @@ export function FilesPage() {
       {/* 上传弹窗 */}
       <Modal
         open={showUpload}
-        title="上传素材"
+        title={t("上传素材")}
         onClose={() => {
           setShowUpload(false);
           resetUploadForm();
@@ -903,7 +956,7 @@ export function FilesPage() {
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button onClick={() => void handleUpload()} disabled={uploading || !canSubmitUpload}>
-              {uploading ? "上传中…" : "确认上传"}
+              {uploading ? t("上传中…") : t("确认上传")}
             </Button>
             <Button
               variant="ghost"
@@ -913,7 +966,7 @@ export function FilesPage() {
                 setActionError(null);
               }}
             >
-              取消
+              {t("取消")}
             </Button>
           </span>
         }
@@ -928,7 +981,7 @@ export function FilesPage() {
           {actionError && <Alert tone="danger">{actionError}</Alert>}
 
           <Tabs
-            items={[...UPLOAD_TAB_ITEMS]}
+            items={uploadTabItems}
             value={uploadTab}
             onChange={(key) => {
               setUploadTab(key as UploadTabKey);
@@ -942,7 +995,7 @@ export function FilesPage() {
 
           {uploadTab === "file" ? (
             <label>
-              <div className="hx-page-sub">选择文件 *</div>
+              <div className="hx-page-sub">{t("选择文件 *")}</div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -952,14 +1005,18 @@ export function FilesPage() {
               />
               {sizeConfig && (
                 <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-                  图片≤{sizeConfig.image}MB · 视频≤{sizeConfig.video}MB · 文件≤{sizeConfig.file}MB
+                  {t("图片≤{image}MB · 视频≤{video}MB · 文件≤{file}MB", {
+                    image: sizeConfig.image,
+                    video: sizeConfig.video,
+                    file: sizeConfig.file,
+                  })}
                 </div>
               )}
             </label>
           ) : (
             <>
               <Tabs
-                items={[...TEXT_UPLOAD_TAB_ITEMS]}
+                items={textUploadTabItems}
                 value={textUploadTab}
                 onChange={(key) => {
                   setTextUploadTab(key as TextUploadTabKey);
@@ -972,16 +1029,18 @@ export function FilesPage() {
 
               {textUploadTab === "type" ? (
                 <Textarea
-                  label="文字内容 *"
+                  label={t("文字内容 *")}
                   value={uploadText}
                   onChange={(e) => setUploadText(e.target.value)}
-                  placeholder="输入文字内容，上传后将转为 .txt 存入素材库（整段为一条素材）…"
+                  placeholder={t(
+                    "输入文字内容，上传后将转为 .txt 存入素材库（整段为一条素材）…"
+                  )}
                   rows={6}
                 />
               ) : (
                 <>
                   <label>
-                    <div className="hx-page-sub">选择 .txt 文件 *</div>
+                    <div className="hx-page-sub">{t("选择 .txt 文件 *")}</div>
                     <input
                       ref={txtInputRef}
                       type="file"
@@ -991,7 +1050,9 @@ export function FilesPage() {
                     />
                     {sizeConfig && (
                       <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-                        文字素材≤{sizeConfig.text}MB · 按换行拆分，每行一条素材
+                        {t("文字素材≤{text}MB · 按换行拆分，每行一条素材", {
+                          text: sizeConfig.text,
+                        })}
                       </div>
                     )}
                   </label>
@@ -999,7 +1060,9 @@ export function FilesPage() {
                   {txtPreview.length > 0 && (
                     <div>
                       <div className="hx-page-sub">
-                        预览（共 {txtPreview.length} 条，上传后自动标注序号）
+                        {t("预览（共 {count} 条，上传后自动标注序号）", {
+                          count: txtPreview.length,
+                        })}
                       </div>
                       <div
                         style={{
@@ -1030,24 +1093,24 @@ export function FilesPage() {
           <label>
             <div className="hx-page-sub">
               {uploadTab === "text" && textUploadTab === "txt"
-                ? "批次备注（可选，会附加到每条素材）"
-                : "备注（可选）"}
+                ? t("批次备注（可选，会附加到每条素材）")
+                : t("备注（可选）")}
             </div>
             <Input
               value={uploadRemark}
               onChange={(e) => setUploadRemark(e.target.value)}
               placeholder={
                 uploadTab === "text" && textUploadTab === "txt"
-                  ? "例如：活动话术批次 A"
-                  : "说明用途或来源…"
+                  ? t("例如：活动话术批次 A")
+                  : t("说明用途或来源…")
               }
             />
           </label>
 
           <label>
-            <div className="hx-page-sub">访问模式</div>
+            <div className="hx-page-sub">{t("访问模式")}</div>
             <Select
-              options={ACCESS_OPTS}
+              options={accessOpts}
               value={uploadAccessMode}
               onChange={(e) => setUploadAccessMode(e.target.value as MediaAccessMode)}
             />
@@ -1058,7 +1121,9 @@ export function FilesPage() {
       {/* 编辑弹窗 */}
       <Modal
         open={!!editTarget}
-        title={editTarget?.type === "text" ? "编辑文字素材" : "编辑文件信息"}
+        title={
+          editTarget?.type === "text" ? t("编辑文字素材") : t("编辑文件信息")
+        }
         onClose={() => {
           resetEditForm();
           setActionError(null);
@@ -1066,7 +1131,7 @@ export function FilesPage() {
         footer={
           <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
             <Button onClick={() => void handleSaveEdit()} disabled={saving || !canSaveEdit}>
-              {saving ? "保存中…" : "保存"}
+              {saving ? t("保存中…") : t("保存")}
             </Button>
             <Button
               variant="ghost"
@@ -1075,7 +1140,7 @@ export function FilesPage() {
                 setActionError(null);
               }}
             >
-              取消
+              {t("取消")}
             </Button>
           </span>
         }
@@ -1091,25 +1156,29 @@ export function FilesPage() {
 
           {editTarget?.type === "text" &&
             (editContentLoading ? (
-              <div className="hx-page-sub">加载文字内容…</div>
+              <div className="hx-page-sub">{t("加载文字内容…")}</div>
             ) : (
               <Textarea
-                label="文字内容 *"
+                label={t("文字内容 *")}
                 value={editContent}
                 onChange={(e) => setEditContent(e.target.value)}
-                placeholder="修改后将更新 MinIO 中的 txt 文件，桌面端发送时使用最新内容"
+                placeholder={t(
+                  "修改后将更新 MinIO 中的 txt 文件，桌面端发送时使用最新内容"
+                )}
                 rows={8}
               />
             ))}
 
           <label>
             <div className="hx-page-sub">
-              {editTarget?.type === "text" ? "素材名称（列表展示用，可与正文不同）" : "文件名 *"}
+              {editTarget?.type === "text"
+                ? t("素材名称（列表展示用，可与正文不同）")
+                : t("文件名 *")}
             </div>
             <Input
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
-              placeholder="名称"
+              placeholder={t("名称")}
             />
             {editTarget?.type === "text" && !editContentLoading && (
               <Button
@@ -1122,26 +1191,26 @@ export function FilesPage() {
                   );
                 }}
               >
-                用内容更新名称
+                {t("用内容更新名称")}
               </Button>
             )}
           </label>
 
           <label>
-            <div className="hx-page-sub">访问模式</div>
+            <div className="hx-page-sub">{t("访问模式")}</div>
             <Select
-              options={ACCESS_OPTS}
+              options={accessOpts}
               value={editAccess}
               onChange={(e) => setEditAccess(e.target.value as MediaAccessMode)}
             />
           </label>
 
           <label>
-            <div className="hx-page-sub">备注</div>
+            <div className="hx-page-sub">{t("备注")}</div>
             <Input
               value={editRemark}
               onChange={(e) => setEditRemark(e.target.value)}
-              placeholder="备注（可选）"
+              placeholder={t("备注（可选）")}
             />
           </label>
         </div>

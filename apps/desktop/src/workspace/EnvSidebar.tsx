@@ -248,7 +248,7 @@ export const EnvSidebar = ({
                     title={t("双击改名")}
                     onDoubleClick={() => startRenameGroup(g)}
                   >
-                    {g.isDefault ? t("默认分组") : g.name}
+                    {g.name}
                   </button>
                 )}
                 {g.isDefault ? <Badge tone="neutral">{t("默认")}</Badge> : null}
@@ -383,7 +383,7 @@ export const EnvSidebar = ({
                     closeCtx();
                   }}
                 >
-                  {g.isDefault ? t("默认分组") : g.name}
+                  {g.name}
                   {g.id === ctxEnv.groupId ? t(" · 当前") : ""}
                 </button>
               ))}

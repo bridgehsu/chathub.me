@@ -1,4 +1,5 @@
 import { t } from "../../i18n/t";
+import { useLocale } from "../../i18n/I18nContext";
 import { Button, Badge } from "@hx/ui";
 import { isDevOpen, isDevToolsOpen } from "../../config/desktopUiConfig";
 import type { TgStatus, ArchiveTraceStatus } from "./types";
@@ -34,6 +35,7 @@ export const TgTopBar = ({
   onExportBundle,
   onOpenDevTools
 }: TgTopBarProps) => {
+  useLocale();
   const displayState = useDebouncedStatusState(status.state);
   return (
   <div className="hx-wa__bar">
@@ -56,7 +58,10 @@ export const TgTopBar = ({
     ) : null}
     {archiveTrace?.enabled ? (
       <div className="hx-wa__meta">
-        消息 {archiveTrace.synced_message_count ?? 0} / 捕获 {archiveTrace.captured_message_count ?? 0}
+        {t("消息 {synced} / 捕获 {captured}", {
+          synced: archiveTrace.synced_message_count ?? 0,
+          captured: archiveTrace.captured_message_count ?? 0
+        })}
       </div>
     ) : null}
     {!backendOnline ? <Badge tone="warning">{t("后端离线")}</Badge> : null}

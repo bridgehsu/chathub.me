@@ -3,7 +3,7 @@
  * 工作台：Admin 自身置顶 → 在线子账号 → WA 账号 → 进行中会话；
  * 与 Admin 同 WA + 同会话时显示「接管」。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, StatusDot, Tabs } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
@@ -52,9 +52,9 @@ function chatLabel(c: TakeoverWorkspaceChat): string {
   const raw = (c.peer_account || "").replace(/^(tg:|tg_peer:|tg_name:)/i, "");
   if (plat === "telegram" || /^(tg:|tg_peer:)/i.test(c.peer_account || "")) {
     if (c.chat_type === "group" || (raw && raw.startsWith("-"))) {
-      return raw ? `群 · ${maskAccount(raw)}` : "群聊";
+      return raw ? t("群 · {id}", { id: maskAccount(raw) }) : t("群聊");
     }
-    if (raw && /^-?\d+$/.test(raw)) return `用户 · ${maskAccount(raw)}`;
+    if (raw && /^-?\d+$/.test(raw)) return t("用户 · {id}", { id: maskAccount(raw) });
   }
   if (c.peer_account) return maskAccount(c.peer_account);
   return `${c.conversation_ref.slice(0, 12)}…`;
@@ -67,99 +67,6 @@ function sessionPeerLabel(r: TakeoverSessionRow): string {
   if (r.conversation_ref) return `${r.conversation_ref.slice(0, 12)}…`;
   return "—";
 }
-
-const activeSessionCols = (
-  canStop: boolean,
-  onStop: (sessionId: string) => void
-): TableColumn<TakeoverSessionRow>[] => [
-  {
-    key: "by_username",
-    header: "接管人",
-    render: (r) => r.by_username || r.by_user_id,
-  },
-  {
-    key: "target_username",
-    header: "被接管人",
-    render: (r) => r.target_username || r.target_user_id,
-  },
-  {
-    key: "wa_account",
-    header: "接管账号",
-    render: (r) => maskAccount(r.wa_account),
-  },
-  {
-    key: "peer_name",
-    header: "会话对象/群聊",
-    render: (r) => (
-      <span>
-        {sessionPeerLabel(r)}{" "}
-        <Badge tone="neutral">{r.chat_type === "group" ? "群" : "私聊"}</Badge>
-      </span>
-    ),
-  },
-  {
-    key: "started_at",
-    header: "接管时间",
-    render: (r) => new Date(r.started_at).toLocaleString(),
-  },
-  {
-    key: "ops",
-    header: "操作",
-    render: (r) =>
-      canStop ? (
-        <Button variant="ghost" onClick={() => onStop(r.id)}>
-          解除
-        </Button>
-      ) : null,
-  },
-];
-
-const historySessionCols: TableColumn<TakeoverSessionRow>[] = [
-  {
-    key: "by_username",
-    header: "接管人",
-    render: (r) => r.by_username || r.by_user_id,
-  },
-  {
-    key: "target_username",
-    header: "被接管人",
-    render: (r) => r.target_username || r.target_user_id,
-  },
-  {
-    key: "wa_account",
-    header: "接管账号",
-    render: (r) => maskAccount(r.wa_account),
-  },
-  {
-    key: "peer_name",
-    header: "会话对象/群聊",
-    render: (r) => (
-      <span>
-        {sessionPeerLabel(r)}{" "}
-        <Badge tone="neutral">{r.chat_type === "group" ? "群" : "私聊"}</Badge>
-      </span>
-    ),
-  },
-  {
-    key: "started_at",
-    header: "接管时间",
-    render: (r) => new Date(r.started_at).toLocaleString(),
-  },
-  {
-    key: "released_at",
-    header: "解除接管时间",
-    render: (r) => (r.released_at ? new Date(r.released_at).toLocaleString() : "—"),
-  },
-  {
-    key: "status",
-    header: "状态",
-    render: (r) => (
-      <Badge tone={r.status === "active" ? "danger" : "neutral"}>
-        {r.status === "active" ? "接管中" : "已解除"}
-      </Badge>
-    ),
-  },
-];
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -194,6 +101,7 @@ function AgentBlock(props: {
   ) => void;
   onStop: (sessionId: string) => void;
 }) {
+  useLocale();
   const { agent, open, openWa, platformFilter, onToggleAgent, onToggleWa, onTakeover, onStop } =
     props;
   const accounts = agent.wa_accounts.filter((a) => {
@@ -203,7 +111,11 @@ function AgentBlock(props: {
   const chatCount = accounts.reduce((n, a) => n + a.chats.length, 0);
   const waCount = accounts.filter((a) => accountPlatform(a) === "whatsapp").length;
   const tgCount = accounts.filter((a) => accountPlatform(a) === "telegram").length;
-  const summary = `${waCount} 个 WA · ${tgCount} 个 TG · ${chatCount} 个会话`;
+  const summary = t("{wa} 个 WA · {tg} 个 TG · {count} 个会话", {
+    wa: waCount,
+    tg: tgCount,
+    count: chatCount,
+  });
 
   return (
     <div
@@ -233,11 +145,13 @@ function AgentBlock(props: {
         <StatusDot status={agent.online ? "online" : "offline"} />
         <strong>{agent.username}</strong>
         <Badge tone="neutral">{agent.role}</Badge>
-        {agent.is_self && <Badge tone="info">当前账号</Badge>}
-        <span className="hx-page-sub">{agent.online ? "在线" : "离线"}</span>
+        {agent.is_self && <Badge tone="info">{t("当前账号")}</Badge>}
+        <span className="hx-page-sub">{agent.online ? t("在线") : t("离线")}</span>
         <span className="hx-page-sub">{summary}</span>
         {agent.last_seen_at && (
-          <span className="hx-page-sub">最近 {new Date(agent.last_seen_at).toLocaleString()}</span>
+          <span className="hx-page-sub">
+            {t("最近：{time}", { time: new Date(agent.last_seen_at).toLocaleString() })}
+          </span>
         )}
       </button>
 
@@ -245,7 +159,7 @@ function AgentBlock(props: {
         <div style={{ marginTop: "var(--hx-space-2)" }}>
           {accounts.length === 0 ? (
             <div className="hx-page-sub">
-              暂无 WhatsApp / Telegram 账号或进行中会话（需桌面心跳或近期归档）
+              {t("暂无 WhatsApp / Telegram 账号或进行中会话（需桌面心跳或近期归档）")}
             </div>
           ) : (
             accounts.map((acct) => {
@@ -281,16 +195,18 @@ function AgentBlock(props: {
                       }}
                     >
                       {platformBadge(plat)}
-                      环境 {acct.env_id || "default"}
-                      {" · "}
-                      {plat === "telegram" ? "TG" : "WA"} {maskAccount(acct.wa_account)}
-                      {` · ${acct.chats.length} 会话`}
+                      {t("环境 {env} · {platform} {account} · {count} 会话", {
+                        env: acct.env_id || "default",
+                        platform: plat === "telegram" ? "TG" : "WA",
+                        account: maskAccount(acct.wa_account),
+                        count: acct.chats.length,
+                      })}
                     </span>
                   </button>
                   {waOpen && (
                     <ul style={{ margin: 0, paddingLeft: 28 }}>
                       {acct.chats.length === 0 ? (
-                        <li className="hx-page-sub">暂无进行中会话</li>
+                        <li className="hx-page-sub">{t("暂无进行中会话")}</li>
                       ) : (
                         acct.chats.map((chat) => (
                           <li
@@ -305,10 +221,10 @@ function AgentBlock(props: {
                             <span>
                               {chatLabel(chat)}{" "}
                               <Badge tone="neutral">
-                                {chat.chat_type === "group" ? "群" : "私聊"}
+                                {chat.chat_type === "group" ? t("群") : t("私聊")}
                               </Badge>{" "}
                               <Badge tone={chat.source === "live" ? "success" : "neutral"}>
-                                {chat.source === "live" ? "实时" : "归档"}
+                                {chat.source === "live" ? t("实时") : t("归档")}
                               </Badge>
                             </span>
                             {chat.takeover_session_id && (
@@ -316,11 +232,13 @@ function AgentBlock(props: {
                                 variant="ghost"
                                 onClick={() => onStop(chat.takeover_session_id as string)}
                               >
-                                解除接管
+                                {t("解除接管")}
                               </Button>
                             )}
                             {chat.can_takeover && (
-                              <Button onClick={() => onTakeover(agent, acct, chat)}>接管</Button>
+                              <Button onClick={() => onTakeover(agent, acct, chat)}>
+                                {t("接管")}
+                              </Button>
                             )}
                           </li>
                         ))
@@ -338,7 +256,7 @@ function AgentBlock(props: {
 }
 
 export function TakeoverPage() {
-  useLocale();
+  const locale = useLocale();
   const { user, matrix } = useAuth();
   const canTakeover = can(matrix, user?.role ?? null, "TAKEOVER_CONTROL");
 
@@ -480,13 +398,109 @@ export function TakeoverPage() {
   const activeSessions = (sessions ?? []).filter((s) => s.status === "active");
   const historySessions = sessions ?? [];
 
+  const activeSessionCols = useMemo(
+    (): TableColumn<TakeoverSessionRow>[] => [
+      {
+        key: "by_username",
+        header: t("接管人"),
+        render: (r) => r.by_username || r.by_user_id,
+      },
+      {
+        key: "target_username",
+        header: t("被接管人"),
+        render: (r) => r.target_username || r.target_user_id,
+      },
+      {
+        key: "wa_account",
+        header: t("接管账号"),
+        render: (r) => maskAccount(r.wa_account),
+      },
+      {
+        key: "peer_name",
+        header: t("会话对象/群聊"),
+        render: (r) => (
+          <span>
+            {sessionPeerLabel(r)}{" "}
+            <Badge tone="neutral">{r.chat_type === "group" ? t("群") : t("私聊")}</Badge>
+          </span>
+        ),
+      },
+      {
+        key: "started_at",
+        header: t("接管时间"),
+        render: (r) => new Date(r.started_at).toLocaleString(),
+      },
+      {
+        key: "ops",
+        header: t("操作"),
+        render: (r) =>
+          canTakeover ? (
+            <Button variant="ghost" onClick={() => void handleStop(r.id)}>
+              {t("解除")}
+            </Button>
+          ) : null,
+      },
+    ],
+    [locale, canTakeover]
+  );
+
+  const historySessionCols = useMemo(
+    (): TableColumn<TakeoverSessionRow>[] => [
+      {
+        key: "by_username",
+        header: t("接管人"),
+        render: (r) => r.by_username || r.by_user_id,
+      },
+      {
+        key: "target_username",
+        header: t("被接管人"),
+        render: (r) => r.target_username || r.target_user_id,
+      },
+      {
+        key: "wa_account",
+        header: t("接管账号"),
+        render: (r) => maskAccount(r.wa_account),
+      },
+      {
+        key: "peer_name",
+        header: t("会话对象/群聊"),
+        render: (r) => (
+          <span>
+            {sessionPeerLabel(r)}{" "}
+            <Badge tone="neutral">{r.chat_type === "group" ? t("群") : t("私聊")}</Badge>
+          </span>
+        ),
+      },
+      {
+        key: "started_at",
+        header: t("接管时间"),
+        render: (r) => new Date(r.started_at).toLocaleString(),
+      },
+      {
+        key: "released_at",
+        header: t("解除接管时间"),
+        render: (r) => (r.released_at ? new Date(r.released_at).toLocaleString() : "—"),
+      },
+      {
+        key: "status",
+        header: t("状态"),
+        render: (r) => (
+          <Badge tone={r.status === "active" ? "danger" : "neutral"}>
+            {r.status === "active" ? t("接管中") : t("已解除")}
+          </Badge>
+        ),
+      },
+    ],
+    [locale]
+  );
+
   return (
     <div>
       <div className="hx-page-title">{t("管理员接管")}</div>
       <p className="hx-page-sub" style={{ marginBottom: "var(--hx-space-3)" }}>
-        仅当后台账号与子账号登录同一 IM 账号（WhatsApp /
-        Telegram）且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30
-        分钟归档兜底。
+        {t(
+          "仅当后台账号与子账号登录同一 IM 账号（WhatsApp / Telegram）且处于同一聊天会话时，可对该会话发起接管。数据来自桌面心跳，缺失时用近 30 分钟归档兜底。"
+        )}
       </p>
 
       <Tabs
@@ -580,7 +594,7 @@ export function TakeoverPage() {
         <div style={{ marginTop: "var(--hx-space-3)" }}>
           <div className="hx-page-actions" style={{ marginBottom: "var(--hx-space-2)" }}>
             <Button variant="ghost" onClick={reloadSessions}>
-              刷新
+              {t("刷新")}
             </Button>
           </div>
           <AsyncView
@@ -593,7 +607,7 @@ export function TakeoverPage() {
           >
             {(d) => (
               <Table
-                columns={activeSessionCols(canTakeover, (id) => void handleStop(id))}
+                columns={activeSessionCols}
                 rows={d}
                 rowKey={(r) => r.id}
               />
@@ -646,13 +660,19 @@ export function TakeoverPage() {
               gap: "var(--hx-space-3)",
             }}
           >
-            <Alert tone="danger">将锁定子账号对应聊天会话；操作写入审计。</Alert>
+            <Alert tone="danger">
+              {t("将锁定子账号对应聊天会话；操作写入审计。")}
+            </Alert>
             <div className="hx-page-sub">
-              客服：{pending.agent.username} · WA {maskAccount(pending.acct.wa_account)} ·{" "}
-              {chatLabel(pending.chat)}
+              {t("客服：{username} · {platform} {account} · {chat}", {
+                username: pending.agent.username,
+                platform: accountPlatform(pending.acct) === "telegram" ? "TG" : "WA",
+                account: maskAccount(pending.acct.wa_account),
+                chat: chatLabel(pending.chat),
+              })}
             </div>
             <label>
-              <div className="hx-page-sub">接管理由（reason_code）*</div>
+              <div className="hx-page-sub">{t("接管理由（reason_code）*")}</div>
               <Input value={reasonCode} onChange={(e) => setReasonCode(e.target.value)} />
             </label>
           </div>

@@ -374,7 +374,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
                   {t("上一页")}
                 </Button>
                 <span className="hx-page-sub">
-                  第 {page} 页 · 共 {total} 条
+                  {t("第 {page} 页 · 共 {total} 条", { page, total })}
                 </span>
                 <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
                   {t("下一页")}

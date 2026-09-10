@@ -296,7 +296,7 @@ export function CustomerProfilePage() {
 
       <div className="hx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
         <span className="hx-page-sub">
-          共 {total} 条 · 第 {page}/{totalPages} 页
+          {t("共 {total} 条 · 第 {page}/{totalPages} 页", { total, page, totalPages })}
         </span>
         <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
           <Button

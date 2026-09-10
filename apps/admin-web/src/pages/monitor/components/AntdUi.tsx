@@ -18,6 +18,7 @@ import enUS from "antd/locale/en_US";
 import type { AdminThemeScheme } from "../../../theme/adminThemes.js";
 import { getAdminTheme, subscribeAdminTheme } from "../../../theme/adminThemePreference.js";
 import { getLocale, subscribeLocale } from "../../../i18n/localePreference.js";
+import { LocaleDateInput } from "../../../components/LocaleDateInput.js";
 
 /** 与 applyAdminTheme 的浅色中性色阶对齐，主色跟随后台主题。 */
 export function monitorAntdTheme(scheme: AdminThemeScheme): ThemeConfig {
@@ -273,8 +274,14 @@ export function DateRangePicker({
 }) {
   return (
     <Space.Compact>
-      <AntdInput type="date" value={start} onChange={onStartChange} />
-      <AntdInput type="date" value={end} onChange={onEndChange} />
+      <LocaleDateInput
+        value={start || undefined}
+        onChange={(next) => onStartChange({ target: { value: next ?? "" } })}
+      />
+      <LocaleDateInput
+        value={end || undefined}
+        onChange={(next) => onEndChange({ target: { value: next ?? "" } })}
+      />
     </Space.Compact>
   );
 }

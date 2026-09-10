@@ -1,7 +1,7 @@
 /*
  * #8 版本发布管理。安装包先上传到 MinIO，发布时从下拉选择 artifact（禁止手填 URL/SHA256）。
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Table, Button, Badge, Alert, Input, Modal, Select, Switch } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
@@ -23,14 +23,13 @@ import type { AppRelease, ReleaseArtifact } from "../../api/types";
 import {
   PLATFORM_FILTER_OPTS,
   PUBLISH_PLATFORM_OPTS,
+  RELEASE_PLATFORM_LABELS,
   normalizeReleasePlatform,
   platformLabel,
   uploadAccept,
   type ReleasePlatform,
 } from "../../api/releasePlatforms";
 import { t, useLocale } from "../../i18n";
-
-const PLATFORM_OPTS = PLATFORM_FILTER_OPTS;
 
 const statusBadge = (s: AppRelease["status"]) => {
   if (s === "published") return <Badge tone="success">{t("已发布")}</Badge>;
@@ -54,9 +53,28 @@ const EMPTY_FORM: PublishReleaseReq = {
 };
 
 export function ReleasesPage() {
-  useLocale();
+  const locale = useLocale();
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const { user, matrix } = useAuth();
   const canPublish = can(matrix, user?.role ?? null, "RELEASE_PUBLISH");
+
+  const platformFilterOpts = useMemo(
+    () =>
+      PLATFORM_FILTER_OPTS.map((o) => ({
+        value: o.value,
+        label: o.value === "" ? t("全部平台") : t(RELEASE_PLATFORM_LABELS[o.value as ReleasePlatform]),
+      })),
+    [locale]
+  );
+
+  const publishPlatformOpts = useMemo(
+    () =>
+      PUBLISH_PLATFORM_OPTS.map((o) => ({
+        value: o.value,
+        label: t(RELEASE_PLATFORM_LABELS[o.value]),
+      })),
+    [locale]
+  );
 
   const [platformFilter, setPlatformFilter] = useState<"" | ReleasePlatform>("");
   const {
@@ -98,10 +116,13 @@ export function ReleasesPage() {
         onProgress: setUploadProgress,
       });
       setUploadFile(null);
-      setUploadSuccess(`已上传 ${created.filename}，SHA256 已保存`);
+      setUploadSuccess(
+        t("已上传 {filename}，SHA256 已保存", { filename: created.filename })
+      );
       reloadArtifacts();
     } catch (e) {
-      const uploadErrMsg = e instanceof ApiError || e instanceof Error ? e.message : "上传失败";
+      const uploadErrMsg =
+        e instanceof ApiError || e instanceof Error ? e.message : t("上传失败");
       setActionError(uploadErrMsg);
     } finally {
       setUploading(false);
@@ -115,13 +136,18 @@ export function ReleasesPage() {
       await rollbackRelease(id);
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "操作失败");
+      setActionError(e instanceof ApiError ? e.message : t("操作失败"));
     }
   }
 
   async function handleDeleteRelease(id: string, version: string) {
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`确认删除已回滚版本 ${version}？删除后不可恢复。`)) return;
+    if (
+      !window.confirm(
+        t("确认删除已回滚版本 {version}？删除后不可恢复。", { version })
+      )
+    )
+      return;
     setActionError(null);
     try {
       await deleteRelease(id);
@@ -129,21 +155,26 @@ export function ReleasesPage() {
       reloadArtifacts();
     } catch (e) {
       const deleteReleaseErrMsg =
-        e instanceof ApiError || e instanceof Error ? e.message : "删除失败";
+        e instanceof ApiError || e instanceof Error ? e.message : t("删除失败");
       setActionError(deleteReleaseErrMsg);
     }
   }
 
   async function handleDeleteArtifact(id: string, filename: string) {
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`确认删除安装包「${filename}」？将同时从对象存储移除。`)) return;
+    if (
+      !window.confirm(
+        t("确认删除安装包「{filename}」？将同时从对象存储移除。", { filename })
+      )
+    )
+      return;
     setActionError(null);
     try {
       await deleteReleaseArtifact(id);
       reloadArtifacts();
     } catch (e) {
       const deleteArtifactErrMsg =
-        e instanceof ApiError || e instanceof Error ? e.message : "删除失败";
+        e instanceof ApiError || e instanceof Error ? e.message : t("删除失败");
       setActionError(deleteArtifactErrMsg);
     }
   }
@@ -165,13 +196,16 @@ export function ReleasesPage() {
 
   const artifactOptions = useMemo(
     () => [
-      { value: "", label: platformArtifacts.length ? "选择安装包…" : "暂无安装包，请先上传" },
+      {
+        value: "",
+        label: platformArtifacts.length ? t("选择安装包…") : t("暂无安装包，请先上传"),
+      },
       ...platformArtifacts.map((a) => ({
         value: a.id,
         label: `${a.filename} · ${formatBytes(a.file_size)} · ${new Date(a.created_at).toLocaleString()}`,
       })),
     ],
-    [platformArtifacts]
+    [platformArtifacts, locale]
   );
 
   async function handlePublish() {
@@ -188,124 +222,131 @@ export function ReleasesPage() {
       setForm({ ...EMPTY_FORM });
       reload();
     } catch (e) {
-      setActionError(e instanceof ApiError ? e.message : "发布失败");
+      setActionError(e instanceof ApiError ? e.message : t("发布失败"));
     } finally {
       setPublishing(false);
     }
   }
 
-  const releaseCols: TableColumn<AppRelease>[] = [
-    {
-      key: "published_at",
-      header: "发布时间",
-      render: (r) => new Date(r.published_at).toLocaleString(),
-    },
-    {
-      key: "platform",
-      header: "平台",
-      render: (r) => <Badge tone="neutral">{platformLabel(r.platform)}</Badge>,
-    },
-    { key: "version", header: "版本号" },
-    {
-      key: "mandatory",
-      header: "强制更新",
-      render: (r) => (r.mandatory ? <Badge tone="danger">强制</Badge> : "否"),
-    },
-    {
-      key: "min_supported_version",
-      header: "最低支持版本",
-      render: (r) => r.min_supported_version ?? "—",
-    },
-    {
-      key: "status",
-      header: "状态",
-      render: (r) => statusBadge(r.status),
-    },
-    {
-      key: "published_by",
-      header: "发布人",
-      render: (r) => r.published_by ?? "—",
-    },
-    {
-      key: "ops",
-      header: "操作",
-      render: (r) => {
-        if (!canPublish) return null;
-        if (r.status === "published") {
-          return (
-            <Button variant="ghost" onClick={() => void handleRollback(r.id)}>
-              回滚
-            </Button>
-          );
-        }
-        if (r.status === "rolled_back") {
-          return (
-            <Button variant="ghost" onClick={() => void handleDeleteRelease(r.id, r.version)}>
-              删除
-            </Button>
-          );
-        }
-        return null;
+  const releaseCols: TableColumn<AppRelease>[] = useMemo(
+    () => [
+      {
+        key: "published_at",
+        header: t("发布时间"),
+        render: (r) => new Date(r.published_at).toLocaleString(),
       },
-    },
-  ];
+      {
+        key: "platform",
+        header: t("平台"),
+        render: (r) => <Badge tone="neutral">{t(platformLabel(r.platform))}</Badge>,
+      },
+      { key: "version", header: t("版本号") },
+      {
+        key: "mandatory",
+        header: t("强制更新"),
+        render: (r) =>
+          r.mandatory ? <Badge tone="danger">{t("强制")}</Badge> : t("否"),
+      },
+      {
+        key: "min_supported_version",
+        header: t("最低支持版本"),
+        render: (r) => r.min_supported_version ?? "—",
+      },
+      {
+        key: "status",
+        header: t("状态"),
+        render: (r) => statusBadge(r.status),
+      },
+      {
+        key: "published_by",
+        header: t("发布人"),
+        render: (r) => r.published_by ?? "—",
+      },
+      {
+        key: "ops",
+        header: t("操作"),
+        render: (r) => {
+          if (!canPublish) return null;
+          if (r.status === "published") {
+            return (
+              <Button variant="ghost" onClick={() => void handleRollback(r.id)}>
+                {t("回滚")}
+              </Button>
+            );
+          }
+          if (r.status === "rolled_back") {
+            return (
+              <Button variant="ghost" onClick={() => void handleDeleteRelease(r.id, r.version)}>
+                {t("删除")}
+              </Button>
+            );
+          }
+          return null;
+        },
+      },
+    ],
+    [locale, canPublish]
+  );
 
-  const artifactCols: TableColumn<ReleaseArtifact>[] = [
-    {
-      key: "created_at",
-      header: "上传时间",
-      render: (r) => new Date(r.created_at).toLocaleString(),
-    },
-    {
-      key: "platform",
-      header: "平台",
-      render: (r) => <Badge tone="neutral">{platformLabel(r.platform)}</Badge>,
-    },
-    { key: "filename", header: "文件名" },
-    {
-      key: "file_size",
-      header: "大小",
-      render: (r) => formatBytes(r.file_size),
-    },
-    {
-      key: "in_use",
-      header: "关联状态",
-      render: (r) =>
-        r.in_use ? (
-          <Badge tone="neutral">已被版本引用</Badge>
-        ) : (
-          <Badge tone="success">可删除</Badge>
+  const artifactCols: TableColumn<ReleaseArtifact>[] = useMemo(
+    () => [
+      {
+        key: "created_at",
+        header: t("上传时间"),
+        render: (r) => new Date(r.created_at).toLocaleString(),
+      },
+      {
+        key: "platform",
+        header: t("平台"),
+        render: (r) => <Badge tone="neutral">{t(platformLabel(r.platform))}</Badge>,
+      },
+      { key: "filename", header: t("文件名") },
+      {
+        key: "file_size",
+        header: t("大小"),
+        render: (r) => formatBytes(r.file_size),
+      },
+      {
+        key: "in_use",
+        header: t("关联状态"),
+        render: (r) =>
+          r.in_use ? (
+            <Badge tone="neutral">{t("已被版本引用")}</Badge>
+          ) : (
+            <Badge tone="success">{t("可删除")}</Badge>
+          ),
+      },
+      {
+        key: "sha256",
+        header: "SHA256",
+        render: (r) => (
+          <code style={{ fontSize: "0.75rem", wordBreak: "break-all" }}>
+            {r.sha256.slice(0, 16)}…
+          </code>
         ),
-    },
-    {
-      key: "sha256",
-      header: "SHA256",
-      render: (r) => (
-        <code style={{ fontSize: "0.75rem", wordBreak: "break-all" }}>
-          {r.sha256.slice(0, 16)}…
-        </code>
-      ),
-    },
-    {
-      key: "download_url",
-      header: "下载地址",
-      render: (r) => (
-        <a href={r.download_url} target="_blank" rel="noreferrer" style={{ fontSize: "0.85rem" }}>
-          打开
-        </a>
-      ),
-    },
-    {
-      key: "ops",
-      header: "操作",
-      render: (r) =>
-        canPublish && !r.in_use ? (
-          <Button variant="ghost" onClick={() => void handleDeleteArtifact(r.id, r.filename)}>
-            删除
-          </Button>
-        ) : null,
-    },
-  ];
+      },
+      {
+        key: "download_url",
+        header: t("下载地址"),
+        render: (r) => (
+          <a href={r.download_url} target="_blank" rel="noreferrer" style={{ fontSize: "0.85rem" }}>
+            {t("打开")}
+          </a>
+        ),
+      },
+      {
+        key: "ops",
+        header: t("操作"),
+        render: (r) =>
+          canPublish && !r.in_use ? (
+            <Button variant="ghost" onClick={() => void handleDeleteArtifact(r.id, r.filename)}>
+              {t("删除")}
+            </Button>
+          ) : null,
+      },
+    ],
+    [locale, canPublish]
+  );
 
   return (
     <div>
@@ -327,8 +368,9 @@ export function ReleasesPage() {
             {t("上传安装包")}
           </div>
           <div className="hx-page-sub" style={{ marginBottom: "var(--hx-space-2)" }}>
-            安装包会上传到 MinIO，自动生成下载地址与 SHA256
-            并写入数据库。发布新版本时只能从下方列表中选择，不能手动填写。
+            {t(
+              "安装包会上传到 MinIO，自动生成下载地址与 SHA256 并写入数据库。发布新版本时只能从下方列表中选择，不能手动填写。"
+            )}
           </div>
           <div
             className="hx-row"
@@ -339,21 +381,31 @@ export function ReleasesPage() {
             }}
           >
             <label>
-              <div className="hx-page-sub">目标平台</div>
+              <div className="hx-page-sub">{t("目标平台")}</div>
               <Select
-                options={PUBLISH_PLATFORM_OPTS}
+                options={publishPlatformOpts}
                 value={uploadPlatform}
                 onChange={(e) => setUploadPlatform(e.target.value as ReleasePlatform)}
               />
             </label>
-            <label>
-              <div className="hx-page-sub">安装包文件</div>
-              <input
-                type="file"
-                accept={uploadAccept(uploadPlatform)}
-                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-              />
-            </label>
+            <div>
+              <div className="hx-page-sub">{t("安装包文件")}</div>
+              <div className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+                <Button variant="secondary" onClick={() => uploadInputRef.current?.click()}>
+                  {t("选择文件")}
+                </Button>
+                <span className="hx-page-sub">
+                  {uploadFile ? uploadFile.name : t("未选择任何文件")}
+                </span>
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  accept={uploadAccept(uploadPlatform)}
+                  style={{ display: "none" }}
+                  onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                />
+              </div>
+            </div>
             <Button onClick={() => void handleUploadArtifact()} disabled={uploading || !uploadFile}>
               {uploading ? t("上传中…") : t("上传到 MinIO")}
             </Button>
@@ -368,7 +420,7 @@ export function ReleasesPage() {
                   marginBottom: "var(--hx-space-1)",
                 }}
               >
-                <span className="hx-page-sub">上传进度</span>
+                <span className="hx-page-sub">{t("上传进度")}</span>
                 <span className="hx-page-sub">{uploadProgress}%</span>
               </div>
               <div
@@ -420,7 +472,7 @@ export function ReleasesPage() {
       </div>
       <div className="hx-page-actions" style={{ marginTop: "var(--hx-space-2)" }}>
         <Select
-          options={PLATFORM_OPTS}
+          options={platformFilterOpts}
           value={platformFilter}
           onChange={(e) => setPlatformFilter(e.target.value as "" | ReleasePlatform)}
         />
@@ -483,9 +535,9 @@ export function ReleasesPage() {
           }}
         >
           <label>
-            <div className="hx-page-sub">目标平台 *</div>
+            <div className="hx-page-sub">{t("目标平台 *")}</div>
             <Select
-              options={PUBLISH_PLATFORM_OPTS}
+              options={publishPlatformOpts}
               value={form.platform}
               onChange={(e) =>
                 setForm((f) => ({
@@ -497,15 +549,15 @@ export function ReleasesPage() {
             />
           </label>
           <label>
-            <div className="hx-page-sub">版本号（semver）*</div>
+            <div className="hx-page-sub">{t("版本号（semver）*")}</div>
             <Input
               value={form.version}
               onChange={(e) => setForm((f) => ({ ...f, version: e.target.value }))}
-              placeholder="如 1.4.0"
+              placeholder={t("如 1.4.0")}
             />
           </label>
           <label>
-            <div className="hx-page-sub">安装包 *</div>
+            <div className="hx-page-sub">{t("安装包 *")}</div>
             <Select
               options={artifactOptions}
               value={form.artifact_id}
@@ -513,32 +565,37 @@ export function ReleasesPage() {
               disabled={platformArtifacts.length === 0}
             />
             <div className="hx-page-sub" style={{ marginTop: "var(--hx-space-1)" }}>
-              从已上传的安装包中选择（按目标平台筛选）。macOS（M/Intel）支持 .dmg /
-              .zip；Windows（64 位）支持 .exe / .msi / .zip。
+              {t(
+                "从已上传的安装包中选择（按目标平台筛选）。macOS（M/Intel）支持 .dmg / .zip；Windows（64 位）支持 .exe / .msi / .zip。"
+              )}
               {platformArtifacts.length === 0 && (artifacts?.length ?? 0) > 0
-                ? ` 当前选中平台暂无匹配包（已上传 ${artifacts?.length ?? 0} 个，请确认上传时的目标平台一致）。`
+                ? t(" 当前选中平台暂无匹配包（已上传 {count} 个，请确认上传时的目标平台一致）。", {
+                    count: artifacts?.length ?? 0,
+                  })
                 : ""}
             </div>
           </label>
           {selectedArtifact && (
             <>
               <label>
-                <div className="hx-page-sub">下载地址（只读）</div>
+                <div className="hx-page-sub">{t("下载地址（只读）")}</div>
                 <Input value={selectedArtifact.download_url} readOnly />
               </label>
               <label>
-                <div className="hx-page-sub">SHA256（只读）</div>
+                <div className="hx-page-sub">{t("SHA256（只读）")}</div>
                 <Input value={selectedArtifact.sha256} readOnly />
               </label>
-              <div className="hx-page-sub">文件大小：{formatBytes(selectedArtifact.file_size)}</div>
+              <div className="hx-page-sub">
+                {t("文件大小：{size}", { size: formatBytes(selectedArtifact.file_size) })}
+              </div>
             </>
           )}
           <label>
-            <div className="hx-page-sub">最低支持版本（低于此版强制拦截）</div>
+            <div className="hx-page-sub">{t("最低支持版本（低于此版强制拦截）")}</div>
             <Input
               value={form.min_supported_version ?? ""}
               onChange={(e) => setForm((f) => ({ ...f, min_supported_version: e.target.value }))}
-              placeholder="如 1.2.0（semver：主.次.修订）"
+              placeholder={t("如 1.2.0（semver：主.次.修订）")}
             />
           </label>
           <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
@@ -546,14 +603,16 @@ export function ReleasesPage() {
               checked={form.mandatory}
               onChange={(v) => setForm((f) => ({ ...f, mandatory: v }))}
             />
-            <span className="hx-page-sub">新版本强制更新（低于最新版 latest 也拦截）</span>
+            <span className="hx-page-sub">
+              {t("新版本强制更新（低于最新版 latest 也拦截）")}
+            </span>
           </label>
           <label>
-            <div className="hx-page-sub">更新说明</div>
+            <div className="hx-page-sub">{t("更新说明")}</div>
             <Input
               value={form.release_notes ?? ""}
               onChange={(e) => setForm((f) => ({ ...f, release_notes: e.target.value }))}
-              placeholder="更新说明（可选）"
+              placeholder={t("更新说明（可选）")}
             />
           </label>
         </div>

@@ -925,6 +925,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "已拦截敏感信息，原文未发送，已替换为安全占位符 {placeholder}。发送保护已开启，敏感信息禁止外发。": "Sensitive content was blocked. The original was not sent and was replaced with the safe placeholder {placeholder}. Send Guard is on; sensitive content cannot be sent.",
   "当前会话已被安全锁定：最近 10 条自己发出的消息检测到疑似敏感数字序列（{types}）。已暂停输入与发送，解锁请联系 Manager / Admin。": "This session is locked: recent outbound messages look like sensitive number sequences ({types}). Input and send are paused. Contact a Manager / Admin to unlock.",
   " · 消息 {synced} / 捕获 {captured}": " · msgs {synced} / captured {captured}",
+  "消息 {synced} / 捕获 {captured}": "Msgs {synced} / captured {captured}",
   "仅在【测试会话】启用发送保护：\n· 一级/二级 DLP 规则：拦截并替换为 🔒（含后台配置的关键词）\n· 三级规则：只报警，不拦截发送\n· 内置敏感类型（手机号/邮箱等）同样替换\n不要在真实客户会话使用。确认？": "Enable Send Guard only in a TEST session:\n· Level 1/2 DLP rules: block and replace with 🔒 (including backend keywords)\n· Level 3 rules: alert only, do not block send\n· Built-in sensitive types (phone/email, etc.) are also replaced\nDo not use on real customer chats. Confirm?",
   "无匹配选项": "No matching options",
   "搜索…": "Search…",

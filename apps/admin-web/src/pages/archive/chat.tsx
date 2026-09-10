@@ -721,9 +721,13 @@ function ConversationChat({
           <div>
             <div className="hx-wa-chat__title">{conversation.title}</div>
             <div className="hx-wa-chat__sub">
-              {personLabel}：{operator.operator_name?.trim() || "—"} · {platformLabel(platform)} ·{" "}
-              {conversation.chat_type === "group" ? t("群聊") : t("单聊")} ·{" "}
-              {conversation.message_count} {t("条")}
+              {t("{label}：{name} · {platform} · {type} · {count} 条", {
+                label: personLabel,
+                name: operator.operator_name?.trim() || "—",
+                platform: platformLabel(platform),
+                type: conversation.chat_type === "group" ? t("群聊") : t("单聊"),
+                count: conversation.message_count
+              })}
             </div>
           </div>
           {onBack ? (
@@ -883,8 +887,12 @@ function SessionsPanel({
             }}
           >
             <span>
-              {personLabel}：{operator.operator_name?.trim() || "—"} · {operator.conversation_count}{" "}
-              {t("个会话")} · {operator.message_count} {t("条消息")}
+              {t("{label}：{name} · {sessions} 个会话 · {messages} 条消息", {
+                label: personLabel,
+                name: operator.operator_name?.trim() || "—",
+                sessions: operator.conversation_count,
+                messages: operator.message_count
+              })}
             </span>
             {!isIm ? <PlatformBadge platform={platform} /> : null}
           </div>
@@ -923,14 +931,14 @@ function SessionsPanel({
                     <div>
                       <div className="hx-archive-browse-session__title">{c.title}</div>
                       <div className="hx-archive-browse-session__sub">
-                        {c.subtitle?.trim() ||
-                          (c.chat_type === "group" ? t("群聊") : t("单聊"))}
+                        {t("{name} · {type}", {
+                          name: c.operator_name?.trim() || personLabel,
+                          type: c.chat_type === "group" ? t("群聊") : t("单聊")
+                        })}
                       </div>
                     </div>
                     <div className="hx-archive-browse-session__meta">
-                      <div>
-                        {c.message_count} {t("条")}
-                      </div>
+                      <div>{t("{count} 条", { count: c.message_count })}</div>
                       <div>{c.last_at ? formatTime(c.last_at) : "—"}</div>
                     </div>
                   </button>
@@ -1044,14 +1052,12 @@ export function ChatArchivePage({ mode = "whatsapp" }: { mode?: ChatArchiveMode 
                           {!isIm ? <PlatformBadge platform={op.platform ?? platform} /> : null}
                         </div>
                         <div className="hx-archive-browse-card__meta">
+                          <span>{t("{count} 个会话", { count: op.conversation_count })}</span>
+                          <span>{t("{count} 条消息", { count: op.message_count })}</span>
                           <span>
-                            {op.conversation_count} {t("个会话")}
-                          </span>
-                          <span>
-                            {op.message_count} {t("条消息")}
-                          </span>
-                          <span>
-                            {t("最近")}：{op.last_captured_at ? formatTime(op.last_captured_at) : "—"}
+                            {t("最近：{time}", {
+                              time: op.last_captured_at ? formatTime(op.last_captured_at) : "—"
+                            })}
                           </span>
                         </div>
                       </button>

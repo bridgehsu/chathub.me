@@ -8,6 +8,7 @@ import { Table, Select, Input, Alert, Button } from "@hx/ui";
 import type { TableColumn } from "@hx/ui";
 import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
+import { LocaleDateInput } from "../../components/LocaleDateInput";
 import { listAuditLogs, type AuditFilters } from "../../api/auditApi";
 import type { AuditLogRow } from "../../api/types";
 import { t, useLocale } from "../../i18n";
@@ -143,15 +144,15 @@ export function AuditLogsPage() {
           value={filters.reason_code ?? ""}
           onChange={(e) => setFilter({ reason_code: e.target.value || undefined })}
         />
-        <Input
-          type="date"
-          value={filters.date_from ?? ""}
-          onChange={(e) => setFilter({ date_from: e.target.value || undefined })}
+        <LocaleDateInput
+          aria-label={t("开始日期")}
+          value={filters.date_from}
+          onChange={(next) => setFilter({ date_from: next })}
         />
-        <Input
-          type="date"
-          value={filters.date_to ?? ""}
-          onChange={(e) => setFilter({ date_to: e.target.value || undefined })}
+        <LocaleDateInput
+          aria-label={t("结束日期")}
+          value={filters.date_to}
+          onChange={(next) => setFilter({ date_to: next })}
         />
       </div>
 
