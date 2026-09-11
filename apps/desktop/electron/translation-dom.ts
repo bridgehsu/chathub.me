@@ -1422,8 +1422,34 @@ function targetDriver(opts: { targetLang: string; sourceLang?: string; limit: nu
       if (opts?.excludeQuotes) return null;
       return visibleText(root) ? (root as HTMLElement) : null;
     };
-    /** 拼出 copyable 内全部正文（排除引用/元数据），避免长文多段只取最长一段 */
+    /** 拼出 copyable 内全部正文（排除引用/元数据）。
+     * 优先 clone 整容器读 innerText：真实 WA 长文常只有标题在 span.selectable-text，
+     * 其余为同 dir=auto 下的兄弟文本节点；只走 leaf 会只译「1. Definitions」这类首行。 */
     const collectBodyText = (root: HTMLElement): string => {
+      const normalizeBody = (s: string): string =>
+        String(s || "")
+          .replace(/\u200b/g, "")
+          .replace(/\r\n/g, "\n")
+          .replace(/[ \t]+\n/g, "\n")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+      const clone = root.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll(quoteSelectors).forEach((n) => n.remove());
+      clone.querySelectorAll(authorMetaSelectors).forEach((n) => n.remove());
+      clone.querySelectorAll(hxUiSelectors).forEach((n) => n.remove());
+      clone
+        .querySelectorAll(
+          "[data-hx-original-collapse-chrome],[data-hx-original-expand-button],[data-hx-original-collapse-button],[data-hx-original-collapse-ellipsis],[data-hx-original-collapse-fade],[data-testid='read-more-button'],.read-more-button"
+        )
+        .forEach((n) => n.remove());
+      let full = "";
+      try {
+        full = normalizeBody((clone as HTMLElement).innerText || clone.textContent || "");
+      } catch {
+        full = normalizeBody(clone.textContent || "");
+      }
+      if (full) return full;
+
       const leaves = readableLeavesIn(root, { excludeQuotes: true });
       if (leaves.length) {
         const seen = new Set<string>();
@@ -1431,19 +1457,13 @@ function targetDriver(opts: { targetLang: string; sourceLang?: string; limit: nu
         for (const leaf of leaves) {
           const t = visibleText(leaf);
           if (!t || seen.has(t)) continue;
-          // 跳过被父叶覆盖的短碎片：若某叶是另一叶的后代则父已含全文
           if (leaves.some((other) => other !== leaf && other.contains(leaf))) continue;
           seen.add(t);
           parts.push(t);
         }
         if (parts.length) return parts.join("\n");
       }
-      // 回退：去掉引用子树后读全文
-      const clone = root.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll(quoteSelectors).forEach((n) => n.remove());
-      clone.querySelectorAll(authorMetaSelectors).forEach((n) => n.remove());
-      clone.querySelectorAll(hxUiSelectors).forEach((n) => n.remove());
-      return visibleText(clone);
+      return "";
     };
     const segments: Array<{ kind: "body" | "quote"; text: string; mountContainer: HTMLElement }> = [];
     for (const quoteRoot of uniqueQuoteRoots(bubble)) {

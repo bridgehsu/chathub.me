@@ -4,7 +4,7 @@
   "dom_markup_absent": true,
   "cases": {
     "visible_batch_scope_main_only": {
-      "requested": 8,
+      "requested": 9,
       "quote_target_count": 2,
       "pane_side_touched": false,
       "no_text_logged": true

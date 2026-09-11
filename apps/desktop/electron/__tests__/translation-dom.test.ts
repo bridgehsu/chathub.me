@@ -34,11 +34,11 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const collected = run<{ targets: TranslationTarget[]; requested: number; pane_side_touched: boolean; scope_main_only: boolean }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(collected.requested).toBe(8);
+    expect(collected.requested).toBe(9);
     expect(collected.targets.every((target) => target.trace_id.startsWith("trace_"))).toBe(true);
     expect(collected.targets.every((target) => target.message_fingerprint_hash.startsWith("msg_hash_"))).toBe(true);
     expect(collected.targets.filter((target) => target.segment === "quote")).toHaveLength(2);
-    expect(collected.targets.filter((target) => target.segment === "body")).toHaveLength(6);
+    expect(collected.targets.filter((target) => target.segment === "body")).toHaveLength(7);
     expect(collected.targets.some((target) => /😂|🎉/.test(target.redacted_text))).toBe(false);
     expect(collected.pane_side_touched).toBe(false);
     expect(collected.scope_main_only).toBe(true);
@@ -132,6 +132,15 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
       no_overlay_translation: second.no_overlay_translation,
       no_text_logged: true
     };
+  });
+
+  it("collects full body when only heading is span.selectable-text (sibling text nodes)", () => {
+    const collected = run<{ targets: TranslationTarget[] }>(buildCollectTranslationTargetsInjection("zh-cn", "auto", 20));
+    const target = collected.targets.find((row) => row.redacted_text.includes("1. Definitions"));
+    expect(target).toBeTruthy();
+    expect(target!.redacted_text).toContain("Notional Value");
+    expect(target!.redacted_text).toContain("Margin");
+    expect(target!.redacted_text.length).toBeGreaterThan("1. Definitions".length + 20);
   });
 
   it("collapses long inbound originals while keeping translated text fully visible", () => {
@@ -759,7 +768,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const nextBatch = run<{ targets: TranslationTarget[]; requested: number; skipped: number }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(nextBatch.requested).toBe(7);
+    expect(nextBatch.requested).toBe(8);
     expect(nextBatch.targets.map((t) => t.trace_id)).not.toContain(firstBatch.targets[0].trace_id);
     expect(nextBatch.skipped).toBeGreaterThanOrEqual(1);
   });
@@ -910,7 +919,7 @@ describe("MVP5.4 WhatsApp translation DOM controls", () => {
     const retryBatch = run<{ targets: TranslationTarget[]; requested: number; skipped: number }>(
       buildCollectTranslationTargetsInjection("zh-cn", "auto", 20)
     );
-    expect(retryBatch.requested).toBe(8);
+    expect(retryBatch.requested).toBe(9);
     expect(retryBatch.targets.map((t) => t.trace_id)).toContain(firstBatch.targets[0].trace_id);
     const retried = retryBatch.targets.find((t) => t.trace_id === firstBatch.targets[0].trace_id);
     expect(retried?.redacted_text).not.toContain("安全译文占位");
