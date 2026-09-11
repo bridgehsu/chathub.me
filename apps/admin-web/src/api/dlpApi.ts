@@ -6,6 +6,8 @@
 import { apiClient, type ApiClient } from "./apiClient.js";
 import type {
   DlpAlert,
+  DlpModelReviewSettings,
+  DlpModelReviewSettingsPatch,
   DlpNotifySettings,
   DlpNotifySettingsPatch,
   DlpPolicy,
@@ -129,4 +131,31 @@ export function testDlpNotifySettings(
   client: ApiClient = apiClient
 ): Promise<{ sent: boolean }> {
   return client.post<{ sent: boolean }>("/dlp/notify-settings/test");
+}
+
+export function getDlpModelReviewSettings(
+  client: ApiClient = apiClient
+): Promise<DlpModelReviewSettings> {
+  return client.get<DlpModelReviewSettings>("/dlp/model-review/settings");
+}
+
+export function updateDlpModelReviewSettings(
+  input: DlpModelReviewSettingsPatch,
+  client: ApiClient = apiClient
+): Promise<DlpModelReviewSettings> {
+  return client.patch<DlpModelReviewSettings>("/dlp/model-review/settings", input);
+}
+
+export type DlpModelReviewTestResult = {
+  risk_level: string;
+  message: string | null;
+  reasons: string[];
+  model_status: string | null;
+  degraded: boolean;
+};
+
+export function testDlpModelReviewSettings(
+  client: ApiClient = apiClient
+): Promise<DlpModelReviewTestResult> {
+  return client.post<DlpModelReviewTestResult>("/dlp/model-review/settings/test");
 }

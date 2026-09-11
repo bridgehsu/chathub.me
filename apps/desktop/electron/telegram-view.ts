@@ -68,7 +68,9 @@ import {
   buildTgRecentDlpDiagInjection,
   buildTgRecentDlpScanInjection,
   buildTgRecentDlpCheckAtSendInjection,
-  buildTgRecentDlpSetExclusionsInjection
+  buildTgRecentDlpSetExclusionsInjection,
+  buildTgRecentDlpClearAiReviewInjection,
+  buildTgRecentDlpTakeAiBlockedTextInjection
 } from "./tg-recent-dlp";
 import {
   buildTgAutoRedactionEnableInjection,
@@ -84,7 +86,7 @@ import {
   buildTgShowToastInjection,
   buildTgClearToastInjection
 } from "./tg-media-translation";
-import { buildTgSendTextInjection } from "./tg-text-send";
+import { buildTgSendTextInjection, buildTgClearComposeTextInjection } from "./tg-text-send";
 import { buildTgSendMediaInjection, type TgMaterialSendPayload } from "./tg-material-send";
 import { buildTgSendVoiceNoteInjection, type TgVoiceNoteSendPayload } from "./tg-voice-send";
 import {
@@ -2141,6 +2143,10 @@ export async function tgSendText(text: string): Promise<unknown> {
   return execTg(buildTgSendTextInjection(text));
 }
 
+export async function tgClearComposeText(): Promise<unknown> {
+  return execTg(buildTgClearComposeTextInjection());
+}
+
 export async function tgSendMedia(payload: TgMaterialSendPayload): Promise<unknown> {
   return execTg(buildTgSendMediaInjection(payload));
 }
@@ -2323,6 +2329,14 @@ export async function tgSnapshotRecentExclusions(): Promise<unknown> {
 
 export async function tgRestoreRecentDlpLock(): Promise<unknown> {
   return execTg(buildTgRecentDlpRestoreLockInjection());
+}
+
+export async function tgClearAiReviewPending(): Promise<unknown> {
+  return execTg(buildTgRecentDlpClearAiReviewInjection());
+}
+
+export async function tgTakeAiReviewBlockedText(): Promise<unknown> {
+  return execTg(buildTgRecentDlpTakeAiBlockedTextInjection());
 }
 
 export async function tgRecentDlpStatus(): Promise<unknown> {

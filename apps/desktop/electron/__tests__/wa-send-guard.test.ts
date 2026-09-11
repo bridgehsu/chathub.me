@@ -252,6 +252,26 @@ describe("M3.9.2/3/4 pre-send block → replace → placeholder auto-send", () =
     expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
   });
 
+  it("opens translate preview before recent10/AI when Chinese + outbound enabled", () => {
+    const fx = buildComposeFixture("请确认订单 13800138000 并回复");
+    installSendGuard();
+    configureOutboundTranslationGuard({ enabled: true, target_lang: "en", source_lang: "zh" });
+    const recentCheck = vi.fn(() => ({
+      hit: true,
+      blocked: true,
+      reason_code: "ai_review_pending",
+      ai_review_pending: true
+    }));
+    (window as unknown as { __hxRecentDlpCheckAtSend?: typeof recentCheck }).__hxRecentDlpCheckAtSend =
+      recentCheck;
+    const bridge = { requestOutboundTranslate: vi.fn() };
+    (window as unknown as { hxWaBridge?: typeof bridge }).hxWaBridge = bridge;
+    const ev = pressEnter(fx.compose);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(bridge.requestOutboundTranslate).toHaveBeenCalledTimes(1);
+    expect(recentCheck).not.toHaveBeenCalled();
+  });
+
   it("Windows IME: does not treat composing Enter (keyCode 229) as send", () => {
     const fx = buildComposeFixture("你好");
     installSendGuard();

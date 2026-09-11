@@ -14,6 +14,13 @@ import {
   saveDlpNotifySettings
 } from "./notify-settings.js";
 import {
+  dlpModelReviewSettingsDto,
+  mergeDlpModelReviewSettings,
+  readDlpModelReviewSettings,
+  saveDlpModelReviewSettings
+} from "./model-review-settings.js";
+import { runDlpModelReview, testDlpModelReview } from "./model-review.js";
+import {
   MAX_RECENT_EXCLUSIONS_PER_ACCOUNT,
   persistPendingExclusionsFromSessionLocks,
   upsertRecentExclusionMessageIds
@@ -139,6 +146,36 @@ const notifySettingsPatchSchema = z.object({
   bot_token: z.string().max(256).optional(),
   clear_bot_token: z.boolean().optional(),
   request_body: z.record(z.unknown()).optional()
+});
+
+const modelReviewSettingsPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  endpoint_url: z.string().max(512).optional(),
+  api_key: z.string().max(512).optional(),
+  clear_api_key: z.boolean().optional(),
+  default_region: z.string().max(8).optional()
+});
+
+const modelReviewMessageSchema = z.object({
+  message_id: z.string().min(1).max(128),
+  conversation_id: z.string().min(1).max(128),
+  sender_id: z.string().min(1).max(128),
+  text: z.string().min(1).max(4000),
+  sent_at: z.string().min(1).max(64)
+});
+
+const modelReviewRequestSchema = z.object({
+  platform: z.string().default("whatsapp"),
+  account_env_id: z.string().max(128).optional(),
+  conversation_fingerprint_hash: z.string().max(256).optional(),
+  rule_ids: z.array(z.string()).max(32).default([]),
+  digit_unit_count: z.number().int().optional(),
+  risk_hash: z.string().max(256).optional(),
+  pending_exclusion_message_ids: z.array(z.string().min(1).max(256)).max(200).optional(),
+  /** 桌面端已汇总的触发原文（含最近已发）；缺省由后端用 history 组装 */
+  trigger_text: z.string().max(4096).optional(),
+  message: modelReviewMessageSchema,
+  history: z.array(modelReviewMessageSchema).max(10).default([])
 });
 
 function toAlertDto(r: {
@@ -794,6 +831,183 @@ export async function dlpRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(502).send({ ok: false, error: result.error ?? "notify_test_failed", reqId: req.id });
     }
     return reply.send({ ok: true, data: { sent: true } });
+  });
+
+  // ── DLP 模型判断（Agent /v1/review 代理；密钥加密存储，GET 不回明文）──
+  app.get("/dlp/model-review/settings", { preHandler: [requireAuth, requirePermission("DLP_POLICY_READ")] }, async (req, reply) => {
+    const u = req.user!;
+    const settings = await readDlpModelReviewSettings(prisma, u.tenant_id);
+    return reply.send({ ok: true, data: dlpModelReviewSettingsDto(settings) });
+  });
+
+  /** 桌面端只需 enabled；任意已登录角色可读（不含密钥/URL）。 */
+  app.get("/dlp/model-review/runtime", { preHandler: [requireAuth] }, async (req, reply) => {
+    const u = req.user!;
+    const settings = await readDlpModelReviewSettings(prisma, u.tenant_id);
+    return reply.send({
+      ok: true,
+      data: { enabled: settings.enabled === true },
+      no_chat_text_logged: true
+    });
+  });
+
+  app.put("/dlp/model-review/settings", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
+    const parsed = modelReviewSettingsPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const current = await readDlpModelReviewSettings(prisma, u.tenant_id);
+    const next = mergeDlpModelReviewSettings(current, parsed.data);
+    await saveDlpModelReviewSettings(prisma, u.tenant_id, u.sub, next);
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_MODEL_REVIEW_SETTINGS_UPDATE",
+      reasonCode: "DLP_MODEL_REVIEW_SETTINGS_UPDATE",
+      resourceType: "system_setting",
+      resourceId: "dlp.model_review",
+      metadata: {
+        success: true,
+        enabled: next.enabled,
+        default_region: next.default_region,
+        api_key_configured: Boolean(next.api_key?.trim()),
+        no_chat_text_logged: true
+      },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({ ok: true, data: dlpModelReviewSettingsDto(next) });
+  });
+
+  /** 与 PUT 同义（Admin UI 可用 patch）。 */
+  app.patch("/dlp/model-review/settings", { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] }, async (req, reply) => {
+    const parsed = modelReviewSettingsPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const current = await readDlpModelReviewSettings(prisma, u.tenant_id);
+    const next = mergeDlpModelReviewSettings(current, parsed.data);
+    await saveDlpModelReviewSettings(prisma, u.tenant_id, u.sub, next);
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_MODEL_REVIEW_SETTINGS_UPDATE",
+      reasonCode: "DLP_MODEL_REVIEW_SETTINGS_UPDATE",
+      resourceType: "system_setting",
+      resourceId: "dlp.model_review",
+      metadata: {
+        success: true,
+        enabled: next.enabled,
+        default_region: next.default_region,
+        api_key_configured: Boolean(next.api_key?.trim()),
+        no_chat_text_logged: true
+      },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({ ok: true, data: dlpModelReviewSettingsDto(next) });
+  });
+
+  /** 管理端连通性测试：样例报文打 Agent，不写报警、不锁会话。 */
+  app.post(
+    "/dlp/model-review/settings/test",
+    { preHandler: [requireAuth, requirePermission("DLP_POLICY_WRITE")] },
+    async (req, reply) => {
+      const u = req.user!;
+      const result = await testDlpModelReview(prisma, u.tenant_id);
+      await writeAudit(prisma, {
+        tenantId: u.tenant_id,
+        userId: u.sub,
+        role: u.role,
+        actionType: "DLP_MODEL_REVIEW_TEST",
+        reasonCode: result.ok ? "DLP_MODEL_REVIEW_TEST_OK" : "DLP_MODEL_REVIEW_TEST_FAILED",
+        resourceType: "system_setting",
+        resourceId: "dlp.model_review",
+        metadata: {
+          success: result.ok,
+          error: result.ok ? null : result.error,
+          risk_level: result.ok ? result.risk_level : null,
+          model_status: result.ok ? (result.model_status ?? null) : null,
+          no_chat_text_logged: true
+        },
+        ip: req.ip,
+        userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+      });
+      if (!result.ok) {
+        return reply
+          .status(502)
+          .send({ ok: false, error: result.error ?? "model_review_test_failed", reqId: req.id });
+      }
+      return reply.send({
+        ok: true,
+        data: {
+          risk_level: result.risk_level,
+          message: result.message ?? null,
+          reasons: result.reasons,
+          model_status: result.model_status ?? null,
+          degraded: result.degraded === true
+        }
+      });
+    }
+  );
+
+  app.post("/dlp/model-review", { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = modelReviewRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ ok: false, error: "invalid_request", reqId: req.id });
+    const u = req.user!;
+    const d = parsed.data;
+    const result = await runDlpModelReview({
+      prisma,
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      platform: d.platform,
+      accountEnvId: d.account_env_id,
+      conversationFingerprintHash: d.conversation_fingerprint_hash,
+      ruleIds: d.rule_ids,
+      message: d.message,
+      history: d.history,
+      digitUnitCount: d.digit_unit_count,
+      riskHash: d.risk_hash,
+      pendingExclusionMessageIds: d.pending_exclusion_message_ids,
+      triggerText: d.trigger_text
+    });
+    await writeAudit(prisma, {
+      tenantId: u.tenant_id,
+      userId: u.sub,
+      role: u.role,
+      actionType: "DLP_MODEL_REVIEW",
+      reasonCode: result.skipped ? "DLP_MODEL_REVIEW_SKIPPED" : "DLP_MODEL_REVIEW",
+      resourceType: "dlp_alert",
+      resourceId: result.alert_id ?? undefined,
+      metadata: {
+        success: !result.error,
+        skipped: result.skipped,
+        risk_level: result.risk_level,
+        locked: !!result.locked,
+        model_status: result.model_status ?? null,
+        degraded: result.degraded === true,
+        platform: d.platform,
+        reason_count: result.reasons.length,
+        no_chat_text_logged: true
+      },
+      ip: req.ip,
+      userAgent: (req.headers["user-agent"] as string | undefined) ?? ""
+    });
+    return reply.send({
+      ok: true,
+      data: {
+        skipped: result.skipped,
+        risk_level: result.risk_level,
+        message: result.message ?? null,
+        reasons: result.reasons,
+        model_status: result.model_status ?? null,
+        degraded: result.degraded === true,
+        alert_id: result.alert_id ?? null,
+        locked: !!result.locked,
+        error: result.error ?? null
+      }
+    });
   });
 
   // ── 最近10条解锁豁免（出站 message id；主路径由 unlock 从 lock.pending 写入；Agent 仍可补写）──

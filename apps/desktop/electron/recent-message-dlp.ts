@@ -46,6 +46,21 @@ interface RecentDlpMetadata {
   trigger_text?: string;
   /** 锁定瞬间快照的出站数字气泡 id，供主进程随 POST /dlp/locks 写入 pending。 */
   pending_exclusion_message_ids?: string[];
+  /** 模型判断：被拦草稿 + 已发出历史（主进程代发 Agent，不写本地明文日志）。 */
+  ai_review_message?: {
+    message_id: string;
+    conversation_id: string;
+    sender_id: string;
+    text: string;
+    sent_at: string;
+  };
+  ai_review_history?: Array<{
+    message_id: string;
+    conversation_id: string;
+    sender_id: string;
+    text: string;
+    sent_at: string;
+  }>;
   no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
@@ -65,6 +80,8 @@ export interface RecentDlpInstallOpts {
   windowSize?: number;
   recentPolicies?: RecentWindowPolicyRef[];
   excludedMessageIds?: string[];
+  /** 租户启用 Agent 模型判断时：recent-10 L1 先挂起发送，不立刻锁会话。 */
+  modelReviewEnabled?: boolean;
 }
 
 interface RecentDlpCtx {
@@ -117,6 +134,12 @@ interface RecentDlpStore {
   lastAppliedAgg: AggregateRisk | null;
   /** Admin 解锁后豁免的出站 message id（data-id）；检测时跳过。 */
   excludedMessageIds: string[];
+  /** 管理端「模型判断」开关（主进程策略刷新写入）。 */
+  modelReviewEnabled: boolean;
+  /** AI 复核中：禁止发送，尚未会话锁定。 */
+  aiReviewPending: boolean;
+  /** 待 AI 复核后放行发送的草稿。 */
+  aiReviewBlockedText: string | null;
 }
 
 const MAX_EXCLUDED_MESSAGE_IDS = 50;
@@ -171,7 +194,10 @@ export function ensureRecentDlpStore(): RecentDlpStore {
       dlpWindowSize: RECENT_WINDOW_SIZE,
       recentPolicies: [],
       lastAppliedAgg: null,
-      excludedMessageIds: []
+      excludedMessageIds: [],
+      modelReviewEnabled: false,
+      aiReviewPending: false,
+      aiReviewBlockedText: null
     };
   }
   if (w.__hxRecentDlp && w.__hxRecentDlp.lastAppliedAgg === undefined) {
@@ -179,6 +205,15 @@ export function ensureRecentDlpStore(): RecentDlpStore {
   }
   if (w.__hxRecentDlp && !Array.isArray(w.__hxRecentDlp.excludedMessageIds)) {
     w.__hxRecentDlp.excludedMessageIds = [];
+  }
+  if (w.__hxRecentDlp && w.__hxRecentDlp.modelReviewEnabled === undefined) {
+    w.__hxRecentDlp.modelReviewEnabled = false;
+  }
+  if (w.__hxRecentDlp && w.__hxRecentDlp.aiReviewPending === undefined) {
+    w.__hxRecentDlp.aiReviewPending = false;
+  }
+  if (w.__hxRecentDlp && w.__hxRecentDlp.aiReviewBlockedText === undefined) {
+    w.__hxRecentDlp.aiReviewBlockedText = null;
   }
   return w.__hxRecentDlp;
 }
@@ -737,6 +772,7 @@ export interface RecentWindowAtSendResult {
   pending_exclusion_message_ids?: string[];
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
+  ai_review_pending?: boolean;
 }
 
 /**
@@ -762,10 +798,23 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
   if (isWaTakeoverTargetMaskActive()) {
     return { ...empty, reason_code: "takeover_mask_active" };
   }
+  if (store.aiReviewPending) {
+    return {
+      ...empty,
+      hit: true,
+      blocked: true,
+      locked: false,
+      ai_review_pending: true,
+      reason_code: "ai_review_pending",
+      risk_hash: store.lastRiskHash || "",
+      matched_policy_ids: (store.recentPolicies || []).map((p) => p.id)
+    };
+  }
   const compose = (composeText || "").trim();
   if (!compose) return empty;
 
-  const prior = readRecentMessages();
+  const priorEntries = readRecentOutgoingEntries();
+  const prior = priorEntries.map((e) => e.text);
   const combined = prior.concat([compose]);
   const agg = aggregateRecentRisk(combined, {
     threshold,
@@ -815,7 +864,9 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
     message_count_involved: agg.message_count_involved
   };
 
-  if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
+  if (match.highestLevel === "LEVEL_1_LOCK_CHAT" && store.modelReviewEnabled) {
+    applyAiReviewPending(agg, match, compose, priorEntries, triggerText);
+  } else if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
     applyRecentWindowLock(agg, match, triggerText);
   } else {
     recordDlpEvent(
@@ -838,11 +889,12 @@ export function checkAndApplyRecentWindowAtSend(composeText: string): RecentWind
     risk_hash: agg.risk_hash,
     matched_policy_ids: match.ids,
     highest_level: match.highestLevel,
-    reason_code: agg.reason_code,
+    reason_code: store.aiReviewPending ? "ai_review_pending" : agg.reason_code,
     prior_message_count: prior.length,
     pending_exclusion_message_ids: snap.excluded_message_ids,
     account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
-    conversation_fingerprint_hash: snap.conversation_fingerprint_hash
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash,
+    ai_review_pending: !!store.aiReviewPending
   };
 }
 
@@ -1034,6 +1086,161 @@ function showLockOverlay(agg: AggregateRisk): void {
   store.overlayEl = el;
 }
 
+function showAiReviewOverlay(): void {
+  const store = ensureRecentDlpStore();
+  hideLockOverlay();
+  if (!document.body) return;
+  const el = document.createElement("div");
+  el.setAttribute("data-hx-lock-ui", "1");
+  el.setAttribute("data-hx-ai-review-ui", "1");
+  el.setAttribute("role", "status");
+  el.style.cssText =
+    "position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#0d1a2a;color:#d7e8ff;padding:14px 18px;font:13px/1.5 system-ui,-apple-system,sans-serif;border-top:2px solid #4a9eff;box-shadow:0 -4px 20px rgba(0,0,0,.4)";
+  const title = document.createElement("div");
+  title.style.cssText = "font-weight:600;font-size:14px;margin-bottom:4px";
+  title.textContent = "AI 检测中…";
+  const body = document.createElement("div");
+  body.textContent = "最近消息疑似敏感数字序列，正在请求模型判断。发送已暂时锁定，请稍候。";
+  el.appendChild(title);
+  el.appendChild(body);
+  document.body.appendChild(el);
+  store.overlayEl = el;
+}
+
+/** 仅阻断发送手势（Enter / 发送按钮），AI 复核期间仍可编辑草稿。 */
+function aiReviewSendGuardHandler(e: Event): void {
+  const store = ensureRecentDlpStore();
+  if (!store.aiReviewPending || store.locked) return;
+  const t = e.target as Element | null;
+  if (t && t.closest && t.closest("[data-hx-lock-ui]")) return;
+  let isSend = false;
+  try {
+    if (e.type === "keydown" || e.type === "keypress") {
+      const ke = e as KeyboardEvent;
+      if (ke.key === "Enter" && !ke.shiftKey) isSend = true;
+    } else if (e.type === "click" || e.type === "pointerdown" || e.type === "mousedown") {
+      if (t && t.closest && t.closest(SEND_BLOCK_SELECTORS)) isSend = true;
+    }
+  } catch {
+    /* */
+  }
+  if (!isSend) return;
+  e.preventDefault();
+  if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+    (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+  } else {
+    e.stopPropagation();
+  }
+  store.blockedClick = (store.blockedClick || 0) + 1;
+}
+
+function installAiReviewSendGuards(): void {
+  const store = ensureRecentDlpStore();
+  if (store.guardHandler) return;
+  const handler = (e: Event): void => aiReviewSendGuardHandler(e);
+  for (const ev of ["keydown", "keypress", "click", "pointerdown", "mousedown"]) {
+    window.addEventListener(ev, handler, true);
+  }
+  store.guardHandler = handler;
+  store.boundEvents = ["keydown", "keypress", "click", "pointerdown", "mousedown"];
+}
+
+/** Agent 约定：history 必须早于当前 message（同秒会被丢掉）。历史从旧到新错开 sent_at。 */
+function staggerAiReviewSentAts(historyCount: number, nowMs = Date.now()): {
+  history: string[];
+  message: string;
+} {
+  const stepMs = 2_000;
+  const history: string[] = [];
+  for (let i = 0; i < historyCount; i++) {
+    const ageMs = (historyCount - i) * stepMs;
+    history.push(new Date(nowMs - ageMs).toISOString());
+  }
+  return { history, message: new Date(nowMs).toISOString() };
+}
+
+function buildAiReviewPayload(
+  priorEntries: { id: string; text: string }[],
+  compose: string,
+  convId: string,
+  senderId: string
+): {
+  message: NonNullable<RecentDlpMetadata["ai_review_message"]>;
+  history: NonNullable<RecentDlpMetadata["ai_review_history"]>;
+} {
+  const prior = priorEntries.slice(-10);
+  const times = staggerAiReviewSentAts(prior.length);
+  const history = prior.map((e, i) => ({
+    message_id: String(e.id || `hist-${i + 1}`).slice(0, 128),
+    conversation_id: convId.slice(0, 128),
+    sender_id: senderId.slice(0, 128),
+    text: String(e.text || "").slice(0, 4000),
+    sent_at: times.history[i] || times.message
+  }));
+  return {
+    message: {
+      message_id: ("compose-" + String(Date.now())).slice(0, 128),
+      conversation_id: convId.slice(0, 128),
+      sender_id: senderId.slice(0, 128),
+      text: compose.slice(0, 4000),
+      sent_at: times.message
+    },
+    history
+  };
+}
+
+function applyAiReviewPending(
+  agg: AggregateRisk,
+  match: RecentWindowPolicyMatch,
+  compose: string,
+  priorEntries: { id: string; text: string }[],
+  triggerText: string
+): void {
+  const store = ensureRecentDlpStore();
+  store.aiReviewPending = true;
+  store.aiReviewBlockedText = compose;
+  store.lastAppliedAgg = agg;
+  store.lockRiskTypes = agg.risk_types;
+  store.lockReason = "ai_review_pending";
+  installAiReviewSendGuards();
+  showAiReviewOverlay();
+  const ctx = store.ctx || {};
+  const convId =
+    ctx.conversation_fingerprint_hash ||
+    hashStr(typeof location !== "undefined" && location.pathname ? location.pathname : "wa");
+  const senderId = ctx.user_id || "desktop-user";
+  const payload = buildAiReviewPayload(priorEntries, compose, convId, senderId);
+  const snap = snapshotRecentOutgoingExclusionState();
+  const meta = buildRecentDlpMetadata(agg, "RECENT_MESSAGE_DLP_AI_REVIEW", store, {
+    triggerText,
+    locked: false,
+    policyMatch: match,
+    pendingExclusionMessageIds: snap.excluded_message_ids
+  });
+  meta.ai_review_message = payload.message;
+  meta.ai_review_history = payload.history;
+  recordDlpEvent(store, meta);
+}
+
+export function clearAiReviewPending(): Record<string, unknown> {
+  const store = ensureRecentDlpStore();
+  const had = !!store.aiReviewPending;
+  store.aiReviewPending = false;
+  store.aiReviewBlockedText = null;
+  if (!store.locked) {
+    uninstallLockGuards();
+    hideLockOverlay();
+  }
+  return { cleared: had, locked: !!store.locked, no_chat_text_logged: true };
+}
+
+export function takeAiReviewBlockedText(): { text: string; taken: boolean } {
+  const store = ensureRecentDlpStore();
+  const text = typeof store.aiReviewBlockedText === "string" ? store.aiReviewBlockedText : "";
+  store.aiReviewBlockedText = null;
+  return { text, taken: !!text };
+}
+
 /* ----------------------- 扫描 / 锁定 / 解锁 ----------------------- */
 function ackKeyFor(riskHash: string): string {
   return currentConversationKey() + "|" + riskHash;
@@ -1090,6 +1297,8 @@ function applyRecentWindowLock(agg: AggregateRisk, match: RecentWindowPolicyMatc
   const store = ensureRecentDlpStore();
   const wasLocked = store.locked;
   store.locked = true;
+  store.aiReviewPending = false;
+  store.aiReviewBlockedText = null;
   store.lockRiskTypes = agg.risk_types;
   store.lockReason = agg.reason_code;
   store.lastAppliedAgg = agg;
@@ -1321,6 +1530,9 @@ export function installRecentDlp(opts?: RecentDlpInstallOpts): Record<string, un
   if (Array.isArray(opts?.excludedMessageIds) && opts.excludedMessageIds.length > 0) {
     mergeExcludedMessageIds(opts.excludedMessageIds);
   }
+  if (typeof opts?.modelReviewEnabled === "boolean") {
+    store.modelReviewEnabled = opts.modelReviewEnabled;
+  }
   store.enabled = true;
   store.installed = true;
   bindRecentDlpSendHook();
@@ -1334,6 +1546,8 @@ export function uninstallRecentDlp(): Record<string, unknown> {
   store.enabled = false;
   store.installed = false;
   store.locked = false;
+  store.aiReviewPending = false;
+  store.aiReviewBlockedText = null;
   stopRecentDlpObserver();
   uninstallLockGuards();
   hideLockOverlay();
@@ -1350,6 +1564,8 @@ export function getRecentDlpStatus(): Record<string, unknown> {
     auto_lock: !!store.autoLock,
     lock_risk_types: store.lockRiskTypes || [],
     lock_reason: store.lockReason || null,
+    model_review_enabled: !!store.modelReviewEnabled,
+    ai_review_pending: !!store.aiReviewPending,
     recent_window_size: recentDlpWindowSize(),
     dlp_threshold: recentDlpThreshold(),
     recent_policy_count: (store.recentPolicies || []).length,
@@ -1457,6 +1673,14 @@ function buildRecentDlpDefs(): string {
     "var recentWindowActionType=" + recentWindowActionType.toString() + ";",
     "var handleRecentWindowRisk=" + handleRecentWindowRisk.toString() + ";",
     "var applyRecentWindowLock=" + applyRecentWindowLock.toString() + ";",
+    "var showAiReviewOverlay=" + showAiReviewOverlay.toString() + ";",
+    "var aiReviewSendGuardHandler=" + aiReviewSendGuardHandler.toString() + ";",
+    "var installAiReviewSendGuards=" + installAiReviewSendGuards.toString() + ";",
+    "var staggerAiReviewSentAts=" + staggerAiReviewSentAts.toString() + ";",
+    "var buildAiReviewPayload=" + buildAiReviewPayload.toString() + ";",
+    "var applyAiReviewPending=" + applyAiReviewPending.toString() + ";",
+    "var clearAiReviewPending=" + clearAiReviewPending.toString() + ";",
+    "var takeAiReviewBlockedText=" + takeAiReviewBlockedText.toString() + ";",
     "var readRecentDlpComposeText=" + readRecentDlpComposeText.toString() + ";",
     "var collectRecentDlpTriggerText=" + collectRecentDlpTriggerText.toString() + ";",
     "var collectRecentDlpSendTriggerText=" + collectRecentDlpSendTriggerText.toString() + ";",
@@ -1516,6 +1740,14 @@ export function buildRecentDlpSnapshotExclusionsInjection(): string {
 }
 export function buildRecentDlpRestoreLockInjection(): string {
   return "(function(){" + buildRecentDlpDefs() + "\nreturn restoreRemoteSessionLock();})()";
+}
+
+export function buildRecentDlpClearAiReviewInjection(): string {
+  return "(function(){" + buildRecentDlpDefs() + "\nreturn clearAiReviewPending();})()";
+}
+
+export function buildRecentDlpTakeAiBlockedTextInjection(): string {
+  return "(function(){" + buildRecentDlpDefs() + "\nreturn takeAiReviewBlockedText();})()";
 }
 
 /** 主进程写入/合并豁免 id（换设备拉取后注入）。空列表不改动，避免误清空。 */

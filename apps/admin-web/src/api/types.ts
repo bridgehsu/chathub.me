@@ -332,6 +332,22 @@ export interface DlpNotifySettingsPatch {
   request_body?: Record<string, unknown>;
 }
 
+export interface DlpModelReviewSettings {
+  enabled: boolean;
+  endpoint_url: string;
+  default_region: string;
+  api_key_configured: boolean;
+  safety: { no_token_plaintext_returned: boolean; encrypted_at_rest: boolean };
+}
+
+export interface DlpModelReviewSettingsPatch {
+  enabled?: boolean;
+  endpoint_url?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  default_region?: string;
+}
+
 export type AiProvider = "openai" | "claude_code" | "anthropic" | "custom";
 export type MultiAgentStrategy = "sequential" | "parallel" | "supervisor";
 

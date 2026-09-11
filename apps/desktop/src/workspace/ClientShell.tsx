@@ -819,7 +819,7 @@ export const ClientShell = ({ user, backendOnline, auditStatus, onLogout, onPerm
       setOutboundPreview({ original: text });
     });
     const closePreview = () => {
-      if (outboundPreviewSuppressRef.current) return;
+      // dismiss 必须总能关窗（含 AI 判断发起时），suppress 只挡「重新打开」
       setOutboundPreview(null);
       ws.closeTranslateConfirm();
     };

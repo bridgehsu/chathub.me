@@ -963,11 +963,11 @@ describe("M3.10 injection bundle", () => {
     expect(code).toContain("querySelector(\"[data-id]\")");
   });
 
-  it("check-at-send injection calls page hook without redefining store", () => {
+  it("check-at-send injection evaluates with fresh defs (not page hook only)", () => {
     const code = buildRecentDlpCheckAtSendInjection("12");
-    expect(code).toContain("__hxRecentDlpCheckAtSend");
+    expect(code).toContain("checkAndApplyRecentWindowAtSend");
     expect(code).toContain("\"12\"");
-    expect(code).toContain("hook_missing");
+    expect(code).toContain("check_error");
   });
 
   it("check-at-send injection merges exclusions before hook when provided", () => {

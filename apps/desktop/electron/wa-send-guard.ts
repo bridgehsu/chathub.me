@@ -2948,6 +2948,9 @@ export function handleSendAttempt(e: Event): void {
     return;
   }
 
+  // 中文且需译发确认：优先弹译发框，暂不跑 recent10 / AI（确认发送时再检）
+  if (tryInterceptOutboundTranslatePreview(store, e, text, trace)) return;
+
   // 最近10条长数字：发送时评估（当前草稿 + 已发出最近 N 条）→ 命中则阻止发送并由 recent-dlp 锁定/报警
   const recentAtSend = tryRecentWindowAtSend(text);
   if (recentAtSend.hit && recentAtSend.blocked) {

@@ -218,6 +218,31 @@ export function buildSendTextInjection(text: string): string {
           if(chat){
             var storeResult=await sendTextViaStore(chat, body);
             if(storeResult.sent){
+              // Store 直发不碰输入框；Lexical 下禁止 textContent 直写（会回滚）
+              try{
+                var composeEl=getComposeEl();
+                if(composeEl){
+                  try{ composeEl.focus(); }catch(e){}
+                  var isLexical=composeLooksLexical(composeEl);
+                  try{
+                    for(var ci=0;ci<16;ci++){
+                      var clen=((composeEl.innerText||composeEl.textContent||'')+'').trim().length;
+                      if(!clen) break;
+                      var before=clen;
+                      document.execCommand('selectAll');
+                      document.execCommand('delete');
+                      var after=((composeEl.innerText||composeEl.textContent||'')+'').trim().length;
+                      if(after>=before) break;
+                    }
+                  }catch(e){}
+                  if(!isLexical){
+                    try{
+                      composeEl.textContent='';
+                      composeEl.dispatchEvent(new Event('input',{bubbles:true}));
+                    }catch(e){}
+                  }
+                }
+              }catch(e){}
               return Object.assign({ ok:true, no_chat_text_logged:true }, storeResult);
             }
           }

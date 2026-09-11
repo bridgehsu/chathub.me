@@ -77,6 +77,21 @@ export function buildTgSendTextInjection(text: string): string {
       }
       return null;
     }
+    function clearComposeDom(){
+      var el=findCompose();
+      if(!el) return false;
+      try{ el.focus(); }catch(e){}
+      try{
+        if (el.isContentEditable || el.getAttribute("contenteditable")==="true"){
+          el.textContent = "";
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward", data: null }));
+        } else if ("value" in el) {
+          el.value = "";
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }catch(e){}
+      return true;
+    }
     function findSend(){
       for (var i=0;i<SEND_SELS.length;i++){
         var el=document.querySelector(SEND_SELS[i]);
@@ -109,6 +124,7 @@ export function buildTgSendTextInjection(text: string): string {
         });
         var ret=appMessages.sendText(args);
         if(ret && typeof ret.then==="function") await ret;
+        clearComposeDom();
         return {
           sent:true,
           attached:false,
@@ -140,5 +156,38 @@ export function buildTgSendTextInjection(text: string): string {
       return { sent:true, reason:"send_clicked", attached:false, send_mode:"dom_fallback", no_chat_text_logged:true };
     }
     return { sent:false, attached:true, reason:"send_button_missing_please_manual", send_mode:"dom_fallback", no_chat_text_logged:true };
+  })()`;
+}
+
+/** 清空 Telegram 输入框草稿（不记录正文）。 */
+export function buildTgClearComposeTextInjection(): string {
+  return `(function(){
+    var COMPOSE_SELS=${JSON.stringify(TG_COMPOSE_SELS)};
+    function findCompose(){
+      for (var i=0;i<COMPOSE_SELS.length;i++){
+        var el=document.querySelector(COMPOSE_SELS[i]);
+        if (el) return el;
+      }
+      return null;
+    }
+    try {
+      var el=findCompose();
+      if(!el) return { ok:true, cleared:false, reason:"no_compose", no_chat_text_logged:true };
+      try{ el.focus(); }catch(e){}
+      if (el.isContentEditable || el.getAttribute("contenteditable")==="true"){
+        el.textContent = "";
+        try {
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward", data: null }));
+        } catch(e2) {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } else if ("value" in el) {
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return { ok:true, cleared:true, no_chat_text_logged:true };
+    } catch(err) {
+      return { ok:false, reason:"clear_compose_failed", error:String(err), no_chat_text_logged:true };
+    }
   })()`;
 }

@@ -406,6 +406,11 @@ export function TranslateConfirmModal({
       if (!res || (res as { ok?: boolean }).ok === false) {
         const failed = res as { error?: string; reason?: string; locked?: boolean } | undefined;
         const code = String(failed?.reason || failed?.error || "");
+        // AI 判断期间主进程已关窗清草稿；锁定/未完成时直接收尾，不再把错误画回已关浮层
+        if (failed?.locked || code === "recent10_send_blocked" || code === "ai_review_incomplete") {
+          onSent();
+          return;
+        }
         const msg =
           code === "recent10_send_blocked"
             ? failed?.locked

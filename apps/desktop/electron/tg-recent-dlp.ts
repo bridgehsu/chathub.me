@@ -62,6 +62,20 @@ interface TgRecentDlpMetadata {
   risk_hash?: string;
   trigger_text?: string;
   pending_exclusion_message_ids?: string[];
+  ai_review_message?: {
+    message_id: string;
+    conversation_id: string;
+    sender_id: string;
+    text: string;
+    sent_at: string;
+  };
+  ai_review_history?: Array<{
+    message_id: string;
+    conversation_id: string;
+    sender_id: string;
+    text: string;
+    sent_at: string;
+  }>;
   no_chat_text_logged: boolean;
   no_sensitive_value_logged: true;
   timestamp: string;
@@ -81,6 +95,7 @@ export interface TgRecentDlpInstallOpts {
   windowSize?: number;
   recentPolicies?: TgRecentWindowPolicyRef[];
   excludedMessageIds?: string[];
+  modelReviewEnabled?: boolean;
 }
 
 interface TgRecentDlpCtx {
@@ -135,6 +150,9 @@ interface TgRecentDlpStore {
   recentPolicies: TgRecentWindowPolicyRef[];
   lastAppliedAgg: AggregateRisk | null;
   excludedMessageIds: string[];
+  modelReviewEnabled: boolean;
+  aiReviewPending: boolean;
+  aiReviewBlockedText: string | null;
   lastSuppressReason:
     | "none"
     | "acknowledged_risk"
@@ -194,6 +212,9 @@ export function ensureTgRecentDlpStore(): TgRecentDlpStore {
       recentPolicies: [],
       lastAppliedAgg: null,
       excludedMessageIds: [],
+      modelReviewEnabled: false,
+      aiReviewPending: false,
+      aiReviewBlockedText: null,
       lastSuppressReason: "none",
       lastPolicyMatch: null
     };
@@ -203,6 +224,15 @@ export function ensureTgRecentDlpStore(): TgRecentDlpStore {
   }
   if (w.__hxTgRecentDlp && !Array.isArray(w.__hxTgRecentDlp.excludedMessageIds)) {
     w.__hxTgRecentDlp.excludedMessageIds = [];
+  }
+  if (w.__hxTgRecentDlp && w.__hxTgRecentDlp.modelReviewEnabled === undefined) {
+    w.__hxTgRecentDlp.modelReviewEnabled = false;
+  }
+  if (w.__hxTgRecentDlp && w.__hxTgRecentDlp.aiReviewPending === undefined) {
+    w.__hxTgRecentDlp.aiReviewPending = false;
+  }
+  if (w.__hxTgRecentDlp && w.__hxTgRecentDlp.aiReviewBlockedText === undefined) {
+    w.__hxTgRecentDlp.aiReviewBlockedText = null;
   }
   return w.__hxTgRecentDlp;
 }
@@ -549,6 +579,7 @@ export interface TgRecentWindowAtSendResult {
   pending_exclusion_message_ids?: string[];
   account_env_id?: string;
   conversation_fingerprint_hash?: string;
+  ai_review_pending?: boolean;
 }
 
 export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecentWindowAtSendResult {
@@ -570,10 +601,23 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
   if (isTgTakeoverTargetMaskActive()) {
     return { ...empty, reason_code: "takeover_mask_active" };
   }
+  if (store.aiReviewPending) {
+    return {
+      ...empty,
+      hit: true,
+      blocked: true,
+      locked: false,
+      ai_review_pending: true,
+      reason_code: "ai_review_pending",
+      risk_hash: store.lastRiskHash || "",
+      matched_policy_ids: (store.recentPolicies || []).map((p) => p.id)
+    };
+  }
   const compose = (composeText || "").trim();
   if (!compose) return empty;
 
-  const prior = readTgRecentMessages();
+  const priorEntries = readTgRecentOutgoingEntries();
+  const prior = priorEntries.map((e) => e.text);
   const combined = prior.concat([compose]);
   const agg = aggregateRecentRisk(combined, {
     threshold,
@@ -625,7 +669,9 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
     message_count_involved: agg.message_count_involved
   };
 
-  if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
+  if (match.highestLevel === "LEVEL_1_LOCK_CHAT" && store.modelReviewEnabled) {
+    applyTgAiReviewPending(agg, match, compose, priorEntries, triggerText);
+  } else if (match.highestLevel === "LEVEL_1_LOCK_CHAT") {
     applyTgRecentWindowLock(agg, match, triggerText);
   } else {
     recordDlpEvent(
@@ -648,11 +694,12 @@ export function checkAndApplyTgRecentWindowAtSend(composeText: string): TgRecent
     risk_hash: agg.risk_hash,
     matched_policy_ids: match.ids,
     highest_level: match.highestLevel,
-    reason_code: agg.reason_code,
+    reason_code: store.aiReviewPending ? "ai_review_pending" : agg.reason_code,
     prior_message_count: prior.length,
     pending_exclusion_message_ids: snap.excluded_message_ids,
     account_env_id: snap.account_env_id || (store.ctx && store.ctx.account_env_id) || "",
-    conversation_fingerprint_hash: snap.conversation_fingerprint_hash
+    conversation_fingerprint_hash: snap.conversation_fingerprint_hash,
+    ai_review_pending: !!store.aiReviewPending
   };
 }
 
@@ -918,6 +965,7 @@ function applyTgRecentWindowLock(agg: AggregateRisk, match: TgRecentWindowPolicy
   const store = ensureTgRecentDlpStore();
   const wasLocked = store.locked;
   store.locked = true;
+  store.aiReviewPending = false;
   store.lockRiskTypes = agg.risk_types;
   store.lockReason = agg.reason_code;
   store.lastAppliedAgg = agg;
@@ -934,6 +982,131 @@ function applyTgRecentWindowLock(agg: AggregateRisk, match: TgRecentWindowPolicy
       pendingExclusionMessageIds: snap.excluded_message_ids
     })
   );
+}
+
+function showTgAiReviewOverlay(): void {
+  const store = ensureTgRecentDlpStore();
+  hideLockOverlay();
+  if (!document.body) return;
+  const el = document.createElement("div");
+  el.setAttribute("data-hx-lock-ui", "1");
+  el.setAttribute("data-hx-ai-review-ui", "1");
+  el.setAttribute("role", "status");
+  el.style.cssText =
+    "position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#0d1a2a;color:#d7e8ff;padding:14px 18px;font:13px/1.5 system-ui,-apple-system,sans-serif;border-top:2px solid #4a9eff;box-shadow:0 -4px 20px rgba(0,0,0,.4)";
+  const title = document.createElement("div");
+  title.style.cssText = "font-weight:600;font-size:14px;margin-bottom:4px";
+  title.textContent = "AI 检测中…";
+  const body = document.createElement("div");
+  body.textContent = "最近消息疑似敏感数字序列，正在请求模型判断。发送已暂时锁定，请稍候。";
+  el.appendChild(title);
+  el.appendChild(body);
+  document.body.appendChild(el);
+  store.overlayEl = el;
+}
+
+function tgAiReviewSendGuardHandler(e: Event): void {
+  const store = ensureTgRecentDlpStore();
+  if (!store.aiReviewPending || store.locked) return;
+  const t = e.target as Element | null;
+  if (t && t.closest && t.closest("[data-hx-lock-ui]")) return;
+  let isSend = false;
+  try {
+    if (e.type === "keydown" || e.type === "keypress") {
+      const ke = e as KeyboardEvent;
+      if (ke.key === "Enter" && !ke.shiftKey) isSend = true;
+    } else if (e.type === "click" || e.type === "pointerdown" || e.type === "mousedown") {
+      if (t && t.closest && TG_SEND_SELS.some((sel) => t.closest(sel))) isSend = true;
+    }
+  } catch {
+    /* */
+  }
+  if (!isSend) return;
+  e.preventDefault();
+  if (typeof (e as Event & { stopImmediatePropagation?: () => void }).stopImmediatePropagation === "function") {
+    (e as Event & { stopImmediatePropagation: () => void }).stopImmediatePropagation();
+  } else {
+    e.stopPropagation();
+  }
+  store.blockedClick = (store.blockedClick || 0) + 1;
+}
+
+function installTgAiReviewSendGuards(): void {
+  const store = ensureTgRecentDlpStore();
+  if (store.guardHandler) return;
+  const handler = (e: Event): void => tgAiReviewSendGuardHandler(e);
+  for (const ev of ["keydown", "keypress", "click", "pointerdown", "mousedown"]) {
+    window.addEventListener(ev, handler, true);
+  }
+  store.guardHandler = handler;
+  store.boundEvents = ["keydown", "keypress", "click", "pointerdown", "mousedown"];
+}
+
+function applyTgAiReviewPending(
+  agg: AggregateRisk,
+  match: TgRecentWindowPolicyMatch,
+  compose: string,
+  priorEntries: { id: string; text: string }[],
+  triggerText: string
+): void {
+  const store = ensureTgRecentDlpStore();
+  store.aiReviewPending = true;
+  store.aiReviewBlockedText = compose;
+  store.lastAppliedAgg = agg;
+  store.lockRiskTypes = agg.risk_types;
+  store.lockReason = "ai_review_pending";
+  installTgAiReviewSendGuards();
+  showTgAiReviewOverlay();
+  const ctx = store.ctx || {};
+  const convId = ctx.conversation_fingerprint_hash || currentConversationKey();
+  const senderId = ctx.user_id || "desktop-user";
+  const prior = priorEntries.slice(-10);
+  const stepMs = 2_000;
+  const nowMs = Date.now();
+  const history = prior.map((e, i) => ({
+    message_id: String(e.id || `hist-${i + 1}`).slice(0, 128),
+    conversation_id: String(convId).slice(0, 128),
+    sender_id: String(senderId).slice(0, 128),
+    text: String(e.text || "").slice(0, 4000),
+    // Agent 只认「早于当前 message」的 history；同秒会被剔除
+    sent_at: new Date(nowMs - (prior.length - i) * stepMs).toISOString()
+  }));
+  const message = {
+    message_id: ("compose-" + String(Date.now())).slice(0, 128),
+    conversation_id: String(convId).slice(0, 128),
+    sender_id: String(senderId).slice(0, 128),
+    text: compose.slice(0, 4000),
+    sent_at: new Date(nowMs).toISOString()
+  };
+  const snap = snapshotTgRecentOutgoingExclusionState();
+  const meta = buildTgRecentDlpMetadata(agg, "RECENT_MESSAGE_DLP_AI_REVIEW", store, {
+    triggerText,
+    locked: false,
+    policyMatch: match,
+    pendingExclusionMessageIds: snap.excluded_message_ids
+  });
+  meta.ai_review_message = message;
+  meta.ai_review_history = history;
+  recordDlpEvent(store, meta);
+}
+
+export function clearTgAiReviewPending(): Record<string, unknown> {
+  const store = ensureTgRecentDlpStore();
+  const had = !!store.aiReviewPending;
+  store.aiReviewPending = false;
+  store.aiReviewBlockedText = null;
+  if (!store.locked) {
+    uninstallLockGuards();
+    hideLockOverlay();
+  }
+  return { cleared: had, locked: !!store.locked, no_chat_text_logged: true };
+}
+
+export function takeTgAiReviewBlockedText(): { text: string; taken: boolean } {
+  const store = ensureTgRecentDlpStore();
+  const text = typeof store.aiReviewBlockedText === "string" ? store.aiReviewBlockedText : "";
+  store.aiReviewBlockedText = null;
+  return { text, taken: !!text };
 }
 
 function handleTgRecentWindowRisk(agg: AggregateRisk, match: TgRecentWindowPolicyMatch): void {
@@ -1147,6 +1320,9 @@ export function installTgRecentDlp(opts?: TgRecentDlpInstallOpts): Record<string
   if (Array.isArray(opts?.excludedMessageIds) && opts.excludedMessageIds.length > 0) {
     mergeTgExcludedMessageIds(opts.excludedMessageIds);
   }
+  if (typeof opts?.modelReviewEnabled === "boolean") {
+    store.modelReviewEnabled = opts.modelReviewEnabled;
+  }
   store.enabled = true;
   store.installed = true;
   bindTgRecentDlpSendHook();
@@ -1160,6 +1336,8 @@ export function uninstallTgRecentDlp(): Record<string, unknown> {
   store.enabled = false;
   store.installed = false;
   store.locked = false;
+  store.aiReviewPending = false;
+  store.aiReviewBlockedText = null;
   stopTgRecentDlpObserver();
   uninstallLockGuards();
   hideLockOverlay();
@@ -1176,6 +1354,8 @@ export function getTgRecentDlpStatus(): Record<string, unknown> {
     auto_lock: !!store.autoLock,
     lock_risk_types: store.lockRiskTypes || [],
     lock_reason: store.lockReason || null,
+    model_review_enabled: !!store.modelReviewEnabled,
+    ai_review_pending: !!store.aiReviewPending,
     recent_window_size: tgRecentDlpWindowSize(),
     dlp_threshold: tgRecentDlpThreshold(),
     recent_policy_count: (store.recentPolicies || []).length,
@@ -1288,6 +1468,12 @@ function buildDefs(): string {
     "var uninstallLockGuards=" + inj(uninstallLockGuards) + ";",
     "var hideLockOverlay=" + inj(hideLockOverlay) + ";",
     "var showLockOverlay=" + inj(showLockOverlay) + ";",
+    "var showTgAiReviewOverlay=" + inj(showTgAiReviewOverlay) + ";",
+    "var tgAiReviewSendGuardHandler=" + inj(tgAiReviewSendGuardHandler) + ";",
+    "var installTgAiReviewSendGuards=" + inj(installTgAiReviewSendGuards) + ";",
+    "var applyTgAiReviewPending=" + inj(applyTgAiReviewPending) + ";",
+    "var clearTgAiReviewPending=" + inj(clearTgAiReviewPending) + ";",
+    "var takeTgAiReviewBlockedText=" + inj(takeTgAiReviewBlockedText) + ";",
     "var ackKeyFor=" + inj(ackKeyFor) + ";",
     "var isSubsetOf=" + inj(isSubsetOf) + ";",
     "var getTgBubbleStats=" + inj(getTgBubbleStats) + ";",
@@ -1324,6 +1510,14 @@ export function buildTgRecentDlpSnapshotExclusionsInjection(): string {
 
 export function buildTgRecentDlpRestoreLockInjection(): string {
   return "(function(){" + buildDefs() + "\nreturn restoreRemoteTgSessionLock();})()";
+}
+
+export function buildTgRecentDlpClearAiReviewInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn clearTgAiReviewPending();})()";
+}
+
+export function buildTgRecentDlpTakeAiBlockedTextInjection(): string {
+  return "(function(){" + buildDefs() + "\nreturn takeTgAiReviewBlockedText();})()";
 }
 
 export function buildTgRecentDlpStatusInjection(): string {

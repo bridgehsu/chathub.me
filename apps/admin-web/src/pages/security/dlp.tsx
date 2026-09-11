@@ -28,10 +28,20 @@ import {
   getDlpNotifySettings,
   updateDlpNotifySettings,
   testDlpNotifySettings,
+  getDlpModelReviewSettings,
+  updateDlpModelReviewSettings,
+  testDlpModelReviewSettings,
 } from "../../api/dlpApi";
 import { useDlpAlertNotify } from "../../state/DlpAlertNotifyContext";
 import { ApiError } from "../../api/errors";
-import type { DlpAlert, DlpNotifySettings, DlpPolicy, DlpSessionLock, DlpStats } from "../../api/types";
+import type {
+  DlpAlert,
+  DlpModelReviewSettings,
+  DlpNotifySettings,
+  DlpPolicy,
+  DlpSessionLock,
+  DlpStats,
+} from "../../api/types";
 import { t, useLocale } from "../../i18n";
 
 const PAGE_SIZE = 20;
@@ -204,6 +214,10 @@ function formatLockReason(lock: DlpSessionLock, policyById: Map<string, DlpPolic
 
 function formatAlertReason(alert: DlpAlert, policyById: Map<string, DlpPolicy>): string {
   const rc = typeof alert.metadata?.reason_code === "string" ? alert.metadata.reason_code : "";
+  if (rc === "ai_model_review" || alert.source === "ai_model_review") {
+    const level = typeof alert.metadata?.ai_risk_level === "string" ? alert.metadata.ai_risk_level : "";
+    return level ? t("模型判断 · {level}", { level }) : t("模型判断");
+  }
   if (rc === "违规删除聊天" || alert.rule_ids?.includes("seed_l3_delete_chat"))
     return t("违规删除聊天");
   if (rc === "违规清空聊天" || alert.rule_ids?.includes("seed_l3_clear_chat"))
@@ -234,6 +248,24 @@ function metaDetailLines(metadata: Record<string, unknown> | undefined): string[
     lines.push(t("风险 hash：{hash}…", { hash: metadata.risk_hash.slice(0, 16) }));
   if (typeof metadata.level === "string")
     lines.push(t("等级：{level}", { level: metadata.level }));
+  if (typeof metadata.ai_risk_level === "string")
+    lines.push(t("AI 风险等级：{level}", { level: metadata.ai_risk_level }));
+  if (Array.isArray(metadata.ai_reasons) && metadata.ai_reasons.length) {
+    lines.push(
+      t("AI 原因：{reasons}", {
+        reasons: (metadata.ai_reasons as unknown[])
+          .filter((r): r is string => typeof r === "string")
+          .join("；"),
+      })
+    );
+  }
+  if (typeof metadata.ai_message === "string" && metadata.ai_message.trim()) {
+    lines.push(t("AI 摘要：{message}", { message: metadata.ai_message }));
+  }
+  if (typeof metadata.model_status === "string") {
+    lines.push(t("模型状态：{status}", { status: metadata.model_status }));
+  }
+  if (metadata.degraded === true) lines.push(t("模型降级：是"));
   return lines;
 }
 
@@ -310,14 +342,18 @@ export function DlpPoliciesPage() {
 
   useEffect(() => {
     const tabParam = searchParams.get("tab");
-    if (tabParam === "rules" || tabParam === "locks" || tabParam === "alerts" || tabParam === "notify")
+    if (
+      tabParam === "rules" ||
+      tabParam === "locks" ||
+      tabParam === "alerts" ||
+      tabParam === "notify" ||
+      tabParam === "model-review"
+    )
       setTab(tabParam);
   }, [searchParams]);
 
-  const notifyQuery = useAsync(
-    () => getDlpNotifySettings(),
-    [tab]
-  );
+  const notifyQuery = useAsync(() => getDlpNotifySettings(), [tab]);
+  const modelReviewQuery = useAsync(() => getDlpModelReviewSettings(), [tab]);
 
   async function runMutation(fn: () => Promise<unknown>) {
     setActionError(null);
@@ -651,7 +687,12 @@ export function DlpPoliciesPage() {
                 { key: "rules", label: t("规则配置") },
                 { key: "locks", label: t("锁定会话") },
                 { key: "alerts", label: t("报警记录") },
-                ...(caps.canManagePolicies ? [{ key: "notify", label: t("报警推送") }] : []),
+                ...(caps.canManagePolicies
+                  ? [
+                      { key: "notify", label: t("报警推送") },
+                      { key: "model-review", label: t("模型判断") },
+                    ]
+                  : []),
               ]}
             />
 
@@ -774,6 +815,23 @@ export function DlpPoliciesPage() {
                 )}
               </AsyncView>
             ) : null}
+
+            {tab === "model-review" && caps.canManagePolicies ? (
+              <AsyncView
+                loading={modelReviewQuery.loading}
+                error={modelReviewQuery.error}
+                data={modelReviewQuery.data}
+                onRetry={modelReviewQuery.reload}
+              >
+                {(settings) => (
+                  <DlpModelReviewSettingsPanel
+                    settings={settings}
+                    onSaved={() => void modelReviewQuery.reload()}
+                    onError={setActionError}
+                  />
+                )}
+              </AsyncView>
+            ) : null}
           </>
         )}
       </AsyncView>
@@ -885,6 +943,25 @@ export function DlpPoliciesPage() {
                       {t("触发内容")}
                     </div>
                     {alert.metadata.trigger_text.trim()}
+                  </div>
+                ) : null}
+                {Array.isArray(alert.metadata?.ai_reasons) &&
+                (alert.metadata.ai_reasons as unknown[]).some((r) => typeof r === "string") ? (
+                  <div
+                    style={{
+                      padding: "var(--hx-space-3)",
+                      border: "1px solid var(--hx-border)",
+                      borderRadius: "var(--hx-radius-md)",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, marginBottom: "var(--hx-space-2)" }}>
+                      {t("AI 原因")}
+                    </div>
+                    {(alert.metadata.ai_reasons as unknown[])
+                      .filter((r): r is string => typeof r === "string")
+                      .join("\n")}
                   </div>
                 ) : null}
                 <div>
@@ -1343,6 +1420,130 @@ function DlpNotifySettingsPanel({
         </Button>
       </div>
       {savedHint ? <Alert tone="success">{savedHint}</Alert> : null}
+    </div>
+  );
+}
+
+function DlpModelReviewSettingsPanel({
+  settings,
+  onSaved,
+  onError
+}: {
+  settings: DlpModelReviewSettings;
+  onSaved: () => void;
+  onError: (msg: string | null) => void;
+}) {
+  useLocale();
+  const [enabled, setEnabled] = useState(settings.enabled);
+  const [endpointUrl, setEndpointUrl] = useState(settings.endpoint_url);
+  const [apiKey, setApiKey] = useState("");
+  const [defaultRegion, setDefaultRegion] = useState(settings.default_region || "CN");
+  const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [savedHint, setSavedHint] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEnabled(settings.enabled);
+    setEndpointUrl(settings.endpoint_url);
+    setDefaultRegion(settings.default_region || "CN");
+    setApiKey("");
+  }, [settings]);
+
+  async function handleSave() {
+    setBusy(true);
+    setSavedHint(null);
+    setTestResult(null);
+    onError(null);
+    try {
+      await updateDlpModelReviewSettings({
+        enabled,
+        endpoint_url: endpointUrl,
+        default_region: defaultRegion,
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {})
+      });
+      setApiKey("");
+      setSavedHint(t("已保存"));
+      onSaved();
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : t("保存失败"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTest() {
+    setTesting(true);
+    setTestResult(null);
+    onError(null);
+    try {
+      const result = await testDlpModelReviewSettings();
+      const reasons =
+        result.reasons?.length > 0 ? result.reasons.join("；") : t("（无原因明细）");
+      setTestResult(
+        t("测试成功 · 风险 {level} · {message} · {reasons}", {
+          level: result.risk_level || "—",
+          message: result.message || "—",
+          reasons
+        })
+      );
+    } catch (e) {
+      onError(
+        e instanceof ApiError
+          ? e.message
+          : t("测试调用失败，请先保存配置并确认 Agent 地址与密钥")
+      );
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <div className="hx-stack" style={{ marginTop: "var(--hx-space-3)", maxWidth: 720 }}>
+      <Alert tone="info">
+        {t(
+          "启用后，最近10条长数字命中锁定前会先请求 Agent 模型判断。高风险才锁定会话；低风险仅报警并放行被拦截的发送内容。API Key 加密存储，读取时不回显明文。"
+        )}
+      </Alert>
+      <label className="hx-row" style={{ gap: "var(--hx-space-2)", alignItems: "center" }}>
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        {t("启用模型判断")}
+      </label>
+      <Input
+        label={t("Agent 服务地址（基础 URL）")}
+        value={endpointUrl}
+        onChange={(e) => setEndpointUrl(e.target.value)}
+        placeholder="http://192.168.1.200:8092"
+      />
+      <Input
+        label={t("API Key（写入后不回显；已配置时留空表示保持原值）")}
+        type="password"
+        value={apiKey}
+        onChange={(e) => setApiKey(e.target.value)}
+        placeholder={
+          settings.api_key_configured ? t("已配置（留空不修改）") : t("Agent 服务调用密钥")
+        }
+      />
+      <Input
+        label={t("默认号码地区（default_region）")}
+        value={defaultRegion}
+        onChange={(e) => setDefaultRegion(e.target.value.toUpperCase())}
+        placeholder="CN"
+      />
+      <div className="hx-row" style={{ gap: "var(--hx-space-2)", flexWrap: "wrap" }}>
+        <Button variant="primary" disabled={busy || testing} onClick={() => void handleSave()}>
+          {t("保存配置")}
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={busy || testing}
+          onClick={() => void handleTest()}
+        >
+          {testing ? t("测试中…") : t("测试调用")}
+        </Button>
+      </div>
+      {savedHint ? <Alert tone="success">{savedHint}</Alert> : null}
+      {testResult ? <Alert tone="success">{testResult}</Alert> : null}
     </div>
   );
 }

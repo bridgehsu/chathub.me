@@ -111,6 +111,9 @@ import {
   tgUnlockRecentDlp,
   tgSnapshotRecentExclusions,
   tgRestoreRecentDlpLock,
+  tgClearAiReviewPending,
+  tgTakeAiReviewBlockedText,
+  tgClearComposeText,
   tgRecentDlpStatus,
   tgDrainRecentDlpEvents,
   tgRecentDlpDiag,
@@ -197,6 +200,7 @@ import {
   buildOutboundConfirmSessionUninstallInjection,
   buildTtsOutboundPreflightInjection,
   naturalizeOutboundChatTranslation,
+  looksLikeChineseCompose,
   type SendGuardPolicyRule
 } from "./wa-send-guard.js";
 import {
@@ -221,8 +225,16 @@ import {
   buildRecentDlpSnapshotExclusionsInjection,
   buildRecentDlpRestoreLockInjection,
   buildRecentDlpCheckAtSendInjection,
-  buildRecentDlpSetExclusionsInjection
+  buildRecentDlpSetExclusionsInjection,
+  buildRecentDlpClearAiReviewInjection,
+  buildRecentDlpTakeAiBlockedTextInjection
 } from "./recent-message-dlp.js";
+import {
+  extractAiReviewPayload,
+  fetchModelReviewRuntimeEnabled,
+  isAiReviewActionType,
+  postBackendModelReview
+} from "./dlp-model-review-client.js";
 import { writeSafetyAuditEvent } from "./audit-pipeline.js";
 import {
   getMaterialsDir,
@@ -1596,6 +1608,8 @@ function buildRecentDlpInstallConfig(policies: SendGuardPolicyRule[]): {
 }
 
 let recentDlpConfigCache: ReturnType<typeof buildRecentDlpInstallConfig> = null;
+/** 租户「模型判断」开关缓存；与策略轮询一并刷新。 */
+let modelReviewEnabledCache = false;
 let runRefreshSendGuardPoliciesRef: (() => Promise<void>) | null = null;
 /** 登录后启用删除守卫时，确保周期 drain（可能早于 sendguard-enable） */
 let ensureWaDeleteGuardDrainTimerRef: (() => void) | null = null;
@@ -4578,9 +4592,10 @@ async function createWhatsAppView(
                 threshold: cfg.threshold,
                 windowSize: cfg.windowSize,
                 recentPolicies: cfg.recentPolicies,
-                excludedMessageIds
+                excludedMessageIds,
+                modelReviewEnabled: modelReviewEnabledCache
               }
-              : { ctx: auditCtx, excludedMessageIds };
+              : { ctx: auditCtx, excludedMessageIds, modelReviewEnabled: modelReviewEnabledCache };
             return wc.executeJavaScript(buildRecentDlpEnableInjection(recentOpts), true);
           }
         )
@@ -5105,11 +5120,30 @@ function registerIpc(): void {
     return { drained: events.length, queued_total: queuedTotal };
   };
 
-  const drainTgRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
+  /** 赋值于 execWA 之后；TG drain 先声明故用可写引用。 */
+  let handleAiModelReviewEvent: (
+    ev: Record<string, unknown>,
+    platform: "whatsapp" | "telegram"
+  ) => Promise<{ locked: boolean; resent: boolean; deferred_to_translate: boolean }> = async () => ({
+    locked: false,
+    resent: false,
+    deferred_to_translate: false
+  });
+  /** AI 判断开始时：关译发浮层 + 清输入框（正文已保存在 aiReviewBlockedText）。 */
+  let prepareUiForAiReview: (platform: "whatsapp" | "telegram") => Promise<void> = async () => {};
+
+  const drainTgRecentDlp = async (): Promise<{
+    drained: number;
+    queued_total: number;
+    ai_locked?: boolean;
+    ai_resent?: boolean;
+  }> => {
     const res = await tgDrainRecentDlpEvents();
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
     let lockTriggered = false;
+    let aiLocked = false;
+    let aiResent = false;
     const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
     if (hasLockEvent) {
       try {
@@ -5128,6 +5162,15 @@ function registerIpc(): void {
         for (const ev of events) {
           const actionType = String(ev.action_type ?? "");
           const hasRules = Array.isArray(ev.policy_rule_ids) && ev.policy_rule_ids.length > 0;
+          if (isAiReviewActionType(actionType)) {
+            const aiRes = await handleAiModelReviewEvent(ev, "telegram");
+            if (aiRes.locked) aiLocked = true;
+            if (aiRes.resent) aiResent = true;
+            const auditEvent = stripTriggerTextForLocalStore(ev);
+            const auditStatus = await auditSafetyRawEvent(auditEvent, "recent_message_dlp");
+            queued.push({ ...auditEvent, backend_synced: true, audit_sync_status: auditStatus });
+            continue;
+          }
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
             await postBackendDlpLock({ ...ev, platform: "telegram" });
@@ -5164,7 +5207,12 @@ function registerIpc(): void {
     } catch {
       queuedTotal = 0;
     }
-    return { drained: events.length, queued_total: queuedTotal };
+    return {
+      drained: events.length,
+      queued_total: queuedTotal,
+      ai_locked: aiLocked,
+      ai_resent: aiResent
+    };
   };
 
   const ensureTgSendGuardDrainTimer = (): void => {
@@ -5933,7 +5981,8 @@ function registerIpc(): void {
       threshold: cfg?.threshold,
       windowSize: cfg?.windowSize,
       recentPolicies: cfg?.recentPolicies,
-      excludedMessageIds
+      excludedMessageIds,
+      modelReviewEnabled: modelReviewEnabledCache
     });
     ensureTgRecentDlpDrainTimer();
     return status;
@@ -6105,18 +6154,48 @@ function registerIpc(): void {
     try {
       const recentCheck = (await tgCheckRecentDlpAtSend(text)) as Record<string, unknown> | null;
       if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
-        void drainTgRecentDlp();
-        diagLog("tg_translation_outbound_recent10_blocked", {
-          locked: !!recentCheck.locked,
-          reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
-          no_chat_text_logged: true
-        });
-        return {
-          ok: false,
-          error: "recent10_send_blocked",
-          reason: "recent10_send_blocked",
-          locked: !!recentCheck.locked
-        };
+        const isAiPending =
+          recentCheck.ai_review_pending === true ||
+          String(recentCheck.reason_code || "") === "ai_review_pending";
+        if (isAiPending) {
+          // 立刻关译发窗+清草稿，再等 AI；通过则自动发，失败则封禁
+          await prepareUiForAiReview("telegram");
+          const drainRes = await drainTgRecentDlp();
+          if (drainRes.ai_locked) {
+            diagLog("tg_translation_outbound_ai_high", {
+              reason_code: "ai_review_high",
+              no_chat_text_logged: true
+            });
+            return {
+              ok: false,
+              error: "recent10_send_blocked",
+              reason: "recent10_send_blocked",
+              locked: true
+            };
+          }
+          if (drainRes.ai_resent) {
+            return { ok: true, via: "ai_autosend" };
+          }
+          return {
+            ok: false,
+            error: "ai_review_incomplete",
+            reason: "ai_review_incomplete",
+            locked: false
+          };
+        } else {
+          void drainTgRecentDlp();
+          diagLog("tg_translation_outbound_recent10_blocked", {
+            locked: !!recentCheck.locked,
+            reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+            no_chat_text_logged: true
+          });
+          return {
+            ok: false,
+            error: "recent10_send_blocked",
+            reason: "recent10_send_blocked",
+            locked: !!recentCheck.locked
+          };
+        }
       }
     } catch {
       /* recent dlp 未就绪时不拦译发 */
@@ -7661,11 +7740,24 @@ function registerIpc(): void {
     if (!cfg) return;
     recentDlpDesired = true;
     tgRecentDlpDesired = true;
+    try {
+      const token = await backendPolicyAccessToken();
+      if (token) {
+        const enabled = await fetchModelReviewRuntimeEnabled({
+          apiBaseUrl: backendBaseUrl(),
+          accessToken: token
+        });
+        if (enabled !== null) modelReviewEnabledCache = enabled;
+      }
+    } catch {
+      /* keep prior cache */
+    }
     const installOpts = {
       autoLock: true,
       threshold: cfg.threshold,
       windowSize: cfg.windowSize,
-      recentPolicies: cfg.recentPolicies
+      recentPolicies: cfg.recentPolicies,
+      modelReviewEnabled: modelReviewEnabledCache
     };
     try {
       const waExclusions = await fetchBackendRecentExclusionIds(
@@ -7896,6 +7988,33 @@ function registerIpc(): void {
     return entries.length;
   };
   const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  /** Lexical 输入框：用原生全选+退格清空（DOM 直写会被回滚）。 */
+  const nativeClearCompose = async (): Promise<void> => {
+    if (!waView || waView.webContents.isDestroyed()) return;
+    const wc = waView.webContents;
+    try {
+      await execWA(
+        `(function(){var el=document.querySelector('[data-testid="conversation-compose-box-input"],footer div[contenteditable="true"]');if(el){try{el.focus();}catch(e){}}return{ok:!!el,no_chat_text_logged:true};})()`
+      );
+    } catch {
+      /* */
+    }
+    try {
+      wc.focus();
+    } catch {
+      /* */
+    }
+    await delay(30);
+    const selectAllModifier: "meta" | "control" = process.platform === "darwin" ? "meta" : "control";
+    for (let i = 0; i < 4; i++) {
+      wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [selectAllModifier] });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [selectAllModifier] });
+      await delay(25);
+      wc.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+      await delay(50);
+    }
+  };
   const nativeReplaceComposerText = async (autoSend: boolean, text: string): Promise<void> => {
     if (!waView) return;
     const wc = waView.webContents;
@@ -8189,7 +8308,313 @@ function registerIpc(): void {
   });
 
   // ── M3.10 最近 10 条消息数字 DLP 锁定（仅测试会话，手动启用）──
-  const drainRecentDlp = async (): Promise<{ drained: number; queued_total: number }> => {
+  prepareUiForAiReview = async (platform: "whatsapp" | "telegram"): Promise<void> => {
+    try {
+      closeOutboundConfirmPopup();
+    } catch {
+      /* ignore */
+    }
+    try {
+      win?.webContents.send("hx:wa:outbound-translate-preview-dismiss");
+      win?.webContents.send("hx:tg:outbound-translate-preview-dismiss");
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (platform === "whatsapp") {
+        try {
+          await execWA(buildClearComposeTextInjection());
+        } catch {
+          /* ignore */
+        }
+        try {
+          await nativeClearCompose();
+        } catch {
+          /* ignore */
+        }
+      } else {
+        try {
+          await tgClearComposeText();
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    diagLog("dlp_model_review_ui_prepared", { platform, no_chat_text_logged: true });
+  };
+
+  /**
+   * recent-10 命中且模型判断已启用：代理后端 Agent 评估。
+   * high → 本地会话锁；low → 解除 pending 并自动发出被拦草稿；error → 解除 pending 但不自动发送。
+   */
+  handleAiModelReviewEvent = async (
+    ev: Record<string, unknown>,
+    platform: "whatsapp" | "telegram"
+  ): Promise<{ locked: boolean; resent: boolean; deferred_to_translate: boolean }> => {
+    const empty = { locked: false, resent: false, deferred_to_translate: false };
+    // 一发起判断就关译发窗 + 清草稿（待发正文在 aiReviewBlockedText）
+    await prepareUiForAiReview(platform);
+    const token = await backendPolicyAccessToken();
+    if (!token) {
+      diagLog("dlp_model_review_skip", { reason: "no_token", platform, no_chat_text_logged: true });
+      if (platform === "whatsapp") await execWA(buildRecentDlpClearAiReviewInjection());
+      else await tgClearAiReviewPending();
+      return empty;
+    }
+    const { message, history } = extractAiReviewPayload(ev);
+    if (!message) {
+      diagLog("dlp_model_review_skip", { reason: "no_message", platform, no_chat_text_logged: true });
+      if (platform === "whatsapp") await execWA(buildRecentDlpClearAiReviewInjection());
+      else await tgClearAiReviewPending();
+      return empty;
+    }
+    const ruleIds = Array.isArray(ev.policy_rule_ids)
+      ? ev.policy_rule_ids.filter((x): x is string => typeof x === "string")
+      : [];
+    const pendingIds = Array.isArray(ev.pending_exclusion_message_ids)
+      ? ev.pending_exclusion_message_ids
+          .filter((x): x is string => typeof x === "string" && !!String(x).trim())
+          .map((x) => String(x).trim())
+      : [];
+    const counts =
+      ev.policy_counts && typeof ev.policy_counts === "object"
+        ? (ev.policy_counts as Record<string, unknown>)
+        : {};
+    const result = await postBackendModelReview({
+      apiBaseUrl: backendBaseUrl(),
+      accessToken: token,
+      platform,
+      accountEnvId:
+        typeof ev.account_env_id === "string" && ev.account_env_id !== "unknown"
+          ? ev.account_env_id
+          : platform === "telegram"
+            ? getCurrentTgAccountEnvId() || undefined
+            : currentWaAccountEnvId || undefined,
+      conversationFingerprintHash:
+        typeof ev.conversation_fingerprint_hash === "string"
+          ? ev.conversation_fingerprint_hash
+          : undefined,
+      ruleIds,
+      digitUnitCount:
+        typeof ev.digit_unit_count === "number"
+          ? ev.digit_unit_count
+          : typeof counts.digit_unit_count === "number"
+            ? counts.digit_unit_count
+            : undefined,
+      riskHash: typeof ev.risk_hash === "string" ? ev.risk_hash : undefined,
+      pendingExclusionMessageIds: pendingIds,
+      triggerText:
+        typeof ev.trigger_text === "string" && ev.trigger_text.trim()
+          ? ev.trigger_text.trim().slice(0, 4096)
+          : undefined,
+      message,
+      history
+    });
+    const risk = String(result?.risk_level || "low").toLowerCase();
+    const isHigh = risk === "high";
+    const modelStatus = String(result?.model_status || "").toLowerCase();
+    // Agent HTTP 200 但 model_status=error/degraded：模型未真正复核，不能当成功低风险自动放行
+    const modelDegraded = result?.degraded === true || modelStatus === "error";
+    const hadError = !!(result?.error || result?.skipped || modelDegraded);
+    diagLog("dlp_model_review_result", {
+      platform,
+      risk_level: risk,
+      locked: !!result?.locked,
+      skipped: !!result?.skipped,
+      error: result?.error || "",
+      model_status: result?.model_status || "",
+      degraded: modelDegraded,
+      no_chat_text_logged: true
+    });
+
+    if (isHigh) {
+      noteLocalSessionLockStarted("lock_event");
+      if (platform === "whatsapp") {
+        await execWA(buildRecentDlpClearAiReviewInjection());
+        await execWA(buildRecentDlpRestoreLockInjection());
+      } else {
+        await tgClearAiReviewPending();
+        await tgRestoreRecentDlpLock();
+      }
+      void publishDlpSessionLockState({ forceBroadcast: true });
+      return { locked: true, resent: false, deferred_to_translate: false };
+    }
+
+    let blockedText = "";
+    if (platform === "whatsapp") {
+      const taken = (await execWA(buildRecentDlpTakeAiBlockedTextInjection())) as {
+        text?: string;
+      } | null;
+      blockedText = typeof taken?.text === "string" ? taken.text : "";
+      await execWA(buildRecentDlpClearAiReviewInjection());
+    } else {
+      const taken = (await tgTakeAiReviewBlockedText()) as { text?: string } | null;
+      blockedText = typeof taken?.text === "string" ? taken.text : "";
+      await tgClearAiReviewPending();
+    }
+
+    const accountEnvId =
+      typeof ev.account_env_id === "string" && ev.account_env_id !== "unknown"
+        ? ev.account_env_id.trim()
+        : platform === "telegram"
+          ? String(getCurrentTgAccountEnvId() || "").trim()
+          : String(currentWaAccountEnvId || "").trim();
+    const convHash =
+      (typeof ev.conversation_fingerprint_hash === "string" &&
+        ev.conversation_fingerprint_hash.trim()) ||
+      "__account_scope__";
+
+    // 低风险放行：先豁免窗口内已命中出站，避免连续再打 AI
+    if (!hadError && risk === "low" && pendingIds.length) {
+      try {
+        if (platform === "whatsapp") {
+          await execWA(buildRecentDlpSetExclusionsInjection(pendingIds));
+        } else {
+          await tgSetRecentDlpExclusions(pendingIds);
+        }
+      } catch {
+        /* ignore */
+      }
+      if (accountEnvId && accountEnvId !== "unknown") {
+        rememberLocalRecentExclusions(platform, accountEnvId, pendingIds);
+        void postBackendRecentExclusions({
+          account_env_id: accountEnvId,
+          platform,
+          conversation_fingerprint_hash: convHash,
+          message_ids: pendingIds
+        });
+      }
+      diagLog("dlp_model_review_exclusions_applied", {
+        platform,
+        prior_count: pendingIds.length,
+        no_chat_text_logged: true
+      });
+    }
+
+    if (!hadError && risk === "low" && blockedText.trim()) {
+      // 仍含中文且账号需译发确认：改弹译发框，禁止 AI 直发原文（译发确认路径通常已是目标语）
+      if (outboundTranslationDesired.enabled && looksLikeChineseCompose(blockedText)) {
+        try {
+          if (platform === "whatsapp") {
+            win?.webContents.send("hx:wa:outbound-translate-preview", { text: blockedText });
+          } else {
+            win?.webContents.send("hx:tg:outbound-translate-preview", { text: blockedText });
+          }
+        } catch {
+          /* ignore */
+        }
+        diagLog("dlp_model_review_defer_to_translate", {
+          platform,
+          no_chat_text_logged: true
+        });
+        return { locked: false, resent: false, deferred_to_translate: true };
+      }
+      try {
+        if (platform === "whatsapp") {
+          await execWA(buildSendTextInjection(blockedText));
+          // Lexical 草稿：注入清 + 原生 Cmd/Ctrl+A Backspace + 延迟再清
+          let clearRes: Record<string, unknown> | null = null;
+          try {
+            clearRes = (await execWA(buildClearComposeTextInjection())) as Record<string, unknown>;
+          } catch {
+            /* ignore */
+          }
+          try {
+            await nativeClearCompose();
+          } catch {
+            /* ignore */
+          }
+          try {
+            await delay(120);
+            clearRes = (await execWA(buildClearComposeTextInjection())) as Record<string, unknown>;
+          } catch {
+            /* ignore */
+          }
+          diagLog("dlp_model_review_compose_cleared", {
+            platform,
+            cleared: clearRes?.cleared === true,
+            remaining_len:
+              typeof clearRes?.remaining_len === "number" ? clearRes.remaining_len : -1,
+            no_chat_text_logged: true
+          });
+        } else {
+          await tgSendText(blockedText);
+          try {
+            await tgClearComposeText();
+            await delay(80);
+            await tgClearComposeText();
+          } catch {
+            /* ignore */
+          }
+        }
+        diagLog("dlp_model_review_resent", { platform, no_chat_text_logged: true });
+
+        // 等气泡入库后，把刚发出的含数字消息也并入豁免
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 700));
+          const snap =
+            platform === "whatsapp"
+              ? await execWA(buildRecentDlpSnapshotExclusionsInjection())
+              : await tgSnapshotRecentExclusions();
+          const freshIds = collectExclusionIds(snap);
+          const merged = Array.from(new Set([...pendingIds, ...freshIds]));
+          if (merged.length) {
+            if (platform === "whatsapp") {
+              await execWA(buildRecentDlpSetExclusionsInjection(merged));
+            } else {
+              await tgSetRecentDlpExclusions(merged);
+            }
+            if (accountEnvId && accountEnvId !== "unknown") {
+              rememberLocalRecentExclusions(platform, accountEnvId, merged);
+              void postBackendRecentExclusions({
+                account_env_id: accountEnvId,
+                platform,
+                conversation_fingerprint_hash:
+                  (snap &&
+                    typeof snap === "object" &&
+                    typeof (snap as { conversation_fingerprint_hash?: unknown })
+                      .conversation_fingerprint_hash === "string" &&
+                    String(
+                      (snap as { conversation_fingerprint_hash: string }).conversation_fingerprint_hash
+                    ).trim()) ||
+                  convHash,
+                message_ids: merged
+              });
+            }
+            diagLog("dlp_model_review_exclusions_after_send", {
+              platform,
+              count: merged.length,
+              no_chat_text_logged: true
+            });
+          }
+        } catch (exclErr) {
+          diagLog("dlp_model_review_exclusions_after_send_failed", {
+            platform,
+            error: String(exclErr).slice(0, 120),
+            no_chat_text_logged: true
+          });
+        }
+        return { locked: false, resent: true, deferred_to_translate: false };
+      } catch (e) {
+        diagLog("dlp_model_review_resent_failed", {
+          platform,
+          error: String(e).slice(0, 120),
+          no_chat_text_logged: true
+        });
+        return { locked: false, resent: false, deferred_to_translate: false };
+      }
+    }
+    return { locked: false, resent: false, deferred_to_translate: false };
+  };
+
+  const drainRecentDlp = async (): Promise<{
+    drained: number;
+    queued_total: number;
+    ai_locked?: boolean;
+    ai_resent?: boolean;
+  }> => {
     // 每次 drain 前刷新豁免到页面，保证页内 send-guard 检测也能跳过已豁免气泡（只认线上）。
     if (recentDlpDesired) {
       try {
@@ -8205,6 +8630,8 @@ function registerIpc(): void {
     const events = Array.isArray(res) ? (res as Record<string, unknown>[]) : [];
     let queuedTotal = 0;
     let lockTriggered = false;
+    let aiLocked = false;
+    let aiResent = false;
     const hasLockEvent = events.some((ev) => isDlpLockActionType(String(ev.action_type ?? "")));
     // 上锁前先快照 digit 气泡 id，并随 lock POST 写入会话锁表 pending 字段。
     if (hasLockEvent) {
@@ -8222,6 +8649,15 @@ function registerIpc(): void {
           const actionType = String(ev.action_type ?? "");
           const hasRules = Array.isArray(ev.policy_rule_ids) && ev.policy_rule_ids.length > 0;
           let evOut: Record<string, unknown> = ev;
+          if (isAiReviewActionType(actionType)) {
+            const aiRes = await handleAiModelReviewEvent(ev, "whatsapp");
+            if (aiRes.locked) aiLocked = true;
+            if (aiRes.resent) aiResent = true;
+            const auditEvent = stripTriggerTextForLocalStore(ev);
+            const auditStatus = await auditSafetyRawEvent(auditEvent, "recent_message_dlp");
+            queued.push({ ...auditEvent, backend_synced: true, audit_sync_status: auditStatus });
+            continue;
+          }
           if (isDlpLockActionType(actionType)) {
             lockTriggered = true;
             const pending = loadPendingLockExclusions("whatsapp");
@@ -8269,7 +8705,7 @@ function registerIpc(): void {
       void publishDlpSessionLockState({ forceBroadcast: true });
     }
     try { queuedTotal = fs.readFileSync(recentDlpQueuePath(), "utf8").split("\n").filter(Boolean).length; } catch { queuedTotal = 0; }
-    return { drained: events.length, queued_total: queuedTotal };
+    return { drained: events.length, queued_total: queuedTotal, ai_locked: aiLocked, ai_resent: aiResent };
   };
   ipcMain.handle("hx:wa:recentdlp-enable", async (_e, p: unknown) => {
     const pp = p as Record<string, unknown>;
@@ -8288,7 +8724,8 @@ function registerIpc(): void {
         threshold: cfg?.threshold,
         windowSize: cfg?.windowSize,
         recentPolicies: cfg?.recentPolicies,
-        excludedMessageIds
+        excludedMessageIds,
+        modelReviewEnabled: modelReviewEnabledCache
       })
     );
     if (!recentDlpTimer) recentDlpTimer = setInterval(() => { void drainRecentDlp(); }, 4000);
@@ -8774,26 +9211,56 @@ function registerIpc(): void {
       try {
         const recentCheck = await runWaRecentDlpCheckAtSendWithExclusions(execWA, text);
         if (recentCheck && recentCheck.hit === true && recentCheck.blocked === true) {
-          if (recentCheck.locked === true) {
-            await postBackendDlpLockFromRecentSendCheck(recentCheck, "whatsapp", () =>
-              execWA(buildRecentDlpSnapshotExclusionsInjection())
-            );
+          const isAiPending =
+            recentCheck.ai_review_pending === true ||
+            String(recentCheck.reason_code || "") === "ai_review_pending";
+          if (isAiPending) {
+            // 立刻关译发窗+清草稿，再等 AI；通过则自动发，失败则封禁
+            await prepareUiForAiReview("whatsapp");
+            const drainRes = await drainRecentDlp();
+            if (drainRes.ai_locked) {
+              diagLog("translation_outbound_ai_high", {
+                reason_code: "ai_review_high",
+                no_chat_text_logged: true
+              });
+              return {
+                ok: false,
+                error: "recent10_send_blocked",
+                reason: "recent10_send_blocked",
+                locked: true
+              };
+            }
+            if (drainRes.ai_resent) {
+              return { ok: true, via: "ai_autosend" };
+            }
+            return {
+              ok: false,
+              error: "ai_review_incomplete",
+              reason: "ai_review_incomplete",
+              locked: false
+            };
+          } else {
+            if (recentCheck.locked === true) {
+              await postBackendDlpLockFromRecentSendCheck(recentCheck, "whatsapp", () =>
+                execWA(buildRecentDlpSnapshotExclusionsInjection())
+              );
+            }
+            void drainRecentDlp();
+            diagLog("translation_outbound_recent10_blocked", {
+              locked: !!recentCheck.locked,
+              reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
+              pending_exclusion_count: Array.isArray(recentCheck.pending_exclusion_message_ids)
+                ? recentCheck.pending_exclusion_message_ids.length
+                : 0,
+              no_chat_text_logged: true
+            });
+            return {
+              ok: false,
+              error: "recent10_send_blocked",
+              reason: "recent10_send_blocked",
+              locked: !!recentCheck.locked
+            };
           }
-          void drainRecentDlp();
-          diagLog("translation_outbound_recent10_blocked", {
-            locked: !!recentCheck.locked,
-            reason_code: String(recentCheck.reason_code || "recent10_send_blocked"),
-            pending_exclusion_count: Array.isArray(recentCheck.pending_exclusion_message_ids)
-              ? recentCheck.pending_exclusion_message_ids.length
-              : 0,
-            no_chat_text_logged: true
-          });
-          return {
-            ok: false,
-            error: "recent10_send_blocked",
-            reason: "recent10_send_blocked",
-            locked: !!recentCheck.locked
-          };
         }
       } catch {
         /* recent dlp 未就绪时不拦译发 */
