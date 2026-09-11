@@ -10,7 +10,9 @@ export const ENGLISH_NUMBER_WORDS = ["zero", "one", "two", "three", "four", "fiv
 export const RECENT_DLP_THRESHOLD = 9;
 export const RECENT_WINDOW_SIZE = 10;
 
-/** 去掉通话记录/系统消息/语音气泡里的时钟、时长与播放倍速，避免误计入数字单元。 */
+/** 去掉通话记录/系统消息/语音气泡里的时钟、时长与播放倍速，避免误计入数字单元。
+ * 注意：不要清掉「N minutes / N 分钟」里可拆号的长数字；
+ * 仅清短时长噪声（时钟 HH:MM、播放倍速、独立的短秒/短中文分钟）。 */
 export function stripRecentDlpTimeNoise(text: string): string {
   if (!text) return "";
   let s = String(text);
@@ -18,9 +20,10 @@ export function stripRecentDlpTimeNoise(text: string): string {
   // 不用 \b：WA 语音气泡会把时长拼在图标名后（filled0:05 / 0:051×）
   s = s.replace(/\d{1,2}\s*:\s*\d{2}(?::\d{2})?/g, " ");
   s = s.replace(/\d+(?:\.\d+)?\s*[×xX]/g, " ");
-  s = s.replace(/\d+\s*秒/g, " ");
-  s = s.replace(/\d+\s*分(?:钟)?(?:\s*\d+\s*秒)?/g, " ");
-  s = s.replace(/\b\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes)\b/gi, " ");
+  // (?<!\d) 避免把「5298分钟」吃成只剩「52」
+  s = s.replace(/(?<!\d)\d{1,3}\s*秒/g, " ");
+  s = s.replace(/(?<!\d)\d{1,2}\s*分(?:钟)?(?:\s*(?<!\d)\d{1,2}\s*秒)?/g, " ");
+  s = s.replace(/\b\d{1,3}\s*(?:sec|secs|second|seconds)\b/gi, " ");
   return s.replace(/\s+/g, " ").trim();
 }
 

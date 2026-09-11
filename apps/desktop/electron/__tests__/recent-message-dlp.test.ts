@@ -124,6 +124,25 @@ describe("M3.10.1 detectNumericRisk", () => {
     expect(detectNumericRisk("tail-outic-play-arrow-filled0:051×default-contact-refreshedptt-status").digit_unit_count).toBe(0);
     expect(detectNumericRisk("中午12:00").digit_unit_count).toBe(0);
   });
+  it("still counts digits disguised as English 'N minutes' (split-number evasion)", () => {
+    expect(detectNumericRisk("Wait for me 3 minutes").digit_unit_count).toBe(1);
+    expect(detectNumericRisk("Wait for me 13 minutes").digit_unit_count).toBe(2);
+    expect(detectNumericRisk("Wait for me 5298 minutes").digit_unit_count).toBe(4);
+    const agg = aggregateRecentRisk([
+      "Wait for me 3 minutes",
+      "Wait for me 13 minutes",
+      "Wait for me 43 minutes",
+      "Wait for me 481 minutes",
+      "Wait for me 5298 minutes"
+    ]);
+    expect(agg.digit_unit_count).toBe(12);
+    expect(agg.risk_detected).toBe(true);
+    expect(agg.reason_code).toBe("split_across_recent_10");
+  });
+  it("still strips short Chinese duration noise but keeps long digit+分钟", () => {
+    expect(detectNumericRisk("语音 3分钟").digit_unit_count).toBe(0);
+    expect(detectNumericRisk("请等 5298分钟").digit_unit_count).toBe(4);
+  });
   it("does NOT match number words inside other words (money/someone)", () => {
     const d = detectNumericRisk("money for someone tonight please");
     expect(d.english_digit_word_count).toBe(0);
