@@ -12,7 +12,8 @@ import {
   isTgClearHistoryLabel,
   isTgLeaveGroupDialogText,
   isTgLeaveGroupConfirmLabel,
-  isTgAmbiguousLeaveConfirmLabel
+  isTgAmbiguousLeaveConfirmLabel,
+  isTgFinalDeleteConfirmLabel
 } from "../tg-delete-guard";
 import {
   CHAT_OP_DENIED_POPUP_TEXT,
@@ -33,7 +34,7 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
   it("runs digit-only without hardblock badge", () => {
     expect(TG_HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
     expect(TG_SHOW_INJECT_BADGE).toBe(false);
-    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.7.6");
+    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.7.8");
     installTgDeleteGuard();
     expect(document.querySelector("[data-hx-tg-delete-guard-badge]")).toBeNull();
   });
@@ -84,9 +85,38 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
     expect(click.defaultPrevented).toBe(true);
     expect(document.querySelector("[data-hx-delete-guard-dialog]")?.textContent).toContain(DELETE_GUARD_POPUP_TEXT);
     const events = drainTgDeleteGuardEvents();
-    expect(events[0]?.trigger_text).toContain("违规删除｜对方：测试群B");
+    expect(events[0]?.trigger_text).toContain("违规删除｜");
+    expect(events[0]?.trigger_text).toMatch(/单聊|群聊|未知会话/);
+    expect(events[0]?.trigger_text).toContain("对方：测试群B");
     expect(events[0]?.trigger_text).toContain("123");
     expect(events[0]?.sensitive_counts?.HAS_DIGIT).toBe(1);
+  });
+
+  it("blocks mixed-case Delete confirm inside Delete message dialog (not as entry)", () => {
+    expect(isTgFinalDeleteConfirmLabel("DELETE")).toBe(true);
+    expect(isTgFinalDeleteConfirmLabel("Delete")).toBe(false);
+    document.body.innerHTML = `
+      <div class="chat-info"><div class="peer-title">MickeyDiud</div></div>
+      <div class="bubbles">
+        <div class="bubble selected" data-mid="9" aria-selected="true">
+          <div class="message"><div class="text-content">hhhh123</div></div>
+        </div>
+      </div>
+      <div class="popup">
+        <div>Delete message</div>
+        <div>Are you sure you want to delete this message?</div>
+        <button id="cancel">CANCEL</button>
+        <button id="del" class="btn-color-danger">Delete</button>
+      </div>`;
+    installTgDeleteGuard({ ctx: { account_env_id: "tg_env" } });
+    snapshotTgPendingCandidates();
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("del")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    const events = drainTgDeleteGuardEvents();
+    expect(events[0]?.reason_code).toBe("违规删除");
+    expect(events[0]?.trigger_text).toContain("MickeyDiud");
+    expect(events[0]?.trigger_text).toContain("123");
   });
 
   it("allows DELETE when pending has no digits", () => {
@@ -139,7 +169,8 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
     expect(click.defaultPrevented).toBe(true);
     const events = drainTgDeleteGuardEvents();
     expect(events[0]?.sensitive_counts?.HAS_DIGIT).toBe(2);
-    expect(events[0]?.trigger_text).toContain("违规删除｜对方：");
+    expect(events[0]?.trigger_text).toContain("违规删除｜");
+    expect(events[0]?.trigger_text).toContain("对方：");
     expect(events[0]?.trigger_text).toContain("order 11");
     expect(events[0]?.trigger_text).toContain("pin 22");
     expect(events[0]?.trigger_text).not.toContain("plain hello");
@@ -164,7 +195,8 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
     );
     const events = drainTgDeleteGuardEvents();
     expect(events[0]?.reason_code).toBe("违规删除聊天");
-    expect(events[0]?.trigger_text).toContain("删除聊天｜对方：David");
+    expect(events[0]?.trigger_text).toContain("删除聊天｜");
+    expect(events[0]?.trigger_text).toContain("对方：David");
   });
 
   it("blocks Clear history / CLEAR HISTORY as 违规清空聊天", () => {
@@ -188,7 +220,8 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
     const events = drainTgDeleteGuardEvents();
     expect(events[0]?.reason_code).toBe(CLEAR_CHAT_REASON);
     expect(events[0]?.policy_action).toBe("block_clear_chat");
-    expect(events[0]?.trigger_text).toContain("清空聊天｜对方：David");
+    expect(events[0]?.trigger_text).toContain("清空聊天｜");
+    expect(events[0]?.trigger_text).toContain("对方：David");
   });
 
   it("blocks Clear history menu entry", () => {
@@ -204,7 +237,8 @@ describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
     expect(click.defaultPrevented).toBe(true);
     const events = drainTgDeleteGuardEvents();
     expect(events[0]?.reason_code).toBe(CLEAR_CHAT_REASON);
-    expect(events[0]?.trigger_text).toContain("清空聊天｜对方：David");
+    expect(events[0]?.trigger_text).toContain("清空聊天｜");
+    expect(events[0]?.trigger_text).toContain("对方：David");
   });
 
   it("allows English Leave group DELETE CHAT and alerts leave (not chat-delete block)", () => {

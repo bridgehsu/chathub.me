@@ -23,7 +23,7 @@ import {
 } from "./wa-delete-guard.js";
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.7.6";
+export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.7.8";
 /** 诊断红标：正式 digit-only 关闭 */
 export const TG_SHOW_INJECT_BADGE = false;
 /** 诊断硬拦：正式仅拦含数字 */
@@ -344,18 +344,22 @@ function isCancelControl(target: EventTarget | null): boolean {
 export function isTgFinalDeleteConfirmLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text || isCancelLabel(text)) return false;
+  // TG 确认框常用全大写 DELETE；菜单入口是 "Delete"，不能当最终确认
   if (/^DELETE$/.test(text)) return true;
   if (/^删除$/.test(text)) return true;
   if (/delete\s+for\s+(me|everyone)/i.test(text)) return true;
-  if (/从我这端删除|从我这一端删除|给所有人删除|为我删除|为所有人删除/.test(text)) return true;
+  if (/从我这[里儿端边]删除|从我这一端删除|给所有人删除|对所有人删除|为我删除|为所有人删除/.test(text)) {
+    return true;
+  }
   return false;
 }
 
 function isTgDeleteEntryLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text || isCancelLabel(text)) return false;
-  if (isTgDeleteChatLabel(text)) return false;
+  if (isTgDeleteChatLabel(text) || isTgClearHistoryLabel(text)) return false;
   if (isTgFinalDeleteConfirmLabel(text)) return false;
+  if (isTgLeaveGroupConfirmLabel(text) || isTgAmbiguousLeaveConfirmLabel(text)) return false;
   // 菜单/入口：Delete / Delete message / 删除…
   if (/^delete(\s+message)?$/i.test(text)) return true;
   if (/删除消息|撤回/.test(text)) return true;
@@ -501,12 +505,52 @@ export function isTgDeleteControl(target: EventTarget | null): boolean {
 }
 
 function isTgDeleteConfirmDialog(el: HTMLElement): boolean {
-  const text = (el.innerText || "").slice(0, 280);
+  const text = String((el.innerText || el.textContent || "") as string).slice(0, 280);
   if (!text) return false;
   if (/delete\s+message/i.test(text)) return true;
   if (/do you want to delete/i.test(text)) return true;
-  if (/是否删除|删除消息|删除这条消息/.test(text)) return true;
-  if (/\bDELETE\b/.test(text) && /CANCEL/i.test(text)) return true;
+  if (/are you sure you want to delete/i.test(text)) return true;
+  if (/是否删除|要删除消息|删除消息|删除这条消息/.test(text)) return true;
+  if (/\bDELETE\b/i.test(text) && /CANCEL/i.test(text)) return true;
+  return false;
+}
+
+/** 确认框内短文案 DELETE，避免父级吞文案 */
+function findTgFinalDeleteControl(target: EventTarget | null): Element | null {
+  if (!target || !(target instanceof Element)) return null;
+  if (isCancelControl(target)) return null;
+  const inDlg = isTgTargetInDeleteConfirmDialog(target);
+  let node: Element | null = target;
+  for (let i = 0; i < 10 && node; i++) {
+    if (node instanceof HTMLElement && isTgDeleteConfirmDialog(node)) break;
+    if (node.hasAttribute("data-hx-delete-guard-dialog")) break;
+    const tag = (node as HTMLElement).tagName || "";
+    const role = (node.getAttribute("role") || "").toLowerCase();
+    const looksBtn =
+      tag === "BUTTON" ||
+      role === "button" ||
+      /\bbtn\b|Button|btn-color-danger|btn-primary/i.test(node.className || "");
+    if (looksBtn) {
+      const label = controlLabel(node);
+      const own = (((node as HTMLElement).innerText || node.textContent || "") as string)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 48);
+      if (isTgFinalDeleteConfirmLabel(label) || isTgFinalDeleteConfirmLabel(own)) return node;
+      // 确认框内的 Delete / delete（非菜单入口）
+      if (inDlg && (/^delete$/i.test(label) || /^delete$/i.test(own) || /^删除$/.test(own))) return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function isTgTargetInDeleteConfirmDialog(target: Element | null): boolean {
+  let el: Element | null = target;
+  for (let i = 0; i < 14 && el; i++) {
+    if (el instanceof HTMLElement && isTgDeleteConfirmDialog(el)) return true;
+    el = el.parentElement;
+  }
   return false;
 }
 
@@ -647,17 +691,79 @@ function showTgBlockDialog(message?: string): void {
   }
 }
 
+/** 当前会话：群聊 / 单聊（peerId 负数为群/频道） */
+export function detectTgChatKind(): "group" | "direct" | "unknown" {
+  try {
+    const w = window as unknown as {
+      appImManager?: { chat?: { peerId?: unknown }; peerId?: unknown };
+      rootScope?: { peerId?: unknown };
+    };
+    let peerId = "";
+    try {
+      const fromMgr =
+        w.appImManager?.chat?.peerId ?? w.appImManager?.peerId ?? w.rootScope?.peerId ?? null;
+      if (fromMgr != null && String(fromMgr).trim()) peerId = String(fromMgr).trim();
+    } catch {
+      /* */
+    }
+    if (!peerId) {
+      const chat =
+        document.querySelector(".chat.tabs-tab.active") ||
+        document.querySelector(".chat.active") ||
+        document.querySelector("#column-center .chat") ||
+        document.querySelector(".chat");
+      peerId = String(
+        (chat && (chat.getAttribute("data-peer-id") || chat.getAttribute("data-chat-id"))) || ""
+      ).trim();
+    }
+    if (peerId) {
+      if (peerId.charAt(0) === "-" || Number(peerId) < 0) return "group";
+      if (/^\d+$/.test(peerId)) return "direct";
+    }
+  } catch {
+    /* */
+  }
+  try {
+    const chat =
+      document.querySelector(".chat.tabs-tab.active") ||
+      document.querySelector(".chat.active") ||
+      document.querySelector("#column-center .chat");
+    if (chat) {
+      const cls = String((chat as HTMLElement).className || "");
+      if (/\bis-group\b|\bchat-group\b|\bchannel\b/i.test(cls)) return "group";
+      if (/\bis-private\b|\bchat-private\b/i.test(cls)) return "direct";
+    }
+    const sub = document.querySelector(
+      ".chat-info .person-description, .chat-info .info, .sidebar-header .info, .top .info"
+    ) as HTMLElement | null;
+    const t = String((sub?.innerText || sub?.textContent || "") as string);
+    if (/\d+\s*(members?|subscribers?|位成员|位订阅者)/i.test(t)) return "group";
+    if (/online|last seen|在线|最近上线/i.test(t)) return "direct";
+  } catch {
+    /* */
+  }
+  return "unknown";
+}
+
+export function tgChatKindLabel(kind: "group" | "direct" | "unknown"): string {
+  if (kind === "group") return "群聊";
+  if (kind === "direct") return "单聊";
+  return "未知会话";
+}
+
 function formatTgChatOpTrigger(kind: "delete_chat" | "clear_chat", chatName: string): string {
   const name = String(chatName || "").trim() || "[unknown-chat]";
   const op = kind === "clear_chat" ? "清空聊天" : "删除聊天";
-  return (op + "｜对方：" + name).slice(0, 4096);
+  const type = tgChatKindLabel(detectTgChatKind());
+  return (op + "｜" + type + "｜对方：" + name).slice(0, 4096);
 }
 
-/** 违规删除消息：对方会话名 + 含数字正文 */
+/** 违规删除消息：会话类型 + 对方 + 含数字正文 */
 function formatTgDeleteBlockedTrigger(chatName: string, text: string): string {
   const name = String(chatName || "").trim() || "[unknown-chat]";
   const body = String(text || "").trim();
-  const head = "违规删除｜对方：" + name;
+  const type = tgChatKindLabel(detectTgChatKind());
+  const head = "违规删除｜" + type + "｜对方：" + name;
   if (!body) return head.slice(0, 4096);
   return (head + "\n" + body).slice(0, 4096);
 }
@@ -831,7 +937,7 @@ function enqueueTgLeaveGroupAlert(chatName: string): void {
   const store = ensureTgStore();
   const ctx = store.ctx || {};
   const name = String(chatName || "").trim() || "[unknown-chat]";
-  const snippet = ("进行退群操作｜对方：" + name).slice(0, 4096);
+  const snippet = ("进行退群操作｜群聊｜对方：" + name).slice(0, 4096);
   const risk = "tgleave_" + hashStr(snippet);
   const now = Date.now();
   // 同一次点击会冒泡 pointerdown/mousedown/click 多次；按会话 + 全局手势双去重
@@ -919,6 +1025,12 @@ function handleTgFinalDeleteAttempt(ev: Event): boolean {
   const store = ensureTgStore();
   if (!store.enabled) return false;
   if (isTgDeleteUnrestricted(store)) return false;
+  // 确认瞬间再采一次（刚登录时入口快照可能为空）
+  try {
+    snapshotTgPendingCandidates();
+  } catch {
+    /* */
+  }
   const resolved = resolveTgDigitPendingForAlert();
   if (TG_HARD_BLOCK_ALL_FINAL_DELETE) {
     stopEvent(ev);
@@ -1123,15 +1235,22 @@ function onTgDocumentCapture(ev: Event): void {
       return;
     }
 
+    // 最终确认必须先于入口：否则确认钮 DELETE 可能被入口逻辑放行
+    const finalCtrl = findTgFinalDeleteControl(target);
+    const inDeleteDlg = isTgTargetInDeleteConfirmDialog(host) || isTgTargetInDeleteConfirmDialog(target);
+    if (
+      finalCtrl ||
+      isTgFinalDeleteConfirmLabel(label) ||
+      (inDeleteDlg && (/^delete$/i.test(label) || /^删除$/.test(label)))
+    ) {
+      handleTgFinalDeleteAttempt(ev);
+      return;
+    }
+
     // 入口：垃圾桶 / 菜单删除 → 快照，放行确认框
     if (isTgTrashToolbarControl(target) || isTgDeleteEntryLabel(label)) {
       snapshotTgPendingCandidates();
       return;
-    }
-
-    // 最终确认（无 Dialog 钩子时的文档兜底）
-    if (isTgFinalDeleteConfirmLabel(label)) {
-      handleTgFinalDeleteAttempt(ev);
     }
   } catch {
     /* */
@@ -1323,6 +1442,8 @@ function buildTgDeleteGuardDefs(): string {
     "var isTgTrashToolbarControl=" + fnForPageInject(isTgTrashToolbarControl) + ";",
     "var isTgDeleteControl=" + fnForPageInject(isTgDeleteControl) + ";",
     "var isTgDeleteConfirmDialog=" + fnForPageInject(isTgDeleteConfirmDialog) + ";",
+    "var findTgFinalDeleteControl=" + fnForPageInject(findTgFinalDeleteControl) + ";",
+    "var isTgTargetInDeleteConfirmDialog=" + fnForPageInject(isTgTargetInDeleteConfirmDialog) + ";",
     "var stopEvent=" + fnForPageInject(stopEvent) + ";",
     "var dismissTgNativeDeletePopup=" + fnForPageInject(dismissTgNativeDeletePopup) + ";",
     "var updateTgBadgeBlocked=" + fnForPageInject(updateTgBadgeBlocked) + ";",
@@ -1334,6 +1455,8 @@ function buildTgDeleteGuardDefs(): string {
     "var resolveTgActivePeerName=" + fnForPageInject(resolveTgActivePeerName) + ";",
     "var resolveTgChatTargetName=" + fnForPageInject(resolveTgChatTargetName) + ";",
     "var formatTgChatOpTrigger=" + fnForPageInject(formatTgChatOpTrigger) + ";",
+    "var detectTgChatKind=" + fnForPageInject(detectTgChatKind) + ";",
+    "var tgChatKindLabel=" + fnForPageInject(tgChatKindLabel) + ";",
     "var formatTgDeleteBlockedTrigger=" + fnForPageInject(formatTgDeleteBlockedTrigger) + ";",
     "var enqueueTgChatOpBlocked=" + fnForPageInject(enqueueTgChatOpBlocked) + ";",
     "var handleTgChatOpAttempt=" + fnForPageInject(handleTgChatOpAttempt) + ";",

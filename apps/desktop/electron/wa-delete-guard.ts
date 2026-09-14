@@ -13,7 +13,7 @@
 
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.7.3";
+export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.7.5";
 export const DELETE_GUARD_RULE_ID = "seed_l3_delete_has_digit";
 export const DELETE_GUARD_REASON = "违规删除";
 export const DELETE_GUARD_POPUP_TEXT = "涉嫌敏感内容，不允许删除";
@@ -135,7 +135,8 @@ export function isFinalDeleteConfirmLabel(raw: string): boolean {
   const lower = text.toLowerCase();
   // 注意：裸 "Delete" 是菜单/垃圾桶入口，不是最终确认
   if (/\bdelete\s+for\s+(me|everyone|all)\b/.test(lower)) return true;
-  if (/从我这端删除|从我这一端删除|从我这边删除/.test(text)) return true;
+  // WA 中文确认钮常见「从我这里删除」（不是「从我这端删除」）
+  if (/从我这[里儿端边]删除|从我这一端删除/.test(text)) return true;
   if (/为(我|大家|所有人)删除/.test(text)) return true;
   if (/给所有人删除|对所有人删除|对我删除|为我删除|为所有人删除/.test(text)) return true;
   if (/从所有人的聊天中删除/.test(text)) return true;
@@ -148,11 +149,13 @@ export function isDeleteEntryLabel(raw: string): boolean {
   if (!text) return false;
   if (isWaClearChatLabel(text) || isWaDeleteChatLabel(text) || isWaLeaveGroupLabel(text)) return false;
   if (isFinalDeleteConfirmLabel(text)) return false;
+  // 确认框文案绝不当入口（防止漏匹配时被 /删除/ 放行）
+  if (/从我这|对所有人删除|给所有人删除|为所有人删除|delete\s+for\s+/i.test(text)) return false;
   const lower = text.toLowerCase();
   if (/^delete(\s+message)?$/i.test(text)) return true;
   if (/\bdelete\s+message\b/.test(lower)) return true;
   if (/^删除$/.test(text) || /删除消息/.test(text) || /撤回/.test(text)) return true;
-  if (/删除/.test(text) && !/是否删除/.test(text)) return true;
+  if (/删除/.test(text) && !/是否删除|要删除消息/.test(text)) return true;
   return false;
 }
 
@@ -452,6 +455,77 @@ function getCurrentChatName(): string {
   }
 }
 
+/** 当前会话：群聊 / 单聊（尽量用 Store，失败再 DOM 兜底） */
+export function detectWaChatKind(): "group" | "direct" | "unknown" {
+  try {
+    const w = window as unknown as {
+      require?: (name: string) => { Chat?: { getActive?: () => unknown; getModelsArray?: () => unknown[] } };
+      Store?: { Chat?: { getActive?: () => unknown; getModelsArray?: () => unknown[] } };
+    };
+    let chat: Record<string, unknown> | null = null;
+    try {
+      const collections = typeof w.require === "function" ? w.require("WAWebCollections") : null;
+      const Chat = (collections && collections.Chat) || w.Store?.Chat;
+      if (Chat && typeof Chat.getActive === "function") {
+        chat = (Chat.getActive() as Record<string, unknown>) || null;
+      }
+      if (!chat && Chat && typeof Chat.getModelsArray === "function") {
+        const models = Chat.getModelsArray() || [];
+        for (let i = models.length - 1; i >= 0; i--) {
+          const m = models[i] as Record<string, unknown> | null;
+          if (m && (m.active === true || m.__x_active === true)) {
+            chat = m;
+            break;
+          }
+        }
+      }
+    } catch {
+      /* */
+    }
+    if (chat) {
+      if (chat.isGroup === true || chat.__x_isGroup === true) return "group";
+      const attrs = (chat.attributes || chat.__x_attributes) as Record<string, unknown> | undefined;
+      if (attrs && attrs.isGroup === true) return "group";
+      const rawId = chat.id;
+      let id = "";
+      if (typeof rawId === "string") id = rawId;
+      else if (rawId && typeof rawId === "object") {
+        const o = rawId as Record<string, unknown>;
+        if (typeof o._serialized === "string") id = o._serialized;
+        else if (typeof o.user === "string" && typeof o.server === "string") id = o.user + "@" + o.server;
+      }
+      if (/@g\.us$/i.test(id) || /@newsletter$/i.test(id)) return "group";
+      if (/@c\.us$/i.test(id) || /@s\.whatsapp\.net$/i.test(id) || /@lid$/i.test(id)) return "direct";
+      if (chat.isGroup === false || chat.__x_isGroup === false) return "direct";
+    }
+  } catch {
+    /* */
+  }
+  try {
+    const msgId =
+      (
+        document.querySelector('#main [data-id*="@g.us"]') ||
+        document.querySelector('#main [data-id*="@newsletter"]')
+      )?.getAttribute("data-id") || "";
+    if (/@g\.us|@newsletter/i.test(msgId)) return "group";
+    const header = document.querySelector("#main header") as HTMLElement | null;
+    const sub = String((header?.innerText || header?.textContent || "") as string);
+    if (/\d+\s*(位成员|位参与者|participants?|members?)/i.test(sub)) return "group";
+    if (/点击查看群组信息|点击以查看群组信息|Group info|Click for group info/i.test(sub)) return "group";
+    if (/在线|last seen|点击查看联系人信息|Click for contact info/i.test(sub)) return "direct";
+    if (document.querySelector('#main [data-id*="@c.us"], #main [data-id*="@s.whatsapp.net"]')) return "direct";
+  } catch {
+    /* */
+  }
+  return "unknown";
+}
+
+export function waChatKindLabel(kind: "group" | "direct" | "unknown"): string {
+  if (kind === "group") return "群聊";
+  if (kind === "direct") return "单聊";
+  return "未知会话";
+}
+
 /** 侧栏当前选中会话名（菜单点在 portal 上时兜底） */
 function readSelectedWaChatListName(): string {
   try {
@@ -471,14 +545,16 @@ function readSelectedWaChatListName(): string {
 function formatWaChatOpTrigger(kind: "delete_chat" | "clear_chat", chatName: string): string {
   const name = String(chatName || "").trim() || "[unknown-chat]";
   const op = kind === "clear_chat" ? "清空聊天" : "删除聊天";
-  return (op + "｜对方：" + name).slice(0, 4096);
+  const type = waChatKindLabel(detectWaChatKind());
+  return (op + "｜" + type + "｜对方：" + name).slice(0, 4096);
 }
 
-/** 违规删除消息：对方会话名 + 含数字正文 */
+/** 违规删除消息：会话类型 + 对方 + 含数字正文 */
 function formatWaDeleteBlockedTrigger(chatName: string, text: string): string {
   const name = String(chatName || "").trim() || "[unknown-chat]";
   const body = String(text || "").trim();
-  const head = "违规删除｜对方：" + name;
+  const type = waChatKindLabel(detectWaChatKind());
+  const head = "违规删除｜" + type + "｜对方：" + name;
   if (!body) return head.slice(0, 4096);
   return (head + "\n" + body).slice(0, 4096);
 }
@@ -747,10 +823,14 @@ function isCancelControl(target: EventTarget | null): boolean {
 }
 
 function isDeleteConfirmDialog(el: HTMLElement): boolean {
-  const text = (el.innerText || "").slice(0, 280);
+  const text = String((el.innerText || el.textContent || "") as string).slice(0, 280);
   if (!text) return false;
-  if (/是否删除消息|delete\s+message\??/i.test(text)) return true;
-  if (/从我这端删除|从我这一端删除|给所有人删除|delete\s+for\s+me|delete\s+for\s+everyone/i.test(text)) {
+  if (/是否删除消息|要删除消息吗|delete\s+message\??/i.test(text)) return true;
+  if (
+    /从我这[里儿端边]删除|从我这一端删除|给所有人删除|对所有人删除|delete\s+for\s+me|delete\s+for\s+everyone/i.test(
+      text
+    )
+  ) {
     return true;
   }
   return false;
@@ -999,7 +1079,7 @@ function enqueueWaLeaveGroupAlert(chatName: string): void {
   const store = ensureStore();
   const ctx = store.ctx || {};
   const name = String(chatName || "").trim() || "[unknown-chat]";
-  const snippet = ("进行退群操作｜对方：" + name).slice(0, 4096);
+  const snippet = ("进行退群操作｜群聊｜对方：" + name).slice(0, 4096);
   const risk = "waleave_" + hashStr(snippet);
   const now = Date.now();
   const last = store.lastAlertAtByKey[risk] || 0;
@@ -1091,6 +1171,12 @@ function handleFinalDeleteAttempt(ev: Event): boolean {
   const store = ensureStore();
   if (!store.enabled) return false;
   if (isDeleteUnrestricted(store)) return false;
+  // 确认瞬间再采一次（刚登录时入口快照可能尚未落到 bodyById）
+  try {
+    snapshotPendingCandidates();
+  } catch {
+    /* */
+  }
   const resolved = resolveDigitPendingForAlert();
   if (HARD_BLOCK_ALL_FINAL_DELETE) {
     stopEvent(ev);
@@ -1114,7 +1200,7 @@ function handleFinalDeleteAttempt(ev: Event): boolean {
 function labelLooksLikeFinalDelete(label: string): boolean {
   if (isCancelLabel(label)) return false;
   if (isFinalDeleteConfirmLabel(label)) return true;
-  if (/从我这端删除|从我这一端删除|从我这边删除/.test(label)) return true;
+  if (/从我这[里儿端边]删除|从我这一端删除/.test(label)) return true;
   if (/给所有人删除|为所有人删除|为我删除|对所有人删除/.test(label)) return true;
   if (/delete\s+for\s+(me|everyone)/i.test(label)) return true;
   return false;
@@ -1222,7 +1308,9 @@ function scanForDeleteConfirmDialog(): void {
         return (
           t.length > 0 &&
           t.length < 200 &&
-          /是否删除消息|Delete message|从我这端删除|从我这一端删除|Delete for me/i.test(t)
+          /是否删除消息|要删除消息吗|Delete message|从我这[里儿端边]删除|从我这一端删除|对所有人删除|Delete for me/i.test(
+            t
+          )
         );
       }) as HTMLElement[];
       for (const el of loose) installGuardOnDialog(el);
@@ -1485,6 +1573,8 @@ function buildWaDeleteGuardDefs(): string {
     "var detectMessageDirection=" + fnForPageInject(detectMessageDirection) + ";",
     "var extractMessageTime=" + fnForPageInject(extractMessageTime) + ";",
     "var getCurrentChatName=" + fnForPageInject(getCurrentChatName) + ";",
+    "var detectWaChatKind=" + fnForPageInject(detectWaChatKind) + ";",
+    "var waChatKindLabel=" + fnForPageInject(waChatKindLabel) + ";",
     "var readSelectedWaChatListName=" + fnForPageInject(readSelectedWaChatListName) + ";",
     "var formatWaChatOpTrigger=" + fnForPageInject(formatWaChatOpTrigger) + ";",
     "var formatWaDeleteBlockedTrigger=" + fnForPageInject(formatWaDeleteBlockedTrigger) + ";",
