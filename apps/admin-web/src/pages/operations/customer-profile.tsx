@@ -1,8 +1,12 @@
+/*
+ * 客户画像列表。表格样式对齐设备管理：antd Table + MonitorThemeProvider（功能不变）。
+ */
 import { useMemo, useState, type ReactNode } from "react";
-import { Alert, Badge, Button, Input, Modal, Select, Table } from "@hx/ui";
-import type { TableColumn } from "@hx/ui";
+import { Alert, Badge, Button, Input, Modal, Select } from "@hx/ui";
 import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
+import { MonitorTablePanel } from "../../components/MonitorTablePanel";
+import { Pagination } from "../../components/Pagination";
 import { getCustomerProfile, listCustomerProfiles } from "../../api/customerProfileApi";
 import type { CustomerProfileRow } from "../../api/customerProfileApi";
 import { useAuth } from "../../auth/AuthContext";
@@ -10,8 +14,13 @@ import { canViewCustomerProfileDetail } from "../../auth/rbac";
 import { ApiError } from "../../api/errors";
 import type { CustomerProfileRecord } from "@hx/shared-types";
 import { t, useLocale } from "../../i18n";
+import {
+  MonitorThemeProvider,
+  Table,
+  type TableColumn,
+} from "../monitor/components/AntdUi";
 
-const PAGE_SIZE = 20;
+const DEFAULT_PAGE_SIZE = 20;
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -109,6 +118,7 @@ export function CustomerProfilePage() {
   const [envId, setEnvId] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -122,7 +132,7 @@ export function CustomerProfilePage() {
     env_id: envId.trim() || undefined,
     q: q.trim() || undefined,
     page,
-    page_size: PAGE_SIZE,
+    page_size: pageSize,
   };
 
   const { data, loading, error, reload } = useAsync(
@@ -130,8 +140,6 @@ export function CustomerProfilePage() {
     [JSON.stringify(query)]
   );
   const total = data?.pagination.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const hasNext = page * PAGE_SIZE < total;
 
   const openDetail = async (row: CustomerProfileRow) => {
     if (!canViewDetail) return;
@@ -220,12 +228,16 @@ export function CustomerProfilePage() {
     ];
     if (canViewDetail) {
       base.push({
-        key: "actions",
+        key: "ops",
         header: t("操作"),
+        fixed: "right",
+        width: 140,
         render: (r) => (
-          <Button variant="ghost" onClick={() => void openDetail(r)}>
-            {t("查看详情")}
-          </Button>
+          <span className="hx-row" style={{ justifyContent: "center", gap: 12 }}>
+            <button type="button" className="hx-monitor-op" onClick={() => void openDetail(r)}>
+              {t("查看详情")}
+            </button>
+          </span>
         ),
       });
     }
@@ -234,6 +246,7 @@ export function CustomerProfilePage() {
   }, [canViewDetail, locale]);
 
   return (
+    <MonitorThemeProvider>
     <div className="hx-stack">
       <h1 className="hx-page-title">{t("客户画像")}</h1>
       <p className="hx-page-sub">
@@ -284,33 +297,30 @@ export function CustomerProfilePage() {
         </Button>
       </div>
 
-      <AsyncView
-        loading={loading}
-        error={error}
-        data={data?.rows ?? null}
-        onRetry={reload}
-        emptyTitle={t("暂无客户画像")}
-      >
-        {(rows) => <Table columns={cols} rows={rows} rowKey={(r) => r.id} />}
-      </AsyncView>
-
-      <div className="hx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-        <span className="hx-page-sub">
-          {t("共 {total} 条 · 第 {page}/{totalPages} 页", { total, page, totalPages })}
-        </span>
-        <div className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-          <Button
-            variant="ghost"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-          >
-            {t("上一页")}
-          </Button>
-          <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-            {t("下一页")}
-          </Button>
-        </div>
-      </div>
+      <MonitorTablePanel>
+        <AsyncView
+          loading={loading}
+          error={error}
+          data={data?.rows ?? null}
+          onRetry={reload}
+          emptyTitle={t("暂无客户画像")}
+        >
+          {(rows) => (
+            <>
+              <Table columns={cols} rows={rows} rowKey={(r) => r.id} scrollX />
+              <Pagination
+                current={page}
+                total={total}
+                pageSize={pageSize}
+                onChange={(nextPage, nextSize) => {
+                  setPage(nextPage);
+                  setPageSize(nextSize);
+                }}
+              />
+            </>
+          )}
+        </AsyncView>
+      </MonitorTablePanel>
 
       {!canViewDetail && user?.role === "Agent" && (
         <Alert tone="info">
@@ -358,5 +368,6 @@ export function CustomerProfilePage() {
         </div>
       </Modal>
     </div>
+    </MonitorThemeProvider>
   );
 }
