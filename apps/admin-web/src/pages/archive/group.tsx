@@ -1,9 +1,9 @@
 /*
  * #4 群聊创建/解散留痕。外联按 WhatsApp / Telegram 分栏；IM 独立入口。
+ * 表格样式对齐设备管理：antd Table + MonitorThemeProvider（功能不变）。
  */
 import { useEffect, useMemo, useState } from "react";
-import { Table, Select, Badge, Alert, Button, Modal, Tabs } from "@hx/ui";
-import type { TableColumn } from "@hx/ui";
+import { Select, Badge, Alert, Button, Modal, Tabs } from "@hx/ui";
 import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
 import { useArchiveFilterOptions } from "../../hooks/useArchiveFilterOptions";
@@ -23,10 +23,17 @@ import { useAuth } from "../../auth/AuthContext";
 import { can } from "../../auth/rbac";
 import { GroupMemberExportDialog } from "./group-member-export-dialog";
 import { t, useLocale } from "../../i18n";
+import { MonitorTablePanel } from "../../components/MonitorTablePanel";
+import { Pagination } from "../../components/Pagination";
+import {
+  MonitorThemeProvider,
+  Table,
+  type TableColumn,
+} from "../monitor/components/AntdUi";
 
 export type GroupArchiveMode = "whatsapp" | "im";
 
-const PAGE_SIZE = 20;
+const DEFAULT_PAGE_SIZE = 20;
 
 function fmtTime(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString() : "—";
@@ -78,6 +85,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   const [platform, setPlatform] = useState<ExternalArchivePlatform>("whatsapp");
   const [filters, setFilters] = useState<GroupArchiveFilters>({});
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportGroupId, setExportGroupId] = useState<string | null>(null);
@@ -95,7 +103,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
     const base: GroupArchiveFilters = {
       ...filters,
       page,
-      page_size: PAGE_SIZE,
+      page_size: pageSize,
     };
     if (isIm) {
       delete base.env_id;
@@ -104,7 +112,7 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       base.platform = platform;
     }
     return base;
-  }, [filters, page, isIm, platform]);
+  }, [filters, page, pageSize, isIm, platform]);
 
   const { data, loading, error, reload } = useAsync(
     () => (isIm ? listImArchivedGroups(query) : listArchivedGroups(query)),
@@ -194,37 +202,19 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         render: (r) => fmtTime(r.dissolved_at),
       },
       {
-        key: "id",
+        key: "ops",
         header: t("操作"),
+        fixed: "right",
+        width: 180,
         render: (r) => (
-          <span className="hx-row" style={{ gap: "var(--hx-space-2)" }}>
-            <button
-              type="button"
-              className="hx-page-sub"
-              style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                color: "var(--hx-accent, #3b82f6)",
-                cursor: "pointer",
-                textDecoration: "underline",
-              }}
-              onClick={() => setDetailId(r.id)}
-            >
+          <span className="hx-row" style={{ justifyContent: "center", gap: 12 }}>
+            <button type="button" className="hx-monitor-op" onClick={() => setDetailId(r.id)}>
               {t("查看详情")}
             </button>
             {canExport ? (
               <button
                 type="button"
-                className="hx-page-sub"
-                style={{
-                  background: "none",
-                  border: "none",
-                  padding: 0,
-                  color: "var(--hx-accent, #3b82f6)",
-                  cursor: "pointer",
-                  textDecoration: "underline",
-                }}
+                className="hx-monitor-op"
                 onClick={() => {
                   setExportGroupId(r.id);
                   setExportOpen(true);
@@ -272,12 +262,17 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
   );
 
   const total = data?.pagination?.filtered_total ?? 0;
-  const hasNext = page * PAGE_SIZE < total;
   const nonImGroupEmptyTitle =
     platform === "telegram" ? t("暂无 Telegram 群聊留痕") : t("暂无 WhatsApp 群聊留痕");
   const groupEmptyTitle = isIm ? t("暂无 IM 群聊留痕") : nonImGroupEmptyTitle;
 
+  const onPageChange = (nextPage: number, nextPageSize: number) => {
+    setPage(nextPage);
+    setPageSize(nextPageSize);
+  };
+
   return (
+    <MonitorThemeProvider>
     <div>
       <div className="hx-page-title">{isIm ? t("IM 群聊留痕") : t("群聊留痕")}</div>
       <Alert tone="info">
@@ -347,42 +342,28 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
       </div>
 
       <div style={{ marginTop: "var(--hx-space-3)" }}>
-        <AsyncView
-          loading={loading}
-          error={error}
-          data={data}
-          onRetry={reload}
-          isEmpty={(d) => (d.data ?? []).length === 0}
-          emptyTitle={groupEmptyTitle}
-        >
-          {(d) => (
-            <>
-              <Table columns={cols} rows={d.data ?? []} rowKey={(r) => r.id} />
-              <div
-                className="hx-row"
-                style={{
-                  gap: "var(--hx-space-2)",
-                  marginTop: "var(--hx-space-3)",
-                  alignItems: "center",
-                }}
-              >
-                <Button
-                  variant="ghost"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t("上一页")}
-                </Button>
-                <span className="hx-page-sub">
-                  {t("第 {page} 页 · 共 {total} 条", { page, total })}
-                </span>
-                <Button variant="ghost" disabled={!hasNext} onClick={() => setPage((p) => p + 1)}>
-                  {t("下一页")}
-                </Button>
-              </div>
-            </>
-          )}
-        </AsyncView>
+        <MonitorTablePanel>
+          <AsyncView
+            loading={loading}
+            error={error}
+            data={data}
+            onRetry={reload}
+            isEmpty={(d) => (d.data ?? []).length === 0}
+            emptyTitle={groupEmptyTitle}
+          >
+            {(d) => (
+              <>
+                <Table columns={cols} rows={d.data ?? []} rowKey={(r) => r.id} scrollX />
+                <Pagination
+                  current={page}
+                  total={total}
+                  pageSize={pageSize}
+                  onChange={onPageChange}
+                />
+              </>
+            )}
+          </AsyncView>
+        </MonitorTablePanel>
       </div>
 
       <Modal
@@ -499,5 +480,6 @@ export function GroupArchivePage({ mode = "whatsapp" }: { mode?: GroupArchiveMod
         }}
       />
     </div>
+    </MonitorThemeProvider>
   );
 }

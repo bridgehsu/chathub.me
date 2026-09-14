@@ -5,13 +5,18 @@
  */
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Table, Badge, Alert, Button, Modal, Input, Select, Tabs } from "@hx/ui";
-import type { TableColumn } from "@hx/ui";
+import { Badge, Alert, Button, Modal, Input, Select, Tabs } from "@hx/ui";
 import { useAuth } from "../../auth/AuthContext";
 import { dlpUiCaps } from "../../auth/rbac";
 import { useAsync } from "../../hooks/useAsync";
 import { AsyncView } from "../../components/AsyncView";
 import { Pagination } from "../../components/Pagination";
+import { MonitorTablePanel } from "../../components/MonitorTablePanel";
+import {
+  MonitorThemeProvider,
+  Table,
+  type TableColumn,
+} from "../monitor/components/AntdUi";
 import {
   listPolicies,
   listAlerts,
@@ -44,7 +49,7 @@ import type {
 } from "../../api/types";
 import { t, useLocale } from "../../i18n";
 
-const PAGE_SIZE = 20;
+const DEFAULT_PAGE_SIZE = 20;
 
 type Level = "LEVEL_1_LOCK_CHAT" | "LEVEL_2_REPLACE_AND_ALERT" | "LEVEL_3_ALERT_ONLY";
 
@@ -306,7 +311,9 @@ export function DlpPoliciesPage() {
   const [searchParams] = useSearchParams();
   const [tab, setTab] = useState("rules");
   const [lockPage, setLockPage] = useState(1);
+  const [lockPageSize, setLockPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [alertPage, setAlertPage] = useState(1);
+  const [alertPageSize, setAlertPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [lockStatus, setLockStatus] = useState<"locked" | "unlocked" | "all">("all");
   const [alertStatus, setAlertStatus] = useState<"open" | "acknowledged" | "all">("all");
   const [detailLockId, setDetailLockId] = useState<string | null>(null);
@@ -318,13 +325,13 @@ export function DlpPoliciesPage() {
   }, []);
 
   const locksQuery = useAsync(
-    () => listSessionLocks({ page: lockPage, page_size: PAGE_SIZE, status: lockStatus }),
-    [lockPage, lockStatus, tab]
+    () => listSessionLocks({ page: lockPage, page_size: lockPageSize, status: lockStatus }),
+    [lockPage, lockPageSize, lockStatus, tab]
   );
 
   const alertsQuery = useAsync(
-    () => listAlerts({ page: alertPage, page_size: PAGE_SIZE, status: alertStatus }),
-    [alertPage, alertStatus, tab]
+    () => listAlerts({ page: alertPage, page_size: alertPageSize, status: alertStatus }),
+    [alertPage, alertPageSize, alertStatus, tab]
   );
 
   const lockDetail = useAsync(async () => {
@@ -417,23 +424,31 @@ export function DlpPoliciesPage() {
     {
       key: "ops",
       header: t("操作"),
+      fixed: "right",
+      width: 220,
       render: (r) =>
         caps.canManagePolicies ? (
-          <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
-            <Button variant="ghost" onClick={() => setEditing(r)}>
+          <span className="hx-row" style={{ justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
+            <button type="button" className="hx-monitor-op" onClick={() => setEditing(r)}>
               {t("编辑")}
-            </Button>
-            <Button
-              variant="ghost"
+            </button>
+            <button
+              type="button"
+              className="hx-monitor-op"
               disabled={busyId === r.id}
               onClick={() => void runMutation(() => setPolicyEnabled(r.id, !r.enabled))}
             >
               {r.enabled ? t("停用") : t("启用")}
-            </Button>
-            <Button variant="ghost" disabled={busyId === r.id} onClick={() => void handleDelete(r)}>
+            </button>
+            <button
+              type="button"
+              className="hx-monitor-op hx-monitor-op--danger"
+              disabled={busyId === r.id}
+              onClick={() => void handleDelete(r)}
+            >
               {t("删除")}
-            </Button>
-          </div>
+            </button>
+          </span>
         ) : (
           <span className="hx-page-sub">{t("只读")}</span>
         ),
@@ -498,20 +513,30 @@ export function DlpPoliciesPage() {
     {
       key: "ops",
       header: t("操作"),
+      fixed: "right",
+      width: 160,
       render: (r) => (
-        <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
-          <Button variant="ghost" onClick={() => setDetailAlertId(r.id)}>
+        <span className="hx-row" style={{ justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
+          <button type="button" className="hx-monitor-op" onClick={() => setDetailAlertId(r.id)}>
             {t("详情")}
-          </Button>
+          </button>
           {caps.canAckAlerts && r.status === "open" ? (
-            <Button variant="ghost" onClick={() => void runMutation(() => ackAlert(r.id).then(() => {
-              alertsQuery.reload();
-              void refreshPendingCount();
-            }))}>
+            <button
+              type="button"
+              className="hx-monitor-op"
+              onClick={() =>
+                void runMutation(() =>
+                  ackAlert(r.id).then(() => {
+                    alertsQuery.reload();
+                    void refreshPendingCount();
+                  })
+                )
+              }
+            >
               {t("确认")}
-            </Button>
+            </button>
           ) : null}
-        </div>
+        </span>
       ),
     },
   ];
@@ -564,14 +589,17 @@ export function DlpPoliciesPage() {
     {
       key: "ops",
       header: t("操作"),
+      fixed: "right",
+      width: 180,
       render: (r) => (
-        <div className="hx-row" style={{ gap: "var(--hx-space-1)", flexWrap: "wrap" }}>
-          <Button variant="ghost" onClick={() => setDetailLockId(r.id)}>
+        <span className="hx-row" style={{ justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
+          <button type="button" className="hx-monitor-op" onClick={() => setDetailLockId(r.id)}>
             {t("详情")}
-          </Button>
+          </button>
           {caps.canManagePolicies && r.status === "locked" ? (
-            <Button
-              variant="ghost"
+            <button
+              type="button"
+              className="hx-monitor-op"
               onClick={() =>
                 void runMutation(() =>
                   unlockSessionLock(r.id).then(() => {
@@ -582,14 +610,15 @@ export function DlpPoliciesPage() {
               }
             >
               {t("解除锁定")}
-            </Button>
+            </button>
           ) : null}
-        </div>
+        </span>
       ),
     },
   ];
 
   return (
+    <MonitorThemeProvider>
     <div>
       <div className="hx-page-title">{t("DLP 规则与报警")}</div>
       {/* <Alert tone="info">
@@ -704,7 +733,9 @@ export function DlpPoliciesPage() {
                   {t("规则（{count} 条）", { count: bundle.policies.length })}
                 </div>
                 {bundle.policies.length ? (
-                  <Table columns={policyCols} rows={bundle.policies} rowKey={(r) => r.id} />
+                  <MonitorTablePanel>
+                    <Table columns={policyCols} rows={bundle.policies} rowKey={(r) => r.id} scrollX />
+                  </MonitorTablePanel>
                 ) : (
                   <Alert tone="info">
                     {t("暂无规则。可新建关键词/敏感类型/正则规则，或依赖桌面端内置 fallback。")}
@@ -733,27 +764,33 @@ export function DlpPoliciesPage() {
                     {t("刷新")}
                   </Button>
                 </div>
-                <AsyncView
-                  loading={locksQuery.loading}
-                  error={locksQuery.error}
-                  data={locksQuery.data}
-                  onRetry={locksQuery.reload}
-                  isEmpty={(p) => !p.data.length}
-                  emptyTitle={t("暂无锁定会话")}
-                >
-                  {(page) => (
-                    <>
-                      <Table columns={lockCols} rows={page.data} rowKey={(r) => r.id} />
-                      <Pagination
-                        current={lockPage}
-                        total={page.pagination.filtered_total}
-                        pageSize={PAGE_SIZE}
-                        showSizeChanger={false}
-                        onChange={(nextPage) => setLockPage(nextPage)}
-                      />
-                    </>
-                  )}
-                </AsyncView>
+                <div style={{ marginTop: "var(--hx-space-3)" }}>
+                  <MonitorTablePanel>
+                    <AsyncView
+                      loading={locksQuery.loading}
+                      error={locksQuery.error}
+                      data={locksQuery.data}
+                      onRetry={locksQuery.reload}
+                      isEmpty={(p) => !p.data.length}
+                      emptyTitle={t("暂无锁定会话")}
+                    >
+                      {(page) => (
+                        <>
+                          <Table columns={lockCols} rows={page.data} rowKey={(r) => r.id} scrollX />
+                          <Pagination
+                            current={lockPage}
+                            total={page.pagination.filtered_total}
+                            pageSize={lockPageSize}
+                            onChange={(nextPage, nextSize) => {
+                              setLockPage(nextPage);
+                              setLockPageSize(nextSize);
+                            }}
+                          />
+                        </>
+                      )}
+                    </AsyncView>
+                  </MonitorTablePanel>
+                </div>
               </>
             ) : null}
 
@@ -777,27 +814,33 @@ export function DlpPoliciesPage() {
                     {t("刷新")}
                   </Button>
                 </div>
-                <AsyncView
-                  loading={alertsQuery.loading}
-                  error={alertsQuery.error}
-                  data={alertsQuery.data}
-                  onRetry={alertsQuery.reload}
-                  isEmpty={(p) => !p.data.length}
-                  emptyTitle={t("暂无报警")}
-                >
-                  {(page) => (
-                    <>
-                      <Table columns={alertCols} rows={page.data} rowKey={(r) => r.id} />
-                      <Pagination
-                        current={alertPage}
-                        total={page.pagination.filtered_total}
-                        pageSize={PAGE_SIZE}
-                        showSizeChanger={false}
-                        onChange={(nextPage) => setAlertPage(nextPage)}
-                      />
-                    </>
-                  )}
-                </AsyncView>
+                <div style={{ marginTop: "var(--hx-space-3)" }}>
+                  <MonitorTablePanel>
+                    <AsyncView
+                      loading={alertsQuery.loading}
+                      error={alertsQuery.error}
+                      data={alertsQuery.data}
+                      onRetry={alertsQuery.reload}
+                      isEmpty={(p) => !p.data.length}
+                      emptyTitle={t("暂无报警")}
+                    >
+                      {(page) => (
+                        <>
+                          <Table columns={alertCols} rows={page.data} rowKey={(r) => r.id} scrollX />
+                          <Pagination
+                            current={alertPage}
+                            total={page.pagination.filtered_total}
+                            pageSize={alertPageSize}
+                            onChange={(nextPage, nextSize) => {
+                              setAlertPage(nextPage);
+                              setAlertPageSize(nextSize);
+                            }}
+                          />
+                        </>
+                      )}
+                    </AsyncView>
+                  </MonitorTablePanel>
+                </div>
               </>
             ) : null}
 
@@ -1011,6 +1054,7 @@ export function DlpPoliciesPage() {
         />
       )}
     </div>
+    </MonitorThemeProvider>
   );
 }
 
