@@ -8,9 +8,19 @@ import {
   installTgDeleteGuard,
   uninstallTgDeleteGuard,
   snapshotTgPendingCandidates,
-  isTgDeleteChatLabel
+  isTgDeleteChatLabel,
+  isTgClearHistoryLabel,
+  isTgLeaveGroupDialogText,
+  isTgLeaveGroupConfirmLabel,
+  isTgAmbiguousLeaveConfirmLabel
 } from "../tg-delete-guard";
-import { CHAT_OP_DENIED_POPUP_TEXT, DELETE_GUARD_POPUP_TEXT, joinDeleteGuardTriggerTexts } from "../wa-delete-guard";
+import {
+  CHAT_OP_DENIED_POPUP_TEXT,
+  DELETE_CHAT_REASON,
+  DELETE_GUARD_POPUP_TEXT,
+  LEAVE_GROUP_REASON,
+  joinDeleteGuardTriggerTexts
+} from "../wa-delete-guard";
 
 afterEach(() => {
   uninstallTgDeleteGuard();
@@ -18,13 +28,19 @@ afterEach(() => {
   delete (window as unknown as { __hxTgDeleteGuard?: unknown }).__hxTgDeleteGuard;
 });
 
-describe("tg-delete-guard 1.6 digit + chat ops", () => {
+describe("tg-delete-guard 1.7 digit + chat ops + leave group", () => {
   it("runs digit-only without hardblock badge", () => {
     expect(TG_HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
     expect(TG_SHOW_INJECT_BADGE).toBe(false);
-    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.6.0");
+    expect(TG_DELETE_GUARD_VERSION).toBe("tg-delete-guard-1.7.4");
     installTgDeleteGuard();
     expect(document.querySelector("[data-hx-tg-delete-guard-badge]")).toBeNull();
+  });
+
+  it("does not treat 删除对话 as delete-chat (leave confirm only)", () => {
+    expect(isTgDeleteChatLabel("删除对话")).toBe(false);
+    expect(isTgAmbiguousLeaveConfirmLabel("删除对话")).toBe(true);
+    expect(isTgLeaveGroupConfirmLabel("退出群组")).toBe(true);
   });
 
   it("does not block CANCEL", () => {
@@ -146,6 +162,114 @@ describe("tg-delete-guard 1.6 digit + chat ops", () => {
     const events = drainTgDeleteGuardEvents();
     expect(events[0]?.reason_code).toBe("违规删除聊天");
     expect(events[0]?.trigger_text).toBe("David");
+  });
+
+  it("blocks Clear history / CLEAR HISTORY as 违规删除聊天", () => {
+    expect(isTgClearHistoryLabel("Clear history")).toBe(true);
+    expect(isTgClearHistoryLabel("CLEAR HISTORY")).toBe(true);
+    document.body.innerHTML = `
+      <div class="chat-info"><div class="peer-title">David</div></div>
+      <div class="popup">
+        <div>Clear History</div>
+        <div>Are you sure you want to delete all messages in this chat?</div>
+        <button id="cancel">取消</button>
+        <button id="clear" class="btn-color-danger">CLEAR HISTORY</button>
+      </div>`;
+    installTgDeleteGuard({ ctx: { delete_unrestricted: false, account_env_id: "tg_env" } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("clear")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(document.querySelector("[data-hx-delete-guard-dialog]")?.textContent).toContain(
+      CHAT_OP_DENIED_POPUP_TEXT
+    );
+    const events = drainTgDeleteGuardEvents();
+    expect(events[0]?.reason_code).toBe(DELETE_CHAT_REASON);
+    expect(events[0]?.policy_action).toBe("block_delete_chat");
+    expect(events[0]?.trigger_text).toContain("David");
+  });
+
+  it("blocks Clear history menu entry", () => {
+    document.body.innerHTML = `
+      <div class="chatlist-chat"><div class="peer-title">David</div></div>
+      <button id="menu-clear">Clear history</button>`;
+    installTgDeleteGuard({ ctx: { delete_unrestricted: false } });
+    document.querySelector(".chatlist-chat")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("menu-clear")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    const events = drainTgDeleteGuardEvents();
+    expect(events[0]?.reason_code).toBe(DELETE_CHAT_REASON);
+  });
+
+  it("allows English Leave group DELETE CHAT and alerts leave (not chat-delete block)", () => {
+    expect(isTgLeaveGroupDialogText("Leave group\nAre you sure you want to delete and leave the group X?")).toBe(
+      true
+    );
+    expect(isTgAmbiguousLeaveConfirmLabel("DELETE CHAT")).toBe(true);
+    document.body.innerHTML = `
+      <div class="chat-info"><div class="peer-title">测试英文退群监控</div></div>
+      <div class="popup">
+        <div class="popup-title">Leave group</div>
+        <div class="popup-description">Are you sure you want to delete and leave the group 测试英文退群监控?</div>
+        <button id="cancel">CANCEL</button>
+        <button id="leave" class="btn-color-danger">DELETE CHAT</button>
+      </div>`;
+    installTgDeleteGuard({ ctx: { delete_unrestricted: false, account_env_id: "tg_env" } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("leave")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-hx-delete-guard-dialog]")).toBeNull();
+    const events = drainTgDeleteGuardEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.action_type).toBe("DELETE_GUARD_LEAVE_GROUP");
+    expect(events[0]?.policy_action).toBe("alert_only");
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.trigger_text).toContain("测试英文退群监控");
+  });
+
+  it("alerts Chinese leave confirm 删除对话 without blocking", () => {
+    expect(isTgAmbiguousLeaveConfirmLabel("删除对话")).toBe(true);
+    expect(
+      isTgLeaveGroupDialogText("退出群组\n您确定要删除并退出 测试英文退出4 群组吗？")
+    ).toBe(true);
+    document.body.innerHTML = `
+      <div class="chat-info"><div class="peer-title">测试英文退出4</div></div>
+      <div class="popup">
+        <div class="popup-title">退出群组</div>
+        <div>您确定要删除并退出 测试英文退出4 群组吗？</div>
+        <button id="cancel">取消</button>
+        <button id="leave" class="btn-color-danger">删除对话</button>
+      </div>`;
+    installTgDeleteGuard({ ctx: { account_env_id: "tg_env" } });
+    const leaveBtn = document.getElementById("leave")!;
+    // 模拟真实手势：pointerdown + click，应只告警一次
+    leaveBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    leaveBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const events = drainTgDeleteGuardEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.action_type).toBe("DELETE_GUARD_LEAVE_GROUP");
+    expect(events[0]?.trigger_text).toContain("测试英文退出4");
+  });
+
+  it("alerts Chinese leave confirm without blocking", () => {
+    document.body.innerHTML = `
+      <div class="chat-info"><div class="peer-title">中文退群群</div></div>
+      <div class="popup">
+        <div>退出群组</div>
+        <div>确定要删除并退出群组吗？</div>
+        <button id="cancel">取消</button>
+        <button id="leave">退出群组</button>
+      </div>`;
+    installTgDeleteGuard({ ctx: { account_env_id: "tg_env" } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("leave")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    const events = drainTgDeleteGuardEvents();
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.action_type).toBe("DELETE_GUARD_LEAVE_GROUP");
   });
 
   it("allows delete chat when unrestricted", () => {

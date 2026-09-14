@@ -222,6 +222,8 @@ function formatAlertReason(alert: DlpAlert, policyById: Map<string, DlpPolicy>):
     return t("违规删除聊天");
   if (rc === "违规清空聊天" || alert.rule_ids?.includes("seed_l3_clear_chat"))
     return t("违规清空聊天");
+  if (rc === "进行退群操作" || alert.rule_ids?.includes("seed_l3_leave_group"))
+    return t("进行退群操作");
   if (rc === "违规删除" || rc === "DELETE_VIOLATION") return t("违规删除");
   if (alert.rule_ids?.includes("seed_l3_delete_has_digit")) return t("违规删除");
   if (alert.source === "desktop_delete_guard") return t("违规删除");

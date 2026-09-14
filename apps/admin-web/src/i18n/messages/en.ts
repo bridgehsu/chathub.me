@@ -869,6 +869,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "进退群统计": "Join/leave stats",
   "违规删除": "Violation: delete",
   "违规删除聊天": "Violation: delete chat",
+  "进行退群操作": "Left a group",
   "违规清空聊天": "Violation: clear chat",
   "退出登录": "Sign out",
   "选": "Select",

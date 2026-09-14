@@ -108,6 +108,7 @@ export async function buildRuleSummary(
   if (ruleIds.includes("seed_l3_delete_has_digit")) return "违规删除";
   if (ruleIds.includes("seed_l3_delete_chat")) return "违规删除聊天";
   if (ruleIds.includes("seed_l3_clear_chat")) return "违规清空聊天";
+  if (ruleIds.includes("seed_l3_leave_group")) return "进行退群操作";
   const policies = await prisma.dlpPolicy.findMany({
     where: { tenantId, id: { in: ruleIds }, deletedAt: null },
     select: { id: true, name: true, ruleType: true }

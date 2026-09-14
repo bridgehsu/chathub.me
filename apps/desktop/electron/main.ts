@@ -1686,7 +1686,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   }
   const actionType = typeof ev.action_type === "string" ? ev.action_type : "";
   const policyAction = typeof ev.policy_action === "string" ? ev.policy_action : "";
-  if (actionType === "DLP_POLICY_LEVEL3_ALERT_ONLY" || actionType === "DLP_LEVEL_3_ALERT_ONLY" || actionType === "RECENT_MESSAGE_DLP_ALERT_ONLY" || actionType === "DELETE_GUARD_BLOCKED") {
+  if (actionType === "DLP_POLICY_LEVEL3_ALERT_ONLY" || actionType === "DLP_LEVEL_3_ALERT_ONLY" || actionType === "RECENT_MESSAGE_DLP_ALERT_ONLY" || actionType === "DELETE_GUARD_BLOCKED" || actionType === "DELETE_GUARD_LEAVE_GROUP") {
     level = "LEVEL_3_ALERT_ONLY";
   } else if (
     actionType === "DLP_POLICY_REPLACED_AND_SENT_PLACEHOLDER" ||
@@ -1707,7 +1707,7 @@ async function postBackendDlpAlert(ev: Record<string, unknown>): Promise<boolean
   const alertSource =
     typeof ev.source === "string"
       ? ev.source
-      : actionType === "DELETE_GUARD_BLOCKED"
+      : actionType === "DELETE_GUARD_BLOCKED" || actionType === "DELETE_GUARD_LEAVE_GROUP"
         ? "desktop_delete_guard"
         : actionType.includes("RECENT_MESSAGE")
           ? "desktop_recent_dlp"

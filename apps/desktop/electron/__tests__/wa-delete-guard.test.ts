@@ -3,6 +3,7 @@ import {
   DELETE_GUARD_POPUP_TEXT,
   CHAT_OP_DENIED_POPUP_TEXT,
   HARD_BLOCK_ALL_FINAL_DELETE,
+  LEAVE_GROUP_REASON,
   WA_DELETE_GUARD_VERSION,
   buildWaDeleteGuardEnableInjection,
   installWaDeleteGuard,
@@ -10,6 +11,8 @@ import {
   isFinalDeleteConfirmLabel,
   isWaClearChatLabel,
   isWaDeleteChatLabel,
+  isWaLeaveGroupLabel,
+  isWaLeaveGroupDialogText,
   drainWaDeleteGuardEvents
 } from "../wa-delete-guard";
 
@@ -19,10 +22,10 @@ afterEach(() => {
   delete (window as unknown as { __hxDeleteGuard?: unknown }).__hxDeleteGuard;
 });
 
-describe("wa-delete-guard 1.6 digit + chat ops", () => {
+describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
   it("runs in digit-only mode without hardblock badge", () => {
     expect(HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
-    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.6.0");
+    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.7.1");
     expect(isFinalDeleteConfirmLabel("从我这端删除")).toBe(true);
     installWaDeleteGuard();
     expect(document.querySelector("[data-hx-delete-guard-badge]")).toBeNull();
@@ -194,6 +197,102 @@ describe("wa-delete-guard 1.6 digit + chat ops", () => {
     document.getElementById("delchat")!.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(false);
     expect(drainWaDeleteGuardEvents()).toHaveLength(0);
+  });
+
+  it("alerts English Exit group without blocking", () => {
+    expect(isWaLeaveGroupLabel("Exit group")).toBe(true);
+    expect(isWaLeaveGroupDialogText("Exit group?\nAre you sure you want to leave this group?")).toBe(true);
+    expect(isWaDeleteChatLabel("Exit group")).toBe(false);
+    document.body.innerHTML = `
+      <div id="pane-side">
+        <div data-testid="cell-frame-container" tabindex="0">
+          <span title="WA EN Leave Group">WA EN Leave Group</span>
+        </div>
+      </div>
+      <div role="dialog">
+        <div>Exit group?</div>
+        <div>Are you sure you want to leave the group WA EN Leave Group?</div>
+        <button id="cancel">Cancel</button>
+        <button id="leave">Exit group</button>
+      </div>`;
+    installWaDeleteGuard({ ctx: { account_env_id: "wa_env" } });
+    document.querySelector("[data-testid='cell-frame-container']")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const leaveBtn = document.getElementById("leave")!;
+    leaveBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    leaveBtn.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-hx-delete-guard-dialog]")).toBeNull();
+    const events = drainWaDeleteGuardEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.action_type).toBe("DELETE_GUARD_LEAVE_GROUP");
+    expect(events[0]?.policy_action).toBe("alert_only");
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.trigger_text).toContain("WA EN Leave Group");
+  });
+
+  it("alerts Chinese 退出群组 without blocking (once per gesture)", () => {
+    expect(isWaLeaveGroupLabel("退出群组")).toBe(true);
+    document.body.innerHTML = `
+      <div id="pane-side">
+        <div data-testid="cell-frame-container" tabindex="0">
+          <span title="中文退群群">中文退群群</span>
+        </div>
+      </div>
+      <div role="dialog">
+        <div>退出群组？</div>
+        <button id="cancel">取消</button>
+        <button id="leave">退出群组</button>
+      </div>`;
+    installWaDeleteGuard({ ctx: { account_env_id: "wa_env" } });
+    document.querySelector("[data-testid='cell-frame-container']")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const leaveBtn = document.getElementById("leave")!;
+    leaveBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    leaveBtn.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true }));
+    leaveBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const events = drainWaDeleteGuardEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.action_type).toBe("DELETE_GUARD_LEAVE_GROUP");
+    expect(events[0]?.trigger_text).toContain("中文退群群");
+  });
+
+  it("resolves leave label when click is nested under data-testid popup shell", () => {
+    expect(isWaLeaveGroupLabel("退出并从我这端删除")).toBe(true);
+    expect(
+      isWaLeaveGroupDialogText('要退出群组“测试英文退出2”吗？你退出群组时，只有管理员会收到相关通知。')
+    ).toBe(true);
+    document.body.innerHTML = `
+      <div id="pane-side">
+        <div data-testid="cell-frame-container" tabindex="0">
+          <span title="测试英文退出2">测试英文退出2</span>
+        </div>
+      </div>
+      <div data-testid="popup-contents" aria-label="要退出群组测试英文退出2吗？ 退出群组 退出并从我这端删除 取消">
+        <div>要退出群组“测试英文退出2”吗？</div>
+        <div data-testid="popup-controls">
+          <div role="button" tabindex="0"><span id="leave-span">退出群组</span></div>
+          <div role="button" tabindex="0" id="leave-delete">退出并从我这端删除</div>
+          <div role="button" tabindex="0">取消</div>
+        </div>
+      </div>`;
+    installWaDeleteGuard({ ctx: { account_env_id: "wa_env" } });
+    document.querySelector("[data-testid='cell-frame-container']")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    );
+    const span = document.getElementById("leave-span")!;
+    span.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    span.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    const events = drainWaDeleteGuardEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.reason_code).toBe(LEAVE_GROUP_REASON);
+    expect(events[0]?.trigger_text).toContain("测试英文退出2");
   });
 
   it("injection strips exports and installs without badge", () => {

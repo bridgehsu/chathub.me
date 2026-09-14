@@ -16,12 +16,14 @@ import {
   DELETE_GUARD_POPUP_TEXT,
   DELETE_GUARD_REASON,
   DELETE_GUARD_RULE_ID,
+  LEAVE_GROUP_REASON,
+  LEAVE_GROUP_RULE_ID,
   joinDeleteGuardTriggerTexts,
   textHasDigit
 } from "./wa-delete-guard.js";
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.6.0";
+export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.7.4";
 /** 诊断红标：正式 digit-only 关闭 */
 export const TG_SHOW_INJECT_BADGE = false;
 /** 诊断硬拦：正式仅拦含数字 */
@@ -51,8 +53,8 @@ export type TgDeleteGuardEvent = {
   tenant_id: string;
   account_env_id: string;
   conversation_fingerprint_hash: string;
-  action_type: "DELETE_GUARD_BLOCKED";
-  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat";
+  action_type: "DELETE_GUARD_BLOCKED" | "DELETE_GUARD_LEAVE_GROUP";
+  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat" | "alert_only";
   policy_rule_ids: string[];
   policy_levels: string[];
   severity: "medium";
@@ -358,7 +360,7 @@ function isTgDeleteEntryLabel(raw: string): boolean {
   return false;
 }
 
-/** TG 会话列表：删除这个聊天 */
+/** TG 会话列表：删除这个聊天（不含退群框内的「删除对话」——那是退群确认） */
 export function isTgDeleteChatLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text) return false;
@@ -366,6 +368,91 @@ export function isTgDeleteChatLabel(raw: string): boolean {
   if (/^delete\s+this\s+chat$/i.test(text) || /delete\s+this\s+chat/i.test(text)) return true;
   if (/^delete\s+chat$/i.test(text)) return true;
   return false;
+}
+
+/** TG：Clear history / 清空历史（菜单入口或确认钮 CLEAR HISTORY） */
+export function isTgClearHistoryLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/^clear\s+history$/i.test(text)) return true;
+  if (/清空历史|清空聊天记录|清除历史记录|清除历史/.test(text)) return true;
+  if (/clear\s+history/i.test(text) && text.length < 48) return true;
+  return false;
+}
+
+/** Leave group / 退出群组确认框文案 */
+export function isTgLeaveGroupDialogText(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/leave\s+group/i.test(text)) return true;
+  if (/delete\s+and\s+leave/i.test(text)) return true;
+  if (/退出群组|离开群组|退出群聊|离开群聊/.test(text)) return true;
+  if (/删除并退出|退出并删除/.test(text)) return true;
+  if (/确定要删除并退出/.test(text)) return true;
+  return false;
+}
+
+export function isTgLeaveGroupDialog(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const text = String((el.innerText || el.textContent || "") as string).slice(0, 480);
+  if (!text) return false;
+  return isTgLeaveGroupDialogText(text);
+}
+
+/** 明确的退群确认按钮（不含与「删会话」同文案的 DELETE CHAT / 删除对话） */
+export function isTgLeaveGroupConfirmLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text || isCancelLabel(text)) return false;
+  if (/^LEAVE(\s+CHAT|\s+GROUP)?$/i.test(text)) return true;
+  if (/^DELETE\s+AND\s+LEAVE$/i.test(text)) return true;
+  if (/^退出(群组|群聊)?$/.test(text)) return true;
+  if (/^离开(群组|群聊)?$/.test(text)) return true;
+  if (/删除并退出|退出并删除/.test(text)) return true;
+  return false;
+}
+
+/**
+ * 退群确认框里与「删会话」同文案的确认钮：
+ * 英文 DELETE CHAT / 中文「删除对话」「删除聊天」——必须配合 Leave 对话框上下文。
+ */
+export function isTgAmbiguousLeaveConfirmLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text || isCancelLabel(text)) return false;
+  if (/^DELETE\s+CHAT$/i.test(text)) return true;
+  if (/^删除对话$/.test(text)) return true;
+  if (/^删除聊天$/.test(text)) return true;
+  return false;
+}
+
+function findTgLeaveGroupDialogFrom(target: Element | null): HTMLElement | null {
+  if (!target) return null;
+  let el: Element | null = target;
+  for (let i = 0; i < 16 && el; i++) {
+    if (el instanceof HTMLElement && isTgLeaveGroupDialog(el)) return el;
+    el = el.parentElement;
+  }
+  try {
+    const nodes = Array.from(
+      document.querySelectorAll(
+        ".popup, .popup-confirm, .modal, .dialogue-popup, .popup-container, .popup-header, [class*='popup'], [class*='modal']"
+      )
+    ) as HTMLElement[];
+    for (const node of nodes) {
+      if (isTgLeaveGroupDialog(node)) return node;
+    }
+    // 兜底：短文案节点含「退出群组 / delete and leave」
+    const loose = Array.from(document.querySelectorAll("div")).filter((node) => {
+      if (node.childElementCount > 24) return false;
+      const t = String((node as HTMLElement).innerText || node.textContent || "");
+      return t.length > 8 && t.length < 360 && isTgLeaveGroupDialogText(t);
+    }) as HTMLElement[];
+    for (const node of loose) {
+      if (isTgLeaveGroupDialog(node)) return node;
+    }
+  } catch {
+    /* */
+  }
+  return null;
 }
 
 function isTgDeleteUnrestricted(store?: TgDeleteGuardStore): boolean {
@@ -709,6 +796,61 @@ function handleTgChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): b
   return true;
 }
 
+/** 退群：放行 TG 原生操作，仅上报 L3 告警（可推频道） */
+function enqueueTgLeaveGroupAlert(chatName: string): void {
+  const store = ensureTgStore();
+  const ctx = store.ctx || {};
+  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const risk = "tgleave_" + hashStr(snippet);
+  const now = Date.now();
+  // 同一次点击会冒泡 pointerdown/mousedown/click 多次；按会话 + 全局手势双去重
+  const last = store.lastAlertAtByKey[risk] || 0;
+  const lastAny = store.lastAlertAtByKey["tgleave_gesture"] || 0;
+  if (now - last < 30_000) return;
+  if (now - lastAny < 2_500) return;
+  store.lastAlertAtByKey[risk] = now;
+  store.lastAlertAtByKey["tgleave_gesture"] = now;
+  const ev: TgDeleteGuardEvent = {
+    platform: "telegram",
+    source: "desktop_delete_guard",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    tenant_id: ctx.tenant_id || "unknown",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash:
+      ctx.conversation_fingerprint_hash ||
+      hashStr("tg-leave|" + (ctx.account_env_id || "unknown") + "|" + snippet),
+    action_type: "DELETE_GUARD_LEAVE_GROUP",
+    policy_action: "alert_only",
+    policy_rule_ids: [LEAVE_GROUP_RULE_ID],
+    policy_levels: ["LEVEL_3_ALERT_ONLY"],
+    severity: "medium",
+    reason_code: LEAVE_GROUP_REASON,
+    sensitive_types: ["LEAVE_GROUP"],
+    sensitive_counts: { LEAVE_GROUP: 1 },
+    attempted_message_hash: risk,
+    risk_hash: risk,
+    trigger_text: snippet,
+    no_chat_text_logged: false,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+  store.events.push(ev);
+  if (store.events.length > 200) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+}
+
+function handleTgLeaveGroupAttempt(ev: Event): boolean {
+  const store = ensureTgStore();
+  if (!store.enabled) return false;
+  // click / pointerup：覆盖部分环境只有 pointerup 的情况；手势去重防双报
+  if (ev.type !== "click" && ev.type !== "pointerup") return false;
+  const name = resolveTgChatTargetName();
+  enqueueTgLeaveGroupAlert(name);
+  store.pendingChatTarget = null;
+  return true;
+}
+
 /** 解析待删列表；返回全部含数字正文（多选汇总进 trigger_text） */
 function resolveTgDigitPendingForAlert(): {
   messageId: string;
@@ -922,7 +1064,27 @@ function onTgDocumentCapture(ev: Event): void {
     if (!host) return;
     const label = controlLabel(host);
 
-    if (isTgDeleteChatLabel(label)) {
+    // 退群确认：中文「删除对话」、英文 DELETE CHAT 须在 Leave 对话框内
+    // 非 click/pointerup 也要 return，避免落到「删除聊天」拦截分支
+    const leaveDlg = findTgLeaveGroupDialogFrom(host);
+    const leaveConfirm =
+      isTgLeaveGroupConfirmLabel(label) || isTgAmbiguousLeaveConfirmLabel(label);
+    if (leaveDlg && leaveConfirm) {
+      handleTgLeaveGroupAttempt(ev);
+      return;
+    }
+    if (isTgLeaveGroupConfirmLabel(label)) {
+      handleTgLeaveGroupAttempt(ev);
+      return;
+    }
+    // 无对话框上下文时，「删除对话」也可能是退群确认钮（TG 中文）
+    if (isTgAmbiguousLeaveConfirmLabel(label) && findTgLeaveGroupDialogFrom(document.body)) {
+      handleTgLeaveGroupAttempt(ev);
+      return;
+    }
+
+    if (isTgClearHistoryLabel(label) || isTgDeleteChatLabel(label)) {
+      // Clear history / 删除聊天：阻止并按「违规删除聊天」报警推送
       handleTgChatOpAttempt(ev, "delete_chat");
       return;
     }
@@ -1093,6 +1255,8 @@ function buildTgDeleteGuardDefs(): string {
     "var DELETE_CHAT_REASON=" + JSON.stringify(DELETE_CHAT_REASON) + ";",
     "var CLEAR_CHAT_REASON=" + JSON.stringify(CLEAR_CHAT_REASON) + ";",
     "var CHAT_OP_DENIED_POPUP_TEXT=" + JSON.stringify(CHAT_OP_DENIED_POPUP_TEXT) + ";",
+    "var LEAVE_GROUP_RULE_ID=" + JSON.stringify(LEAVE_GROUP_RULE_ID) + ";",
+    "var LEAVE_GROUP_REASON=" + JSON.stringify(LEAVE_GROUP_REASON) + ";",
     "function textHasDigit(text){return /\\d/.test(String(text||\"\"));}",
     "var joinDeleteGuardTriggerTexts=" + fnForPageInject(joinDeleteGuardTriggerTexts) + ";",
     "var hashStr=" + fnForPageInject(hashStr) + ";",
@@ -1114,6 +1278,12 @@ function buildTgDeleteGuardDefs(): string {
     "var isCancelControl=" + fnForPageInject(isCancelControl) + ";",
     "var isTgFinalDeleteConfirmLabel=" + fnForPageInject(isTgFinalDeleteConfirmLabel) + ";",
     "var isTgDeleteChatLabel=" + fnForPageInject(isTgDeleteChatLabel) + ";",
+    "var isTgClearHistoryLabel=" + fnForPageInject(isTgClearHistoryLabel) + ";",
+    "var isTgLeaveGroupDialogText=" + fnForPageInject(isTgLeaveGroupDialogText) + ";",
+    "var isTgLeaveGroupDialog=" + fnForPageInject(isTgLeaveGroupDialog) + ";",
+    "var isTgLeaveGroupConfirmLabel=" + fnForPageInject(isTgLeaveGroupConfirmLabel) + ";",
+    "var isTgAmbiguousLeaveConfirmLabel=" + fnForPageInject(isTgAmbiguousLeaveConfirmLabel) + ";",
+    "var findTgLeaveGroupDialogFrom=" + fnForPageInject(findTgLeaveGroupDialogFrom) + ";",
     "var isTgDeleteUnrestricted=" + fnForPageInject(isTgDeleteUnrestricted) + ";",
     "var isTgDeleteEntryLabel=" + fnForPageInject(isTgDeleteEntryLabel) + ";",
     "var isTgTrashToolbarControl=" + fnForPageInject(isTgTrashToolbarControl) + ";",
@@ -1130,6 +1300,8 @@ function buildTgDeleteGuardDefs(): string {
     "var resolveTgChatTargetName=" + fnForPageInject(resolveTgChatTargetName) + ";",
     "var enqueueTgChatOpBlocked=" + fnForPageInject(enqueueTgChatOpBlocked) + ";",
     "var handleTgChatOpAttempt=" + fnForPageInject(handleTgChatOpAttempt) + ";",
+    "var enqueueTgLeaveGroupAlert=" + fnForPageInject(enqueueTgLeaveGroupAlert) + ";",
+    "var handleTgLeaveGroupAttempt=" + fnForPageInject(handleTgLeaveGroupAttempt) + ";",
     "var resolveTgDigitPendingForAlert=" + fnForPageInject(resolveTgDigitPendingForAlert) + ";",
     "var handleTgFinalDeleteAttempt=" + fnForPageInject(handleTgFinalDeleteAttempt) + ";",
     "var onTgDialogCapture=" + fnForPageInject(onTgDialogCapture) + ";",

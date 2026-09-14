@@ -27,7 +27,8 @@ export const DEFAULT_DLP_SEED: SeedPolicy[] = [
   { id: "seed_l3_keywords", name: "观察关键词报警", level: "LEVEL_3_ALERT_ONLY", ruleType: "KEYWORD", priority: 20, conditions: { keywords: ["充值", "钱包", "私下联系"] }, actions: ["alert_only", "backend_alert"], scanDirection: "all" },
   { id: "seed_l3_delete_has_digit", name: "违规删除", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 25, conditions: {}, actions: ["block_delete", "backend_alert"], scanDirection: "all" },
   { id: "seed_l3_delete_chat", name: "违规删除聊天", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 24, conditions: {}, actions: ["block_delete_chat", "backend_alert"], scanDirection: "all" },
-  { id: "seed_l3_clear_chat", name: "违规清空聊天", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 24, conditions: {}, actions: ["block_clear_chat", "backend_alert"], scanDirection: "all" }
+  { id: "seed_l3_clear_chat", name: "违规清空聊天", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 24, conditions: {}, actions: ["block_clear_chat", "backend_alert"], scanDirection: "all" },
+  { id: "seed_l3_leave_group", name: "进行退群操作", level: "LEVEL_3_ALERT_ONLY", ruleType: "CUSTOM", priority: 23, conditions: {}, actions: ["alert_only", "backend_alert"], scanDirection: "all" }
 ];
 
 export async function seedDlpPolicies(prisma: PrismaClient, tenantId: string): Promise<void> {

@@ -13,7 +13,7 @@
 
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.6.0";
+export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.7.1";
 export const DELETE_GUARD_RULE_ID = "seed_l3_delete_has_digit";
 export const DELETE_GUARD_REASON = "违规删除";
 export const DELETE_GUARD_POPUP_TEXT = "涉嫌敏感内容，不允许删除";
@@ -22,6 +22,8 @@ export const CLEAR_CHAT_RULE_ID = "seed_l3_clear_chat";
 export const DELETE_CHAT_REASON = "违规删除聊天";
 export const CLEAR_CHAT_REASON = "违规清空聊天";
 export const CHAT_OP_DENIED_POPUP_TEXT = "当前权限不能执行该功能";
+export const LEAVE_GROUP_RULE_ID = "seed_l3_leave_group";
+export const LEAVE_GROUP_REASON = "进行退群操作";
 export const PENDING_EXPIRE_MS = 30_000;
 /** 正式模式：仅正文含数字才拦截；硬拦仅用于诊断 */
 export const HARD_BLOCK_ALL_FINAL_DELETE = false;
@@ -53,8 +55,8 @@ export type DeleteGuardEvent = {
   tenant_id: string;
   account_env_id: string;
   conversation_fingerprint_hash: string;
-  action_type: "DELETE_GUARD_BLOCKED";
-  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat";
+  action_type: "DELETE_GUARD_BLOCKED" | "DELETE_GUARD_LEAVE_GROUP";
+  policy_action: "block_delete" | "block_delete_chat" | "block_clear_chat" | "alert_only";
   policy_rule_ids: string[];
   policy_levels: string[];
   severity: "medium";
@@ -144,7 +146,7 @@ export function isFinalDeleteConfirmLabel(raw: string): boolean {
 export function isDeleteEntryLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text) return false;
-  if (isWaClearChatLabel(text) || isWaDeleteChatLabel(text)) return false;
+  if (isWaClearChatLabel(text) || isWaDeleteChatLabel(text) || isWaLeaveGroupLabel(text)) return false;
   if (isFinalDeleteConfirmLabel(text)) return false;
   const lower = text.toLowerCase();
   if (/^delete(\s+message)?$/i.test(text)) return true;
@@ -167,9 +169,112 @@ export function isWaClearChatLabel(raw: string): boolean {
 export function isWaDeleteChatLabel(raw: string): boolean {
   const text = String(raw || "").replace(/\s+/g, " ").trim();
   if (!text) return false;
+  if (isWaLeaveGroupLabel(text)) return false;
   if (/^删除聊天$/.test(text) || /^delete\s+chat$/i.test(text)) return true;
   if (/删除聊天|delete\s+chat/i.test(text) && text.length < 40) return true;
   return false;
+}
+
+/** Exit group / Leave group / 退出群组 / 退出并从我这端删除（菜单或确认钮） */
+export function isWaLeaveGroupLabel(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/^(取消|cancel)$/i.test(text)) return false;
+  // 弹窗标题不算按钮：「要退出群组“…​”吗？」
+  if (/^要退出群组/.test(text)) return false;
+  if (/^(exit|leave)\s+group\?/i.test(text)) return false;
+  // 精确确认钮
+  if (/^exit\s+group$/i.test(text) || /^leave\s+group$/i.test(text)) return true;
+  if (/^退出群组$/.test(text) || /^离开群组$/.test(text) || /^退出群聊$/.test(text)) return true;
+  if (/^退出并从我这端删除$/.test(text) || /^退出并删除$/.test(text)) return true;
+  if (/^leave\s+and\s+delete(\s+for\s+me)?$/i.test(text)) return true;
+  if (/^exit\s+and\s+delete(\s+for\s+me)?$/i.test(text)) return true;
+  // 短文案含退群（避免整段弹窗 innerText 误伤：仅 ≤64）
+  if (text.length <= 64) {
+    if (/exit\s+group|leave\s+group/i.test(text)) return true;
+    if (/leave\s+and\s+delete|exit\s+and\s+delete/i.test(text)) return true;
+    if (/(退出群组|离开群组|退出群聊|退出并从我这端删除|退出并删除)/.test(text)) return true;
+  }
+  return false;
+}
+
+/** Exit group? / 要退出群组「…」吗？ */
+export function isWaLeaveGroupDialogText(raw: string): boolean {
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/exit\s+group/i.test(text) || /leave\s+group/i.test(text)) return true;
+  if (/要退出群组|退出群组|离开群组|退出群聊|离开群聊/.test(text)) return true;
+  if (/leave\s+and\s+delete|exit\s+and\s+delete/i.test(text)) return true;
+  if (/退出并从我这端删除/.test(text)) return true;
+  return false;
+}
+
+export function isWaLeaveGroupDialog(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const text = String((el.innerText || el.textContent || "") as string).slice(0, 480);
+  if (!text) return false;
+  return isWaLeaveGroupDialogText(text);
+}
+
+/**
+ * 从点击目标向上找短文案退群钮。
+ * WA 弹层父级常带 data-testid/aria-label，closestControl 会拿到整段弹窗文案导致漏匹配。
+ */
+function resolveWaLeaveLabelFromTarget(target: EventTarget | null): string {
+  if (!target || !(target instanceof Element)) return "";
+  let el: Element | null = target;
+  for (let i = 0; i < 16 && el; i++) {
+    let isControl = false;
+    try {
+      isControl = el.matches(
+        'button,[role="button"],[role="menuitem"],[role="option"],div[tabindex],span[role="button"]'
+      );
+    } catch {
+      isControl = false;
+    }
+    const aria = (el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    const title = (el.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+    let ownText = "";
+    try {
+      const raw = (((el as HTMLElement).innerText || el.textContent || "") as string)
+        .replace(/\s+/g, " ")
+        .trim();
+      // 只认短控件文案；整段弹窗（含举报/取消等）跳过
+      if (raw.length > 0 && raw.length <= 64) ownText = raw;
+    } catch {
+      /* */
+    }
+    // 自身短文案优先（点在「退出群组」文字节点上）
+    if (ownText && isWaLeaveGroupLabel(ownText)) return ownText;
+    // aria/title 仅在可点击控件上认，避免父级弹窗 aria 误报
+    if (isControl) {
+      for (const candidate of [aria, title]) {
+        if (candidate && isWaLeaveGroupLabel(candidate)) return candidate;
+      }
+    }
+    el = el.parentElement;
+  }
+  return "";
+}
+
+function findWaLeaveGroupDialogFrom(target: Element | null): HTMLElement | null {
+  if (!target) return null;
+  let el: Element | null = target;
+  for (let i = 0; i < 16 && el; i++) {
+    if (el instanceof HTMLElement && isWaLeaveGroupDialog(el)) return el;
+    el = el.parentElement;
+  }
+  try {
+    const nodes = Array.from(
+      document.querySelectorAll('[role="dialog"], [data-animate-modal-popup="true"], .x1n2onr6')
+    ) as HTMLElement[];
+    for (const node of nodes) {
+      if (isWaLeaveGroupDialog(node)) return node;
+    }
+  } catch {
+    /* */
+  }
+  return null;
 }
 
 function isDeleteUnrestricted(store?: DeleteGuardStore): boolean {
@@ -829,6 +934,60 @@ function handleWaChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): b
   return true;
 }
 
+/** 退群：放行 WA 原生操作，仅上报 L3 告警（可推频道） */
+function enqueueWaLeaveGroupAlert(chatName: string): void {
+  const store = ensureStore();
+  const ctx = store.ctx || {};
+  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const risk = "waleave_" + hashStr(snippet);
+  const now = Date.now();
+  const last = store.lastAlertAtByKey[risk] || 0;
+  const lastAny = store.lastAlertAtByKey["waleave_gesture"] || 0;
+  if (now - last < 30_000) return;
+  if (now - lastAny < 2_500) return;
+  store.lastAlertAtByKey[risk] = now;
+  store.lastAlertAtByKey["waleave_gesture"] = now;
+  const ev: DeleteGuardEvent = {
+    platform: "whatsapp",
+    source: "desktop_delete_guard",
+    user_id: ctx.user_id || "unknown",
+    role: ctx.role || "Agent",
+    tenant_id: ctx.tenant_id || "unknown",
+    account_env_id: ctx.account_env_id || "unknown",
+    conversation_fingerprint_hash:
+      ctx.conversation_fingerprint_hash ||
+      hashStr("wa-leave|" + (ctx.account_env_id || "unknown") + "|" + snippet),
+    action_type: "DELETE_GUARD_LEAVE_GROUP",
+    policy_action: "alert_only",
+    policy_rule_ids: [LEAVE_GROUP_RULE_ID],
+    policy_levels: ["LEVEL_3_ALERT_ONLY"],
+    severity: "medium",
+    reason_code: LEAVE_GROUP_REASON,
+    sensitive_types: ["LEAVE_GROUP"],
+    sensitive_counts: { LEAVE_GROUP: 1 },
+    attempted_message_hash: risk,
+    risk_hash: risk,
+    trigger_text: snippet,
+    no_chat_text_logged: false,
+    no_sensitive_value_logged: true,
+    timestamp: new Date().toISOString()
+  };
+  store.events.push(ev);
+  if (store.events.length > 200) store.events.shift();
+  store.pendingAlertCount = (store.pendingAlertCount || 0) + 1;
+}
+
+function handleWaLeaveGroupAttempt(ev: Event): boolean {
+  const store = ensureStore();
+  if (!store.enabled) return false;
+  // click / pointerup：覆盖部分环境；手势去重防双报
+  if (ev.type !== "click" && ev.type !== "pointerup") return false;
+  const name = resolveWaChatTargetName();
+  enqueueWaLeaveGroupAlert(name);
+  store.pendingChatTarget = null;
+  return true;
+}
+
 /** 解析待删列表；返回全部含数字正文（多选汇总） */
 function resolveDigitPendingForAlert(): {
   messageId: string;
@@ -1077,6 +1236,16 @@ function onDocumentCapture(ev: Event): void {
 
     const host = closestControl(target);
     const label = host ? controlLabel(host) : "";
+    // 退群：优先从点击目标向上解析短文案（避免弹层 data-testid 父节点吞掉按钮文案）
+    const leaveLabel = resolveWaLeaveLabelFromTarget(target) || (isWaLeaveGroupLabel(label) ? label : "");
+
+    // 退群：放行 + 告警「进行退群操作」（中英 Exit/Leave/退出群组/退出并从我这端删除）
+    // 非 click/pointerup 也 return，避免误入删聊拦截
+    if (leaveLabel) {
+      handleWaLeaveGroupAttempt(ev);
+      return;
+    }
+
     if (label && isWaClearChatLabel(label)) {
       handleWaChatOpAttempt(ev, "clear_chat");
       return;
@@ -1230,6 +1399,8 @@ function buildWaDeleteGuardDefs(): string {
     "var DELETE_CHAT_REASON=" + JSON.stringify(DELETE_CHAT_REASON) + ";",
     "var CLEAR_CHAT_REASON=" + JSON.stringify(CLEAR_CHAT_REASON) + ";",
     "var CHAT_OP_DENIED_POPUP_TEXT=" + JSON.stringify(CHAT_OP_DENIED_POPUP_TEXT) + ";",
+    "var LEAVE_GROUP_RULE_ID=" + JSON.stringify(LEAVE_GROUP_RULE_ID) + ";",
+    "var LEAVE_GROUP_REASON=" + JSON.stringify(LEAVE_GROUP_REASON) + ";",
     "var PENDING_EXPIRE_MS=" + JSON.stringify(PENDING_EXPIRE_MS) + ";",
     "var HARD_BLOCK_ALL_FINAL_DELETE=" + JSON.stringify(HARD_BLOCK_ALL_FINAL_DELETE) + ";",
     "var hashStr=" + fnForPageInject(hashStr) + ";",
@@ -1238,6 +1409,11 @@ function buildWaDeleteGuardDefs(): string {
     "var isFinalDeleteConfirmLabel=" + fnForPageInject(isFinalDeleteConfirmLabel) + ";",
     "var isWaClearChatLabel=" + fnForPageInject(isWaClearChatLabel) + ";",
     "var isWaDeleteChatLabel=" + fnForPageInject(isWaDeleteChatLabel) + ";",
+    "var isWaLeaveGroupLabel=" + fnForPageInject(isWaLeaveGroupLabel) + ";",
+    "var isWaLeaveGroupDialogText=" + fnForPageInject(isWaLeaveGroupDialogText) + ";",
+    "var isWaLeaveGroupDialog=" + fnForPageInject(isWaLeaveGroupDialog) + ";",
+    "var resolveWaLeaveLabelFromTarget=" + fnForPageInject(resolveWaLeaveLabelFromTarget) + ";",
+    "var findWaLeaveGroupDialogFrom=" + fnForPageInject(findWaLeaveGroupDialogFrom) + ";",
     "var isDeleteUnrestricted=" + fnForPageInject(isDeleteUnrestricted) + ";",
     "var isDeleteEntryLabel=" + fnForPageInject(isDeleteEntryLabel) + ";",
     "var isDeleteActionLabel=" + fnForPageInject(isDeleteActionLabel) + ";",
@@ -1272,6 +1448,8 @@ function buildWaDeleteGuardDefs(): string {
     "var resolveWaChatTargetName=" + fnForPageInject(resolveWaChatTargetName) + ";",
     "var enqueueChatOpBlocked=" + fnForPageInject(enqueueChatOpBlocked) + ";",
     "var handleWaChatOpAttempt=" + fnForPageInject(handleWaChatOpAttempt) + ";",
+    "var enqueueWaLeaveGroupAlert=" + fnForPageInject(enqueueWaLeaveGroupAlert) + ";",
+    "var handleWaLeaveGroupAttempt=" + fnForPageInject(handleWaLeaveGroupAttempt) + ";",
     "var resolveDigitPendingForAlert=" + fnForPageInject(resolveDigitPendingForAlert) + ";",
     "var handleFinalDeleteAttempt=" + fnForPageInject(handleFinalDeleteAttempt) + ";",
     "var labelLooksLikeFinalDelete=" + fnForPageInject(labelLooksLikeFinalDelete) + ";",
