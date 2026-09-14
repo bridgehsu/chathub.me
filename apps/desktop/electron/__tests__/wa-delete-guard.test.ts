@@ -25,7 +25,7 @@ afterEach(() => {
 describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
   it("runs in digit-only mode without hardblock badge", () => {
     expect(HARD_BLOCK_ALL_FINAL_DELETE).toBe(false);
-    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.7.1");
+    expect(WA_DELETE_GUARD_VERSION).toBe("wa-delete-guard-1.7.3");
     expect(isFinalDeleteConfirmLabel("从我这端删除")).toBe(true);
     installWaDeleteGuard();
     expect(document.querySelector("[data-hx-delete-guard-badge]")).toBeNull();
@@ -55,6 +55,11 @@ describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
   it("blocks confirm when pending text has digits and reports trigger_text", () => {
     document.body.innerHTML = `
       <div id="main">
+        <header>
+          <div data-testid="conversation-info-header">
+            <span dir="auto">测试群A</span>
+          </div>
+        </header>
         <div class="row">
           <div role="checkbox" aria-checked="true"></div>
           <div data-testid="msg-container" data-id="true_x_B">
@@ -81,6 +86,7 @@ describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
       DELETE_GUARD_POPUP_TEXT
     );
     const events = drainWaDeleteGuardEvents();
+    expect(events[0]?.trigger_text).toContain("违规删除｜对方：测试群A");
     expect(events[0]?.trigger_text).toContain("99");
     expect(events[0]?.reason_code).toBe("违规删除");
   });
@@ -176,6 +182,7 @@ describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
     );
     const clearEvents = drainWaDeleteGuardEvents();
     expect(clearEvents[0]?.reason_code).toBe("违规清空聊天");
+    expect(clearEvents[0]?.trigger_text).toContain("清空聊天｜对方：");
     expect(clearEvents[0]?.trigger_text).toContain("文杰");
 
     document.querySelector("[data-hx-delete-guard-dialog]")?.remove();
@@ -187,7 +194,28 @@ describe("wa-delete-guard 1.7 digit + chat ops + leave group", () => {
     expect(delClick.defaultPrevented).toBe(true);
     const delEvents = drainWaDeleteGuardEvents();
     expect(delEvents[0]?.reason_code).toBe("违规删除聊天");
+    expect(delEvents[0]?.trigger_text).toContain("删除聊天｜对方：");
     expect(delEvents[0]?.trigger_text).toContain("文杰");
+  });
+
+  it("resolves clear-chat target from open conversation header when menu is portaled", () => {
+    document.body.innerHTML = `
+      <div id="main">
+        <header>
+          <div data-testid="conversation-info-header">
+            <span dir="auto" title="+86 13800009058">+86 *** 9058</span>
+          </div>
+        </header>
+      </div>
+      <div data-testid="menu-portal">
+        <button id="clear">清空聊天</button>
+      </div>`;
+    installWaDeleteGuard({ ctx: { account_env_id: "e1" } });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("clear")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    const events = drainWaDeleteGuardEvents();
+    expect(events[0]?.trigger_text).toContain("清空聊天｜对方：+86 *** 9058");
   });
 
   it("allows chat ops when delete_unrestricted", () => {

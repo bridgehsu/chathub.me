@@ -13,7 +13,7 @@
 
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.7.1";
+export const WA_DELETE_GUARD_VERSION = "wa-delete-guard-1.7.3";
 export const DELETE_GUARD_RULE_ID = "seed_l3_delete_has_digit";
 export const DELETE_GUARD_REASON = "违规删除";
 export const DELETE_GUARD_POPUP_TEXT = "涉嫌敏感内容，不允许删除";
@@ -427,18 +427,60 @@ function extractMessageTime(bubble: HTMLElement): string {
 
 function getCurrentChatName(): string {
   try {
-    const header =
-      (document.querySelector('#main header [data-testid="conversation-info-header"]') as HTMLElement | null) ||
-      (document.querySelector("#main header") as HTMLElement | null);
+    const header = document.querySelector("#main header") as HTMLElement | null;
     if (!header) return "";
-    const line = ((header.innerText || "") as string)
+    const info =
+      (header.querySelector('[data-testid="conversation-info-header"]') as HTMLElement | null) || header;
+    // 优先可见标题（可能已脱敏），避免只靠 title 属性拿不到
+    const titleSpan =
+      (info.querySelector('[data-testid="conversation-info-header"] span[dir="auto"]') as HTMLElement | null) ||
+      (info.querySelector("span[dir='auto']") as HTMLElement | null) ||
+      (info.querySelector("[title]") as HTMLElement | null);
+    const visible = ((titleSpan?.innerText || titleSpan?.textContent || "") as string)
+      .replace(/\s+/g, " ")
+      .trim();
+    if (visible) return visible.slice(0, 160);
+    const fromTitle = (titleSpan?.getAttribute("title") || "").trim();
+    if (fromTitle) return fromTitle.slice(0, 160);
+    const line = ((info.innerText || info.textContent || "") as string)
       .split("\n")
       .map((s) => s.trim())
       .filter(Boolean)[0];
-    return (line || "").slice(0, 120);
+    return (line || "").slice(0, 160);
   } catch {
     return "";
   }
+}
+
+/** 侧栏当前选中会话名（菜单点在 portal 上时兜底） */
+function readSelectedWaChatListName(): string {
+  try {
+    const selected =
+      (document.querySelector(
+        '#pane-side [aria-selected="true"], #pane-side [aria-current="true"], #pane-side [data-selected="true"]'
+      ) as HTMLElement | null) || null;
+    const row = findWaChatListRow(selected) || selected;
+    const name = readWaChatListName(row);
+    if (name) return name;
+  } catch {
+    /* */
+  }
+  return "";
+}
+
+function formatWaChatOpTrigger(kind: "delete_chat" | "clear_chat", chatName: string): string {
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const op = kind === "clear_chat" ? "清空聊天" : "删除聊天";
+  return (op + "｜对方：" + name).slice(0, 4096);
+}
+
+/** 违规删除消息：对方会话名 + 含数字正文 */
+function formatWaDeleteBlockedTrigger(chatName: string, text: string): string {
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const body = String(text || "").trim();
+  const head = "违规删除｜对方：" + name;
+  if (!body) return head.slice(0, 4096);
+  return (head + "\n" + body).slice(0, 4096);
 }
 
 function extractPendingFromBubble(bubble: HTMLElement): PendingDeleteMessage | null {
@@ -791,7 +833,13 @@ function showBlockDialog(message?: string): void {
 function enqueueBlocked(text: string, messageId: string, digitHitCount = 1): void {
   const store = ensureStore();
   const ctx = store.ctx || {};
-  const snippet = String(text || "").trim().slice(0, 4096);
+  const chatName =
+    resolveWaChatTargetName() ||
+    store.pendingDeleteMessage?.chatName ||
+    (store.pendingCandidates || []).find((m) => m.chatName)?.chatName ||
+    store.lastChatName ||
+    "";
+  const snippet = formatWaDeleteBlockedTrigger(chatName, text);
   const risk = "del_" + hashStr(messageId + "|" + snippet);
   const now = Date.now();
   const last = store.lastAlertAtByKey[risk] || 0;
@@ -848,14 +896,18 @@ function findWaChatListRow(el: Element | null): HTMLElement | null {
 function readWaChatListName(row: HTMLElement | null): string {
   if (!row) return "";
   try {
+    // 优先可见标题（脱敏后的展示名）
+    const titleEl = row.querySelector(
+      '[data-testid="cell-frame-title"], span[dir="auto"]'
+    ) as HTMLElement | null;
+    const visible = ((titleEl?.innerText || titleEl?.textContent || "") as string)
+      .replace(/\s+/g, " ")
+      .trim();
+    if (visible) return visible.slice(0, 160);
     const titled = row.querySelector("[title]");
     const fromTitle = (titled?.getAttribute("title") || "").trim();
     if (fromTitle) return fromTitle.slice(0, 160);
-    const titleEl = row.querySelector(
-      '[data-testid="cell-frame-title"], span[dir="auto"], .chat-title'
-    ) as HTMLElement | null;
-    const t = ((titleEl?.innerText || titleEl?.textContent || "") as string).replace(/\s+/g, " ").trim();
-    return t.slice(0, 160);
+    return "";
   } catch {
     return "";
   }
@@ -863,9 +915,12 @@ function readWaChatListName(row: HTMLElement | null): string {
 
 function rememberWaChatListTarget(el: Element | null): void {
   const row = findWaChatListRow(el);
-  const name = readWaChatListName(row) || getCurrentChatName() || "";
+  const name =
+    readWaChatListName(row) || getCurrentChatName() || readSelectedWaChatListName() || "";
   if (!name) return;
-  ensureStore().pendingChatTarget = { name, capturedAt: Date.now() };
+  const store = ensureStore();
+  store.pendingChatTarget = { name, capturedAt: Date.now() };
+  store.lastChatName = name;
 }
 
 function resolveWaChatTargetName(): string {
@@ -874,13 +929,18 @@ function resolveWaChatTargetName(): string {
   if (pending && Date.now() - pending.capturedAt <= PENDING_EXPIRE_MS && pending.name) {
     return pending.name;
   }
-  return getCurrentChatName() || "";
+  const current = getCurrentChatName() || readSelectedWaChatListName() || "";
+  if (current) {
+    store.lastChatName = current;
+    return current;
+  }
+  return store.lastChatName || "";
 }
 
 function enqueueChatOpBlocked(kind: "delete_chat" | "clear_chat", chatName: string): void {
   const store = ensureStore();
   const ctx = store.ctx || {};
-  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const snippet = formatWaChatOpTrigger(kind, chatName);
   const ruleId = kind === "clear_chat" ? CLEAR_CHAT_RULE_ID : DELETE_CHAT_RULE_ID;
   const reason = kind === "clear_chat" ? CLEAR_CHAT_REASON : DELETE_CHAT_REASON;
   const policyAction = kind === "clear_chat" ? "block_clear_chat" : "block_delete_chat";
@@ -938,7 +998,8 @@ function handleWaChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): b
 function enqueueWaLeaveGroupAlert(chatName: string): void {
   const store = ensureStore();
   const ctx = store.ctx || {};
-  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const snippet = ("进行退群操作｜对方：" + name).slice(0, 4096);
   const risk = "waleave_" + hashStr(snippet);
   const now = Date.now();
   const last = store.lastAlertAtByKey[risk] || 0;
@@ -1424,6 +1485,9 @@ function buildWaDeleteGuardDefs(): string {
     "var detectMessageDirection=" + fnForPageInject(detectMessageDirection) + ";",
     "var extractMessageTime=" + fnForPageInject(extractMessageTime) + ";",
     "var getCurrentChatName=" + fnForPageInject(getCurrentChatName) + ";",
+    "var readSelectedWaChatListName=" + fnForPageInject(readSelectedWaChatListName) + ";",
+    "var formatWaChatOpTrigger=" + fnForPageInject(formatWaChatOpTrigger) + ";",
+    "var formatWaDeleteBlockedTrigger=" + fnForPageInject(formatWaDeleteBlockedTrigger) + ";",
     "var extractPendingFromBubble=" + fnForPageInject(extractPendingFromBubble) + ";",
     "var clearPending=" + fnForPageInject(clearPending) + ";",
     "var rememberPendingMessage=" + fnForPageInject(rememberPendingMessage) + ";",

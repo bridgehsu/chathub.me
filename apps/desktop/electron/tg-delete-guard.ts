@@ -23,7 +23,7 @@ import {
 } from "./wa-delete-guard.js";
 import { localizeInjectionSource } from "./ui-locale.js";
 
-export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.7.4";
+export const TG_DELETE_GUARD_VERSION = "tg-delete-guard-1.7.6";
 /** 诊断红标：正式 digit-only 关闭 */
 export const TG_SHOW_INJECT_BADGE = false;
 /** 诊断硬拦：正式仅拦含数字 */
@@ -85,6 +85,7 @@ type TgDeleteGuardStore = {
   lastAlertAtByKey: Record<string, number>;
   blockedCount: number;
   missPendingCount: number;
+  lastChatName: string;
   handler: ((ev: Event) => void) | null;
   dialogHandler: ((ev: Event) => void) | null;
   dialogEl: HTMLElement | null;
@@ -117,6 +118,7 @@ function ensureTgStore(): TgDeleteGuardStore {
       lastAlertAtByKey: {},
       blockedCount: 0,
       missPendingCount: 0,
+      lastChatName: "",
       handler: null,
       dialogHandler: null,
       dialogEl: null,
@@ -130,6 +132,7 @@ function ensureTgStore(): TgDeleteGuardStore {
   if (!store.hookedDialogs) store.hookedDialogs = new WeakSet();
   if (typeof store.missPendingCount !== "number") store.missPendingCount = 0;
   if (store.pendingChatTarget === undefined) (store as TgDeleteGuardStore).pendingChatTarget = null;
+  if (typeof store.lastChatName !== "string") store.lastChatName = "";
   return store;
 }
 
@@ -644,10 +647,26 @@ function showTgBlockDialog(message?: string): void {
   }
 }
 
+function formatTgChatOpTrigger(kind: "delete_chat" | "clear_chat", chatName: string): string {
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const op = kind === "clear_chat" ? "清空聊天" : "删除聊天";
+  return (op + "｜对方：" + name).slice(0, 4096);
+}
+
+/** 违规删除消息：对方会话名 + 含数字正文 */
+function formatTgDeleteBlockedTrigger(chatName: string, text: string): string {
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const body = String(text || "").trim();
+  const head = "违规删除｜对方：" + name;
+  if (!body) return head.slice(0, 4096);
+  return (head + "\n" + body).slice(0, 4096);
+}
+
 function enqueueTgBlocked(text: string, messageId: string, digitHitCount = 1): void {
   const store = ensureTgStore();
   const ctx = store.ctx || {};
-  const snippet = String(text || "").trim().slice(0, 4096);
+  const chatName = resolveTgChatTargetName() || store.lastChatName || "";
+  const snippet = formatTgDeleteBlockedTrigger(chatName, text);
   const risk = "tgdel_" + hashStr(messageId + "|" + snippet);
   const now = Date.now();
   const last = store.lastAlertAtByKey[risk] || 0;
@@ -716,20 +735,17 @@ function readTgChatListName(row: HTMLElement | null): string {
 
 function rememberTgChatListTarget(el: Element | null): void {
   const row = findTgChatListRow(el);
-  const name = readTgChatListName(row);
+  const name = readTgChatListName(row) || resolveTgActivePeerName() || "";
   if (!name) return;
-  ensureTgStore().pendingChatTarget = { name, capturedAt: Date.now() };
+  const store = ensureTgStore();
+  store.pendingChatTarget = { name, capturedAt: Date.now() };
+  store.lastChatName = name;
 }
 
-function resolveTgChatTargetName(): string {
-  const store = ensureTgStore();
-  const pending = store.pendingChatTarget;
-  if (pending && Date.now() - pending.capturedAt <= TG_PENDING_EXPIRE_MS && pending.name) {
-    return pending.name;
-  }
+function resolveTgActivePeerName(): string {
   try {
     const active = document.querySelector(
-      ".chat-info .peer-title, .topbar .peer-title, .chat-info-container .peer-title"
+      ".chat-info .peer-title, .topbar .peer-title, .chat-info-container .peer-title, .sidebar-header .peer-title"
     ) as HTMLElement | null;
     const t = ((active?.innerText || active?.textContent || "") as string).replace(/\s+/g, " ").trim();
     return t.slice(0, 160);
@@ -738,10 +754,24 @@ function resolveTgChatTargetName(): string {
   }
 }
 
+function resolveTgChatTargetName(): string {
+  const store = ensureTgStore();
+  const pending = store.pendingChatTarget;
+  if (pending && Date.now() - pending.capturedAt <= TG_PENDING_EXPIRE_MS && pending.name) {
+    return pending.name;
+  }
+  const active = resolveTgActivePeerName();
+  if (active) {
+    store.lastChatName = active;
+    return active;
+  }
+  return store.lastChatName || "";
+}
+
 function enqueueTgChatOpBlocked(kind: "delete_chat" | "clear_chat", chatName: string): void {
   const store = ensureTgStore();
   const ctx = store.ctx || {};
-  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const snippet = formatTgChatOpTrigger(kind, chatName);
   const ruleId = kind === "clear_chat" ? CLEAR_CHAT_RULE_ID : DELETE_CHAT_RULE_ID;
   const reason = kind === "clear_chat" ? CLEAR_CHAT_REASON : DELETE_CHAT_REASON;
   const policyAction = kind === "clear_chat" ? "block_clear_chat" : "block_delete_chat";
@@ -800,7 +830,8 @@ function handleTgChatOpAttempt(ev: Event, kind: "delete_chat" | "clear_chat"): b
 function enqueueTgLeaveGroupAlert(chatName: string): void {
   const store = ensureTgStore();
   const ctx = store.ctx || {};
-  const snippet = String(chatName || "").trim().slice(0, 4096) || "[unknown-chat]";
+  const name = String(chatName || "").trim() || "[unknown-chat]";
+  const snippet = ("进行退群操作｜对方：" + name).slice(0, 4096);
   const risk = "tgleave_" + hashStr(snippet);
   const now = Date.now();
   // 同一次点击会冒泡 pointerdown/mousedown/click 多次；按会话 + 全局手势双去重
@@ -1083,8 +1114,11 @@ function onTgDocumentCapture(ev: Event): void {
       return;
     }
 
-    if (isTgClearHistoryLabel(label) || isTgDeleteChatLabel(label)) {
-      // Clear history / 删除聊天：阻止并按「违规删除聊天」报警推送
+    if (isTgClearHistoryLabel(label)) {
+      handleTgChatOpAttempt(ev, "clear_chat");
+      return;
+    }
+    if (isTgDeleteChatLabel(label)) {
       handleTgChatOpAttempt(ev, "delete_chat");
       return;
     }
@@ -1297,7 +1331,10 @@ function buildTgDeleteGuardDefs(): string {
     "var findTgChatListRow=" + fnForPageInject(findTgChatListRow) + ";",
     "var readTgChatListName=" + fnForPageInject(readTgChatListName) + ";",
     "var rememberTgChatListTarget=" + fnForPageInject(rememberTgChatListTarget) + ";",
+    "var resolveTgActivePeerName=" + fnForPageInject(resolveTgActivePeerName) + ";",
     "var resolveTgChatTargetName=" + fnForPageInject(resolveTgChatTargetName) + ";",
+    "var formatTgChatOpTrigger=" + fnForPageInject(formatTgChatOpTrigger) + ";",
+    "var formatTgDeleteBlockedTrigger=" + fnForPageInject(formatTgDeleteBlockedTrigger) + ";",
     "var enqueueTgChatOpBlocked=" + fnForPageInject(enqueueTgChatOpBlocked) + ";",
     "var handleTgChatOpAttempt=" + fnForPageInject(handleTgChatOpAttempt) + ";",
     "var enqueueTgLeaveGroupAlert=" + fnForPageInject(enqueueTgLeaveGroupAlert) + ";",
