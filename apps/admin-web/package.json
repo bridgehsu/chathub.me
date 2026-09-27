@@ -15,8 +15,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "deploy": "bash bin/depoly.sh production",
     "deploy:test": "bash bin/depoly.sh test",
-    "deploy:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./bin/depoly.ps1 -BuildMode production",
-    "deploy:win:test": "powershell -NoProfile -ExecutionPolicy Bypass -File ./bin/depoly.ps1 -BuildMode test",
     "test": "vitest run"
   },
   "dependencies": {

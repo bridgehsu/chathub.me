@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BUILD_MODE="${1:-production}"
-DEPLOY_HOST="192.168.1.200"
+DEPLOY_HOST="${DEPLOY_HOST:-10.0.0.200}"
 DEPLOY_PORT="${DEPLOY_PORT:-22}"
 DEPLOY_USER="root"
 DEPLOY_DIR="/website/hx-admin"

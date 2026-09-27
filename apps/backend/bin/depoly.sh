@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# apps/backend/bin -> monorepo root
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-REMOTE_HOST="${REMOTE_HOST:-192.168.1.200}"
+REMOTE_HOST="${REMOTE_HOST:-10.0.0.200}"
 REMOTE_USER="${REMOTE_USER:-root}"
 REMOTE_PORT="${REMOTE_PORT:-22}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/hx-translator}"
-BACKEND_DIR="${REMOTE_DIR}/apps/backend"
+DOCKER_DIR_LOCAL="${ROOT_DIR}/apps/backend/docker"
+BACKEND_DIR="${REMOTE_DIR}/apps/backend/docker"
 COMPOSE_FILE="${BACKEND_DIR}/docker-compose.yml"
 IMAGE_NAME="${IMAGE_NAME:-hx-backend:latest}"
 
@@ -35,8 +37,13 @@ if ! command -v rsync >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ ! -f "${ROOT_DIR}/apps/backend/docker-compose.yml" ]]; then
-  echo "Cannot find apps/backend/docker-compose.yml from ${ROOT_DIR}" >&2
+if [[ ! -f "${DOCKER_DIR_LOCAL}/docker-compose.yml" ]]; then
+  echo "Cannot find apps/backend/docker/docker-compose.yml from ${ROOT_DIR}" >&2
+  exit 1
+fi
+
+if [[ ! -f "${DOCKER_DIR_LOCAL}/Dockerfile" ]]; then
+  echo "Cannot find apps/backend/docker/Dockerfile from ${ROOT_DIR}" >&2
   exit 1
 fi
 
@@ -50,7 +57,7 @@ SSH_OPTS=(
 
 RSYNC_SSH_CMD="ssh -p ${REMOTE_PORT} -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 
-echo "Syncing source to ${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}"
+echo "Deploy target: ${REMOTE_USER}@${REMOTE_HOST}:${BACKEND_DIR}"
 sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${BACKEND_DIR}'"
 
 echo "Building local image ${IMAGE_NAME}"
@@ -61,7 +68,7 @@ docker build \
   --add-host=host.docker.internal:host-gateway \
   --build-arg NODE_IMAGE="${NODE_IMAGE:-node:22-bullseye-slim}" \
   -t "${IMAGE_NAME}" \
-  -f "${ROOT_DIR}/apps/backend/Dockerfile" \
+  -f "${DOCKER_DIR_LOCAL}/Dockerfile" \
   "${ROOT_DIR}"
 
 echo "Transferring image to remote"
@@ -69,10 +76,15 @@ docker save "${IMAGE_NAME}" | sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" 
 
 sshpass -p "${SSH_PASSWORD}" rsync -az \
   -e "${RSYNC_SSH_CMD}" \
-  "${ROOT_DIR}/apps/backend/docker-compose.yml" \
+  "${DOCKER_DIR_LOCAL}/docker-compose.yml" \
   "${REMOTE_USER}@${REMOTE_HOST}:${COMPOSE_FILE}"
 
 REMOTE_ENV_FILE="${BACKEND_DIR}/.env"
+
+if [[ ! -f "${LOCAL_ENV_FILE}" ]]; then
+  echo "Local .env not found (required for remote upload): ${LOCAL_ENV_FILE}" >&2
+  exit 1
+fi
 
 echo "Uploading .env to remote"
 sshpass -p "${SSH_PASSWORD}" rsync -az \
@@ -93,7 +105,9 @@ sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}
     || true"
 
 echo "Deploying backend with docker compose"
-sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans"
+sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
+  "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml up -d --no-build --force-recreate --remove-orphans"
 
 echo "Checking service status"
-sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40"
+sshpass -p "${SSH_PASSWORD}" ssh "${SSH_OPTS[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
+  "cd '${BACKEND_DIR}' && docker compose --env-file .env -f docker-compose.yml ps && docker compose --env-file .env -f docker-compose.yml logs --no-color --tail=40"

@@ -15,8 +15,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "seed": "tsx prisma/seed.ts",
-    "deploy": "bash bin/depoly.sh",
-    "deploy:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./bin/depoly.ps1"
+    "deploy": "bash bin/depoly.sh"
   },
   "dependencies": {
     "@elevenlabs/elevenlabs-js": "^2.56.0",

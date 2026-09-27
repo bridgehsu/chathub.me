@@ -8,6 +8,7 @@ out/
 *.log
 .DS_Store
 .vite/
+docs/.vitepress/dist/
 coverage/
 .eslintcache
 .idea/

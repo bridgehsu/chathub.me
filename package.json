@@ -9,6 +9,9 @@
     "node": ">=20"
   },
   "scripts": {
+    "docs:build": "vitepress build docs",
+    "docs:dev": "vitepress dev docs",
+    "docs:preview": "vitepress preview docs",
     "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
     "lint": "eslint . --max-warnings=0",
     "build": "node scripts/send-guard-scan.mjs && pnpm -r --workspace-concurrency=1 build",
@@ -22,6 +25,7 @@
     "globals": "^15.11.0",
     "prettier": "^3.3.3",
     "typescript": "^5.6.3",
-    "typescript-eslint": "^8.11.0"
+    "typescript-eslint": "^8.11.0",
+    "vitepress": "^1.6.3"
   }
 }
