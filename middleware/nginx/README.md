@@ -84,7 +84,7 @@ scp middleware/nginx/.env.example root@服务器IP:/home/chatdb-ui/
 
 注意：`scp -r …/*` 不会上传隐藏文件，`.env.example` 需单独上传。
 
-也可只同步 `conf.d`、`docker-compose.yml`、`.env.example`，前端用 `apps/admin` 的 `pnpm deploy` 推到 `/home/chatdb-ui/admin`。
+也可只同步 `conf.d`、`docker-compose.yml`、`.env.example`。管理端静态文件由 Gitea Actions 同步到 `/home/chatdb-ui/admin`。
 
 ## 5. 初始化
 

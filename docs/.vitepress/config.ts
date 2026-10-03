@@ -14,7 +14,8 @@ export default defineConfig({
       { text: '指南', link: '/guide/getting-started' },
       { text: '架构', link: '/guide/architecture' },
       { text: '模块', link: '/reference/modules' },
-      { text: '贡献', link: '/guide/contributing' }
+      { text: '贡献', link: '/guide/contributing' },
+      { text: 'Gitea CI', link: '/guide/gitea-ci' }
     ],
     search: {
       provider: 'local'
@@ -26,7 +27,8 @@ export default defineConfig({
           { text: '项目概览', link: '/' },
           { text: '快速开始', link: '/guide/getting-started' },
           { text: '工程架构', link: '/guide/architecture' },
-          { text: '开源贡献', link: '/guide/contributing' }
+          { text: '开源贡献', link: '/guide/contributing' },
+          { text: 'Gitea CI', link: '/guide/gitea-ci' }
         ]
       },
       {

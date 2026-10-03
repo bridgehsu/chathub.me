@@ -1,6 +1,6 @@
 services:
   backend:
-    image: chatdb-backend:latest
+    image: ${BACKEND_IMAGE:-chatdb-backend:latest}
     build:
       # compose 位于 apps/backend/docker/，上下文为 apps/backend
       context: ..

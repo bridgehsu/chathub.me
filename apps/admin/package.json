@@ -13,8 +13,6 @@
     "format:check": "prettier --check \"{src,test}/**/*.{ts,tsx,css}\" \"*.{js,json}\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "deploy": "bash bin/depoly.sh production",
-    "deploy:test": "bash bin/depoly.sh test",
     "test": "vitest run"
   },
   "dependencies": {

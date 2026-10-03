@@ -12,6 +12,7 @@ apps/
 docs/          # VitePress 文档           cd docs && pnpm …
 config/        # 共享 tsconfig / eslint / prettier（被各工程引用）
 scripts/       # 一键初始化 ./scripts/setup.sh
+.gitea/        # Actions：backend 镜像 + admin 静态（不含桌面）
 ```
 
 ## 首次初始化
@@ -60,10 +61,9 @@ pnpm prisma:generate
 pnpm prisma:migrate
 HX_SEED_ADMIN_PASSWORD=your-password pnpm seed
 pnpm build && pnpm start
-pnpm deploy          # Docker 部署到 10.0.0.200
 ```
 
-Docker 文件在 `apps/backend/docker/`（构建上下文为 `apps/backend`）。
+Docker 文件在 `apps/backend/docker/`（构建上下文为 `apps/backend`）。推到 Gitea `main` 后由 Actions 构建并发布 backend / admin；桌面端仍本机打包。详见 `docs/guide/gitea-ci.md`。
 
 健康检查：`GET /health`、`GET /version`。
 

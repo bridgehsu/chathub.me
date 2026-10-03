@@ -8,7 +8,7 @@
 2. 创建特性分支。
 3. 完成修改并补充必要文档。
 4. 运行检查命令。
-5. 提交 Pull Request。
+5. 提交 Pull Request（Gitea 上 backend / admin 路径会跑 Actions，见 [Gitea CI](./gitea-ci.md)）。
 
 ## 提交前检查
 

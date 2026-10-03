@@ -20,7 +20,4 @@ cd docs && pnpm build
 
 ## 部署
 
-```bash
-cd apps/backend && pnpm deploy
-cd apps/admin && pnpm deploy
-```
+推送到 Gitea `main` 后由 Actions 构建并发布（backend 镜像 + admin 静态文件），详见 [Gitea CI](../guide/gitea-ci.md)。桌面端不在流水线里打包。

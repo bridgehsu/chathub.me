@@ -32,3 +32,5 @@ cd apps/admin && pnpm dev
 cd apps/desktop && pnpm dev:full
 cd docs && pnpm dev
 ```
+
+推送到 Gitea `main` 后的 backend / admin 构建见 [Gitea CI](./gitea-ci.md)。桌面端不在流水线中打包。

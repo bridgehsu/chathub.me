@@ -23,8 +23,7 @@ description: >-
 | `src/common/db.ts` | Prisma 单例 `getPrisma()` |
 | `prisma/` | schema、migrations、seed（勿提交 `*.db` / `*.tmp`） |
 | `scripts/` | `prepare-sqlite.mjs` 等正式工具 |
-| `bin/deploy.sh` | Docker 远程部署 |
-| `docker/` | Dockerfile、compose |
+| `docker/` | Dockerfile、compose（由 Gitea Actions 构建发布） |
 | `test/` | `app.inject()` 集成测试 |
 | `storage/` | 本地 TTS 等运行时产物（gitignore） |
 

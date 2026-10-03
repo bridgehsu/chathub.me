@@ -1,0 +1,63 @@
+name: admin
+
+on:
+  pull_request:
+    paths:
+      - "apps/admin/**"
+      - "scripts/lib/remote.sh"
+      - "scripts/ci/**"
+      - ".gitea/workflows/admin.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/admin/**"
+      - "scripts/lib/remote.sh"
+      - "scripts/ci/**"
+      - ".gitea/workflows/admin.yml"
+
+concurrency:
+  group: admin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: centos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Enable pnpm
+        run: corepack enable && corepack prepare pnpm@11.7.0 --activate
+      - name: Install
+        working-directory: apps/admin
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: apps/admin
+        run: pnpm typecheck
+      - name: Test
+        working-directory: apps/admin
+        run: pnpm test
+      - name: Build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: apps/admin
+        run: pnpm build
+      - name: Install rsync
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: bash scripts/ci/ensure-rsync.sh
+      - name: Setup SSH
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash scripts/ci/setup-ssh.sh
+      - name: Deploy dist
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+        run: |
+          export DEPLOY_HOST="${DEPLOY_HOST:-10.0.0.200}"
+          export DEPLOY_USER="${DEPLOY_USER:-root}"
+          export DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          bash scripts/ci/deploy-admin.sh

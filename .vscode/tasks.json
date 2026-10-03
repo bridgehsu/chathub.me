@@ -137,63 +137,12 @@
       }
     },
     {
-      "label": "部署: Backend",
-      "detail": "bash 脚本（需 sshpass/rsync/Docker）",
-      "type": "shell",
-      "command": "pnpm run deploy",
-      "options": {
-        "cwd": "${workspaceFolder}/apps/backend"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
       "label": "数据库: 部署 Prisma 迁移（含崩溃日志）",
       "detail": "将所有待执行的后端 Prisma migration 部署到配置的 PostgreSQL 数据库。已有数据库需先完成迁移基线。",
       "type": "shell",
       "command": "pnpm exec prisma migrate deploy",
       "options": {
         "cwd": "${workspaceFolder}/apps/backend"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
-      "label": "部署: Admin Web (production)",
-      "detail": "bash 脚本（需 sshpass/zip）",
-      "type": "shell",
-      "command": "pnpm run deploy",
-      "options": {
-        "cwd": "${workspaceFolder}/apps/admin"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
-      "label": "部署: Admin Web (test)",
-      "detail": "bash 脚本（需 sshpass/zip）",
-      "type": "shell",
-      "command": "pnpm run deploy:test",
-      "options": {
-        "cwd": "${workspaceFolder}/apps/admin"
       },
       "problemMatcher": [],
       "presentation": {

@@ -53,4 +53,4 @@ COPY --from=build /app/dist ./dist
 
 EXPOSE 4000
 
-CMD ["sh", "-c", "./node_modules/.bin/prisma db push --schema prisma/schema.prisma --accept-data-loss && node dist/src/server.js"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --schema prisma/schema.prisma && node dist/src/server.js"]
