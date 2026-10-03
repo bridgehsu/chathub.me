@@ -8,7 +8,7 @@ export const dlpPaths: Record<string, Op> = {
         "获取本租户全部未删除的 DLP 策略，按 priority 降序。",
         rbac("DLP_POLICY_READ", "Admin / Manager；Agent 不可见"),
         "",
-        "返回解密后的 conditions / actions；对应 admin-web「DLP 策略」页。"
+        "返回解密后的 conditions / actions；对应 admin「DLP 策略」页。"
       ].join("\n"),
       ...ok200("策略数组")
     }),

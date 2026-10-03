@@ -1,10 +1,10 @@
 services:
   backend:
-    image: hx-backend:latest
+    image: chatdb-backend:latest
     build:
-      # compose 位于 apps/backend/docker/，context 指向 monorepo 根目录
-      context: ../../..
-      dockerfile: apps/backend/docker/Dockerfile
+      # compose 位于 apps/backend/docker/，上下文为 apps/backend
+      context: ..
+      dockerfile: docker/Dockerfile
     restart: unless-stopped
     ports:
       - "${BACKEND_PORT:-4000}:4000"
@@ -25,7 +25,7 @@ services:
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://10.0.0.200:9000}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-root}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET: ${MINIO_BUCKET:-hx-translator}
+      MINIO_BUCKET: ${MINIO_BUCKET:-chatdb}
       MINIO_REGION: ${MINIO_REGION:-us-east-1}
       MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
       MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://10.0.0.200:9000}

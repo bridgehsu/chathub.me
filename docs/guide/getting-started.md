@@ -1,50 +1,34 @@
 # 快速开始
 
-HX Translator 是一个 monorepo 工程，包含后端 API、管理后台和 Electron 桌面端。
+各工程独立 `package.json`，请进入对应目录安装依赖。
 
 ## 环境要求
 
-- Node.js 20 或更高版本
-- pnpm 11.7.0 或兼容版本
+- Node.js 20+
+- pnpm 11（推荐）
 
-## 安装依赖
+## 一键初始化
+
+在仓库根目录：
 
 ```bash
-pnpm install
+./scripts/setup.sh
 ```
 
-如果项目提供初始化脚本，可以执行：
+## 手动安装
 
 ```bash
-./setup.sh
+cd apps/backend && pnpm install
+cd apps/admin && pnpm install
+cd apps/desktop && pnpm install
+cd docs && pnpm install
 ```
 
 ## 本地启动
 
-后端、管理后台和桌面端通常需要分别启动。
-
 ```bash
-pnpm --filter @hx/backend dev
-pnpm dev:admin
-pnpm dev:desktop
-```
-
-## 文档站
-
-启动 VitePress 文档站：
-
-```bash
-pnpm docs:dev
-```
-
-构建静态站点：
-
-```bash
-pnpm docs:build
-```
-
-预览构建产物：
-
-```bash
-pnpm docs:preview
+cd apps/backend && set -a; . .env; set +a; pnpm dev
+cd apps/admin && pnpm dev
+cd apps/desktop && pnpm dev:full
+cd docs && pnpm dev
 ```

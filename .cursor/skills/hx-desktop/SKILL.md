@@ -26,10 +26,10 @@ description: >-
 1. **IPC 命名**：`hx:<domain>:<action>`（如 `hx:wa:open-environment`）。Renderer 只走 `window.hx`；禁止向页面暴露裸 `ipcRenderer`。
 2. **类型**：`src/global.d.ts` 同步声明 `window.hx`；preload 与声明一致。
 3. **构建**：Renderer Vite；Main/Preload 用 `electron/tsconfig.json` 编译到 `dist-electron/`（CommonJS）。相对导入在 renderer 侧带 `.js`。
-4. **Send Guard**：改 WA 发送相关代码后，确认 `scripts/send-guard-scan.mjs` 仍通过；禁止绕过 `wa-send-guard.ts` 直接模拟发送。
+4. **Send Guard**：改 WA 发送相关代码后，确认 `pnpm scan:send-guard`（`apps/desktop`）仍通过；禁止绕过 `wa-send-guard.ts` 直接模拟发送。
 5. **隐私 / 脱敏**：聊天原文、敏感字段只在 main 侧脱敏链路处理；审计与 renderer 侧优先 **fingerprint / hash / 已脱敏文本**；禁止把明文聊天打进日志或 IPC 广播。
 6. **API**：`src/api/apiClient.ts` + 领域 `*Api.ts`；token 刷新、401 事件 `hx-desktop:unauthorized`；主进程出站 URL 用 `resolveApiBaseUrl`（注意网关 `/api` 前缀）。
-7. **UI**：与 Admin 一致使用 `@hx/ui` + design tokens；壳层在 `src/workspace/`。
+7. **UI**：使用本端 `src/lib/hx/`（`@hx/ui` / design-tokens / translation-core，与 Admin 解耦）；壳层在 `src/workspace/`。
 8. **密钥**：后端 master key / Google key **永不**进 renderer、preload 或打包可读明文；仅 `VITE_*` 可进前端构建。
 9. **测试**：main 逻辑放 `electron/__tests__/`；renderer 放 `src/**/*.test.ts`；改脱敏/发送守卫必补测。
 

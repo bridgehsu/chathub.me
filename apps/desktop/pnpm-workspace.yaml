@@ -1,0 +1,16 @@
+packages:
+  - "."
+
+allowBuilds:
+  esbuild: true
+  electron: true
+  electron-winstaller: true
+  ffmpeg-static: false
+
+onlyBuiltDependencies:
+  - esbuild
+  - electron
+  - electron-winstaller
+
+ignoredBuiltDependencies:
+  - ffmpeg-static

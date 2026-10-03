@@ -5,11 +5,11 @@ import { openApiSchemas } from "./schemas.js";
 export const openApiDocument = {
   openapi: "3.0.3",
   info: {
-    title: "HX Translator Backend API",
+    title: "ChatDB Backend API",
     description: [
-      "# HX Translator 后端 API",
+      "# ChatDB 后端 API",
       "",
-      "多平台翻译客服工作台的后端 REST 接口，服务 **admin-web**（后台管理）与 **desktop**（Electron 客户端）。",
+      "多平台翻译客服工作台的后端 REST 接口，服务 **admin**（后台管理）与 **desktop**（Electron 客户端）。",
       "",
       "## 认证方式",
       "",
@@ -49,7 +49,7 @@ export const openApiDocument = {
       "管理员初始账号见 `apps/backend/.env` 的 `HX_SEED_ADMIN_PASSWORD`。"
     ].join("\n"),
     version: "0.1.0",
-    contact: { name: "HX Translator", url: "https://github.com/hx-translator" }
+    contact: { name: "ChatDB", url: "https://github.com/chatdb" }
   },
   servers: [
     { url: "http://127.0.0.1:4000", description: "本地开发（127.0.0.1）" },
@@ -59,7 +59,7 @@ export const openApiDocument = {
     { name: "Health · 健康检查", description: "服务存活探测与版本信息，无需认证" },
     { name: "Auth · 认证", description: "登录、Token 刷新、登出、当前用户" },
     { name: "Users · 用户管理", description: "子账号 CRUD 与 RBAC 权限矩阵" },
-    { name: "Settings · 系统设置", description: "Google 翻译 / AI 提供商集成配置（admin-web AI 设置页）" },
+    { name: "Settings · 系统设置", description: "Google 翻译 / AI 提供商集成配置（admin AI 设置页）" },
     { name: "Audit · 审计", description: "审计事件上报与日志查询；不含聊天原文" },
     { name: "DLP · 数据防泄漏", description: "三级 DLP 策略、评估、告警与统计（M3.11）" },
     { name: "Translation · 客户端翻译", description: "Desktop 调用的核心翻译与缓存接口（MVP5）" },

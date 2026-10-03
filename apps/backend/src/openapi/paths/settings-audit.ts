@@ -9,7 +9,7 @@ export const settingsPaths: Record<string, Op> = {
         rbac("SETTINGS_READ", "Admin / Manager / Agent 可读"),
         "",
         "- Google 翻译 API Key、各 AI 提供商 Key **不回显明文**，仅返回是否已配置、模型名等",
-        "- 对应 admin-web「AI 设置」页面"
+        "- 对应 admin「AI 设置」页面"
       ].join("\n"),
       ...ok200("脱敏后的 integrations DTO")
     }),

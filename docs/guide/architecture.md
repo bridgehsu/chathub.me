@@ -1,16 +1,16 @@
 # 工程架构
 
-HX Translator 采用 monorepo 组织方式，将桌面端、管理后台、后端服务和共享包放在同一个仓库中维护。
+ChatDB 将桌面端、管理后台、后端服务和文档站放在同一仓库中，各目录各自独立 `package.json`，分别安装与启动。
 
 ## 目录结构
 
 ```text
 apps/
-  backend/      后端 API 服务
-  admin-web/    管理后台
-  desktop/      Electron 桌面端
-packages/       共享类型、UI、工具或业务核心包
-docs/           VitePress 文档站
+  backend/      后端 API 服务（独立 package.json）
+  admin/    管理后台（独立 package.json）
+  desktop/      Electron 桌面端（独立 package.json）
+docs/           VitePress 文档站（独立 package.json）
+config/         共享 tsconfig / eslint / prettier
 ```
 
 ## 后端服务

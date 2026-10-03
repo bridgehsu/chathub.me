@@ -1,6 +1,6 @@
 ---
-description: Admin Web 前端规范（apps/admin-web）
-globs: apps/admin-web/**/*.{ts,tsx,css}
+description: Admin Web 前端规范（apps/admin）
+globs: apps/admin/**/*.{ts,tsx,css}
 alwaysApply: false
 ---
 

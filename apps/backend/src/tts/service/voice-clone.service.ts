@@ -122,7 +122,7 @@ async function createElevenLabsInstantClone(
   apiKey: string,
   voiceName: string,
   samples: VoiceCloneSampleInput[],
-  description = "HX Translator voice clone"
+  description = "ChatDB voice clone"
 ): Promise<string> {
   const form = new FormData();
   form.append("name", voiceName.slice(0, 100));
@@ -221,7 +221,7 @@ export async function createVoiceCloneFromSamples(
 
   const cloneSource = opts.source ?? "desktop";
   const cloneDescription =
-    cloneSource === "admin" ? "HX Translator admin voice clone" : "HX Translator desktop voice clone";
+    cloneSource === "admin" ? "ChatDB admin voice clone" : "ChatDB desktop voice clone";
 
   const clone = await prisma.ttsVoiceClone.create({
     data: {

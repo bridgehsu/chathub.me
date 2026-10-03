@@ -9,6 +9,9 @@ out/
 .DS_Store
 .vite/
 docs/.vitepress/dist/
+docs/.vitepress/cache/
+middleware/nginx/images/*.tar
+middleware/nginx/logs/
 coverage/
 .eslintcache
 .idea/
@@ -16,12 +19,13 @@ coverage/
 
 # backend secrets
 .env
-apps/admin-web/.env.development
+apps/admin/.env.development
 apps/desktop/.env.development
 apps/desktop/.env.development.local
 apps/backend/dev.db*
 apps/backend/prisma/*.db
 apps/backend/prisma/*.db-journal
+apps/backend/prisma/*.tmp
 apps/backend/**/*.db
 apps/backend/test.db*
 

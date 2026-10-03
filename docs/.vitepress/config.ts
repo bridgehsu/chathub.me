@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress';
 
 export default defineConfig({
-  title: 'HX Translator',
+  title: 'ChatDB',
   description: '多平台翻译客服工作台',
   cleanUrls: true,
   lastUpdated: true,
@@ -39,7 +39,7 @@ export default defineConfig({
     ],
     footer: {
       message: 'Released as an open source project.',
-      copyright: 'Copyright © HX Translator contributors'
+      copyright: 'Copyright © ChatDB contributors'
     }
   }
 });

@@ -3,23 +3,24 @@
 ## 开发
 
 ```bash
-pnpm dev:admin
-pnpm dev:desktop
-pnpm --filter @hx/backend dev
+cd apps/backend && pnpm dev
+cd apps/admin && pnpm dev
+cd apps/desktop && pnpm dev:full
+cd docs && pnpm dev
 ```
 
-## 检查
+## 检查 / 构建
 
 ```bash
-pnpm typecheck
-pnpm lint
-pnpm build
+cd apps/backend && pnpm typecheck && pnpm test && pnpm build
+cd apps/admin && pnpm typecheck && pnpm test && pnpm build
+cd apps/desktop && pnpm typecheck && pnpm test && pnpm build
+cd docs && pnpm build
 ```
 
-## 文档
+## 部署
 
 ```bash
-pnpm docs:dev
-pnpm docs:build
-pnpm docs:preview
+cd apps/backend && pnpm deploy
+cd apps/admin && pnpm deploy
 ```

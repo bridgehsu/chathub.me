@@ -4,9 +4,9 @@
     {
       "label": "启动: Backend",
       "type": "shell",
-      "command": "pnpm --filter @hx/backend dev",
+      "command": "pnpm dev",
       "options": {
-        "cwd": "${workspaceFolder}",
+        "cwd": "${workspaceFolder}/apps/backend",
         "env": {
           "CI": "true"
         }
@@ -31,9 +31,9 @@
     {
       "label": "启动: Admin Web",
       "type": "shell",
-      "command": "pnpm --filter @hx/admin-web dev",
+      "command": "pnpm dev",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/admin"
       },
       "isBackground": true,
       "problemMatcher": {
@@ -55,9 +55,9 @@
     {
       "label": "启动: Desktop",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dev:electron",
+      "command": "pnpm run dev:electron",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -140,26 +140,9 @@
       "label": "部署: Backend",
       "detail": "bash 脚本（需 sshpass/rsync/Docker）",
       "type": "shell",
-      "command": "pnpm --filter @hx/backend run deploy",
+      "command": "pnpm run deploy",
       "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
-      "label": "部署: Backend (Windows)",
-      "detail": "PowerShell 脚本 depoly.ps1；需 Docker Desktop + OpenSSH 客户端",
-      "type": "shell",
-      "command": "pnpm --filter @hx/backend run deploy:win",
-      "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/backend"
       },
       "problemMatcher": [],
       "presentation": {
@@ -174,9 +157,9 @@
       "label": "数据库: 部署 Prisma 迁移（含崩溃日志）",
       "detail": "将所有待执行的后端 Prisma migration 部署到配置的 PostgreSQL 数据库。已有数据库需先完成迁移基线。",
       "type": "shell",
-      "command": "pnpm --filter @hx/backend exec prisma migrate deploy",
+      "command": "pnpm exec prisma migrate deploy",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/backend"
       },
       "problemMatcher": [],
       "presentation": {
@@ -191,9 +174,9 @@
       "label": "部署: Admin Web (production)",
       "detail": "bash 脚本（需 sshpass/zip）",
       "type": "shell",
-      "command": "pnpm --filter @hx/admin-web run deploy",
+      "command": "pnpm run deploy",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/admin"
       },
       "problemMatcher": [],
       "presentation": {
@@ -208,43 +191,9 @@
       "label": "部署: Admin Web (test)",
       "detail": "bash 脚本（需 sshpass/zip）",
       "type": "shell",
-      "command": "pnpm --filter @hx/admin-web run deploy:test",
+      "command": "pnpm run deploy:test",
       "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
-      "label": "部署: Admin Web (Windows production)",
-      "detail": "PowerShell 脚本 depoly.ps1；需 pnpm + OpenSSH 客户端",
-      "type": "shell",
-      "command": "pnpm --filter @hx/admin-web run deploy:win",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "group": "hx-deploy",
-        "clear": true,
-        "focus": true
-      }
-    },
-    {
-      "label": "部署: Admin Web (Windows test)",
-      "detail": "PowerShell 脚本 depoly.ps1（test 模式构建）；需 pnpm + OpenSSH 客户端",
-      "type": "shell",
-      "command": "pnpm --filter @hx/admin-web run deploy:win:test",
-      "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/admin"
       },
       "problemMatcher": [],
       "presentation": {
@@ -258,9 +207,9 @@
     {
       "label": "打包: Desktop 正式包 (Windows)",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dist:win",
+      "command": "pnpm run dist:win",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -275,9 +224,9 @@
       "label": "打包: Desktop QA 测试包 (Windows)",
       "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dist:qa-win",
+      "command": "pnpm run dist:qa-win",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -291,9 +240,9 @@
     {
       "label": "打包: Desktop 正式包 (macOS ARM DMG)",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dist:mac-arm-dmg",
+      "command": "pnpm run dist:mac-arm-dmg",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -308,9 +257,9 @@
       "label": "打包: Desktop QA 测试包 (macOS ARM DMG)",
       "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dist:qa-mac-arm-dmg",
+      "command": "pnpm run dist:qa-mac-arm-dmg",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -324,9 +273,9 @@
     {
       "label": "打包: Desktop 正式包 (macOS Intel DMG)",
       "type": "shell",
-      "command": "bash apps/desktop/bin/build.sh mac-intel-dmg",
+      "command": "bash bin/build.sh mac-intel-dmg",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {
@@ -341,9 +290,9 @@
       "label": "打包: Desktop QA 测试包 (macOS Intel DMG)",
       "detail": "仅 QA 包启用“QA 崩溃测试”入口；请勿发给正式用户。",
       "type": "shell",
-      "command": "pnpm --filter @hx/desktop run dist:qa-mac-intel-dmg",
+      "command": "pnpm run dist:qa-mac-intel-dmg",
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}/apps/desktop"
       },
       "problemMatcher": [],
       "presentation": {

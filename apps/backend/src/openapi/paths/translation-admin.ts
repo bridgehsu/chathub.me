@@ -68,7 +68,7 @@ export const translationAdminPaths: Record<string, Op> = {
       description: [
         "按时间范围聚合：总字符数、请求数、缓存命中率、按提供商/角色分布。",
         "",
-        "供 admin-web「翻译统计」卡片使用。"
+        "供 admin「翻译统计」卡片使用。"
       ].join("\n"),
       parameters: [
         q("provider", "提供商", { type: "string" }),

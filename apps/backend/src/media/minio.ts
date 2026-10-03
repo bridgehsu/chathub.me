@@ -28,7 +28,7 @@ export function getMinioClient(): Client {
 }
 
 export function getBucket(): string {
-    return process.env.MINIO_BUCKET ?? "hx-translator";
+    return process.env.MINIO_BUCKET ?? "chatdb";
 }
 
 /** 公开访问时的 base URL（外部可达）。默认回退到 MINIO_ENDPOINT。 */

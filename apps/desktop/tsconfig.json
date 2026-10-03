@@ -1,13 +1,17 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "../../config/tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
     "types": ["node"],
+    "baseUrl": ".",
     "paths": {
-      "@hx/ui": ["../../packages/ui/src/index.ts"],
-      "@hx/design-tokens": ["../../packages/design-tokens/src/index.ts"],
-      "@hx/mock-data": ["../../packages/mock-data/src/index.ts"],
-      "@hx/shared-types": ["../../packages/shared-types/src/index.ts"]
+      "@hx/ui": ["src/lib/hx/ui/src/index.ts"],
+      "@hx/ui/*": ["src/lib/hx/ui/src/*"],
+      "@hx/design-tokens": ["src/lib/hx/design-tokens/src/index.ts"],
+      "@hx/design-tokens/*": ["src/lib/hx/design-tokens/src/*"],
+      "@hx/mock-data": ["src/lib/hx/mock-data/src/index.ts"],
+      "@hx/shared-types": ["src/lib/hx/shared-types/src/index.ts"],
+      "@hx/translation-core": ["src/lib/hx/translation-core/src/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

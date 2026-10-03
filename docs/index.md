@@ -2,7 +2,7 @@
 layout: home
 
 hero:
-  name: HX Translator
+  name: ChatDB
   text: 多平台翻译客服工作台
   tagline: 面向跨语言客服、群聊运营和消息处理场景的桌面端与管理后台工程。
   actions:

@@ -1,0 +1,20 @@
+packages:
+  - "."
+
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  prisma: true
+  esbuild: true
+  msgpackr-extract: true
+  protobufjs: true
+  "@whiskeysockets/baileys": true
+
+onlyBuiltDependencies:
+  - esbuild
+  - prisma
+  - "@prisma/client"
+  - "@prisma/engines"
+  - msgpackr-extract
+  - protobufjs
+  - "@whiskeysockets/baileys"
