@@ -13,6 +13,7 @@ docs/          # VitePress 文档           cd docs && pnpm …
 config/        # 共享 tsconfig / eslint / prettier（被各工程引用）
 scripts/       # 一键初始化 ./scripts/setup.sh
 .gitea/        # Actions：backend 镜像 + admin 静态（不含桌面）
+middleware/    # nginx 入口、act_runner（Gitea Actions）
 ```
 
 ## 首次初始化

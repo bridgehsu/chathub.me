@@ -1,0 +1,19 @@
+# act_runner 0.2.x 与 Gitea 1.22 配套。
+# 标签以 .env 的 GITEA_RUNNER_LABELS 为准（首次注册写入 data/.runner）。
+
+log:
+  level: info
+
+runner:
+  file: .runner
+  capacity: 1
+  timeout: 3h
+
+cache:
+  enabled: true
+
+container:
+  privileged: true
+  options: "--add-host=host.docker.internal:host-gateway -v /var/run/docker.sock:/var/run/docker.sock"
+  valid_volumes:
+    - /var/run/docker.sock

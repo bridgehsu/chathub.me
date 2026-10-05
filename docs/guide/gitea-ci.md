@@ -1,21 +1,64 @@
 # Gitea CI / 部署（不含桌面端）
 
-代码托管在 `http://10.0.0.200:5300/coinex/chatdb.git`。`main` 上 backend / admin 的检查、镜像和静态发布由 Gitea Actions 执行。桌面端仍在开发机打包。
+人看的操作说明写在本文。`.gitea/workflows/` 只放 Actions 会执行的 YAML，不要把操作手册写进去。
 
-## 需要先准备的基础设施
+代码托管：`http://10.0.0.200:5300/coinex/chatdb.git`。  
+Gitea 容器：`coinex-gitea`（`gitea/gitea:1.22.6`，宿主机 `5300` → 容器 `3000`）。  
+`main` 上 backend / admin 由 Actions 检查并发布；桌面端仍在开发机打包。
 
-1. **Gitea Actions**：站点启用 Actions，并在 **CentOS** 上注册 `act_runner`。workflow 的 `runs-on: centos` 只是标签名，必须和 runner 配置一致，**不是**要求安装 Ubuntu。
-2. **推荐 host 模式**（runner 直接跑在 CentOS 上，能调用本机 Docker / dnf）：
+## 操作流程（按顺序做）
 
-```yaml
-# act_runner 的 config.yaml labels 示例
-labels:
-  - centos:host
+### 1. 打开 Actions 并改 `ROOT_URL`
+
+`app.ini` 启动时读取，改完必须重启容器。
+
+```bash
+docker exec -it coinex-gitea grep -n ROOT_URL /data/gitea/conf/app.ini
+docker exec -it coinex-gitea vi /data/gitea/conf/app.ini
 ```
 
-3. **Docker**：跑镜像 job 的 runner 必须能执行 `docker`。架构用 **amd64**。缺 `rsync` 时走 `dnf`/`yum`。
-4. **应用镜像里的 Debian**：`Dockerfile` 使用 `node:22-bullseye-slim`，那是 **容器内** 的 Node 基础镜像，和宿主机 CentOS 无关。
-5. **HTTP Registry**：若 Gitea 仍是 `http://10.0.0.200:5300`，Docker 守护进程要加 insecure registry：
+`[server]` 的 `ROOT_URL` 必须等于浏览器地址栏（不要混用 `192.168.1.200` 和 `10.0.0.200`）：
+
+```ini
+[actions]
+ENABLED = true
+DEFAULT_ACTIONS_URL = https://gitea.com
+
+[server]
+ROOT_URL = http://10.0.0.200:5300/
+```
+
+```bash
+docker restart coinex-gitea
+```
+
+刷新 **管理设置 → Actions → Runners**，地址不匹配的黄条应消失。
+
+### 2. 创建 Runner 令牌
+
+同一页右上角 **创建 Runner**：
+
+- 范围：站点级（或仅 `chatdb` 仓库）
+- 名称：`centos-host`
+- 标签：`centos`（必须和 workflow 里 `runs-on: centos` 一致）
+
+复制注册令牌（只显示一次）。
+
+### 3. 启动 act_runner
+
+Gitea 1.22 右侧下拉里只有令牌，**没有创建表单**。`docker.gitea.com/gitea/act_runner:latest` 不存在。用与 nginx 同级的 compose：
+
+```bash
+cd middleware/act_runner
+cp .env.example .env
+# 填入 GITEA_RUNNER_REGISTRATION_TOKEN（截图里出现过的令牌请先在网页重置）
+docker compose up -d
+docker compose logs -f
+```
+
+说明见 `middleware/act_runner/README.md`。刷新 Runners，应显示 1 台在线。
+
+HTTP 仓库需给 Docker 加 insecure registry 后重启 Docker：
 
 ```json
 {
@@ -23,10 +66,34 @@ labels:
 }
 ```
 
-6. **Actions 源**：`app.ini` 里给 `DEFAULT_ACTIONS_URL`（常用 `https://gitea.com`），以便拉取 `actions/checkout@v4` 等。
-7. **远端目录**：backend compose 目录 `/home/chatdb-backend`（含 `.env`），admin 静态目录 `/home/chatdb-ui/admin`。CI **不会**把生产密钥写进 Git；第一次请把已有 `.env` 留在服务器上。
+### 4. 仓库 Secrets / 服务器目录
 
-## 仓库变量（Settings → Actions → Variables）
+`chatdb` → **设置 → Actions → Secrets**：
+
+| 密钥 | 说明 |
+| --- | --- |
+| `DEPLOY_SSH_KEY` | **必填**。部署用户私钥全文（含 BEGIN/END） |
+| `REGISTRY_USER` | 可选。默认 `github.actor` |
+| `REGISTRY_PASSWORD` | 可选。默认 `github.token`；push 镜像 403 时再配有 `write:package` 的 token |
+
+公钥放到部署机 `authorized_keys`。Variables 可先不填，默认如下。
+
+确认服务器上已有（CI 不会从 Git 带密钥）：
+
+- `/home/chatdb-backend/.env`
+- `/home/chatdb-ui/admin`
+
+### 5. 推送代码
+
+本机：
+
+```bash
+git push origin main
+```
+
+打开仓库 **Actions**。改过 `apps/backend` 会跑 `backend`，改过 `apps/admin` 会跑 `admin`。没有在线 Runner 会一直排队。
+
+## 仓库变量（可选项）
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -36,23 +103,17 @@ labels:
 | `DEPLOY_PORT` | `22` | |
 | `NODE_IMAGE` | DaoCloud Node 22 | 可选，覆盖 Dockerfile 基础镜像 |
 
-## 仓库密钥（Settings → Actions → Secrets）
-
-| 密钥 | 说明 |
-| --- | --- |
-| `DEPLOY_SSH_KEY` | **必填**。部署用户私钥全文（含 `BEGIN`/`END`） |
-| `REGISTRY_USER` | 可选。默认用 workflow 的 `github.actor` |
-| `REGISTRY_PASSWORD` | 可选。默认用 `github.token`。若 push 镜像 403，改成有 `write:package` 的 token |
-
-对应公钥放到部署机 `authorized_keys`。已从脚本中删除明文 SSH 密码；本地若仍要用密码，只通过环境变量 `SSH_PASSWORD` 传入，不要写回仓库。
-
-## 流水线
+## 流水线（代码，不是手册）
 
 | 文件 | PR | `main` push |
 | --- | --- | --- |
-| `.gitea/workflows/backend.yml` | `apps/backend` typecheck + test | 同上，再构建并推送 `REGISTRY_HOST/<owner>/chatdb-backend:{sha,latest}`，远端 `compose pull && up` |
-| `.gitea/workflows/admin.yml` | `apps/admin` typecheck + test | 再 `pnpm build`，rsync 到 `/home/chatdb-ui/admin/dist` |
+| `.gitea/workflows/backend.yml` | typecheck + test | 打镜像推 Registry，远端 `compose pull && up` |
+| `.gitea/workflows/admin.yml` | typecheck + test | `pnpm build`，rsync 到 `/home/chatdb-ui/admin/dist` |
 
-容器启动执行 `prisma migrate deploy`，不再 `db push --accept-data-loss`。若现网库以前是 `db push` 建的、没有 migration 历史，先在维护窗口对生产库做 baseline（`prisma migrate resolve --applied …`），确认 `_prisma_migrations` 对齐后再切新镜像。
+发布脚本在 `scripts/ci/`，由 Actions 调用。
 
-`apps/backend/docker/docker-compose.yml` 的镜像名由 `BACKEND_IMAGE` 覆盖，未设置时仍为 `chatdb-backend:latest`。发布脚本在 `scripts/ci/`，随 Actions 调用，应用目录下不再放 `bin/deploy.sh`。
+容器启动执行 `prisma migrate deploy`。若现网库以前是 `db push` 建的，先做 baseline（`prisma migrate resolve --applied …`），再让新镜像跑 migrate。
+
+`BACKEND_IMAGE` 可覆盖 compose 镜像名，未设置则为 `chatdb-backend:latest`。
+
+Dockerfile 里的 `node:22-bullseye-slim` 是**容器内**基础镜像，和宿主机 CentOS 无关。

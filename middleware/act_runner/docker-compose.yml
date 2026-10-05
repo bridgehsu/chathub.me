@@ -1,0 +1,18 @@
+services:
+  act_runner:
+    image: ${ACT_RUNNER_IMAGE:-gitea/act_runner:0.2.11}
+    container_name: chatdb-act-runner
+    restart: unless-stopped
+    privileged: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      CONFIG_FILE: /config.yaml
+      GITEA_INSTANCE_URL: ${GITEA_INSTANCE_URL:-http://host.docker.internal:5300}
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_REGISTRATION_TOKEN:?set in .env}
+      GITEA_RUNNER_NAME: ${GITEA_RUNNER_NAME:-centos-host}
+      GITEA_RUNNER_LABELS: ${GITEA_RUNNER_LABELS:-centos:docker://catthehacker/ubuntu:act-latest}
+    volumes:
+      - ./config.yaml:/config.yaml:ro
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
