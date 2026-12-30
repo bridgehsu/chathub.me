@@ -19,6 +19,9 @@ coverage/
 
 # backend secrets
 .env
+*.db
+*.db-journal
+chathub.db*
 apps/admin/.env.development
 apps/desktop/.env.development
 apps/desktop/.env.development.local
