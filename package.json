@@ -1,0 +1,20 @@
+{
+  "name": "chathub.me",
+  "version": "0.1.0",
+  "description": "聚合 Telegram / Discord / WhatsApp 等聊天平台的统一桌面客户端",
+  "main": "electron/main.js",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n vite,electron \"npm --prefix renderer run dev\" \"env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5173 electron .\"",
+    "build": "npm --prefix renderer run build",
+    "start": "env -u ELECTRON_RUN_AS_NODE electron .",
+    "lint": "node --check electron/main.js && node --check electron/db.js && node --check electron/proxy.js"
+  },
+  "dependencies": {
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "electron": "^45.8.3"
+  }
+}
