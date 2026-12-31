@@ -1,14 +1,34 @@
 import electron from 'electron';
 import net from 'node:net';
+import type { Session } from 'electron';
 
 const { session, safeStorage, net: electronNet } = electron;
+
+export interface NormalizedProxy {
+  type: string;
+  host: string;
+  port: number;
+  username: string;
+  password?: string;
+}
+
+interface ProxyAuthInfo {
+  isProxy?: boolean;
+  host: string;
+  port: number;
+}
+
+interface SocksRelay {
+  port: number;
+  close: () => void;
+}
 
 const PROXY_TYPES = ['http', 'https', 'socks5'];
 const TEST_TIMEOUT = 12000;
 
 // ---------- 校验与密码加密 ----------
 
-export function normalizeProxy(input) {
+export function normalizeProxy(input: Partial<NormalizedProxy> | null | undefined): NormalizedProxy | null {
   if (!input) return null;
   const type = String(input.type ?? '');
   if (!PROXY_TYPES.includes(type)) throw new Error('不支持的代理协议');
@@ -32,13 +52,13 @@ export function normalizeProxy(input) {
   return { type, host, port, username, password };
 }
 
-export async function encryptPassword(password) {
+export async function encryptPassword(password: string): Promise<string> {
   if (!password) return '';
   if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('系统加密不可用，无法保存代理密码');
   return (await safeStorage.encryptStringAsync(password)).toString('base64');
 }
 
-export async function decryptPassword(encrypted) {
+export async function decryptPassword(encrypted: string): Promise<string> {
   if (!encrypted) return '';
   try {
     const { result } = await safeStorage.decryptStringAsync(Buffer.from(encrypted, 'base64'));
@@ -52,10 +72,15 @@ export async function decryptPassword(encrypted) {
 // ---------- SOCKS5 认证转发 ----------
 // Chromium 不支持 SOCKS5 用户名密码认证，这里在本机回环地址起一个转发，由它完成上游认证。
 
-function createReader(socket) {
+interface Reader {
+  read: (size: number) => Promise<Buffer>;
+  release: () => Buffer;
+}
+
+function createReader(socket: net.Socket): Reader {
   let buffer = Buffer.alloc(0);
-  let waiter = null;
-  let failure = null;
+  let waiter: { size: number; resolve: (b: Buffer) => void; reject: (e: Error) => void } | null = null;
+  let failure: Error | null = null;
   const flush = () => {
     if (!waiter) return;
     if (buffer.length >= waiter.size) {
@@ -69,7 +94,7 @@ function createReader(socket) {
       waiter = null;
     }
   };
-  const onData = (chunk) => {
+  const onData = (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
     flush();
   };
@@ -96,9 +121,9 @@ function createReader(socket) {
   };
 }
 
-async function readSocksAddress(reader) {
+async function readSocksAddress(reader: Reader): Promise<Buffer> {
   const head = await reader.read(4);
-  let addr;
+  let addr: Buffer;
   if (head[3] === 1) addr = await reader.read(4);
   else if (head[3] === 4) addr = await reader.read(16);
   else if (head[3] === 3) {
@@ -108,14 +133,14 @@ async function readSocksAddress(reader) {
   return Buffer.concat([head, addr, await reader.read(2)]);
 }
 
-const lenPrefixed = (text) => {
+const lenPrefixed = (text: string) => {
   const buf = Buffer.from(text);
   return Buffer.concat([Buffer.from([buf.length]), buf]);
 };
 
-function startSocksRelay(proxy) {
-  const sockets = new Set();
-  const track = (s) => {
+function startSocksRelay(proxy: NormalizedProxy): Promise<SocksRelay> {
+  const sockets = new Set<net.Socket>();
+  const track = (s: net.Socket) => {
     sockets.add(s);
     s.on('error', () => s.destroy());
     s.on('close', () => sockets.delete(s));
@@ -123,7 +148,7 @@ function startSocksRelay(proxy) {
 
   const server = net.createServer(async (client) => {
     track(client);
-    let upstream = null;
+    let upstream: net.Socket | null = null;
     client.on('close', () => upstream?.destroy());
     client.setTimeout(30000, () => client.destroy());
     try {
@@ -141,7 +166,7 @@ function startSocksRelay(proxy) {
       const [ver, method] = await up.read(2);
       if (ver !== 5 || (method !== 0 && method !== 2)) throw new Error('auth');
       if (method === 2) {
-        upstream.write(Buffer.concat([Buffer.from([1]), lenPrefixed(proxy.username), lenPrefixed(proxy.password)]));
+        upstream.write(Buffer.concat([Buffer.from([1]), lenPrefixed(proxy.username), lenPrefixed(proxy.password ?? '')]));
         const [, status] = await up.read(2);
         if (status !== 0) throw new Error('auth');
       }
@@ -165,31 +190,32 @@ function startSocksRelay(proxy) {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () =>
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
       resolve({
-        port: server.address().port,
+        port: typeof address === 'object' && address ? address.port : 0,
         close: () => {
           server.close();
           for (const s of sockets) s.destroy();
         },
-      }),
-    );
+      });
+    });
   });
 }
 
 // ---------- 会话代理 ----------
 
-const active = new Map(); // Session -> { proxy, relay }
+const active = new Map<Session, { proxy: NormalizedProxy; relay: SocksRelay | null }>();
 
-const formatHost = (host) => (net.isIPv6(host) ? `[${host}]` : host);
+const formatHost = (host: string) => (net.isIPv6(host) ? `[${host}]` : host);
 
-async function configure(ses, proxy) {
+async function configure(ses: Session, proxy: NormalizedProxy | null) {
   const previous = active.get(ses);
   if (!proxy) {
     active.delete(ses);
     await ses.setProxy({ mode: 'system' });
   } else {
-    let relay = null;
+    let relay: SocksRelay | null = null;
     let rules = `${proxy.type}://${formatHost(proxy.host)}:${proxy.port}`;
     if (proxy.type === 'socks5' && proxy.username) {
       relay = await startSocksRelay(proxy);
@@ -204,25 +230,25 @@ async function configure(ses, proxy) {
   await ses.closeAllConnections();
 }
 
-export const hasProxy = (ses) => active.has(ses);
+export const hasProxy = (ses: Session) => active.has(ses);
 
-export async function applyProxy(partition, proxy) {
+export async function applyProxy(partition: string, proxy: NormalizedProxy | null) {
   const ses = session.fromPartition(partition);
   if (!proxy && !active.has(ses)) return;
   await configure(ses, proxy);
 }
 
-export function proxyCredentials(ses, authInfo) {
+export function proxyCredentials(ses: Session, authInfo: ProxyAuthInfo): { username: string; password: string } | null {
   const entry = active.get(ses);
   if (!entry || !authInfo.isProxy || entry.relay || !entry.proxy.username) return null;
   const { host, port, username, password } = entry.proxy;
   if (authInfo.port !== port || authInfo.host.replace(/^\[(.*)\]$/, '$1').toLowerCase() !== host) return null;
-  return { username, password };
+  return { username, password: password ?? '' };
 }
 
 // ---------- 连通性测试 ----------
 
-const ERROR_TEXT = [
+const ERROR_TEXT: [RegExp, string][] = [
   [/PROXY_CONNECTION_FAILED|CONNECTION_REFUSED/, '无法连接到代理服务器'],
   [/NAME_NOT_RESOLVED/, '无法解析服务器地址'],
   [/TIMED_OUT/, '连接超时'],
@@ -233,18 +259,24 @@ const ERROR_TEXT = [
   [/EMPTY_RESPONSE|CONNECTION_RESET|CONNECTION_CLOSED|INVALID/, '连接被中断，请确认协议是否选对'],
 ];
 
-const describeError = (message) =>
+const describeError = (message: string) =>
   ERROR_TEXT.find(([re]) => re.test(message))?.[1] ?? `连接失败（${message}）`;
 
-let testQueue = Promise.resolve();
+export interface TestResult {
+  ok: boolean;
+  ms?: number;
+  error?: string;
+}
 
-export function testProxy(proxy, url) {
+let testQueue: Promise<unknown> = Promise.resolve();
+
+export function testProxy(proxy: NormalizedProxy, url: string): Promise<TestResult> {
   const run = testQueue.then(() => runTest(proxy, url));
   testQueue = run.catch(() => {});
   return run;
 }
 
-async function runTest(proxy, url) {
+async function runTest(proxy: NormalizedProxy, url: string): Promise<TestResult> {
   const ses = session.fromPartition('chathub-proxy-test', { cache: false });
   await configure(ses, proxy);
   try {
@@ -253,7 +285,7 @@ async function runTest(proxy, url) {
       let authTried = false;
       let done = false;
       const request = electronNet.request({ url, session: ses, redirect: 'manual', cache: 'no-store' });
-      const finish = (result) => {
+      const finish = (result: TestResult) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
@@ -261,7 +293,7 @@ async function runTest(proxy, url) {
         resolve(result);
       };
       const ok = () => finish({ ok: true, ms: Date.now() - start });
-      const fail = (error) => finish({ ok: false, error });
+      const fail = (error: string) => finish({ ok: false, error });
       const timer = setTimeout(() => fail('连接超时'), TEST_TIMEOUT);
 
       request.on('login', (authInfo, callback) => {
