@@ -5,7 +5,7 @@
   "main": "electron/main.js",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n vite,electron \"npm --prefix renderer run dev\" \"env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5173 electron .\"",
+    "dev": "concurrently -k -n vite,electron \"npm --prefix renderer run dev\" \"env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5188 electron .\"",
     "build": "npm --prefix renderer run build",
     "start": "env -u ELECTRON_RUN_AS_NODE electron .",
     "lint": "node --check electron/main.js && node --check electron/db.js && node --check electron/proxy.js"

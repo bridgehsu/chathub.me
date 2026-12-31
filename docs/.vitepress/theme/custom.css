@@ -1,0 +1,42 @@
+/* ChatHub 文档站主题：WhatsApp 风格配色 */
+:root {
+  --vp-c-brand-1: #d9fdd3;
+  --vp-c-brand-2: #7ce6a2;
+  --vp-c-brand-3: #3be07f;
+  --vp-c-brand-soft: rgba(59, 224, 127, 0.14);
+
+  --vp-c-neutral-1: #f0f2f5;
+  --vp-c-neutral-2: #e9edef;
+  --vp-c-neutral-3: #d1d7db;
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #0f9f58, #25d366 55%, #7ce6a2);
+  --vp-home-hero-image-background-image: linear-gradient(-45deg, #25d366 50%, #0f9f58 50%);
+  --vp-home-hero-image-filter: blur(44px);
+}
+
+.dark {
+  --vp-c-brand-1: #0b3d26;
+  --vp-c-brand-2: #127a4a;
+  --vp-c-brand-3: #25d366;
+  --vp-c-brand-soft: rgba(37, 211, 102, 0.16);
+}
+
+/* 品牌色按钮悬停态 */
+.VPButton.brand:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+  background-color: transparent;
+}
+
+/* 首页 feature 卡片悬停 */
+.VPFeature .link:hover .title,
+.VPFeature .link:hover .details {
+  color: var(--vp-c-brand-1);
+}
+
+/* 代码块头部与滚动条 */
+.vp-doc div.language-text code,
+.vp-doc code {
+  font-size: 0.9em;
+}

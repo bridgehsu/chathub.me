@@ -16,7 +16,7 @@
 
 ## 常用命令
 
-- `npm run dev` — concurrently 启动 Vite(5173) + Electron（HMR）
+- `npm run dev` — concurrently 启动 Vite(5188) + Electron（HMR）
 - `npm run build` — 构建 renderer 到 `renderer/dist/`（含 tsc 类型检查）
 - `npm start` — 生产模式跑已构建产物
 - `npm run lint` — 主进程语法检查
