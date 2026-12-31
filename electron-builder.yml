@@ -1,0 +1,33 @@
+appId: me.chathub
+productName: ChatHub
+copyright: Copyright © 2026 ChatHub
+directories:
+  output: release
+  buildResources: electron/assets
+files:
+  - electron/**/*
+  - renderer/dist/**/*
+  - package.json
+asarUnpack:
+  - node_modules/sql.js/dist/*.wasm
+mac:
+  icon: electron/assets/icon.png
+  category: public.app-category.social-networking
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+win:
+  icon: electron/assets/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+linux:
+  icon: electron/assets/icon.png
+  category: Network
+  target:
+    - target: AppImage
+      arch:
+        - x64
