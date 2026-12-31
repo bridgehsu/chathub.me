@@ -25,6 +25,8 @@
 
 推送到 `main` 或打开 PR 时，GitHub Actions 会编译 renderer 和文档。推送 `v*` 标签后，会分别打包三个平台的安装包并发布到 GitHub Release。当前安装包未做代码签名。
 
+文档站由 `.github/workflows/pages.yml` 构建 `docs/` 并发布到 GitHub Pages。仓库 Settings → Pages 的发布来源需要选 GitHub Actions，不能直接发布仓库根目录，否则只会看到 Jekyll 生成的空白页。
+
 ## 环境注意
 
 - **必须 unset `ELECTRON_RUN_AS_NODE`**（Devin Desktop 注入），npm scripts 已处理；手动跑 electron 时用 `env -u ELECTRON_RUN_AS_NODE npx electron .`
