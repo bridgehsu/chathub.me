@@ -1,36 +1,59 @@
 # 常见问题
 
-## 登录态会丢失吗？
+## 登录状态会丢失吗？
 
-不会。每个账号使用独立的持久化 partition，cookie 与本地存储保存在 `~/Library/Application Support/chathub.me/Partitions/` 下，重启应用后保持登录。
+不会。每个账号使用独立的持久化会话，重启应用后保持登录。关闭标签只会销毁页面，不会清除登录状态。删除账号才会清除该账号的会话。
 
 ## 多个账号会互相影响吗？
 
-不会。每个账号是独立的浏览器会话（等同于独立用户配置文件），包括 Cookie、Cache、IndexedDB、代理配置均完全隔离。
+不会。每个账号是独立的浏览器会话，Cookie、缓存、本地存储和代理配置都互相隔离。
+
+## 切换账号会重新加载吗？
+
+不会。已经打开的标签会在后台保持运行，切换时直接显示原来的页面。关闭标签，或修改这个账号的代理后，页面才会重新加载。
 
 ## 配置了代理但连不上？
 
-1. 在账号编辑对话框中点击「测试连接」，确认代理本身可用
+1. 在账号编辑对话框中点「测试连接」，确认代理本身可用
 2. 确认协议选择正确（SOCKS5 / HTTP / HTTPS）
-3. 若代理需要账密认证，确认用户名密码填写完整
-4. 注意：代理不可用时 ChatHub **不会**自动改走本机网络，避免真实 IP 泄漏——页面会显示连接错误并提供「修改代理」「重试」入口
+3. 若代理需要认证，确认用户名和密码都已填写
+4. 代理不可用时，ChatHub 不会改用本机网络。页面会显示连接错误，并提供「修改代理」和「重试」
+
+## 测试连接显示好几秒，是不是太慢？
+
+「测试连接」测的是一次完整请求的耗时，包括连接代理、建立安全连接和等待站点返回，不是代理软件里常见的延迟数字。连接建立之后，后续请求通常会快很多。如果打开网页仍然很慢，优先检查代理软件的节点和 DNS，而不是 ChatHub 本身。
+
+## 不支持 Trojan 吗？
+
+不直接支持。请在本机代理软件里启用 HTTP 或 SOCKS5 端口，再把这个本地地址填到账号的代理设置中。
 
 ## WhatsApp 提示浏览器不受支持？
 
-ChatHub 已将 User-Agent 统一为标准 Chrome 格式。如果仍出现提示，请在 webview 中手动刷新，或确认代理出口 IP 所在地区支持 WhatsApp Web。
+ChatHub 已将浏览器标识统一为标准 Chrome 格式。如果仍出现这个提示，请完全退出应用后重新打开。
+
+## Discord 显示 Temporary Network Error？
+
+这个页面通常是 Discord 前面的防护服务拦截了当前浏览器或出口网络，页面上的 Request ID 只用于向 Discord 反馈。可以先换一个代理节点再试。ChatHub 需要较新的内置浏览器，过旧的运行环境也可能被拦截。
 
 ## 数据存在哪里？
 
-- 账号、分组、代理配置：`userData/chathub.db`（SQLite，代理密码经 safeStorage 加密）
-- 各账号的网页会话：`userData/Partitions/persist-*`
-- 界面偏好（打开的标签、折叠状态）：`userData` 下的偏好存储
+应用数据目录由系统决定：
 
-所有数据均在本机，不会上传到任何服务器。
+- macOS：`~/Library/Application Support/chathub.me/`
+- Windows：`%APPDATA%/chathub.me/`
+- Linux：`~/.config/chathub.me/`
+
+其中包括：
+
+- 账号、分组和代理配置：`chathub.db`。代理密码经系统加密
+- 各账号的网页会话：`Partitions/` 下以平台和账号编号命名的目录
+
+打开过的标签、分组折叠状态和页面缩放保存在本机，不会上传到 ChatHub 的服务器。
 
 ## 支持哪些操作系统？
 
-当前主要在 macOS 上开发与测试。Electron 跨平台，Windows / Linux 理论上可运行，但未做专项适配。
+当前主要在 macOS 上开发和测试。Windows 和 Linux 可以运行同一套代码，但还没有做专门适配和测试。
 
-## 如何反馈问题或贡献代码？
+## 如何反馈问题？
 
-项目托管于 GitHub，欢迎提交 Issue 与 Pull Request。
+项目地址是 [github.com/bridgehsu/chathub.me](https://github.com/bridgehsu/chathub.me)。

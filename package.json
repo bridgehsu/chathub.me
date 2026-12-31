@@ -8,13 +8,16 @@
     "dev": "concurrently -k -n vite,electron \"npm --prefix renderer run dev\" \"env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5188 electron .\"",
     "build": "npm --prefix renderer run build",
     "start": "env -u ELECTRON_RUN_AS_NODE electron .",
-    "lint": "node --check electron/main.js && node --check electron/db.js && node --check electron/proxy.js"
+    "lint": "node --check electron/main.js && node --check electron/db.js && node --check electron/proxy.js",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder"
   },
   "dependencies": {
     "sql.js": "^1.12.0"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "electron": "^45.8.3"
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
   }
 }

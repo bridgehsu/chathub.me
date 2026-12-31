@@ -19,7 +19,11 @@
 - `npm run dev` — concurrently 启动 Vite(5188) + Electron（HMR）
 - `npm run build` — 构建 renderer 到 `renderer/dist/`（含 tsc 类型检查）
 - `npm start` — 生产模式跑已构建产物
+- `npm run pack` — 构建 renderer 并生成未打包的应用目录（`release/`）
+- `npm run dist` — 构建当前系统的安装包（macOS dmg / Windows nsis / Linux AppImage）
 - `npm run lint` — 主进程语法检查
+
+推送到 `main` 或打开 PR 时，GitHub Actions 会编译 renderer 和文档。推送 `v*` 标签后，会分别打包三个平台的安装包并发布到 GitHub Release。当前安装包未做代码签名。
 
 ## 环境注意
 

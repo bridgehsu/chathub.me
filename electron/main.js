@@ -11,6 +11,10 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const db = new ChatHubDb();
 
+// 开发与安装包共用同一份数据目录，避免改显示名后找不到已有账号
+app.setName('ChatHub');
+app.setPath('userData', path.join(app.getPath('appData'), 'chathub.me'));
+
 const APP_ICON = path.join(__dirname, 'assets', 'icon.png');
 
 let mainWindow = null;

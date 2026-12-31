@@ -1,23 +1,21 @@
 # 支持的平台
 
-ChatHub 通过内嵌 `<webview>` 加载各平台的官方网页版，账号会话相互独立。
+ChatHub 通过内嵌页面加载各平台的官方网页版。每个账号使用独立会话。
 
 | 平台 | 网页版 | 多账号 | 备注 |
 |---|---|---|---|
-| Telegram | [web.telegram.org](https://web.telegram.org) | ✅ | Web K / Web Z 版均可登录 |
-| Discord | [discord.com/app](https://discord.com/app) | ✅ | 支持多账号同时在线 |
-| WhatsApp | [web.whatsapp.com](https://web.whatsapp.com) | ✅ | 扫码登录，支持代理环境扫码 |
+| Telegram | [web.telegram.org](https://web.telegram.org) | 支持 | 按网页版流程登录 |
+| Discord | [discord.com/app](https://discord.com/app) | 支持 | 需要较新的内置浏览器，否则可能被拦截 |
+| WhatsApp | [web.whatsapp.com](https://web.whatsapp.com) | 支持 | 使用手机扫码登录 |
+
+网页版能做什么，以各平台官方页面为准。
 
 ## 接入新平台
 
-平台配置存储在本地数据库 `platforms` 表中，内置三平台。如需接入新平台（如 Signal、Messenger、LINE 等），只需在 `electron/db.js` 的 `DEFAULT_PLATFORMS` 中添加一条记录：
+内置平台在首次启动时写入本地数据库的 `platforms` 表。之后再修改 `electron/db.js` 里的 `DEFAULT_PLATFORMS`，不会自动出现在已经使用过的安装中。
 
-```js
-{ key: 'signal', name: 'Signal', color: '#3A76F0', url: 'https://signal.org' }
-```
-
-`key` 用于匹配左侧图标与 partition 命名，重启应用后新平台即出现在菜单栏。
+新增平台还需要在 `renderer/src/components/platform-icon.tsx` 中补充对应图标，否则会显示默认图标。平台的 `key` 会用于会话命名。
 
 ::: warning 提示
-各平台网页版的功能以官方网页版为准。部分平台（如 WhatsApp）对自动化工具有限制，请遵守平台服务条款。
+部分平台限制自动化工具。请遵守对应平台的服务条款，不要用 ChatHub 做网页版本身不允许的操作。
 :::
