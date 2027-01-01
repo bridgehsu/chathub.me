@@ -21,7 +21,7 @@ const chromeMajor = process.versions.chrome.split('.')[0];
 app.userAgentFallback = app.userAgentFallback
   .replace(/(\(KHTML, like Gecko\)) .*Chrome\/[\d.]+.*$/, `$1 Chrome/${chromeMajor}.0.0.0 Safari/537.36`);
 
-const registerProxyHooks = () => {
+function registerProxyHooks() {
   const attempted = new Map<string, number[]>();
   app.on('login', (event, wc, details, authInfo, callback) => {
     if (!authInfo.isProxy || !wc) return;
