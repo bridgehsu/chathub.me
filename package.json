@@ -6,18 +6,19 @@
   "type": "module",
   "scripts": {
     "build:electron": "tsc -p electron/tsconfig.json",
-    "dev": "npm run build:electron && concurrently -k -n vite,electron,tsc \"npm --prefix renderer run dev\" \"tsc -p electron/tsconfig.json --watch\" \"env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5188 electron .\"",
+    "dev": "npm run build:electron && concurrently -k -n vite,electron,tsc \"npm --prefix renderer run dev\" \"tsc -p electron/tsconfig.json --watch\" \"cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ env -u ELECTRON_RUN_AS_NODE CHATHUB_DEV_URL=http://localhost:5188 electron .\"",
     "build": "npm run build:electron && npm --prefix renderer run build",
-    "start": "npm run build:electron && env -u ELECTRON_RUN_AS_NODE electron .",
+    "start": "npm run build:electron && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ env -u ELECTRON_RUN_AS_NODE electron .",
     "lint": "tsc -p electron/tsconfig.json --noEmit && node --check electron/preload.cjs",
-    "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder"
+    "pack": "npm run build && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder --dir",
+    "dist": "npm run build && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder"
   },
   "dependencies": {
     "sql.js": "^1.12.0"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
+    "cross-env": "^10.1.0",
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
     "typescript": "~5.8.3"
